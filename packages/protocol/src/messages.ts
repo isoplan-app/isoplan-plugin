@@ -235,6 +235,10 @@ export const HelloMessageSchema = z.object({
  * `expert-creation-suggestion-dismissals`, `draft-office-wide-expert-creation-suggestion`,
  * `create-expert-from-suggestion` and `expert-creation-suggestion-ended`; the server sends none of
  * these to a runner that didn't say it.
+ * `taskStarts` (protocol 0.16.0, isoplan-app#253): this runner starts a session for a lead's task (a
+ * start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
+ * server sends `task` only to a runner that says it: one from before would drop the field and start
+ * a session with no task.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -250,6 +254,7 @@ export const RunnerHelloMessageSchema = z.object({
   experts: z.literal(true).optional(),
   hiddenStarts: z.literal(true).optional(),
   canCreateExpertsFromSuggestions: z.literal(true).optional(),
+  taskStarts: z.literal(true).optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -614,6 +619,23 @@ export const TaskMessageSchema = z
   });
 
 /**
+ * The task's lead asks for a session to be started for `task` (isoplan-app#253, ADR 0014): a new
+ * attempt, worked on by a headless session the lead's own Isoplan app runs as a driven session, in
+ * a worktree of its own beside the lead's folder, whose first instruction is a brief with the task,
+ * its attempt and the protocol's rules. Only a lead its person allowed to start sessions, or whose
+ * person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
+ * person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
+ * them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
+ * `no-machine` or `start-failed`.
+ */
+export const TaskStartMessageSchema = z.object({
+  type: z.literal("task-start"),
+  v: Version,
+  key: TaskKey,
+  task: TaskIdSchema,
+});
+
+/**
  * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
  * as when its session stopped or went off course: the attempt is cancelled and the task is ready for
  * another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
@@ -918,6 +940,7 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AttemptStartMessageSchema,
   TaskMessageSchema,
   TaskCancelMessageSchema,
+  TaskStartMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1221,6 +1244,13 @@ export const DriveMessageSchema = z.discriminatedUnion("kind", [
   // which would list it, and only to a runner whose hello says `hiddenStarts`): the session works in
   // a clone of the repo Isoplan keeps for itself, not in the folder named, so the person's other tools
   // (Orca, IDEs) don't list its folder; with `branch`, in a worktree of that clone on it.
+  // Or, with `task` and none of `room`, `folder`, `roomSessions`, `mode` or `hidden` (protocol 0.16.0,
+  // isoplan-app#253, only to a runner whose hello says `taskStarts`): a session for a lead's task,
+  // run from the floor, under the bare uuid `task.session`, which the server gave its attempt. It
+  // opens in a new worktree, on a new branch from where the lead's folder is, beside the folder of
+  // the lead session `task.lead`, which the runner must have its own record of (`no-folder` without
+  // one), in a room of its own. Its first instruction is the brief the runner writes for the task,
+  // its attempt and the protocol's rules; `instruction` is left out.
   z
     .object({
       ...drive,
@@ -1234,8 +1264,15 @@ export const DriveMessageSchema = z.discriminatedUnion("kind", [
       permissions: DrivePermissionsSchema,
       mode: z.enum(["terminal", "headless", "orca", "desktop", "driven"]).optional(),
       hidden: z.boolean().optional(),
+      task: z.object({ id: TaskIdSchema, attempt: TaskIdSchema, spec: z.string().trim().min(1).max(MAX_TASK_SPEC_LENGTH), lead: DrivenSessionId, session: z.uuid() }).optional(),
     })
     .superRefine((message, context) => {
+      if (message.task !== undefined) {
+        for (const key of ["room", "folder", "branch", "roomSessions", "mode", "hidden", "instruction"] as const) {
+          if (message[key] !== undefined) context.addIssue({ code: "custom", path: [key], message: "a start for a task opens beside its lead's folder, with the runner's brief" });
+        }
+        return;
+      }
       if (message.hidden && message.mode === "orca") context.addIssue({ code: "custom", path: ["hidden"], message: "a hidden start doesn't open in Orca, which would list its folder" });
       if (message.mode !== undefined && message.mode !== "driven") {
         if (message.folder === undefined) context.addIssue({ code: "custom", path: ["folder"], message: "a start that opens outside the floor names a folder" });
@@ -1394,9 +1431,22 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
   z.object({ ...expertCreationSuggestionEnded, why: z.enum(["dismissed", "refused", "expired"]) }),
 ]);
 
+/** The most sessions a person may let one lead have running at once (isoplan-app#253). */
+export const MAX_LEAD_CAP = 20;
+
 /**
- * The answer to a `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` (protocol 0.16.0):
- * the task as it stands now, with its attempts, oldest first.
+ * How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
+ * session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
+ * already, its person's `cap`: the start goes once one of them settles.
+ */
+export const TaskStartSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("started"), session: DrivenSessionId }),
+  z.object({ state: z.literal("waiting"), running: z.number().int().nonnegative(), cap: z.number().int().positive().max(MAX_LEAD_CAP) }),
+]);
+
+/**
+ * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
+ * the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
  */
 export const TaskAnswerMessageSchema = z.object({
   type: z.literal("task"),
@@ -1404,6 +1454,7 @@ export const TaskAnswerMessageSchema = z.object({
   key: TaskKey,
   task: TaskFactSchema,
   attempts: z.array(AttemptFactSchema),
+  start: TaskStartSchema.optional(),
 });
 
 /**
@@ -1414,16 +1465,35 @@ export const TaskAnswerMessageSchema = z.object({
  * deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
  * failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
  * the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
+ * For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
+ * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
+ * start-failed: it couldn't start one, and the attempt was cancelled.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed"]);
 
-/** A `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` was refused: `instead` says, in one sentence, what to do instead. */
+/** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
   type: z.literal("task-refused"),
   v: Version,
   key: TaskKey,
   code: TaskRefusalSchema,
   instead: Detail,
+});
+
+/**
+ * Whether a session may start sessions for its tasks (isoplan-app#253, ADR 0013, ADR 0014), sent on
+ * its own link whenever that changes, to a session that was offered it or may: `allowed`, its person
+ * allowed it, or always allows their leads; `offer`, while it isn't allowed, that Isoplan offers it
+ * on the floor, as the lead's todo list has `open` items not done, until its person allows or
+ * dismisses it; `cap`, how many sessions it may have running at once. A session from before reads
+ * no such message and drops it.
+ */
+export const LeadRightsMessageSchema = z.object({
+  type: z.literal("lead-rights"),
+  v: Version,
+  allowed: z.boolean(),
+  offer: z.object({ open: z.number().int().positive() }).nullable(),
+  cap: z.number().int().positive().max(MAX_LEAD_CAP),
 });
 
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
@@ -1449,12 +1519,16 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   ServerExpertCreationSuggestionEndedMessageSchema,
   TaskAnswerMessageSchema,
   TaskRefusedMessageSchema,
+  LeadRightsMessageSchema,
 ]);
 
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;
 export type TaskCancelMessage = z.infer<typeof TaskCancelMessageSchema>;
+export type TaskStartMessage = z.infer<typeof TaskStartMessageSchema>;
+export type TaskStart = z.infer<typeof TaskStartSchema>;
+export type LeadRightsMessage = z.infer<typeof LeadRightsMessageSchema>;
 export type TaskAnswerMessage = z.infer<typeof TaskAnswerMessageSchema>;
 export type TaskRefusal = z.infer<typeof TaskRefusalSchema>;
 export type TaskRefusedMessage = z.infer<typeof TaskRefusedMessageSchema>;

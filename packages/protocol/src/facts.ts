@@ -54,6 +54,9 @@ export const SessionFactSchema = z.object({
   // `asksExperts` (protocol 0.13.0 on): the hooks module in this session gives its agent ask_expert
   // once the server says whom it may ask (`expert-rights`).
   asksExperts: z.literal(true).optional(),
+  // `openTodos` (protocol 0.16.0, isoplan-app#253): how many items of the lead's latest todo list
+  // (Claude Code's TodoWrite) aren't completed; a count only. Absent while the lead has none.
+  openTodos: z.number().int().nonnegative().optional(),
   extra: Extra,
 });
 

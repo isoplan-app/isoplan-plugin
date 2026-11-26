@@ -325,6 +325,12 @@ const valid = {
   task: { type: "task", v, key: "toolu_11", task: taskFact, attempts: [attemptFact] },
   "task settled": { type: "task", v, key: "toolu_12", task: { ...taskFact, spec: null, state: "done", settledAt: at }, attempts: [{ ...attemptFact, state: "done", outcome: "succeeded", endedAt: at }] },
   "task-refused": { type: "task-refused", v, key: "toolu_12", code: "not-owner", instead: "Only the session of the task's latest attempt can message for it, so send it from that session." },
+  "task-start": { type: "task-start", v, key: "toolu_16", task: "t-2" },
+  "task started": { type: "task", v, key: "toolu_16", task: taskFact, attempts: [attemptFact], start: { state: "started", session: "claude-code:s2" } },
+  "task start waiting": { type: "task", v, key: "toolu_17", task: { ...taskFact, state: "ready", attempt: null }, attempts: [], start: { state: "waiting", running: 4, cap: 4 } },
+  "lead-rights": { type: "lead-rights", v, allowed: false, offer: { open: 3 }, cap: 4 },
+  "runner that starts sessions for tasks": { type: "runner", v, account: adam, machine: { name: "sevengill" }, drive: true, taskStarts: true },
+  "drive start for a task": { type: "drive", v, kind: "start", id: "d14", by: adam, project: isoplan, permissions: "auto", task: { id: "t-2", attempt: "a-1", spec: "Add the task store.", lead: "claude-code:s1", session: "6f1c2b9e-8d4a-4c3b-9a7e-2f5d1c0b3a49" } },
 };
 
 const parsers = {
@@ -455,6 +461,12 @@ const parsers = {
   task: parseOfficeServerMessage,
   "task settled": parseOfficeServerMessage,
   "task-refused": parseOfficeServerMessage,
+  "task-start": parseDataLayerMessage,
+  "task started": parseOfficeServerMessage,
+  "task start waiting": parseOfficeServerMessage,
+  "lead-rights": parseOfficeServerMessage,
+  "runner that starts sessions for tasks": parseDataLayerMessage,
+  "drive start for a task": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -586,6 +598,12 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   task: [{ ...valid.task, task: { ...taskFact, state: "blocked" } }, "task.state"],
   "task settled": [{ ...valid["task settled"], attempts: [{ ...attemptFact, outcome: "partly" }] }, "attempts[0].outcome"],
   "task-refused": [{ ...valid["task-refused"], instead: "" }, "instead"],
+  "task-start": [{ ...valid["task-start"], task: "t 2" }, "task"],
+  "task started": [{ ...valid["task started"], start: { state: "started" } }, "start.session"],
+  "task start waiting": [{ ...valid["task start waiting"], start: { state: "waiting", running: 4, cap: 0 } }, "start.cap"],
+  "lead-rights": [{ ...valid["lead-rights"], offer: { open: 0 } }, "offer.open"],
+  "runner that starts sessions for tasks": [{ ...valid["runner that starts sessions for tasks"], taskStarts: false }, "taskStarts"],
+  "drive start for a task": [{ ...valid["drive start for a task"], instruction: "Do this instead." }, "instruction"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {
