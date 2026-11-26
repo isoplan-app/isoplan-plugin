@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { DataLayerLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -30,6 +30,8 @@ interface HostOptions {
   abort?: NonNullable<Host["turn"]>["abort"];
   /** $.clock.after keeps its callbacks in `timers` rather than run them at once. */
   heldTimers?: boolean;
+  /** $.process.run, in place of one that answers every command as an answered ask. */
+  run?: Host["process"]["run"];
 }
 
 // Lines for a data layer to write once pushed, batch by batch.
@@ -48,7 +50,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, abort, heldTimers = false }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, abort, heldTimers = false, run }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -88,6 +90,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
       },
       run: async (argv, init) => {
         ran.push({ argv, stdin: init?.stdin });
+        if (run) return run(argv, init);
         return { exitCode: 0, stdout: "The earlier session answered your question (q-1):\n\nBecause.\n", stderr: "" };
       },
     },
@@ -570,6 +573,79 @@ test("hooks: a late reply goes to the subagent that asked while it runs, and to 
   const lead = await call(h, {});
   expect(lead.context).toEqual([expect.stringContaining("main (q-2).")]);
   expect(await call(h, { agentId: "w1" })).toEqual({ result: "ok", context: [expect.stringContaining("main (q-1).")] });
+});
+
+// The main loop's turn starting and ending, as Claude Code's turn events say.
+const turnStarts = (h: ReturnType<typeof host>, turnId = "turn-1") => hooks["turn.start"]!(h.$, { turnId, text: "" }, async () => ({ turnId }));
+const turnEnds = (h: ReturnType<typeof host>, turnId = "turn-1") => hooks["turn.complete"]!(h.$, { turnId, answer: "" }, async () => ({ text: "" }));
+const WAKE = ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--wake"];
+const ACK = (question: string) => ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--ack", question];
+const lateAnswer = (question: string): DataLayerLine => ({ type: "asked", v: PROTOCOL_VERSION, question, text: "Which branch?", state: "answered", answer: `main (${question}).`, owner: "Adam" });
+// A terminal session: the runner doesn't drive it, so the script's wake fails.
+const notDriven: Host["process"]["run"] = async (argv) => ({ exitCode: argv.includes("--wake") ? 2 : 0, stdout: "", stderr: "" });
+
+test("hooks: a lead that ends its turn after asking is woken by the answer as a turn of its own; one per turn, in order, each acked once it went in (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  // Nothing waits yet, so nothing is woken, and nothing polls.
+  expect(h.ran).toEqual([]);
+  lines.push([lateAnswer("q-1"), lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, ACK("q-1")]));
+  expect(h.ran[0]!.stdin).toContain("main (q-1).");
+  // Submitted as the plugin's message, not as the person's own words.
+  expect(submit.mock.calls).toEqual([[{ text: expect.stringContaining("main (q-1).") }]]);
+  // The woken turn runs: the second answer waits for its end.
+  await turnStarts(h, "turn-2");
+  await new Promise((r) => setTimeout(r, 10));
+  expect(submit).toHaveBeenCalledTimes(1);
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, ACK("q-1"), WAKE, ACK("q-2")]));
+  expect(submit.mock.calls[1]).toEqual([{ text: expect.stringContaining("main (q-2).") }]);
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv).at(-1)).toEqual(ACK("q-1")));
+  expect(submit).toHaveBeenCalledTimes(2);
+});
+
+test("hooks: while a turn runs, an answer stays a note on a tool result; in a session the runner drives, the runner starts the woken turn and nothing is submitted (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async () => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: async () => ({ exitCode: 0, stdout: "woken", stderr: "" }) });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  lines.push([lateAnswer("q-1")]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.ran).toEqual([]);
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1).")]);
+  await turnEnds(h);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([ACK("q-1")]));
+  lines.push([lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([ACK("q-1"), WAKE, ACK("q-2")]));
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test("hooks: an answer that couldn't go in as a turn waits, in its place, for the next tool result", async () => {
+  const lines = feed();
+  const h = await start([connected], { stays: true, feed: lines, submit: async () => ({ drop: "a hook said no" }), run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([lateAnswer("q-1"), lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-2).")]);
+});
+
+test("hooks: before any turn event, an answer is only a note, as in a build without them", async () => {
+  const h = await start([lateAnswer("q-1")], { stays: true, submit: vi.fn(async () => ({})), run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.ran).toEqual([]);
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1).")]);
 });
 
 test("hooks: a question runs at once, so the terminal shows it; an answer from the floor that comes first is the call's result", async () => {

@@ -153,6 +153,8 @@ let marking = Promise.resolve();
 let windowFile = null;
 let windowSent = null;
 let submitting = Promise.resolve();
+let mainTurn = null;
+let waking = false;
 function register(on) {
 	on("session.start", async ($, e, next) => {
 		const result = await next(e);
@@ -168,6 +170,20 @@ function register(on) {
 		$.clock.after(SWITCH_CHECK_MS, () => void checkSession($));
 		return result;
 	});
+	try {
+		on("turn.start", async (_$, e, next) => {
+			if (e.agentId === void 0) mainTurn = "running";
+			return next(e);
+		});
+		on("turn.complete", async ($, e, next) => {
+			const result = await next(e);
+			if (e.agentId === void 0) {
+				mainTurn = "ended";
+				wake($);
+			}
+			return result;
+		});
+	} catch {}
 	on("tool.call", async ($, e, next) => {
 		if (toolName !== null && e.tool === toolName) return askRoom($, e);
 		if (expertToolName !== null && e.tool === expertToolName) return askExpert($, e);
@@ -686,6 +702,68 @@ function addReply($, line) {
 		}) : endText(line, true),
 		server: line.server
 	});
+	wake($);
+}
+async function wake($) {
+	if (waking || mainTurn !== "ended" || !lead) return;
+	waking = true;
+	const forLead = lead;
+	try {
+		const [first] = await lateFor($, null);
+		if (!first || mainTurn !== "ended") return;
+		const [question, reply] = first;
+		replies.delete(question);
+		if (await wakeWith($, reply.text)) {
+			mainTurn = "running";
+			shown.add(question);
+			ack($, question, reply.server);
+		} else if (lead === forLead && !shown.has(question)) {
+			const rest = [...replies];
+			replies.clear();
+			for (const [q, r] of [[question, reply], ...rest]) replies.set(q, r);
+		}
+	} catch (err) {
+		$.ui.log("isoplan: couldn't wake the agent with an answer: " + message(err), { to: "debug" });
+	} finally {
+		waking = false;
+	}
+}
+async function wakeWith($, text) {
+	try {
+		const cwd = await $.session.cwd();
+		if ((await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--wake"
+		], {
+			cwd,
+			stdin: text,
+			timeoutMs: 6e4
+		})).exitCode === 0) return true;
+	} catch (err) {
+		$.ui.log("isoplan: couldn't ask the runner to wake the agent: " + message(err), { to: "debug" });
+	}
+	let submitted;
+	try {
+		submitted = $.prompt.submit({ text });
+	} catch {
+		return false;
+	}
+	try {
+		const r = await submitted;
+		if (r && typeof r.drop === "string") {
+			$.ui.log("isoplan: Claude Code didn't let an answer in as a turn: " + r.drop, { to: "debug" });
+			return false;
+		}
+		return true;
+	} catch (err) {
+		$.ui.log("isoplan: an answer couldn't be submitted as a turn: " + message(err), { to: "debug" });
+		return false;
+	}
 }
 async function lateFor($, agent) {
 	const all = [...replies];

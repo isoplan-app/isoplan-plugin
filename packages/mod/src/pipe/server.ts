@@ -16,7 +16,10 @@
 // runner given `askExpert`; one without closes the connection, as for any message it doesn't know.
 // An end it answers with is acked only once its line has been written to the script (ask/expert.ts).
 // A close (the desktop app's menu) is answered only with the token too: whether the runner closed
-// the headless session it names.
+// the headless session it names. A wake (#359), sent once a session's agent has ended its turn with a
+// message waiting for it, is answered only for a session whose hooks module is registered now: woken
+// when the runner drives that session and started a turn with the message, so the hooks module
+// submits it itself otherwise.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -26,7 +29,7 @@ import net, { type Socket } from "node:net";
 import type { ExpertTold } from "../ask/expert.js";
 import { expertText } from "../ask/expert-text.js";
 import type { DataLayerLine } from "../lines.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeHi, type Told } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeHi, type PipeWake, type Told } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -58,6 +61,8 @@ export interface PipeServerOptions {
   askExpert?(request: PipeAskExpert): Promise<ExpertTold>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
+  /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs: whether it did. */
+  wake?(session: string, text: string): Promise<boolean>;
   onChange(session: string): void;
   log(text: string): void;
 }
@@ -93,6 +98,8 @@ const isHello = (m: Partial<PipeHello>): m is PipeHello =>
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
 const isAsk = (m: Partial<PipeAsk>): m is PipeAsk => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+
+const isWake = (m: Partial<PipeWake>): m is PipeWake => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 
 const isAskExpert = (m: Partial<PipeAskExpert>): m is PipeAskExpert =>
   m.type === "ask-expert" &&
@@ -178,6 +185,12 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     await shown?.(written);
   };
 
+  const wake = async (socket: Socket, request: PipeWake) => {
+    const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text).catch((err: unknown) => (o.log(`couldn't wake ${request.session}: ${String((err as Error)?.message ?? err)}`), false)) : false;
+    writeLine(socket, woken ? { type: "answer", text: "woken" } : { type: "answer", text: "This runner doesn't drive the session.", failed: true });
+    socket.end();
+  };
+
   const close = async (socket: Socket, request: PipeClose) => {
     const closed = o.close ? await o.close(request.close, request.remove === true).catch((err: unknown) => (o.log(`couldn't close ${request.close}: ${String((err as Error)?.message ?? err)}`), false)) : false;
     writeLine(socket, { type: "closed", closed });
@@ -190,7 +203,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     let said = false;
     let greeted = false;
     readLines(socket, (value) => {
-      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert>;
+      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake>;
       const hi = m as Partial<PipeHi>;
       if (!said && !greeted && hi.type === "hi" && typeof hi.nonce === "string" && hi.nonce.length <= 200) {
         greeted = true;
@@ -203,6 +216,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (isAsk(m)) return void answer(socket, m);
       if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
       if (isClose(m)) return void close(socket, m);
+      if (isWake(m)) return void wake(socket, m);
       socket.destroy();
     });
   });

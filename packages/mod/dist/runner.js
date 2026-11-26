@@ -18555,7 +18555,8 @@ function createDriver(o) {
 			starting: null,
 			prompts: /* @__PURE__ */ new Map(),
 			work: Promise.resolve(),
-			out: Promise.resolve()
+			out: Promise.resolve(),
+			turnOver: []
 		};
 	}
 	const bypassAllowed = (server, project) => policies.get(server)?.has(project) === true;
@@ -18910,8 +18911,12 @@ function createDriver(o) {
 		if (!w) return refuse(s.record.driven.office, id, "no-prompt", { detail: NO_PROMPT });
 		endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
 	}
+	const turnOver = (s) => {
+		for (const go of s.turnOver.splice(0)) go();
+	};
 	function endTurn(s, turn, e) {
 		s.turn = null;
+		turnOver(s);
 		keepTurn(s, turn);
 		const failed = e.is_error === true || e.subtype !== "success";
 		const interrupted = s.interrupting === turn && failed;
@@ -19000,6 +19005,7 @@ function createDriver(o) {
 		endPrompts(s);
 		const turn = s.turn;
 		s.turn = null;
+		turnOver(s);
 		s.interrupting = null;
 		if (turn) keepTurn(s, turn);
 		const session = s.record.session;
@@ -19225,6 +19231,20 @@ function createDriver(o) {
 			mode,
 			...said ? { note: said } : {}
 		});
+	}
+	async function wake(s, text) {
+		while (s.turn && s.child && current(s)) await new Promise((go) => s.turnOver.push(go));
+		return new Promise((resolve) => queue(s, async () => {
+			let began = false;
+			try {
+				const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
+				if (!current(s) || !s.child || s.ending || s.turn || blocked) return;
+				await beginTurn(s, newId(), text);
+				began = s.turn !== null;
+			} finally {
+				resolve(began);
+			}
+		}));
 	}
 	async function instruct(s, id, text) {
 		const server = s.record.driven.office;
@@ -19672,6 +19692,10 @@ function createDriver(o) {
 				sayPromptsOn(s);
 				await beginTurn(s, uuid, t.prompt);
 			});
+		},
+		async wake(session, text) {
+			const s = sessions.get(session);
+			return s ? wake(s, text) : false;
 		},
 		close() {
 			closed = true;
@@ -21848,24 +21872,12 @@ async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAI
 	}
 	let latest = first;
 	const id = latest.question;
-	const pollMs = s.askPollSeconds * 1e3;
+	const until = Math.min(deadline, now() + s.askPolls * s.askPollSeconds * 1e3);
 	try {
-		for (let poll = 1; poll <= s.askPolls && !over(latest) && left() > 0; poll++) {
-			const pushed = await link.next(isAsked$1(id), Math.min(pollMs, left())).catch(() => null);
-			if (pushed?.type === "error") break;
-			if (pushed) {
-				latest = pushed;
-				continue;
-			}
-			if (left() <= 0) break;
-			link.send({
-				type: "ask-check",
-				v: 1,
-				question: id
-			});
-			const checked = await link.next(isAsked$1(id), Math.min(ANSWER_MS$1, left()));
-			if (checked.type === "error") break;
-			latest = checked;
+		while (!over(latest) && until - now() > 0) {
+			const pushed = await link.next(isAsked$1(id), until - now()).catch(() => null);
+			if (!pushed || pushed.type === "error") break;
+			latest = pushed;
 		}
 		if (over(latest)) link.send({
 			type: "asked-ack",
@@ -22143,7 +22155,7 @@ async function askExpertThrough(open, a, o) {
 }
 const isAsked = (id) => (m) => m.type === "asked" && (id === null || m.question === id);
 /** What the agent is told: the answer, where the question stands, or why it failed (`failed`, with its code); an end with its `shown`. */
-async function askExpert(link, a, { deadline, now = Date.now, pollMs = 2e3 }) {
+async function askExpert(link, a, { deadline, now = Date.now }) {
 	const left = () => a.blocking ? deadline - now() : ANSWER_MS;
 	const about = (id, more = {}) => ({
 		expert: a.expert,
@@ -22173,21 +22185,9 @@ async function askExpert(link, a, { deadline, now = Date.now, pollMs = 2e3 }) {
 	const id = latest.question;
 	if (a.blocking) try {
 		while (waits(latest) && left() > 0) {
-			const pushed = await link.next(isAsked(id), Math.min(pollMs, left())).catch(() => null);
-			if (pushed?.type === "error") break;
-			if (pushed) {
-				latest = pushed;
-				continue;
-			}
-			if (left() <= 0) break;
-			link.send({
-				type: "ask-check",
-				v: 1,
-				question: id
-			});
-			const checked = await link.next(isAsked(id), Math.min(ANSWER_MS, left()));
-			if (checked.type === "error") break;
-			latest = checked;
+			const pushed = await link.next(isAsked(id), left()).catch(() => null);
+			if (!pushed || pushed.type === "error") break;
+			latest = pushed;
 		}
 	} catch {}
 	if (latest.state === "withheld") latest = {
@@ -24068,6 +24068,7 @@ function compareVersions(a, b) {
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
 async function createPipeServer(o) {
 	const platform = o.platform ?? process.platform;
@@ -24161,6 +24162,18 @@ async function createPipeServer(o) {
 		socket.end();
 		await shown?.(written);
 	};
+	const wake = async (socket, request) => {
+		const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text).catch((err) => (o.log(`couldn't wake ${request.session}: ${String(err?.message ?? err)}`), false)) : false;
+		writeLine(socket, woken ? {
+			type: "answer",
+			text: "woken"
+		} : {
+			type: "answer",
+			text: "This runner doesn't drive the session.",
+			failed: true
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -24190,6 +24203,7 @@ async function createPipeServer(o) {
 			if (isAsk(m)) return void answer(socket, m);
 			if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
 			if (isClose(m)) return void close(socket, m);
+			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
 		});
 	});
@@ -24672,6 +24686,7 @@ async function worker() {
 	const scanText = async (text) => scan(text, await loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log));
 	let rehook = (_session) => {};
 	let closeFor = async (_close, _remove) => false;
+	let wakeFor = async (_session, _text) => false;
 	let expertCreationSuggestionsOnceStarted = null;
 	const pipe = await createPipeServer({
 		claudeDir,
@@ -24687,7 +24702,8 @@ async function worker() {
 			appDir,
 			scan: scanText
 		}),
-		close: (close, remove) => closeFor(close, remove)
+		close: (close, remove) => closeFor(close, remove),
+		wake: (session, text) => wakeFor(session, text)
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
 	const expertsDir = path.join(isoplanDir, "experts");
@@ -25064,6 +25080,7 @@ async function worker() {
 		}
 	});
 	driver = drive;
+	wakeFor = (session, text) => drive.wake(`claude-code:${session}`, text);
 	closeFor = async (close, remove) => {
 		if (close.startsWith("pid:")) {
 			const record = await closeProcess(close, registry.list(), {

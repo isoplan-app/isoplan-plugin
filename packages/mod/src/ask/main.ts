@@ -2,6 +2,7 @@
 //
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>]... [--key <id>]   the question on stdin; prints what the agent is told
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack <question>  the agent was shown that question's end
+//   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359)
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
 // names an office server that gave the session its rights (#105), once per office that did. It asks
@@ -12,7 +13,7 @@
 
 import os from "node:os";
 import { claudePaths } from "../data-layer/identity.js";
-import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type Told } from "../pipe/pipe.js";
+import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type PipeWake, type Told } from "../pipe/pipe.js";
 
 const flag = (argv: string[], name: string) => {
   const i = argv.indexOf(name);
@@ -40,7 +41,7 @@ async function main(argv: string[]): Promise<Told> {
   const { dir: claudeDir } = claudePaths(process.env, os.homedir());
   const info = await readPipeInfo(claudeDir);
   if (!info) return unreachable;
-  const request: PipeAsk = { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : { question }) };
+  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : { question }) };
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;

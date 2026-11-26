@@ -605,6 +605,29 @@ test("instruct: the next instruction goes to the same process; one while a turn 
   expect(t.saved().processes).toMatchObject([{ session: S1, pid: null, spawned: null, state: "closed" }]);
 });
 
+test("wake: a message for the agent waits for its running turn to end, then goes in as a turn of its own in the same process; with no process, or no such session, it is refused (#359)", async () => {
+  const t = await setUp();
+  t.drive(start("d1", { instruction: "now hang" }));
+  await t.until(() => t.fakeLog().some((l) => l.turn === "now hang"));
+  let woken: boolean | null = null;
+  const waking = t.driver.wake(S1, "Isoplan: a late answer").then((w) => (woken = w));
+  await new Promise((r) => setTimeout(r, 100));
+  expect(woken).toBeNull();
+  expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang"]);
+  t.drive({ id: "d2", kind: "interrupt", session: S1 });
+  await waking;
+  expect(woken).toBe(true);
+  await t.until(() => t.of("turn-ended").length === 2);
+  expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang", "Isoplan: a late answer"]);
+  expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
+  expect(t.of("turn-started").map((m) => m.turn)).toEqual(["d1", UUIDS[1]]);
+  expect(t.of("turn-ended").at(-1)).toMatchObject({ turn: UUIDS[1], outcome: "done" });
+  expect(await t.driver.wake("claude-code:someone-else", "hi")).toBe(false);
+  t.drive({ id: "d3", kind: "stop", session: S1 });
+  await t.until(() => t.of("released").length === 1);
+  expect(await t.driver.wake(S1, "hi")).toBe(false);
+});
+
 test("output: a turn's full output from memory, and the whole session's from its transcript, as plain text", async () => {
   const t = await setUp();
   t.drive(start("d1", { instruction: "use a tool" }));

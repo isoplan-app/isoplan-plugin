@@ -7535,7 +7535,13 @@ async function main(argv) {
 	const { dir: claudeDir } = claudePaths(process.env, os.homedir());
 	const info = await readPipeInfo(claudeDir);
 	if (!info) return unreachable;
-	const request = {
+	const request = argv.includes("--wake") ? {
+		type: "wake",
+		v: 1,
+		token: info.token,
+		session,
+		text: question ?? ""
+	} : {
 		type: "ask",
 		v: 1,
 		token: info.token,

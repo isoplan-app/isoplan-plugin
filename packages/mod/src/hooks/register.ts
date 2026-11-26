@@ -25,6 +25,16 @@
 // (dist/ask.js --ack), so the server sends it again until it has been shown, and one shown already
 // is only acked again. Answers are labelled as another person's session and quoted (ask/text.ts).
 //
+// An agent that has ended its turn has no next tool result, so it is woken instead (#359, ADR 0014):
+// once the main loop's turn has ended (`turn.complete`), and whenever an end comes while it stays
+// ended, the oldest end waiting for the lead, or for an agent that has stopped, goes in as a turn of
+// its own, one per turn, in the order they came. The runner starts that turn when it drives the
+// session (dist/ask.js --wake, its pipe's `wake`); otherwise $.prompt.submit does, as a message from
+// the plugin. It counts as shown, and is acked, once it went in; one that couldn't waits for the next
+// tool result or the next turn's end. While a turn runs, ends stay notes on tool results. Nothing is
+// woken before this module has seen a turn of the main loop start or end, so a Claude Code build
+// without those events keeps the notes alone.
+//
 // It gives the agent ask_expert too (protocol 0.13.0), once an office server says which experts this
 // session may ask (an `expert-rights` line, the whole list each time). The tool's description lists
 // them and its schema's enum names them, from every office's rights at once: it is registered
@@ -178,6 +188,8 @@ let marking: Promise<unknown> = Promise.resolve(); // the marks, written in orde
 let windowFile: string | null = null; // where the context window goes, as the data layer said
 let windowSent: number | null = null; // the size last written there
 let submitting: Promise<unknown> = Promise.resolve(); // the floor's messages, submitted in order
+let mainTurn: "running" | "ended" | null = null; // the main loop's turn, once a turn event has said
+let waking = false; // one end goes in as a turn at a time
 
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
@@ -195,6 +207,25 @@ export function register(on: On): void {
     $.clock.after(SWITCH_CHECK_MS, () => void checkSession($));
     return result;
   });
+
+  // The main loop's turns, so an agent that has ended its turn is woken by the next end for it. A
+  // build without these events refuses them; the module goes on without waking.
+  try {
+    on("turn.start", async (_$, e, next) => {
+      if (e.agentId === undefined) mainTurn = "running";
+      return next(e);
+    });
+    on("turn.complete", async ($, e, next) => {
+      const result = await next(e);
+      if (e.agentId === undefined) {
+        mainTurn = "ended";
+        void wake($);
+      }
+      return result;
+    });
+  } catch {
+    // Notes on tool results only.
+  }
 
   // The note goes after the tool's own result, for the model alone. A refused or failed call gets
   // none: the note waits for the next one that ran. Nothing after `next` can throw, so the catch
@@ -736,6 +767,65 @@ function addReply($: Host, line: FromOffice<AskedMessage>): void {
   if (line.state !== "answered" && line.state !== "dropped") return;
   if (shown.has(line.question)) return ack($, line.question, line.server);
   replies.set(line.question, { agent, text: line.expert ? lateExpertText({ ...line, expert: line.expert }) : endText(line, true), server: line.server });
+  void wake($);
+}
+
+// Once the main loop has ended its turn, the oldest end waiting for the lead goes in as a turn of its
+// own; it is out of `replies` meanwhile, so no tool result shows it too. Gone in, it is shown and
+// acked; otherwise it is put back where it was.
+async function wake($: Host): Promise<void> {
+  if (waking || mainTurn !== "ended" || !lead) return;
+  waking = true;
+  const forLead = lead;
+  try {
+    const [first] = await lateFor($, null);
+    if (!first || mainTurn !== "ended") return;
+    const [question, reply] = first;
+    replies.delete(question);
+    if (await wakeWith($, reply.text)) {
+      // Its turn.start may come after this.
+      mainTurn = "running";
+      shown.add(question);
+      ack($, question, reply.server);
+    } else if (lead === forLead && !shown.has(question)) {
+      const rest = [...replies];
+      replies.clear();
+      for (const [q, r] of [[question, reply] as const, ...rest]) replies.set(q, r);
+    }
+  } catch (err) {
+    $.ui.log("isoplan: couldn't wake the agent with an answer: " + message(err), { to: "debug" });
+  } finally {
+    waking = false;
+  }
+}
+
+// Starts a turn with `text`: through the runner when it drives the session, else with $.prompt.submit.
+// True once it went in.
+async function wakeWith($: Host, text: string): Promise<boolean> {
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--wake"], { cwd, stdin: text, timeoutMs: 60000 });
+    if (r.exitCode === 0) return true;
+  } catch (err) {
+    $.ui.log("isoplan: couldn't ask the runner to wake the agent: " + message(err), { to: "debug" });
+  }
+  let submitted: Promise<{ drop?: string }>;
+  try {
+    submitted = $.prompt!.submit!({ text }); // throws when the host has no submit
+  } catch {
+    return false;
+  }
+  try {
+    const r = await submitted;
+    if (r && typeof r.drop === "string") {
+      $.ui.log("isoplan: Claude Code didn't let an answer in as a turn: " + r.drop, { to: "debug" });
+      return false;
+    }
+    return true;
+  } catch (err) {
+    $.ui.log("isoplan: an answer couldn't be submitted as a turn: " + message(err), { to: "debug" });
+    return false;
+  }
 }
 
 // The late replies waiting for a tool result of `agent` (null for the lead), in the order they

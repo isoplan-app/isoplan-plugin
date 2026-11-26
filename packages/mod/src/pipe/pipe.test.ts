@@ -360,6 +360,28 @@ test("pipe: the desktop app's close, and its end and remove, reach the runner on
   expect(await closeSession(path.join(tempRoot(), "none"), "claude-code:1", 5000)).toBeNull();
 });
 
+test("pipe: a wake reaches the runner only for a session whose hooks module is connected, and the script exits 0 only when the runner started the turn (#359)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const woken: [string, string][] = [];
+  const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), wake: async (session, text) => (woken.push([session, text]), text !== "not driven") });
+  closing.push(() => server.close());
+  const wake = (text: string) =>
+    new Promise<number>((resolve) => {
+      const child = execFile(process.execPath, [path.join(modDir, "dist", "ask.js"), "--session", "s1", "--cwd", "C:/w/repo", "--wake"], { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir }, windowsHide: true }, (err) => resolve(err ? Number((err as { code?: number }).code) : 0));
+      child.stdin!.end(text);
+    });
+  expect(await wake("Isoplan: a late answer")).toBe(2);
+  expect(woken).toEqual([]);
+  hooksEnd(claudeDir);
+  await until(() => !!server.hooked("s1"));
+  expect(await wake("Isoplan: a late answer")).toBe(0);
+  expect(await wake("not driven")).toBe(2);
+  expect(woken).toEqual([
+    ["s1", "Isoplan: a late answer"],
+    ["s1", "not driven"],
+  ]);
+});
+
 test("pipe: a close the runner takes but never answers ends after the wait, as no answer", async () => {
   const claudeDir = path.join(tempRoot(), "claude");
   const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), close: () => new Promise<boolean>(() => {}) });

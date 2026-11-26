@@ -79,6 +79,11 @@
 //   sent as `tool` with a short summary of what for; the turn's `result` text as `reply`; then
 //   `turn-ended`. The turn's full output (instruction, the agent's words, tools and their results) is
 //   kept in memory for `output`; the whole session's comes from its transcript on disk.
+// - A message for the session's agent once it has ended its turn (#359: an answer to a question it
+//   asked, which its hooks module holds) comes through the runner's pipe as a wake: the runner starts
+//   a turn with it, as an instruction, once the running turn has ended, named by a fresh id, so the
+//   agent is woken by it and nothing polls. Only while the session's process runs, as its hooks module
+//   does; refused (false) otherwise, and the hooks module keeps the message for its next turn.
 // - Held: while a process holds the session (registry.ts records it). `stop` ends the process at
 //   once, mid-turn or not; `hand-back` closes stdin and gives it `drivenCloseSeconds` to finish by
 //   itself, then ends it, and answers with `claude --resume <uuid>` and the folder: the session is
@@ -315,6 +320,12 @@ export interface Driver {
    * no such session, or its process didn't end.
    */
   end(session: string, remove?: boolean): Promise<boolean>;
+  /**
+   * Starts a turn with `text`, a message for the agent of the driven session `session`
+   * (`claude-code:<uuid>`), once its running turn has ended: true once it did; false when this runner
+   * has no process running for the session, or the turn couldn't start.
+   */
+  wake(session: string, text: string): Promise<boolean>;
   /** Ends every process at once, as the worker exits. */
   close(): void;
   /** Resolves once every request and message so far has been handled. */
@@ -457,6 +468,8 @@ interface Session {
   work: Promise<void>;
   /** Its messages, in order. */
   out: Promise<void>;
+  /** Called once the running turn has ended, for the wakes waiting on it. */
+  turnOver: (() => void)[];
 }
 
 const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
@@ -625,7 +638,7 @@ export function createDriver(o: DriverOptions): Driver {
   let closed = false;
 
   function newSession(record: ProcessRecord & { driven: DrivenFields }, fromBefore: boolean): Session {
-    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve() };
+    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [] };
   }
 
   const bypassAllowed = (server: string, project: string) => policies.get(server)?.has(project) === true;
@@ -936,8 +949,14 @@ export function createDriver(o: DriverOptions): Driver {
     endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
   }
 
+  // The running turn has ended: the wakes waiting on it go on.
+  const turnOver = (s: Session) => {
+    for (const go of s.turnOver.splice(0)) go();
+  };
+
   function endTurn(s: Session, turn: string, e: Record<string, unknown>): void {
     s.turn = null;
+    turnOver(s);
     keepTurn(s, turn);
     const failed = e.is_error === true || e.subtype !== "success";
     // Claude Code ends an interrupted turn as an error (see the probe above): it was stopped, not failed.
@@ -982,6 +1001,7 @@ export function createDriver(o: DriverOptions): Driver {
     endPrompts(s);
     const turn = s.turn;
     s.turn = null;
+    turnOver(s);
     s.interrupting = null;
     if (turn) keepTurn(s, turn);
     const session = s.record.session;
@@ -1138,6 +1158,26 @@ export function createDriver(o: DriverOptions): Driver {
     if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
     const session = `claude-code:${uuid}`;
     sendTo(server, { ...driven, kind: "opened", id: m.id, session, room: `room:${session}`, mode, ...(said ? { note: said } : {}) });
+  }
+
+  // A message for the agent: a turn of its own once no turn runs, while the process does. Waited for
+  // outside the session's queue, so a stop isn't held up behind it.
+  async function wake(s: Session, text: string): Promise<boolean> {
+    while (s.turn && s.child && current(s)) await new Promise<void>((go) => s.turnOver.push(go));
+    return new Promise<boolean>((resolve) =>
+      queue(s, async () => {
+        let began = false;
+        try {
+          // Its bypassPermissions was withdrawn, but its process couldn't be ended: it takes nothing meanwhile, as for an instruction.
+          const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
+          if (!current(s) || !s.child || s.ending || s.turn || blocked) return;
+          await beginTurn(s, newId(), text);
+          began = s.turn !== null;
+        } finally {
+          resolve(began);
+        }
+      }),
+    );
   }
 
   async function instruct(s: Session, id: string, text: string): Promise<void> {
@@ -1480,6 +1520,10 @@ export function createDriver(o: DriverOptions): Driver {
         sayPromptsOn(s);
         await beginTurn(s, uuid, t.prompt);
       });
+    },
+    async wake(session, text) {
+      const s = sessions.get(session);
+      return s ? wake(s, text) : false;
     },
     close() {
       closed = true;

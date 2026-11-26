@@ -250,6 +250,8 @@ async function worker(): Promise<number> {
   // serve the pipe still reports every session, without their hooks modules.
   let rehook = (_session: string) => {};
   let closeFor = async (_close: string, _remove: boolean) => false;
+  // A message for a driven session's agent that has ended its turn (#359), once the driver is made.
+  let wakeFor = async (_session: string, _text: string) => false;
   // The expert creation suggestions (expert-creation-suggestions.ts), made once the offices' links and the experts are; a session's
   // report and its hooks module reach them from the start, so they are looked up when used.
   let expertCreationSuggestionsOnceStarted: ExpertCreationSuggestions | null = null;
@@ -260,6 +262,7 @@ async function worker(): Promise<number> {
     ask: (request) => askFromMachine({ ...request, appDir, scan: scanText }),
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
     close: (close, remove) => closeFor(close, remove),
+    wake: (session, text) => wakeFor(session, text),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
@@ -628,6 +631,7 @@ async function worker(): Promise<number> {
     },
   });
   driver = drive;
+  wakeFor = (session, text) => drive.wake(`claude-code:${session}`, text);
 
   // The desktop app's Close of a headless session (status.ts sessionsSeen names it): a driven one by
   // its session, a fork or a take's first turn by its process, only while the registry records it.
