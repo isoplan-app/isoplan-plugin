@@ -1625,6 +1625,9 @@ export const SessionMessageSentSchema = z.object({
 /**
  * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.16.0):
  * the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
+ * `steered` (isoplan-app#364): sent on the lead's own link, under a key of the server's, when the lead's person took a step on its
+ * task from the floor, so the lead is woken with it: `stopped` the attempt that owned it and its session, leaving it ready;
+ * `cancelled` it, stopping the session of its open attempt; or `retried` it, with `start` saying the new session started.
  */
 export const TaskAnswerMessageSchema = z.object({
   type: z.literal("task"),
@@ -1634,6 +1637,7 @@ export const TaskAnswerMessageSchema = z.object({
   attempts: z.array(AttemptFactSchema),
   start: TaskStartSchema.optional(),
   message: SessionMessageSentSchema.optional(),
+  steered: z.enum(["stopped", "cancelled", "retried"]).optional(),
 });
 
 /**

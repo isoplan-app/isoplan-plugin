@@ -1191,6 +1191,26 @@ test("hooks: a start that waited wakes a lead that has ended its turn once it we
   expect(submit.mock.calls[1]).toEqual([{ text: "Isoplan: a start that waited didn't go, so no session was started. Task t-6 waited, and then: No session was started for this task." }]);
 });
 
+test("hooks: a step its person took on a task from the floor wakes a lead that has ended its turn: a stop, a cancel or a retry (isoplan-app#364)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const task = { id: "t-5", lead: "claude-code:s1", spec: "Build part 5.", deps: [], state: "ready", attempt: "a-1", failures: 0, created: "2026-11-26T12:00:00.000Z", changed: "2026-11-26T12:00:00.000Z" };
+  lines.push([
+    { type: "task", v: PROTOCOL_VERSION, key: "floor-1", task, attempts: [], steered: "stopped" } as unknown as DataLayerLine,
+    { type: "task", v: PROTOCOL_VERSION, key: "floor-2", task: { ...task, state: "working", attempt: "a-2" }, attempts: [], steered: "retried", start: { state: "started", session: "claude-code:s-6" } } as unknown as DataLayerLine,
+  ]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toMatch(/^Isoplan: your person stopped the session working on task t-5 from the floor, so no report comes from it, and the task is ready again\./);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]![0].text).toMatch(/^Isoplan: your person started task t-5 again from the floor\. Started session claude-code:s-6 for task t-5 \(attempt a-2\)/);
+});
+
 test("hooks: told by its office which attempt it works on, a session gets the report tool, whose description has the three-sentence rule; a call runs the script for that attempt (isoplan-app#360)", async () => {
   const more = feed();
   const h = await start([connected], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Reported task t-1: failed.\n", stderr: "" }) });

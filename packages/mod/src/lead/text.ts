@@ -62,4 +62,11 @@ export const waitedStartedText = (a: { session: string; task: string; attempt: s
 
 export const waitedRefusedText = (instead: string) => `Isoplan: a start that waited didn't go, so no session was started. ${instead}`;
 
+/** A step the lead's person took on one of its tasks from the floor (isoplan-app#364): the lead is woken with it. */
+export function steeredText(a: { steered: "stopped" | "cancelled" | "retried"; task: string; attempt: string | null; session: string | null }): string {
+  if (a.steered === "stopped") return `Isoplan: your person stopped the session working on task ${a.task} from the floor, so no report comes from it, and the task is ready again. If it should still be done, ask your person what to change first, then start it again with start_session and its task_id.`;
+  if (a.steered === "cancelled") return `Isoplan: your person cancelled task ${a.task} from the floor, and stopped its session if one was on it, so no report comes for it. Carry on without it.`;
+  return `Isoplan: your person started task ${a.task} again from the floor. ${a.session ? startedText({ session: a.session, task: a.task, attempt: a.attempt }) : ""}`.trim();
+}
+
 export const unreachableText = (words: string) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;

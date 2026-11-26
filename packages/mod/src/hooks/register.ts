@@ -69,7 +69,8 @@
 // call starts a session for a new task, or another attempt at one, through dist/start-session.js,
 // which asks through the runner; the office decides, and the agent is told how it went. A start that
 // waited is told once it went or didn't (a `task` with its session, or `task-refused`, on the
-// session's own link), as a note that wakes a lead that has ended its turn.
+// session's own link), as a note that wakes a lead that has ended its turn, and so is a step its
+// person took on one of its tasks from the floor (a `task` with `steered`, isoplan-app#364).
 //
 // A session started for a task is told by its office which attempt it works on (an `attempt-rights`
 // line, isoplan-app#360), and gets the report tool: one report of that attempt, with its outcome
@@ -157,7 +158,7 @@ import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.j
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
 import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
-import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, waitedRefusedText, waitedStartedText } from "../lead/text.js";
+import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type FromOffice, type LeadRightsLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -767,7 +768,8 @@ function handle($: Host, text: string): void {
       leadRightsCame($, line);
       break;
     case "task":
-      if (line.start?.state === "started") waitedStart($, waitedStartedText({ session: line.start.session, task: line.task.id, attempt: line.task.attempt }));
+      if (line.steered) waitedStart($, steeredText({ steered: line.steered, task: line.task.id, attempt: line.task.attempt, session: line.start?.state === "started" ? line.start.session : null }));
+      else if (line.start?.state === "started") waitedStart($, waitedStartedText({ session: line.start.session, task: line.task.id, attempt: line.task.attempt }));
       break;
     case "task-refused":
       waitedStart($, waitedRefusedText(line.instead));
@@ -892,7 +894,7 @@ function leadRightsCame($: Host, line: LeadRightsLine): void {
   notes.set(lead, [...(notes.get(lead) ?? []), { text: `Isoplan: ${leadBriefText(line.cap)}`, at: arrivals++ }]);
 }
 
-// How a start that waited went: for the lead's next tool result, or a turn of its own once it has ended its turn.
+// How a start that waited went, or its person's step on a task: for the lead's next tool result, or a turn of its own once it has ended its turn.
 function waitedStart($: Host, text: string): void {
   if (!lead) return;
   notes.set(lead, [...(notes.get(lead) ?? []), { text, at: arrivals++ }]);
