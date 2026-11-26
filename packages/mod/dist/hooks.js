@@ -123,6 +123,7 @@ let lead = null;
 let stop = null;
 let started = false;
 const notes = /* @__PURE__ */ new Map();
+let arrivals = 0;
 const replies = /* @__PURE__ */ new Map();
 const shown = /* @__PURE__ */ new Set();
 const askedBy = /* @__PURE__ */ new Map();
@@ -215,7 +216,7 @@ function register(on) {
 				...r,
 				context: [
 					...r.context ?? [],
-					...waiting,
+					...waiting.map((n) => n.text),
 					...late.map(([, reply]) => reply.text),
 					...more
 				]
@@ -578,7 +579,7 @@ function handle($, text) {
 			show($, statusText());
 			break;
 		case "conflict":
-			addNote(line);
+			addNote($, line);
 			break;
 		case "expert-creation-suggestion":
 			addExpertCreationSuggestion($, line);
@@ -662,7 +663,11 @@ function expertReady($, line) {
 	show($, statusText());
 	if (!lead || readyTold.has(line.id)) return;
 	readyTold.add(line.id);
-	notes.set(lead, [...notes.get(lead) ?? [], readyNoteText(line)]);
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: readyNoteText(line),
+		at: arrivals++
+	}]);
+	wake($);
 }
 function officeText(line) {
 	const label = line.label ?? line.server;
@@ -685,10 +690,14 @@ function officeText(line) {
 	}
 }
 const pairText = (line) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
-function addNote(line) {
+function addNote($, line) {
 	const waiting = notes.get(line.agent) ?? [];
-	waiting.push(line.text.length > NOTE_MAX ? line.text.slice(0, 999) + "…" : line.text);
+	waiting.push({
+		text: line.text.length > NOTE_MAX ? line.text.slice(0, 999) + "…" : line.text,
+		at: arrivals++
+	});
 	notes.set(line.agent, waiting);
+	wake($);
 }
 function addReply($, line) {
 	const agent = (line.key && askedBy.get(line.key)) ?? null;
@@ -700,7 +709,8 @@ function addReply($, line) {
 			...line,
 			expert: line.expert
 		}) : endText(line, true),
-		server: line.server
+		server: line.server,
+		at: arrivals++
 	});
 	wake($);
 }
@@ -710,7 +720,14 @@ async function wake($) {
 	const forLead = lead;
 	try {
 		const [first] = await lateFor($, null);
-		if (!first || mainTurn !== "ended") return;
+		const note = notes.get(forLead)?.[0];
+		if (!first && !note || mainTurn !== "ended") return;
+		if (note && (!first || note.at < first[1].at)) {
+			notes.get(forLead).shift();
+			if (await wakeWith($, note.text)) mainTurn = "running";
+			else if (lead === forLead) notes.set(forLead, [note, ...notes.get(forLead) ?? []]);
+			return;
+		}
 		const [question, reply] = first;
 		replies.delete(question);
 		if (await wakeWith($, reply.text)) {
@@ -731,7 +748,7 @@ async function wake($) {
 async function wakeWith($, text) {
 	try {
 		const cwd = await $.session.cwd();
-		if ((await $.process.run([
+		const r = await $.process.run([
 			"node",
 			askScript($),
 			"--session",
@@ -743,9 +760,12 @@ async function wakeWith($, text) {
 			cwd,
 			stdin: text,
 			timeoutMs: 6e4
-		})).exitCode === 0) return true;
+		});
+		if (r.exitCode === 0) return true;
+		if (r.exitCode !== 2) return false;
 	} catch (err) {
 		$.ui.log("isoplan: couldn't ask the runner to wake the agent: " + message(err), { to: "debug" });
+		return false;
 	}
 	let submitted;
 	try {

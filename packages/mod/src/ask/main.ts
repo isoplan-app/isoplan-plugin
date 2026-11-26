@@ -2,7 +2,7 @@
 //
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>]... [--key <id>]   the question on stdin; prints what the agent is told
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack <question>  the agent was shown that question's end
-//   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359)
+//   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359); 3 when it drives it but couldn't now
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
 // names an office server that gave the session its rights (#105), once per office that did. It asks
@@ -45,7 +45,7 @@ async function main(argv: string[]): Promise<Told> {
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;
-    if (answer?.type === "answer" && typeof answer.text === "string") said = answer.failed === true ? { text: answer.text, failed: true } : { text: answer.text };
+    if (answer?.type === "answer" && typeof answer.text === "string") said = answer.failed === true ? { text: answer.text, failed: true, ...(answer.driven === true && { driven: true }) } : { text: answer.text };
   });
   if (!socket) return unreachable;
   return new Promise((resolve) => {
@@ -54,7 +54,7 @@ async function main(argv: string[]): Promise<Told> {
   });
 }
 
-// What the agent is told goes to stdout; an ask that failed exits 2, so the hooks module reports it as an error.
+// What the agent is told goes to stdout; an ask that failed exits 2, so the hooks module reports it as an error, and a wake the runner of a session it drives couldn't take now, 3.
 let told: Told;
 try {
   told = await main(process.argv.slice(2));
@@ -62,4 +62,4 @@ try {
   told = { text: `The earlier session couldn't be asked: ${(err as Error)?.message ?? String(err)}. Carry on without the answer.`, failed: true };
 }
 process.stdout.write(told.text + "\n");
-process.exit(told.failed ? 2 : 0);
+process.exit(told.failed ? (told.driven ? 3 : 2) : 0);

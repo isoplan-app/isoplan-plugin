@@ -640,6 +640,59 @@ test("hooks: an answer that couldn't go in as a turn waits, in its place, for th
   expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-2).")]);
 });
 
+test("hooks: in a session the runner drives, an answer it couldn't take now, or whose script didn't answer, is never submitted: it waits for the next turn's end and goes in once, acked once (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async () => ({}));
+  // The runner drives the session: a floor instruction's turn is still running (3), then the script times out, then it starts the turn.
+  const outcomes: (number | Error)[] = [3, new Error("timed out after 60000 ms"), 0];
+  const h = await start([connected], {
+    stays: true,
+    submit,
+    feed: lines,
+    run: async (argv) => {
+      if (!argv.includes("--wake")) return { exitCode: 0, stdout: "", stderr: "" };
+      const next = outcomes.shift()!;
+      if (next instanceof Error) throw next;
+      return { exitCode: next, stdout: "", stderr: "" };
+    },
+  });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  // The instruction's turn ends; this time the script doesn't answer.
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  await turnStarts(h, "turn-3");
+  await turnEnds(h, "turn-3");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE, WAKE, ACK("q-1")]));
+  expect(h.ran.slice(0, 3).map((r) => r.stdin)).toEqual([expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-1).")]);
+  expect(submit).not.toHaveBeenCalled();
+  await turnStarts(h, "turn-4");
+  expect((await call(h, {})).context).toBeUndefined();
+});
+
+test("hooks: a conflict note or word of a ready expert for a lead that has ended its turn wakes it too, in the order they came with answers (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "conflict", v: PROTOCOL_VERSION, agent: "claude-code:s1:lead", file: "a.md", text: "Bea is in a.md." }, lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]).toEqual([{ text: "Bea is in a.md." }]);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]).toEqual([{ text: expect.stringContaining("main (q-1).") }]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE, ACK("q-1")]));
+});
+
 test("hooks: before any turn event, an answer is only a note, as in a build without them", async () => {
   const h = await start([lateAnswer("q-1")], { stays: true, submit: vi.fn(async () => ({})), run: notDriven });
   await vi.waitFor(() => expect(h.spawned).toHaveLength(1));

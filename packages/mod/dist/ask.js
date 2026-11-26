@@ -7556,7 +7556,8 @@ async function main(argv) {
 		const answer = value;
 		if (answer?.type === "answer" && typeof answer.text === "string") said = answer.failed === true ? {
 			text: answer.text,
-			failed: true
+			failed: true,
+			...answer.driven === true && { driven: true }
 		} : { text: answer.text };
 	});
 	if (!socket) return unreachable;
@@ -7575,6 +7576,6 @@ try {
 	};
 }
 process.stdout.write(told.text + "\n");
-process.exit(told.failed ? 2 : 0);
+process.exit(told.failed ? told.driven ? 3 : 2 : 0);
 //#endregion
 export {};

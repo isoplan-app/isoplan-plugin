@@ -82,8 +82,12 @@
 // - A message for the session's agent once it has ended its turn (#359: an answer to a question it
 //   asked, which its hooks module holds) comes through the runner's pipe as a wake: the runner starts
 //   a turn with it, as an instruction, once the running turn has ended, named by a fresh id, so the
-//   agent is woken by it and nothing polls. Only while the session's process runs, as its hooks module
-//   does; refused (false) otherwise, and the hooks module keeps the message for its next turn.
+//   agent is woken by it and nothing polls. With no process running for the session it is
+//   `not-driven`: the hooks module asking runs in a process the runner didn't start, which takes the
+//   message itself. A process it runs that can't take it now (a turn still running after
+//   WAKE_WAIT_MS, the process ending, bypass withdrawn, or the hooks module's script gone while it
+//   waited) is `not-now`, and the hooks module keeps the message for its next turn's end: nothing else
+//   puts it in, so it never goes in twice and the runner tracks every turn the process runs.
 // - Held: while a process holds the session (registry.ts records it). `stop` ends the process at
 //   once, mid-turn or not; `hand-back` closes stdin and gives it `drivenCloseSeconds` to finish by
 //   itself, then ends it, and answers with `claude --resume <uuid>` and the folder: the session is
@@ -194,6 +198,7 @@ import {
 } from "@isoplan/protocol";
 import { pathKey } from "../data-layer/git.js";
 import { createRunGit } from "../handoff/git.js";
+import type { Woken } from "../pipe/pipe.js";
 import { claudeCommand } from "./claude-binary.js";
 import { forkEnv, hiddenSpawn, killTree, SESSION_MARKER, userTurn, type Spawn } from "./claude.js";
 import { createIsoplanClones, type IsoplanClone } from "./isoplan-clone.js";
@@ -322,10 +327,11 @@ export interface Driver {
   end(session: string, remove?: boolean): Promise<boolean>;
   /**
    * Starts a turn with `text`, a message for the agent of the driven session `session`
-   * (`claude-code:<uuid>`), once its running turn has ended: true once it did; false when this runner
-   * has no process running for the session, or the turn couldn't start.
+   * (`claude-code:<uuid>`), once its running turn has ended: `woken` once it did; `not-driven` when
+   * this runner has no process running for the session; `not-now` when it has one but the turn
+   * couldn't start, or `gone` was aborted first.
    */
-  wake(session: string, text: string): Promise<boolean>;
+  wake(session: string, text: string, gone?: AbortSignal): Promise<Woken>;
   /** Ends every process at once, as the worker exits. */
   close(): void;
   /** Resolves once every request and message so far has been handled. */
@@ -373,6 +379,9 @@ const STARTS_KEPT = 200;
 const TAKES_KEPT = 20;
 // How long a process that was ended at once gets to say it has gone.
 const KILL_WAIT_MS = 10000;
+// How long a wake waits for the running turn to end before it is not-now; under the hooks module's
+// minute for its script, so it is answered, never cut off.
+const WAKE_WAIT_MS = 30000;
 
 /**
  * How long a Close from the desktop app's menu waits for the runner's answer: a fork or a take's first
@@ -1161,20 +1170,28 @@ export function createDriver(o: DriverOptions): Driver {
   }
 
   // A message for the agent: a turn of its own once no turn runs, while the process does. Waited for
-  // outside the session's queue, so a stop isn't held up behind it.
-  async function wake(s: Session, text: string): Promise<boolean> {
-    while (s.turn && s.child && current(s)) await new Promise<void>((go) => s.turnOver.push(go));
-    return new Promise<boolean>((resolve) =>
+  // outside the session's queue, so a stop isn't held up behind it, and only while the one waking
+  // still waits too: a turn started for a script that has gone would be put in again.
+  async function wake(s: Session, text: string, gone?: AbortSignal): Promise<Woken> {
+    if (!s.child) return "not-driven";
+    const until = Date.now() + WAKE_WAIT_MS;
+    while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until)
+      await new Promise<void>((go) => {
+        const timer = setTimeout(go, until - Date.now());
+        gone?.addEventListener("abort", () => go(), { once: true });
+        s.turnOver.push(() => (clearTimeout(timer), go()));
+      });
+    return new Promise<Woken>((resolve) =>
       queue(s, async () => {
         let began = false;
         try {
           // Its bypassPermissions was withdrawn, but its process couldn't be ended: it takes nothing meanwhile, as for an instruction.
           const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
-          if (!current(s) || !s.child || s.ending || s.turn || blocked) return;
+          if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
           await beginTurn(s, newId(), text);
           began = s.turn !== null;
         } finally {
-          resolve(began);
+          resolve(began ? "woken" : "not-now");
         }
       }),
     );
@@ -1521,9 +1538,9 @@ export function createDriver(o: DriverOptions): Driver {
         await beginTurn(s, uuid, t.prompt);
       });
     },
-    async wake(session, text) {
+    async wake(session, text, gone) {
       const s = sessions.get(session);
-      return s ? wake(s, text) : false;
+      return s ? wake(s, text, gone) : "not-driven";
     },
     close() {
       closed = true;

@@ -84,7 +84,8 @@ export interface PipeAskExpert {
 /**
  * What the hooks module sends, through the ask_earlier_session script, once the session's agent has
  * ended its turn with a message waiting for it: the runner, when it drives the session, starts a turn
- * with `text` as soon as no turn runs. Answered "woken", or failed when it doesn't drive the session.
+ * with `text` as soon as no turn runs. Answered "woken"; or failed, with `driven` when the runner
+ * drives the session but couldn't start the turn now, so the hooks module keeps the message.
  */
 export interface PipeWake {
   type: "wake";
@@ -93,6 +94,9 @@ export interface PipeWake {
   session: string;
   text: string;
 }
+
+/** How a wake went: the turn started, the runner doesn't drive the session, or it does but couldn't start the turn now. */
+export type Woken = "woken" | "not-driven" | "not-now";
 
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
 export interface PipeClose {
@@ -129,6 +133,8 @@ export interface PipeAnswer {
   text: string;
   failed?: true;
   code?: ExpertTextCode;
+  /** A wake that failed in a session the runner drives. */
+  driven?: true;
 }
 
 /** What the agent is told by an ask, as the runner works it out. */

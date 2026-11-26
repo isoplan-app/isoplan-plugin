@@ -18,8 +18,9 @@
 // A close (the desktop app's menu) is answered only with the token too: whether the runner closed
 // the headless session it names. A wake (#359), sent once a session's agent has ended its turn with a
 // message waiting for it, is answered only for a session whose hooks module is registered now: woken
-// when the runner drives that session and started a turn with the message, so the hooks module
-// submits it itself otherwise.
+// when the runner drives that session and started a turn with the message; failed with `driven` when
+// it drives it but couldn't now, so the hooks module keeps it; failed alone otherwise, so the hooks
+// module submits it itself. A wake whose script has gone meanwhile starts nothing.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -29,7 +30,7 @@ import net, { type Socket } from "node:net";
 import type { ExpertTold } from "../ask/expert.js";
 import { expertText } from "../ask/expert-text.js";
 import type { DataLayerLine } from "../lines.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeHi, type PipeWake, type Told } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -61,8 +62,8 @@ export interface PipeServerOptions {
   askExpert?(request: PipeAskExpert): Promise<ExpertTold>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
-  /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs: whether it did. */
-  wake?(session: string, text: string): Promise<boolean>;
+  /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
+  wake?(session: string, text: string, gone: AbortSignal): Promise<Woken>;
   onChange(session: string): void;
   log(text: string): void;
 }
@@ -186,8 +187,16 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
   };
 
   const wake = async (socket: Socket, request: PipeWake) => {
-    const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text).catch((err: unknown) => (o.log(`couldn't wake ${request.session}: ${String((err as Error)?.message ?? err)}`), false)) : false;
-    writeLine(socket, woken ? { type: "answer", text: "woken" } : { type: "answer", text: "This runner doesn't drive the session.", failed: true });
+    const gone = new AbortController();
+    socket.once("close", () => gone.abort());
+    const woken: Woken =
+      registered.has(request.session) && o.wake ? await o.wake(request.session, request.text, gone.signal).catch((err: unknown) => (o.log(`couldn't wake ${request.session}: ${String((err as Error)?.message ?? err)}`), "not-now" as const)) : "not-driven";
+    const answers: Record<Woken, PipeAnswer> = {
+      woken: { type: "answer", text: "woken" },
+      "not-driven": { type: "answer", text: "This runner doesn't drive the session.", failed: true },
+      "not-now": { type: "answer", text: "The runner drives the session but couldn't start a turn with the message now.", failed: true, driven: true },
+    };
+    writeLine(socket, answers[woken]);
     socket.end();
   };
 

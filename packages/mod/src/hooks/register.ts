@@ -26,14 +26,18 @@
 // is only acked again. Answers are labelled as another person's session and quoted (ask/text.ts).
 //
 // An agent that has ended its turn has no next tool result, so it is woken instead (#359, ADR 0014):
-// once the main loop's turn has ended (`turn.complete`), and whenever an end comes while it stays
-// ended, the oldest end waiting for the lead, or for an agent that has stopped, goes in as a turn of
-// its own, one per turn, in the order they came. The runner starts that turn when it drives the
-// session (dist/ask.js --wake, its pipe's `wake`); otherwise $.prompt.submit does, as a message from
-// the plugin. It counts as shown, and is acked, once it went in; one that couldn't waits for the next
-// tool result or the next turn's end. While a turn runs, ends stay notes on tool results. Nothing is
-// woken before this module has seen a turn of the main loop start or end, so a Claude Code build
-// without those events keeps the notes alone.
+// once the main loop's turn has ended (`turn.complete`), and whenever a message comes while it stays
+// ended, the oldest message waiting for the lead goes in as a turn of its own, one per turn, in the
+// order they came: an end of a question it asked, or that an agent that has stopped asked, a conflict
+// note, or word of a ready expert. The runner starts that turn when it drives the session
+// (dist/ask.js --wake, its pipe's `wake`). Only when the runner says it doesn't (the script exits 2)
+// does $.prompt.submit, as a message from the plugin; one the runner drives but couldn't take now
+// (exit 3, or a script that didn't answer) waits for the next turn's end, so a driven session never
+// gets the same message twice or a turn its runner didn't start. An end counts as shown, and is acked,
+// once it went in; one that couldn't waits in its place for the next tool result or the next turn's
+// end. While a turn runs, messages stay notes on tool results. Nothing is woken before this module has
+// seen a turn of the main loop start or end, so a Claude Code build without those events keeps the
+// notes alone.
 //
 // It gives the agent ask_expert too (protocol 0.13.0), once an office server says which experts this
 // session may ask (an `expert-rights` line, the whole list each time). The tool's description lists
@@ -143,12 +147,15 @@ let running: string | null = null; // the session id the pipe's end runs for
 let lead: string | null = null; // that session's lead, as the facts name it
 let stop: (() => void) | null = null; // ends the current run, for a new session id
 let started = false;
-// Notes waiting for their agent's next tool result, by agent id.
-const notes = new Map<string, string[]>();
+// Notes waiting for their agent's next tool result, by agent id, each with when it came among the
+// late replies (`at`), so the lead is woken by them in the order they came.
+type Note = { text: string; at: number };
+const notes = new Map<string, Note[]>();
+let arrivals = 0;
 // Late replies from the room waiting for a tool result, by question id, each for the agent that
 // asked (null for the lead) and the office it came through; those shown; and which agent made each
 // ask, by its key (the call's id).
-type Reply = { agent: string | null; text: string; server?: string };
+type Reply = { agent: string | null; text: string; server?: string; at: number };
 const replies = new Map<string, Reply>();
 const shown = new Set<string>();
 const askedBy = new Map<string, string | null>();
@@ -258,7 +265,7 @@ export function register(on: On): void {
       if (!waiting.length && !late.length) return r;
       const held = ready.length - late.length;
       const more = held ? [held === 1 ? "Isoplan: 1 more answer to your questions is waiting; it comes with your next tool results." : `Isoplan: ${held} more answers to your questions are waiting; they come with your next tool results.`] : [];
-      return { ...r, context: [...(r.context ?? []), ...waiting, ...late.map(([, reply]) => reply.text), ...more] };
+      return { ...r, context: [...(r.context ?? []), ...waiting.map((n) => n.text), ...late.map(([, reply]) => reply.text), ...more] };
     } catch {
       return r;
     }
@@ -619,7 +626,7 @@ function handle($: Host, text: string): void {
       show($, statusText());
       break;
     case "conflict":
-      addNote(line);
+      addNote($, line);
       break;
     case "expert-creation-suggestion":
       addExpertCreationSuggestion($, line);
@@ -719,7 +726,8 @@ function expertReady($: Host, line: ExpertReadyLine): void {
   show($, statusText());
   if (!lead || readyTold.has(line.id)) return;
   readyTold.add(line.id);
-  notes.set(lead, [...(notes.get(lead) ?? []), readyNoteText(line)]);
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: readyNoteText(line), at: arrivals++ }]);
+  void wake($);
 }
 
 // One office's part of the status line, by its label.
@@ -754,10 +762,11 @@ function officeText(line: StatusLine): string | undefined {
 
 const pairText = (line: PairLine) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
 
-function addNote(line: ConflictMessage): void {
+function addNote($: Host, line: ConflictMessage): void {
   const waiting = notes.get(line.agent) ?? [];
-  waiting.push(line.text.length > NOTE_MAX ? line.text.slice(0, NOTE_MAX - 1) + "…" : line.text);
+  waiting.push({ text: line.text.length > NOTE_MAX ? line.text.slice(0, NOTE_MAX - 1) + "…" : line.text, at: arrivals++ });
   notes.set(line.agent, waiting);
+  void wake($);
 }
 
 // The end of a question the agent asked, sent after it carried on: kept for a later tool result,
@@ -766,21 +775,28 @@ function addReply($: Host, line: FromOffice<AskedMessage>): void {
   const agent = (line.key && askedBy.get(line.key)) ?? null;
   if (line.state !== "answered" && line.state !== "dropped") return;
   if (shown.has(line.question)) return ack($, line.question, line.server);
-  replies.set(line.question, { agent, text: line.expert ? lateExpertText({ ...line, expert: line.expert }) : endText(line, true), server: line.server });
+  replies.set(line.question, { agent, text: line.expert ? lateExpertText({ ...line, expert: line.expert }) : endText(line, true), server: line.server, at: arrivals++ });
   void wake($);
 }
 
-// Once the main loop has ended its turn, the oldest end waiting for the lead goes in as a turn of its
-// own; it is out of `replies` meanwhile, so no tool result shows it too. Gone in, it is shown and
-// acked; otherwise it is put back where it was.
+// Once the main loop has ended its turn, the oldest message waiting for the lead, an end or a note,
+// goes in as a turn of its own; it is out of `replies` or `notes` meanwhile, so no tool result shows
+// it too. Gone in, an end is shown and acked; either is put back where it was otherwise.
 async function wake($: Host): Promise<void> {
   if (waking || mainTurn !== "ended" || !lead) return;
   waking = true;
   const forLead = lead;
   try {
     const [first] = await lateFor($, null);
-    if (!first || mainTurn !== "ended") return;
-    const [question, reply] = first;
+    const note = notes.get(forLead)?.[0];
+    if ((!first && !note) || mainTurn !== "ended") return;
+    if (note && (!first || note.at < first[1].at)) {
+      notes.get(forLead)!.shift();
+      if (await wakeWith($, note.text)) mainTurn = "running";
+      else if (lead === forLead) notes.set(forLead, [note, ...(notes.get(forLead) ?? [])]);
+      return;
+    }
+    const [question, reply] = first!;
     replies.delete(question);
     if (await wakeWith($, reply.text)) {
       // Its turn.start may come after this.
@@ -799,15 +815,17 @@ async function wake($: Host): Promise<void> {
   }
 }
 
-// Starts a turn with `text`: through the runner when it drives the session, else with $.prompt.submit.
-// True once it went in.
+// Starts a turn with `text`: through the runner when it drives the session, else, once the runner has
+// said it doesn't (or can't be reached, so drives nothing), with $.prompt.submit. True once it went in.
 async function wakeWith($: Host, text: string): Promise<boolean> {
   try {
     const cwd = await $.session.cwd();
     const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--wake"], { cwd, stdin: text, timeoutMs: 60000 });
     if (r.exitCode === 0) return true;
+    if (r.exitCode !== 2) return false;
   } catch (err) {
     $.ui.log("isoplan: couldn't ask the runner to wake the agent: " + message(err), { to: "debug" });
+    return false;
   }
   let submitted: Promise<{ drop?: string }>;
   try {

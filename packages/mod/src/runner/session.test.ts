@@ -11,6 +11,7 @@ import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { git, remoteAndClone } from "../handoff/fixture.js";
 import { createRunGit } from "../handoff/git.js";
 import { createLink, type Link, type ServerAsk } from "../data-layer/link.js";
+import type { Woken } from "../pipe/pipe.js";
 import { alive } from "../wake/lock.js";
 import { branchFolder } from "./checkouts.js";
 import type { Spawn } from "./claude.js";
@@ -605,27 +606,32 @@ test("instruct: the next instruction goes to the same process; one while a turn 
   expect(t.saved().processes).toMatchObject([{ session: S1, pid: null, spawned: null, state: "closed" }]);
 });
 
-test("wake: a message for the agent waits for its running turn to end, then goes in as a turn of its own in the same process; with no process, or no such session, it is refused (#359)", async () => {
+test("wake: a message for the agent waits for its running turn to end, then goes in as a turn of its own in the same process; one whose waker has gone starts nothing; with no process, or no such session, it is not-driven (#359)", async () => {
   const t = await setUp();
   t.drive(start("d1", { instruction: "now hang" }));
   await t.until(() => t.fakeLog().some((l) => l.turn === "now hang"));
-  let woken: boolean | null = null;
+  let woken: Woken | null = null;
   const waking = t.driver.wake(S1, "Isoplan: a late answer").then((w) => (woken = w));
+  // The hooks module's script for this one is killed while it waits: it never goes in.
+  const gone = new AbortController();
+  const left = t.driver.wake(S1, "Isoplan: given up on", gone.signal);
   await new Promise((r) => setTimeout(r, 100));
   expect(woken).toBeNull();
+  gone.abort();
+  expect(await left).toBe("not-now");
   expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang"]);
   t.drive({ id: "d2", kind: "interrupt", session: S1 });
   await waking;
-  expect(woken).toBe(true);
+  expect(woken).toBe("woken");
   await t.until(() => t.of("turn-ended").length === 2);
   expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang", "Isoplan: a late answer"]);
   expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
   expect(t.of("turn-started").map((m) => m.turn)).toEqual(["d1", UUIDS[1]]);
   expect(t.of("turn-ended").at(-1)).toMatchObject({ turn: UUIDS[1], outcome: "done" });
-  expect(await t.driver.wake("claude-code:someone-else", "hi")).toBe(false);
+  expect(await t.driver.wake("claude-code:someone-else", "hi")).toBe("not-driven");
   t.drive({ id: "d3", kind: "stop", session: S1 });
   await t.until(() => t.of("released").length === 1);
-  expect(await t.driver.wake(S1, "hi")).toBe(false);
+  expect(await t.driver.wake(S1, "hi")).toBe("not-driven");
 });
 
 test("output: a turn's full output from memory, and the whole session's from its transcript, as plain text", async () => {

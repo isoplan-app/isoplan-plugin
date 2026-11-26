@@ -18327,6 +18327,7 @@ const TURNS_KEPT = 10;
 const STARTS_KEPT = 200;
 const TAKES_KEPT = 20;
 const KILL_WAIT_MS = 1e4;
+const WAKE_WAIT_MS = 3e4;
 const NO_CLAUDE = "Claude Code for the terminal isn't installed on this computer, so no session can run here.";
 const NO_FOLDER = "This computer has no folder for this session: open Claude Code once in the session's repo here, then try again.";
 const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
@@ -19232,17 +19233,23 @@ function createDriver(o) {
 			...said ? { note: said } : {}
 		});
 	}
-	async function wake(s, text) {
-		while (s.turn && s.child && current(s)) await new Promise((go) => s.turnOver.push(go));
+	async function wake(s, text, gone) {
+		if (!s.child) return "not-driven";
+		const until = Date.now() + WAKE_WAIT_MS;
+		while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until) await new Promise((go) => {
+			const timer = setTimeout(go, until - Date.now());
+			gone?.addEventListener("abort", () => go(), { once: true });
+			s.turnOver.push(() => (clearTimeout(timer), go()));
+		});
 		return new Promise((resolve) => queue(s, async () => {
 			let began = false;
 			try {
 				const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
-				if (!current(s) || !s.child || s.ending || s.turn || blocked) return;
+				if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
 				await beginTurn(s, newId(), text);
 				began = s.turn !== null;
 			} finally {
-				resolve(began);
+				resolve(began ? "woken" : "not-now");
 			}
 		}));
 	}
@@ -19693,9 +19700,9 @@ function createDriver(o) {
 				await beginTurn(s, uuid, t.prompt);
 			});
 		},
-		async wake(session, text) {
+		async wake(session, text, gone) {
 			const s = sessions.get(session);
-			return s ? wake(s, text) : false;
+			return s ? wake(s, text, gone) : "not-driven";
 		},
 		close() {
 			closed = true;
@@ -24163,15 +24170,26 @@ async function createPipeServer(o) {
 		await shown?.(written);
 	};
 	const wake = async (socket, request) => {
-		const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text).catch((err) => (o.log(`couldn't wake ${request.session}: ${String(err?.message ?? err)}`), false)) : false;
-		writeLine(socket, woken ? {
-			type: "answer",
-			text: "woken"
-		} : {
-			type: "answer",
-			text: "This runner doesn't drive the session.",
-			failed: true
-		});
+		const gone = new AbortController();
+		socket.once("close", () => gone.abort());
+		const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text, gone.signal).catch((err) => (o.log(`couldn't wake ${request.session}: ${String(err?.message ?? err)}`), "not-now")) : "not-driven";
+		writeLine(socket, {
+			woken: {
+				type: "answer",
+				text: "woken"
+			},
+			"not-driven": {
+				type: "answer",
+				text: "This runner doesn't drive the session.",
+				failed: true
+			},
+			"not-now": {
+				type: "answer",
+				text: "The runner drives the session but couldn't start a turn with the message now.",
+				failed: true,
+				driven: true
+			}
+		}[woken]);
 		socket.end();
 	};
 	const close = async (socket, request) => {
@@ -24686,7 +24704,7 @@ async function worker() {
 	const scanText = async (text) => scan(text, await loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log));
 	let rehook = (_session) => {};
 	let closeFor = async (_close, _remove) => false;
-	let wakeFor = async (_session, _text) => false;
+	let wakeFor = async (_session, _text, _gone) => "not-driven";
 	let expertCreationSuggestionsOnceStarted = null;
 	const pipe = await createPipeServer({
 		claudeDir,
@@ -24703,7 +24721,7 @@ async function worker() {
 			scan: scanText
 		}),
 		close: (close, remove) => closeFor(close, remove),
-		wake: (session, text) => wakeFor(session, text)
+		wake: (session, text, gone) => wakeFor(session, text, gone)
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
 	const expertsDir = path.join(isoplanDir, "experts");
@@ -25080,7 +25098,7 @@ async function worker() {
 		}
 	});
 	driver = drive;
-	wakeFor = (session, text) => drive.wake(`claude-code:${session}`, text);
+	wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
 	closeFor = async (close, remove) => {
 		if (close.startsWith("pid:")) {
 			const record = await closeProcess(close, registry.list(), {
