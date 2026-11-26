@@ -34,7 +34,7 @@ export function leadBriefText(cap: number): string {
     "- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
     "- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
     "- To steer a session, or give it more work on its task once it has reported, call message with its attempt_id: a working session gets it once its turn ends, and a finished one starts a follow-up attempt in the same session.",
-    "- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan: start its task again with start_session and its task_id.",
+    "- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan, and the stop counts as a failed attempt: start its task again with start_session and its task_id.",
     "- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails.",
   ].join("\n");
 }

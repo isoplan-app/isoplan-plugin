@@ -651,8 +651,9 @@ export const TaskStartMessageSchema = z.object({
 
 /**
  * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
- * as when its session stopped or went off course: the attempt is cancelled and the task is ready for
- * another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
+ * as when its session went off course: the attempt is cancelled and the task is ready for another, and
+ * a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. One whose session stopped without
+ * reporting comes failed instead, as the stop counted (isoplan-app#363). Without it, the task:
  * it is cancelled, and so is its attempt if that hasn't ended.
  */
 export const TaskCancelMessageSchema = z.object({
@@ -1757,9 +1758,11 @@ export const TaskStopSchema = z.enum(["exited", "lost"]);
  * An escalation from the session of one of the lead's attempts (isoplan-app#363), sent on the lead's
  * own link so a lead that has ended its turn is woken with it: the task as it stands after it (it
  * waits), the attempt, and its `reason` and `details`. With `stop`, Isoplan raised it itself, as the
- * session stopped without reporting; the lead may then start another attempt at the task, which
- * replaces this one. It is sent again when the lead links, and every few minutes, until the lead
- * acks it (`task-escalation-ack`) or the attempt ends, so the same escalation may come more than once.
+ * session stopped without reporting, which counts as a failed attempt; the lead may then start another
+ * attempt at the task, which replaces this one, unless that made MAX_FAILED_ATTEMPTS, when the attempt
+ * and the task come failed. It is sent again when the lead links, and every few minutes, until the lead
+ * acks it (`task-escalation-ack`) or the attempt ends, as a failed one with `stop` doesn't, so the same
+ * escalation may come more than once.
  */
 export const TaskEscalationMessageSchema = z.object({
   type: z.literal("task-escalation"),

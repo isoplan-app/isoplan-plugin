@@ -298,7 +298,7 @@ export const TaskIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters,
  * failed and cancelled are its end.
  */
 export const TaskStateSchema = z.enum(["ready", "working", "waiting", "needs-you", "done", "failed", "cancelled"]);
-/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; cancelled when it stopped owning it otherwise. */
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; failed once its session stopped without reporting and it was replaced or its task failed; cancelled when it stopped owning it otherwise. */
 export const AttemptStateSchema = z.enum(["working", "waiting", "needs-you", "done", "failed", "cancelled"]);
 /** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
 export const OutcomeSchema = z.enum(["succeeded", "failed"]);

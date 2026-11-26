@@ -178,7 +178,7 @@ function leadEscalationText(m) {
 	return [
 		`Isoplan: session ${m.attempt.session} is blocked on task ${m.task.id} (attempt ${m.attempt.id}), and you must act. ${said}:`,
 		...[m.reason, ...m.details ? ["", m.details] : []].flatMap((text) => text.split("\n")).map((line) => `> ${line}`),
-		m.stop ? `Its session stopped without reporting, so it can't go on: to try again, call start_session with task_id ${m.task.id}, which replaces that attempt.` : `To unblock it, call message with attempt_id ${m.attempt.id}. If only your person can unblock it, ask them first, then message it.`
+		m.stop && m.task.state === "failed" ? `Its session stopped without reporting, so the task failed: ${m.task.failures} attempts failed, so it can't be tried again. Tell your person, or plan the work another way.` : m.stop ? `Its session stopped without reporting, so it can't go on: to try again, call start_session with task_id ${m.task.id}, which replaces that attempt.` : `To unblock it, call message with attempt_id ${m.attempt.id}. If only your person can unblock it, ask them first, then message it.`
 	].join("\n");
 }
 /** The note the asker is woken with once its gate ended. */
@@ -213,7 +213,7 @@ function leadBriefText(cap) {
 		"- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
 		"- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
 		"- To steer a session, or give it more work on its task once it has reported, call message with its attempt_id: a working session gets it once its turn ends, and a finished one starts a follow-up attempt in the same session.",
-		"- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan: start its task again with start_session and its task_id.",
+		"- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan, and the stop counts as a failed attempt: start its task again with start_session and its task_id.",
 		"- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails."
 	].join("\n");
 }

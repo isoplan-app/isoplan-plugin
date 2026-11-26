@@ -94,7 +94,9 @@ export function leadEscalationText(m: TaskEscalationMessage): string {
   return [
     `Isoplan: session ${m.attempt.session} is blocked on task ${m.task.id} (attempt ${m.attempt.id}), and you must act. ${said}:`,
     ...[m.reason, ...(m.details ? ["", m.details] : [])].flatMap((text) => text.split("\n")).map((line) => `> ${line}`),
-    m.stop
+    m.stop && m.task.state === "failed"
+      ? `Its session stopped without reporting, so the task failed: ${m.task.failures} attempts failed, so it can't be tried again. Tell your person, or plan the work another way.`
+      : m.stop
       ? `Its session stopped without reporting, so it can't go on: to try again, call start_session with task_id ${m.task.id}, which replaces that attempt.`
       : `To unblock it, call message with attempt_id ${m.attempt.id}. If only your person can unblock it, ask them first, then message it.`,
   ].join("\n");

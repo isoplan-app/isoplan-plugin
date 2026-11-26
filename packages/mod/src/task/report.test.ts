@@ -1,11 +1,11 @@
 // Reporting a task (isoplan-app#360): sendReport against a fake office server on a fake side link,
 // what the agent is told of each answer, and the note its lead is woken with.
 
-import { PROTOCOL_VERSION, type DataLayerMessage, type OfficeServerMessage, type TaskFact, type TaskReportMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type DataLayerMessage, type OfficeServerMessage, type TaskEscalationMessage, type TaskFact, type TaskReportMessage } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import type { SideLink } from "../handoff/connection.js";
 import { checkEscalation, checkGate, checkReport, sendEscalation, sendGate, sendReport } from "./report.js";
-import { escalatedText, gatedText, leadGatedText, notReportedText, notSentText, leadReportText, reportedText } from "./text.js";
+import { escalatedText, gatedText, leadEscalationText, leadGatedText, notReportedText, notSentText, leadReportText, reportedText } from "./text.js";
 
 const v = PROTOCOL_VERSION;
 const at = "2026-11-26T12:00:00.000Z";
@@ -78,6 +78,15 @@ test("the lead's note quotes the report, names its files and pull request, and s
   );
   expect(leadReportText({ ...m, task: task({ state: "done" }), files: undefined, pr: undefined }).split("\n").at(-1)).toBe("The task is done.");
   expect(leadReportText({ ...m, task: task({ state: "failed", failures: 3 }) })).toMatch(/The task failed: 3 attempts failed/);
+});
+
+test("the lead's note for a session that stopped says to start its task again, or, at its third failed attempt, that the task failed", () => {
+  const attempt = { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "waiting" as const, outcome: null, startedAt: at };
+  const m: TaskEscalationMessage = { type: "task-escalation", v, escalation: "e-1", task: task({ state: "waiting" }), attempt, reason: "The session's process ended before it reported.", stop: "exited" };
+  expect(leadEscalationText(m).split("\n").at(-1)).toMatch(/call start_session with task_id t-1, which replaces that attempt/);
+  expect(leadEscalationText({ ...m, task: task({ state: "failed", failures: 3 }), attempt: { ...attempt, state: "failed" } }).split("\n").at(-1)).toBe(
+    "Its session stopped without reporting, so the task failed: 3 attempts failed, so it can't be tried again. Tell your person, or plan the work another way.",
+  );
 });
 
 test("an escalation goes under the call's id with its reason and details, and a gate with its options, or a lead's with how many sessions; refused, the agent is told what to do instead", async () => {

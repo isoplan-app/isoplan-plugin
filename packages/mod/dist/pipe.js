@@ -5919,7 +5919,7 @@ const TaskStateSchema = _enum([
 	"failed",
 	"cancelled"
 ]);
-/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; cancelled when it stopped owning it otherwise. */
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; failed once its session stopped without reporting and it was replaced or its task failed; cancelled when it stopped owning it otherwise. */
 const AttemptStateSchema = _enum([
 	"working",
 	"waiting",
@@ -6612,8 +6612,9 @@ const TaskStartMessageSchema = object({
 });
 /**
 * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
-* as when its session stopped or went off course: the attempt is cancelled and the task is ready for
-* another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
+* as when its session went off course: the attempt is cancelled and the task is ready for another, and
+* a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. One whose session stopped without
+* reporting comes failed instead, as the stop counted (isoplan-app#363). Without it, the task:
 * it is cancelled, and so is its attempt if that hasn't ended.
 */
 const TaskCancelMessageSchema = object({
