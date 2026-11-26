@@ -8038,13 +8038,15 @@ const TaskAnswerMessageSchema = object({
 	attempts: array(AttemptFactSchema)
 });
 /**
-* Why a task message was refused (protocol 0.16.0), by a stable code. unknown-task: no task of this
+* Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
+* doesn't hold the sending session for its person yet. unknown-task: no task of this
 * session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
 * task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
 * deps-not-done: a task it depends on isn't done. not-owner: the attempt isn't the one that owns the
 * task, or isn't the sending session's. attempt-ended: the attempt already reported.
 */
 const TaskRefusalSchema = _enum([
+	"unknown-session",
 	"unknown-task",
 	"not-lead",
 	"settled",
