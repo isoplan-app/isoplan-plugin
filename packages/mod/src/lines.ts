@@ -273,6 +273,29 @@ export interface ExpertSetUpOfferEndedLine {
   key: string;
 }
 
+/**
+ * The runner offers to make an employee from a job this session's person started by hand on a
+ * rhythm (isoplan-app#341, runner/offers-to-make-an-employee.ts): `skill`, when the job was started
+ * with one, and `url`, which opens the offer on the floor of `server`, the office the employee would
+ * be published to. Sent by the runner itself to the newest matching session, and again when its
+ * pipe's end connects afresh, while the offer is open. The hooks module shows it in the status line
+ * until an OfferToMakeAnEmployeeEndedLine for the same `server` and `id` comes.
+ */
+export interface OfferToMakeAnEmployeeLine {
+  type: "offer-to-make-an-employee";
+  server: string;
+  id: string;
+  skill?: string;
+  url: string;
+}
+
+/** The offer to make an employee `id` on `server` ended. */
+export interface OfferToMakeAnEmployeeEndedLine {
+  type: "offer-to-make-an-employee-ended";
+  server: string;
+  id: string;
+}
+
 /** A problem worth a line in the debug log. */
 export interface LogLine {
   type: "log";
@@ -301,7 +324,7 @@ export interface TitleReply {
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | OfferToMakeAnEmployeeLine | OfferToMakeAnEmployeeEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };
