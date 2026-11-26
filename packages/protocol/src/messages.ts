@@ -613,6 +613,20 @@ export const TaskMessageSchema = z
     if ((message.kind === "report") !== (message.outcome !== undefined)) context.addIssue({ code: "custom", path: ["outcome"], message: "a report has an outcome, and an escalation none" });
   });
 
+/**
+ * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
+ * as when its session stopped or went off course: the attempt is cancelled and the task is ready for
+ * another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
+ * it is cancelled, and so is its attempt if that hasn't ended.
+ */
+export const TaskCancelMessageSchema = z.object({
+  type: z.literal("task-cancel"),
+  v: Version,
+  key: TaskKey,
+  task: TaskIdSchema,
+  attempt: TaskIdSchema.optional(),
+});
+
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
 // session's area facts, when the session would have been helped by an expert on one folder of its
 // repo. It drafts one on its machine, with no hooks, checks the draft for secrets there (a match means
@@ -903,6 +917,7 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   TaskCreateMessageSchema,
   AttemptStartMessageSchema,
   TaskMessageSchema,
+  TaskCancelMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1380,7 +1395,7 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
 ]);
 
 /**
- * The answer to a `task-create`, `attempt-start` or `task-message` under `key` (protocol 0.16.0):
+ * The answer to a `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` (protocol 0.16.0):
  * the task as it stands now, with its attempts, oldest first.
  */
 export const TaskAnswerMessageSchema = z.object({
@@ -1396,12 +1411,13 @@ export const TaskAnswerMessageSchema = z.object({
  * doesn't hold the sending session for its person yet. unknown-task: no task of this
  * session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
  * task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
- * deps-not-done: a task it depends on isn't done. not-owner: the attempt isn't the one that owns the
- * task, or isn't the sending session's. attempt-ended: the attempt already reported.
+ * deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
+ * failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
+ * the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "not-owner", "attempt-ended"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended"]);
 
-/** A `task-create`, `attempt-start` or `task-message` under `key` was refused: `instead` says, in one sentence, what to do instead. */
+/** A `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
   type: z.literal("task-refused"),
   v: Version,
@@ -1438,6 +1454,7 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;
+export type TaskCancelMessage = z.infer<typeof TaskCancelMessageSchema>;
 export type TaskAnswerMessage = z.infer<typeof TaskAnswerMessageSchema>;
 export type TaskRefusal = z.infer<typeof TaskRefusalSchema>;
 export type TaskRefusedMessage = z.infer<typeof TaskRefusedMessageSchema>;

@@ -5829,7 +5829,7 @@ const TaskIdSchema = string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, 
 /**
 * Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
 * attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
-* person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled. Done,
+* person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled: its lead cancelled it. Done,
 * failed and cancelled are its end.
 */
 const TaskStateSchema = _enum([
@@ -5853,8 +5853,8 @@ const AttemptStateSchema = _enum([
 /** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
 const OutcomeSchema = _enum(["succeeded", "failed"]);
 /**
-* A task, by its `id`. `spec`: what is to be done; null once the retention period after it settled
-* has deleted it. `deps`: the tasks it depends on, which must be done before an attempt starts.
+* A task, by its `id`. `spec`: what is to be done; null once the retention period after its last
+* change has deleted it, which for a settled task is when it settled. `deps`: the tasks it depends on, which must be done before an attempt starts.
 * `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
 * account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
 */
@@ -6494,6 +6494,19 @@ const TaskMessageSchema = object({
 		message: "a report has an outcome, and an escalation none"
 	});
 });
+/**
+* The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
+* as when its session stopped or went off course: the attempt is cancelled and the task is ready for
+* another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
+* it is cancelled, and so is its attempt if that hasn't ended.
+*/
+const TaskCancelMessageSchema = object({
+	type: literal("task-cancel"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema.optional()
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6822,7 +6835,8 @@ discriminatedUnion("type", [
 	ExpertCreationProgressMessageSchema,
 	TaskCreateMessageSchema,
 	AttemptStartMessageSchema,
-	TaskMessageSchema
+	TaskMessageSchema,
+	TaskCancelMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7312,7 +7326,7 @@ const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why
 	])
 })]);
 /**
-* The answer to a `task-create`, `attempt-start` or `task-message` under `key` (protocol 0.16.0):
+* The answer to a `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` (protocol 0.16.0):
 * the task as it stands now, with its attempts, oldest first.
 */
 const TaskAnswerMessageSchema = object({
@@ -7327,8 +7341,9 @@ const TaskAnswerMessageSchema = object({
 * doesn't hold the sending session for its person yet. unknown-task: no task of this
 * session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
 * task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
-* deps-not-done: a task it depends on isn't done. not-owner: the attempt isn't the one that owns the
-* task, or isn't the sending session's. attempt-ended: the attempt already reported.
+* deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
+* failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
+* the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7337,6 +7352,7 @@ const TaskRefusalSchema = _enum([
 	"settled",
 	"attempt-open",
 	"deps-not-done",
+	"dep-ended",
 	"not-owner",
 	"attempt-ended"
 ]);

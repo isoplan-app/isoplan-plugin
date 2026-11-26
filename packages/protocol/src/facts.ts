@@ -289,7 +289,7 @@ export const TaskIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters,
 /**
  * Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
  * attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
- * person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled. Done,
+ * person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled: its lead cancelled it. Done,
  * failed and cancelled are its end.
  */
 export const TaskStateSchema = z.enum(["ready", "working", "waiting", "needs-you", "done", "failed", "cancelled"]);
@@ -299,8 +299,8 @@ export const AttemptStateSchema = z.enum(["working", "waiting", "needs-you", "do
 export const OutcomeSchema = z.enum(["succeeded", "failed"]);
 
 /**
- * A task, by its `id`. `spec`: what is to be done; null once the retention period after it settled
- * has deleted it. `deps`: the tasks it depends on, which must be done before an attempt starts.
+ * A task, by its `id`. `spec`: what is to be done; null once the retention period after its last
+ * change has deleted it, which for a settled task is when it settled. `deps`: the tasks it depends on, which must be done before an attempt starts.
  * `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
  * account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
  */
