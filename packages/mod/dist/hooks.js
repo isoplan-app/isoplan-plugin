@@ -225,6 +225,16 @@ const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.a
 /** A start that waited, once it went (isoplan-app#253): the lead is woken with it. */
 const waitedStartedText = (a) => `Isoplan: the start that waited went. ${startedText(a)}`;
 const waitedRefusedText = (instead) => `Isoplan: a start that waited didn't go, so no session was started. ${instead}`;
+/** A step the lead's person took on one of its tasks from the floor (isoplan-app#364): the lead is woken with it. */
+function steeredText(a) {
+	if (a.steered === "stopped") return `Isoplan: your person stopped the session working on task ${a.task} from the floor, so no report comes from it, and the task is ready again. If it should still be done, ask your person what to change first, then start it again with start_session and its task_id.`;
+	if (a.steered === "cancelled") return `Isoplan: your person cancelled task ${a.task} from the floor, and stopped its session if one was on it, so no report comes for it. Carry on without it.`;
+	return `Isoplan: your person started task ${a.task} again from the floor. ${a.session ? startedText({
+		session: a.session,
+		task: a.task,
+		attempt: a.attempt
+	}) : ""}`.trim();
+}
 //#endregion
 //#region src/lines.ts
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
@@ -785,7 +795,13 @@ function handle($, text) {
 			leadRightsCame($, line);
 			break;
 		case "task":
-			if (line.start?.state === "started") waitedStart($, waitedStartedText({
+			if (line.steered) waitedStart($, steeredText({
+				steered: line.steered,
+				task: line.task.id,
+				attempt: line.task.attempt,
+				session: line.start?.state === "started" ? line.start.session : null
+			}));
+			else if (line.start?.state === "started") waitedStart($, waitedStartedText({
 				session: line.start.session,
 				task: line.task.id,
 				attempt: line.task.attempt
