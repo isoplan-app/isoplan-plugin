@@ -4,7 +4,7 @@
 // anything it sends back goes through a file the line names, which the runner reads. "The data
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
-import type { AskedMessage, AskRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertRightsMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage } from "@isoplan/protocol";
+import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertRightsMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskReportMessage } from "@isoplan/protocol";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -256,8 +256,10 @@ export interface TitleReply {
  * that office (protocol 0.13.0). `lead-rights` says whether the session may start sessions for its
  * tasks, or is offered it (isoplan-app#253), with the office's label as the status line names it; a
  * `task` or `task-refused` on the session's own link is how a start that waited went, once it did.
+ * `attempt-rights` says the session works on an attempt at a task, through that office, so it may
+ * report it once; `task-report` is a report from a session this one started (isoplan-app#360).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

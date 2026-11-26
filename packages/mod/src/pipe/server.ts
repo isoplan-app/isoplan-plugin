@@ -22,7 +22,8 @@
 // it drives it but couldn't now, so the hooks module keeps it; failed alone otherwise, so the hooks
 // module submits it itself. A wake whose script has gone meanwhile starts nothing. A start of a session
 // for a task (the start_session script, isoplan-app#253) is answered as a question for an expert is, by
-// a runner given `startSession`, in that session's folder.
+// a runner given `startSession`, in that session's folder, and so is a report of a task (the report
+// tool's script, isoplan-app#360), by a runner given `report`.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -33,7 +34,8 @@ import type { ExpertTold } from "../ask/expert.js";
 import { expertText } from "../ask/expert-text.js";
 import type { DataLayerLine } from "../lines.js";
 import { unreachableText } from "../lead/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeStartSession, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { unreachableReportText } from "../task/text.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeReport, type PipeStartSession, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -65,6 +67,8 @@ export interface PipeServerOptions {
   askExpert?(request: PipeAskExpert): Promise<ExpertTold>;
   /** Starts a session for a task from a session whose hooks module is registered (isoplan-app#253): what the agent is told. */
   startSession?(request: PipeStartSession): Promise<Told>;
+  /** Sends a task's report from a session whose hooks module is registered (isoplan-app#360): what the agent is told. */
+  report?(request: PipeReport): Promise<Told>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -118,6 +122,22 @@ const isStartSession = (m: Partial<PipeStartSession>): m is PipeStartSession =>
   (m.task === undefined || typeof m.task === "string") &&
   Array.isArray(m.deps) &&
   m.deps.every((d) => typeof d === "string");
+
+const isReport = (m: Partial<PipeReport>): m is PipeReport =>
+  m.type === "report" &&
+  typeof m.session === "string" &&
+  typeof m.cwd === "string" &&
+  Array.isArray(m.servers) &&
+  m.servers.every((s) => typeof s === "string") &&
+  typeof m.key === "string" &&
+  m.key.length > 0 &&
+  m.key.length <= 100 &&
+  typeof m.task === "string" &&
+  typeof m.attempt === "string" &&
+  (m.outcome === "succeeded" || m.outcome === "failed") &&
+  typeof m.text === "string" &&
+  (m.files === undefined || (Array.isArray(m.files) && m.files.every((f) => typeof f === "string"))) &&
+  (m.pr === undefined || typeof m.pr === "string");
 
 const isWake = (m: Partial<PipeWake>): m is PipeWake => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 
@@ -205,11 +225,12 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     await shown?.(written);
   };
 
-  const startSession = async (socket: Socket, request: PipeStartSession, start: NonNullable<PipeServerOptions["startSession"]>) => {
+  // A start or a report: answered for a session whose hooks module is registered, in its folder.
+  const runFor = async <R extends PipeStartSession | PipeReport>(socket: Socket, request: R, run: (request: R) => Promise<Told>, unreachable: (words: string) => string) => {
     const hooked = registered.get(request.session);
     const told: Told = hooked
-      ? await start({ ...request, cwd: hooked.cwd }).catch((err: unknown) => ({ text: unreachableText(String((err as Error)?.message ?? err)), failed: true as const }))
-      : { text: unreachableText("this session isn't connected to Isoplan's runner"), failed: true };
+      ? await run({ ...request, cwd: hooked.cwd }).catch((err: unknown) => ({ text: unreachable(String((err as Error)?.message ?? err)), failed: true as const }))
+      : { text: unreachable("this session isn't connected to Isoplan's runner"), failed: true };
     writeLine(socket, { type: "answer", ...told });
     socket.end();
   };
@@ -240,7 +261,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     let said = false;
     let greeted = false;
     readLines(socket, (value) => {
-      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession>;
+      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport>;
       const hi = m as Partial<PipeHi>;
       if (!said && !greeted && hi.type === "hi" && typeof hi.nonce === "string" && hi.nonce.length <= 200) {
         greeted = true;
@@ -252,7 +273,8 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (isHello(m)) return register(socket, m);
       if (isAsk(m)) return void answer(socket, m);
       if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
-      if (o.startSession && isStartSession(m)) return void startSession(socket, m, o.startSession);
+      if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
+      if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

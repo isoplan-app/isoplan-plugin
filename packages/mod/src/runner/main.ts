@@ -106,6 +106,7 @@ import { reportSession, sessionLog } from "../data-layer/report-session.js";
 import { askFromMachine } from "../ask/machine.js";
 import { askExpertFromMachine } from "../ask/expert-machine.js";
 import { startSessionFromMachine } from "../lead/machine.js";
+import { reportFromMachine } from "../task/machine.js";
 import { hostExperts } from "./expert-link.js";
 import { createExperts, expertIgnored, forOffice, type Experts } from "./experts.js";
 import type { Woken } from "../pipe/pipe.js";
@@ -265,6 +266,8 @@ async function worker(): Promise<number> {
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
+    // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
+    report: (request) => reportFromMachine({ ...request, appDir, scan: scanText }),
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));

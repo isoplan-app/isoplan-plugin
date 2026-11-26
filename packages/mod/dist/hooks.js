@@ -90,6 +90,33 @@ function expertCreationSuggestionTranscriptText(line) {
 /** The note on a later tool result once the expert created from the session's suggestion is ready. */
 const readyNoteText = (line) => `Isoplan: the ${line.name} is ready. Ask it with ask_expert, expert "${line.key}", before you search ${folderWords(line.folder)} again.`;
 //#endregion
+//#region src/task/text.ts
+/** The report tool's description: the three-sentence rule, once only, and ending the turn after. */
+const REPORT_TOOL_DESCRIPTION = [
+	"Report your task to your lead, once, when you are done or can't go on. It ends your attempt at the task: you can send nothing more for it.",
+	"- outcome: succeeded only when the task is done; failed otherwise. Never hide a failure in the prose.",
+	"- report: three sentences: what you did, what you found, what is left.",
+	"- files: the files you changed, if any; pr: the pull request's link, if you opened one.",
+	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with your lead's next message, if one comes."
+].join("\n");
+/** What the agent is told when no office has said this session works on an attempt. */
+const NO_ATTEMPT = "This session isn't working on a task Isoplan started it for, so there is nothing to report: tell your person in your reply instead.";
+function next(m) {
+	if (m.task.state === "done") return "The task is done.";
+	if (m.task.state === "failed") return `The task failed: ${m.task.failures} attempts failed, so it can't be tried again. Tell your person, or plan the work another way.`;
+	return `The task is ready for another attempt (${m.task.failures} of 3 failed): to try again, call start_session with task_id ${m.task.id}.`;
+}
+/** The note the lead is woken with: who reported what, the report quoted, and what it can do next. */
+function leadReportText(m) {
+	return [
+		`Isoplan: session ${m.attempt.session} reported task ${m.task.id} (attempt ${m.attempt.id}): ${m.attempt.outcome}. Its report, as it wrote it:`,
+		...m.text.split("\n").map((line) => `> ${line}`),
+		...m.files?.length ? [`Files it changed: ${m.files.join(", ")}`] : [],
+		...m.pr ? [`Its pull request: ${m.pr}`] : [],
+		next(m)
+	].join("\n");
+}
+//#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */
 function floorUrl(server) {
@@ -120,6 +147,10 @@ function leadBriefText(cap) {
 const startToolDescription = (cap) => `Start a session for a task: ${leadBriefText(cap)}`;
 /** What the agent is told when no office lets this session start sessions now. */
 const NOT_ALLOWED = "This session isn't allowed to start sessions: its person allows it from Isoplan's offer on the floor, or with Always allow my leads to start sessions in Your settings. Carry on with the work yourself, or ask your person to allow it.";
+const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
+/** A start that waited, once it went (isoplan-app#253): the lead is woken with it. */
+const waitedStartedText = (a) => `Isoplan: the start that waited went. ${startedText(a)}`;
+const waitedRefusedText = (instead) => `Isoplan: a start that waited didn't go, so no session was started. ${instead}`;
 //#endregion
 //#region src/lines.ts
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
@@ -173,6 +204,9 @@ let startToolName = null;
 let startToolCap = null;
 const offersSaid = /* @__PURE__ */ new Set();
 let leadBriefed = false;
+let attemptRights = null;
+let reportToolName = null;
+let reportToolAdding = false;
 let asking = false;
 let lastError = null;
 const pairings = /* @__PURE__ */ new Map();
@@ -226,6 +260,7 @@ function register(on) {
 		if (toolName !== null && e.tool === toolName) return askRoom($, e);
 		if (expertToolName !== null && e.tool === expertToolName) return askExpert($, e);
 		if (startToolName !== null && e.tool === startToolName) return startSession($, e);
+		if (reportToolName !== null && e.tool === reportToolName) return report($, e);
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
 			checkSession($);
@@ -499,6 +534,7 @@ async function run($) {
 			expertFailures = 0;
 			leadRights.clear();
 			leadBriefed = false;
+			attemptRights = null;
 		}
 		offices.clear();
 		openExpertCreationSuggestionsByOffice.clear();
@@ -645,6 +681,23 @@ function handle($, text) {
 		case "lead-rights":
 			leadRightsCame($, line);
 			break;
+		case "task":
+			if (line.start?.state === "started") waitedStart($, waitedStartedText({
+				session: line.start.session,
+				task: line.task.id,
+				attempt: line.task.attempt
+			}));
+			break;
+		case "task-refused":
+			waitedStart($, waitedRefusedText(line.instead));
+			break;
+		case "attempt-rights":
+			attemptRights = line;
+			addReportTool($);
+			break;
+		case "task-report":
+			waitedStart($, leadReportText(line));
+			break;
 		case "owner-answer":
 			ownerAnswer($, line);
 			break;
@@ -737,6 +790,14 @@ function leadRightsCame($, line) {
 		at: arrivals++
 	}]);
 }
+function waitedStart($, text) {
+	if (!lead) return;
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text,
+		at: arrivals++
+	}]);
+	wake($);
+}
 function addStartTool($, cap) {
 	if (startToolCap === cap) return;
 	startToolCap = cap;
@@ -810,6 +871,89 @@ async function startSession($, e) {
 	};
 }
 const startScript = ($) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
+function addReportTool($) {
+	if (reportToolAdding) return;
+	reportToolAdding = true;
+	$.tool.register({
+		name: "report",
+		description: REPORT_TOOL_DESCRIPTION,
+		inputSchema: {
+			type: "object",
+			properties: {
+				outcome: {
+					type: "string",
+					enum: ["succeeded", "failed"],
+					description: "succeeded only when the task is done; failed otherwise."
+				},
+				report: {
+					type: "string",
+					description: "Three sentences: what you did, what you found, what is left."
+				},
+				files: {
+					type: "array",
+					items: { type: "string" },
+					description: "The files you changed, if any."
+				},
+				pr: {
+					type: "string",
+					description: "The pull request's link, if you opened one."
+				}
+			},
+			required: ["outcome", "report"]
+		},
+		isDeferred: false
+	}).then(({ tool }) => void (reportToolName = tool)).catch((err) => {
+		reportToolAdding = false;
+		$.ui.log("isoplan: the report tool couldn't be added: " + message(err), { to: "debug" });
+	});
+}
+async function report($, e) {
+	const rights = attemptRights;
+	if (!rights) return {
+		result: NO_ATTEMPT,
+		isError: true
+	};
+	try {
+		const session = await $.session.id();
+		const cwd = await $.session.cwd();
+		const input = {
+			outcome: e.outcome,
+			report: e.report,
+			files: e.files,
+			pr: e.pr
+		};
+		const script = $.plugin.root.replace(/\\/g, "/") + "/dist/report.js";
+		const r = await $.process.run([
+			"node",
+			script,
+			"--session",
+			session,
+			"--cwd",
+			cwd,
+			"--key",
+			e.tool_use_id,
+			"--task",
+			rights.task,
+			"--attempt",
+			rights.attempt,
+			...serverArgs(rights.server)
+		], {
+			cwd,
+			stdin: JSON.stringify(input)
+		});
+		if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : {
+			result: r.stdout.trim(),
+			isError: true
+		};
+		$.ui.log("isoplan: report: " + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+	} catch (err) {
+		$.ui.log("isoplan: report couldn't run: " + message(err), { to: "debug" });
+	}
+	return {
+		result: "The report wasn't sent: Isoplan's script couldn't run here (Node.js is needed on PATH). Say in your reply what you would have reported.",
+		isError: true
+	};
+}
 function officeText(line) {
 	const label = line.label ?? line.server;
 	switch (line.state) {

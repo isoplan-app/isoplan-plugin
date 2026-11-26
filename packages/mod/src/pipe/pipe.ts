@@ -26,6 +26,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
+import type { Outcome } from "@isoplan/protocol";
 import type { ExpertTextCode } from "../ask/expert-text.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
@@ -96,6 +97,25 @@ export interface PipeStartSession {
   spec?: string;
   task?: string;
   deps: string[];
+}
+
+/** What the report tool's script sends (isoplan-app#360): the session's one report of the attempt it works on. */
+export interface PipeReport {
+  type: "report";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+  /** The office servers that said the session works on the attempt. */
+  servers: string[];
+  /** The tool call's id: sent again under it, it is the same report. */
+  key: string;
+  task: string;
+  attempt: string;
+  outcome: Outcome;
+  text: string;
+  files?: string[];
+  pr?: string;
 }
 
 /**

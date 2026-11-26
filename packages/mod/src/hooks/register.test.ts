@@ -1190,3 +1190,43 @@ test("hooks: a start that waited wakes a lead that has ended its turn once it we
   await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
   expect(submit.mock.calls[1]).toEqual([{ text: "Isoplan: a start that waited didn't go, so no session was started. Task t-6 waited, and then: No session was started for this task." }]);
 });
+
+test("hooks: told by its office which attempt it works on, a session gets the report tool, whose description has the three-sentence rule; a call runs the script for that attempt (isoplan-app#360)", async () => {
+  const more = feed();
+  const h = await start([connected], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Reported task t-1: failed.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  expect(h.tools).toEqual([]);
+  more.push([{ type: "attempt-rights", v: PROTOCOL_VERSION, task: "t-1", attempt: "a-1", lead: "claude-code:lead", server: DEV } as DataLayerLine]);
+  await vi.waitFor(() => expect(h.tools).toEqual(["report"]));
+  expect(h.specs[0]!.description).toContain("report: three sentences: what you did, what you found, what is left.");
+  expect(h.specs[0]!.description).toContain("Then end your turn. Never poll or wait in a loop");
+
+  const result = await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__report", tool_use_id: "toolu_7", outcome: "failed", report: "I built it. It fails. The paths are left.", files: ["src/a.ts"] }, vi.fn());
+  expect(result).toEqual({ result: "Reported task t-1: failed." });
+  const ran = h.ran.at(-1)!;
+  expect(ran.argv).toEqual(["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_7", "--task", "t-1", "--attempt", "a-1", "--server", DEV]);
+  expect(JSON.parse(ran.stdin!)).toEqual({ outcome: "failed", report: "I built it. It fails. The paths are left.", files: ["src/a.ts"] });
+});
+
+test("hooks: a report from a session this one started wakes the lead once it has ended its turn, quoted (isoplan-app#360)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const at = "2026-11-26T12:00:00.000Z";
+  lines.push([
+    {
+      type: "task-report",
+      v: PROTOCOL_VERSION,
+      task: { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:s1", createdBy: { id: "claude:adam", name: "Adam" }, state: "ready", attempt: "a-1", failures: 1, createdAt: at },
+      attempt: { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "failed", outcome: "failed", startedAt: at, endedAt: at },
+      text: "I built part 1. Its tests fail on Windows. The paths are left.",
+    } as DataLayerLine,
+  ]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toBe(
+    "Isoplan: session claude-code:s-2 reported task t-1 (attempt a-1): failed. Its report, as it wrote it:\n> I built part 1. Its tests fail on Windows. The paths are left.\nThe task is ready for another attempt (1 of 3 failed): to try again, call start_session with task_id t-1.",
+  );
+});

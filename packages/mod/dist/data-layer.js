@@ -6484,8 +6484,10 @@ const AttemptStartMessageSchema = object({
 * A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
 * task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
 * counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
-* attempt before that. Either ends the attempt. `escalation`, with no outcome: the attempt is blocked
-* and its lead must act, so the task waits.
+* attempt before that. Either ends the attempt, so a second report from it is refused
+* `attempt-ended`. A report may name the `files` it changed and its pull request (`pr`, an http
+* link) (isoplan-app#360). `escalation`, with no outcome, files or pull request: the attempt is
+* blocked and its lead must act, so the task waits.
 */
 const TaskMessageSchema = object({
 	type: literal("task-message"),
@@ -6495,12 +6497,19 @@ const TaskMessageSchema = object({
 	attempt: TaskIdSchema,
 	kind: _enum(["report", "escalation"]),
 	outcome: OutcomeSchema.optional(),
-	text: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH)
+	text: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	files: array(string().trim().min(1).max(500)).max(100).optional(),
+	pr: url({ protocol: /^https?$/ }).max(500).optional()
 }).superRefine((message, context) => {
 	if (message.kind === "report" !== (message.outcome !== void 0)) context.addIssue({
 		code: "custom",
 		path: ["outcome"],
 		message: "a report has an outcome, and an escalation none"
+	});
+	if (message.kind === "escalation" && (message.files !== void 0 || message.pr !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["files"],
+		message: "only a report names files and a pull request"
 	});
 });
 /**
@@ -6511,7 +6520,8 @@ const TaskMessageSchema = object({
 * person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
 * person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
 * them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
-* `no-machine` or `start-failed`.
+* `no-machine` or `start-failed`. A start answered `waiting` is answered again under its key once it
+* went or didn't, down the lead's data layer link: `task` with `start` `started`, or `task-refused`.
 */
 const TaskStartMessageSchema = object({
 	type: literal("task-start"),
@@ -7460,6 +7470,22 @@ discriminatedUnion("type", [
 		allowed: boolean(),
 		offer: object({ open: number().int().positive() }).nullable(),
 		cap: number().int().positive().max(20)
+	}),
+	object({
+		type: literal("attempt-rights"),
+		v: Version,
+		task: TaskIdSchema,
+		attempt: TaskIdSchema,
+		lead: string().min(1)
+	}),
+	object({
+		type: literal("task-report"),
+		v: Version,
+		task: TaskFactSchema,
+		attempt: AttemptFactSchema.extend({ outcome: OutcomeSchema }),
+		text: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+		files: array(string().min(1).max(500)).max(100).optional(),
+		pr: url({ protocol: /^https?$/ }).max(500).optional()
 	})
 ]);
 //#endregion
