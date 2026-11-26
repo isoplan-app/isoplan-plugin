@@ -23,6 +23,8 @@ const ASK_LEAD_TOOL_DESCRIPTION = [
 	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with the answer as your next turn."
 ].join("\n");
 const REPLY_TOOL_DESCRIPTION = ["Answer a question that a session you started for a task asked you, by the question_id Isoplan gave with it. The session is woken with your answer.", "Answer from the task and your person's instructions. If they don't answer it, ask your person first (AskUserQuestion), then reply with what they said."].join("\n");
+/** What a session working on an attempt is told when it calls AskUserQuestion, which is refused there (ADR 0014). */
+const NO_LOCAL_QUESTION = "This session works on a task for its lead, and nobody sees its terminal, so it can't ask with a local question prompt. Ask your lead with ask_lead instead, or escalate if only it can act, then end your turn.";
 /** What the agent is told when no office has said this session works on an attempt. */
 const NO_LEAD = "This session isn't working on a task Isoplan started it for, so it has no lead to ask: ask your person in your reply instead.";
 /** The note the lead is woken with: who asks, the question quoted, and how to answer. */
@@ -365,6 +367,7 @@ function register(on) {
 		if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
 		if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
 		if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
+		if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
 			checkSession($);
@@ -779,6 +782,14 @@ function handle($, text) {
 			break;
 		case "expert-ready":
 			expertReady($, line);
+			break;
+		case "held-ended":
+			if (!lead) break;
+			notes.set(lead, [...notes.get(lead) ?? [], {
+				text: line.text,
+				at: arrivals++
+			}]);
+			wake($);
 			break;
 		case "asked":
 			addReply($, line);

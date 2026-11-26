@@ -7886,7 +7886,7 @@ const writeLine = (socket, value) => {
 };
 //#endregion
 //#region src/lead/text.ts
-const RUNNER_STOPPED = "Isoplan's runner stopped before it said whether the session started, so it may have. Calling start_session again starts another session for a new task, so first ask your person to look on the floor for a session this one started for it.";
+const RUNNER_STOPPED = "The Isoplan app stopped before it said whether the session started, so it may have. Calling start_session again starts another session for a new task, so first ask your person to look on the floor for a session this one started for it.";
 const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
 //#endregion
 //#region src/lead/main.ts
@@ -7920,7 +7920,7 @@ async function runStartSession(argv, stdin) {
 	}
 	const deps = Array.isArray(input.deps) ? input.deps.filter((d) => typeof d === "string") : [];
 	const unreachable = {
-		text: unreachableText("this session can't reach Isoplan's runner on this machine"),
+		text: unreachableText("this session can't reach the Isoplan app on this machine"),
 		code: 2
 	};
 	let said = null;

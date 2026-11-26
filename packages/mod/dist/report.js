@@ -7892,7 +7892,7 @@ const writeLine = (socket, value) => {
 	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with your lead's next message, if one comes."
 ].join("\n");
 const unreachableTaskText = (what, words) => `The ${what} wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same ${what}.`;
-const RUNNER_STOPPED_REPORT = "Isoplan's runner stopped before it said whether the office took the report, so it may have. Call report again with the same report: if the office took it, it says this attempt has ended.";
+const RUNNER_STOPPED_REPORT = "The Isoplan app stopped before it said whether the office took the report, so it may have. Call report again with the same report: if the office took it, it says this attempt has ended.";
 [
 	"Escalate to your lead when you are blocked and it must act: something only it can change or decide, not a question words can answer (use ask_lead for that).",
 	"- reason: one sentence saying what blocks you; details: what you tried and what you need, if it helps.",
@@ -7991,7 +7991,7 @@ async function runReport(argv, stdin) {
 	const what = kind ?? "report";
 	const unreachableReportText = (words) => unreachableTaskText(what, words);
 	const unreachable = {
-		text: unreachableReportText("this session can't reach Isoplan's runner on this machine"),
+		text: unreachableReportText("this session can't reach the Isoplan app on this machine"),
 		code: 2
 	};
 	let said = null;
@@ -8048,7 +8048,7 @@ async function runReport(argv, stdin) {
 		code: told.failed ? 2 : 0
 	};
 	return {
-		text: kind ? `Isoplan's runner stopped before it said whether the office took the ${what}, so it may have. Call it again the same way: if the office took it, it answers as it stands.` : RUNNER_STOPPED_REPORT,
+		text: kind ? `The Isoplan app stopped before it said whether the office took the ${what}, so it may have. Call it again the same way: if the office took it, it answers as it stands.` : RUNNER_STOPPED_REPORT,
 		code: 2
 	};
 }

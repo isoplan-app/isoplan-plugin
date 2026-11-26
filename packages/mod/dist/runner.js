@@ -8805,7 +8805,7 @@ const getJson = async (url, headers) => {
 };
 /** While the machine waits to be paired the list is asked for again this soon, and after a failure this soon. */
 const PAIR_POLL_MS = 5e3;
-const RETRY_MS$2 = 3e4;
+const RETRY_MS$3 = 3e4;
 /** A rename the file system refuses for a moment (a scanner holding the file, on Windows) is tried this often. */
 const RENAME_TRIES = 5;
 const isList = (value) => {
@@ -8877,7 +8877,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
 			problem = "unreachable";
 			failedAt = now();
-			nextAt = failedAt + RETRY_MS$2;
+			nextAt = failedAt + RETRY_MS$3;
 			return "unreachable";
 		}
 		if (token === null) {
@@ -8936,7 +8936,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 		}
 		tell(`couldn't read which repos the office takes from ${server}: ${answer.status ? `it answered ${answer.status}` : String(answer.body)}`);
 		problem = "unreachable";
-		nextAt = at + RETRY_MS$2;
+		nextAt = at + RETRY_MS$3;
 		return "unreachable";
 	}
 	function run(force, ask = false) {
@@ -9274,7 +9274,7 @@ async function commandHome(folder, io, list) {
 /** Where the answers are kept. */
 const remoteNamesPath = (claudeDir) => path.join(claudeDir, "isoplan", "remote-names.json");
 const ANSWER_MS$4 = 864e5;
-const RETRY_MS$1 = 3e5;
+const RETRY_MS$2 = 3e5;
 const ASK_TIMEOUT_MS = 1e4;
 /**
 * The repos' current names. With `ask`, for a long-lived process, GitHub is asked as above; without
@@ -9284,7 +9284,7 @@ function remoteNames({ file, ask = null, now = Date.now }) {
 	let entries = null;
 	const asking = /* @__PURE__ */ new Map();
 	const load = () => entries ??= readEntries(file);
-	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$4, RETRY_MS$1 * 2 ** (e.failures - 1)) : ANSWER_MS$4);
+	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$4, RETRY_MS$2 * 2 ** (e.failures - 1)) : ANSWER_MS$4);
 	const refresh = (id, owner, repo) => {
 		const running = asking.get(id);
 		if (running) return running;
@@ -17837,7 +17837,7 @@ const EXCERPT_CHARS = 3e3;
 /** How long creating an expert may take before it is said to have failed. */
 const EXPERT_CREATION_LIMIT_MS = 36e5;
 /** How long a folder whose draft couldn't be made waits, for that session, before it is tried again. */
-const RETRY_MS = 36e5;
+const RETRY_MS$1 = 36e5;
 const MAX_CHECKS_WAITING = 50;
 const MAX_VERDICTS = 1e3;
 const MAX_SESSIONS = 200;
@@ -18240,7 +18240,7 @@ function createExpertCreationSuggestions(o) {
 				session: s.session,
 				project: id,
 				folder: area.folder,
-				until: now() + RETRY_MS
+				until: now() + RETRY_MS$1
 			});
 			save();
 			return;
@@ -19671,9 +19671,16 @@ function createDriver(o) {
 		if (!s.child) return "not-driven";
 		const until = Date.now() + WAKE_WAIT_MS;
 		while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until) await new Promise((go) => {
-			const timer = setTimeout(go, until - Date.now());
-			gone?.addEventListener("abort", () => go(), { once: true });
-			s.turnOver.push(() => (clearTimeout(timer), go()));
+			const done = () => {
+				clearTimeout(timer);
+				gone?.removeEventListener("abort", done);
+				const i = s.turnOver.indexOf(done);
+				if (i >= 0) s.turnOver.splice(i, 1);
+				go();
+			};
+			const timer = setTimeout(done, until - Date.now());
+			gone?.addEventListener("abort", done, { once: true });
+			s.turnOver.push(done);
 		});
 		return new Promise((resolve) => queue(s, async () => {
 			let began = false;
@@ -22699,7 +22706,8 @@ async function leadFromMachine(a) {
 			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
 			if (link instanceof Error) return {
 				text: unreachable(link.message),
-				failed: true
+				failed: true,
+				offline: true
 			};
 			try {
 				if (kind === "message") return await messageSession(link, {
@@ -22719,7 +22727,8 @@ async function leadFromMachine(a) {
 			} catch (err) {
 				if (!(err instanceof TokenExpired) || tries > 0) return {
 					text: unreachable(String(err?.message ?? err)),
-					failed: true
+					failed: true,
+					...!(err instanceof TokenExpired) && { offline: true }
 				};
 				await pairing.expired(token);
 			} finally {
@@ -23176,6 +23185,18 @@ const escalatedText = (task) => `Escalated task ${task} to your lead: the task w
 const gatedText = (task) => `Task ${task} is held at a decision gate until your person picks an option on the floor. End your turn now, and don't poll or wait: their choice wakes you as your next turn.`;
 const leadGatedText = (sessions) => `Your person is asked on the floor whether this session may run ${sessions} sessions at once. Until they decide, starts past your cap wait. End your turn when you have nothing else to do: their choice wakes you.`;
 const notSentText = (what, instead) => `The ${what} wasn't sent. ${instead}`;
+const HELD_THEN = {
+	report: "End your turn now: if the office refuses it, Isoplan wakes you with why.",
+	escalation: "End your turn now: Isoplan wakes you with your lead's next message, or with why if the office refuses it.",
+	gate: "End your turn now: your person's choice wakes you once they made it, or Isoplan wakes you with why if the office refuses it.",
+	question: "End your turn now: Isoplan wakes you with the answer, or with why if the office refuses it.",
+	answer: "Carry on: if the office refuses it, Isoplan tells you why.",
+	message: "Carry on, and end your turn when you have nothing else to do: if the office refuses it, Isoplan tells you why."
+};
+/** What the agent is told of a message the Isoplan app holds: it goes once the office can be reached, so don't send it again. */
+const heldText = (what) => `The office can't be reached just now, so the Isoplan app on this computer holds your ${what} and sends it once it can, as this same call. Don't send it again. ${HELD_THEN[what]}`;
+/** The note the agent is woken with when the office refused a message the Isoplan app held. */
+const heldRefusedText = (what, said) => `Isoplan: the office refused your ${what} that the Isoplan app held while the office couldn't be reached. It said:\n> ${said.split("\n").join("\n> ")}`;
 //#endregion
 //#region src/task/report.ts
 const ANSWER_MS = 2e4;
@@ -23343,7 +23364,8 @@ async function reportFromMachine(a) {
 			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
 			if (link instanceof Error) return {
 				text: unreachableReportText(link.message),
-				failed: true
+				failed: true,
+				offline: true
 			};
 			try {
 				if (a.kind === "escalation") return await sendEscalation(link, {
@@ -23358,7 +23380,8 @@ async function reportFromMachine(a) {
 			} catch (err) {
 				if (!(err instanceof TokenExpired) || tries > 0) return {
 					text: unreachableReportText(String(err?.message ?? err)),
-					failed: true
+					failed: true,
+					...!(err instanceof TokenExpired) && { offline: true }
 				};
 				await pairing.expired(token);
 			} finally {
@@ -23368,6 +23391,64 @@ async function reportFromMachine(a) {
 	} finally {
 		await pairing.close();
 	}
+}
+function createOutbox(o) {
+	const retryMs = o.retryMs ?? 3e4;
+	const held = [];
+	const untold = [];
+	let timer = null;
+	let stopped = false;
+	const tell = () => {
+		for (const t of [...untold]) {
+			const hooks = o.hooked(t.session);
+			if (!hooks) continue;
+			hooks.send({
+				type: "held-ended",
+				text: t.text
+			});
+			untold.splice(untold.indexOf(t), 1);
+		}
+	};
+	const later = () => {
+		if (!timer && !stopped && (held.length || untold.length)) timer = setTimeout(() => void again(), retryMs);
+	};
+	async function again() {
+		timer = null;
+		for (const h of [...held]) {
+			const r = await h.attempt().catch((err) => ({
+				text: err.message,
+				offline: true
+			}));
+			if (r.offline) continue;
+			held.splice(held.indexOf(h), 1);
+			o.log(`session ${h.session}: the ${h.what} held while the office couldn't be reached went: ${r.failed ? "refused" : "taken"}`);
+			if (r.failed) untold.push({
+				session: h.session,
+				text: heldRefusedText(h.what, r.text)
+			});
+		}
+		tell();
+		later();
+	}
+	return {
+		async send(what, session, attempt) {
+			const { offline, ...r } = await attempt();
+			if (!offline) return r;
+			held.push({
+				what,
+				session,
+				attempt
+			});
+			o.log(`session ${session}: the office couldn't be reached, so its ${what} is held and sent again every ${retryMs / 1e3}s: ${r.text}`);
+			later();
+			return { text: heldText(what) };
+		},
+		held: () => held.length + untold.length,
+		stop() {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+		}
+	};
 }
 //#endregion
 //#region src/runner/expert-files.ts
@@ -25761,11 +25842,19 @@ async function worker() {
 	let closeFor = async (_close, _remove) => false;
 	let wakeFor = async (_session, _text, _gone) => "not-driven";
 	let expertCreationSuggestionsOnceStarted = null;
+	const outbox = createOutbox({
+		hooked: (session) => pipe?.hooked(session) ?? null,
+		log
+	});
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
 		onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
-		ask: (request) => (request.lead || request.reply !== void 0 || request.message ? leadFromMachine : askFromMachine)({
+		ask: (request) => request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
+			...request,
+			appDir,
+			scan: scanText
+		})) : askFromMachine({
 			...request,
 			appDir,
 			scan: scanText
@@ -25780,11 +25869,11 @@ async function worker() {
 			appDir,
 			scan: scanText
 		}),
-		report: (request) => reportFromMachine({
+		report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({
 			...request,
 			appDir,
 			scan: scanText
-		}),
+		})),
 		close: (close, remove) => closeFor(close, remove),
 		wake: (session, text, gone) => wakeFor(session, text, gone)
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
@@ -26258,7 +26347,7 @@ async function worker() {
 			});
 		},
 		paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
-		idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertCreationSuggestions.idle(),
+		idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
 		lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
 		keep: async () => drive.held() > 0 || hosted.hosted().length > 0 || (await settings()).startAtLogin,
 		gone: new Promise((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume()),
@@ -26270,6 +26359,7 @@ async function worker() {
 	live = links.live;
 	const ended = await links.ended;
 	for (const host of hosts) host.stop();
+	outbox.stop();
 	await reporting.stop();
 	await pipe?.close();
 	await status.written();
