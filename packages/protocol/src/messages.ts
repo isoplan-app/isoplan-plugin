@@ -1583,9 +1583,11 @@ export const TaskAnswerMessageSchema = z.object({
  * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
  * start-failed: it couldn't start one, and the attempt was cancelled.
  * For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
- * For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up.
+ * For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up;
+ * at-cap: a follow-up would take the lead past the sessions its person lets it have running at once. Its attempt-open also
+ * means a session waits to start for the task, and its settled a done task that a task started since depends on.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question", "session-gone"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question", "session-gone", "at-cap"]);
 
 /** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
