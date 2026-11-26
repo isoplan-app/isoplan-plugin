@@ -608,7 +608,8 @@ export const MAX_REPORT_PATH_LENGTH = 500;
  * attempt before that. Either ends the attempt, so a second report from it is refused
  * `attempt-ended`. A report may name the `files` it changed and its pull request (`pr`, an http
  * link) (isoplan-app#360). `escalation`, with no outcome, files or pull request: the attempt is
- * blocked and its lead must act, so the task waits.
+ * blocked and its lead must act, so the task waits; `text` is its reason, and it may carry
+ * `details` (isoplan-app#363). The lead is sent it (`task-escalation`).
  */
 export const TaskMessageSchema = z
   .object({
@@ -622,10 +623,12 @@ export const TaskMessageSchema = z
     text: z.string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
     files: z.array(z.string().trim().min(1).max(MAX_REPORT_PATH_LENGTH)).max(MAX_REPORT_FILES).optional(),
     pr: z.url({ protocol: /^https?$/ }).max(MAX_REPORT_PATH_LENGTH).optional(),
+    details: z.string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
   })
   .superRefine((message, context) => {
     if ((message.kind === "report") !== (message.outcome !== undefined)) context.addIssue({ code: "custom", path: ["outcome"], message: "a report has an outcome, and an escalation none" });
     if (message.kind === "escalation" && (message.files !== undefined || message.pr !== undefined)) context.addIssue({ code: "custom", path: ["files"], message: "only a report names files and a pull request" });
+    if (message.kind === "report" && message.details !== undefined) context.addIssue({ code: "custom", path: ["details"], message: "only an escalation has details" });
   });
 
 /**
@@ -738,6 +741,67 @@ export const LeadMessageAckMessageSchema = z.object({
   type: z.literal("lead-message-ack"),
   v: Version,
   message: RequestId,
+});
+
+/** The lead's agent was shown the `task-escalation` `escalation` (isoplan-app#363): the server stops sending it again. */
+export const TaskEscalationAckMessageSchema = z.object({
+  type: z.literal("task-escalation-ack"),
+  v: Version,
+  escalation: RequestId,
+});
+
+/** The most sessions a person may let one lead have running at once (isoplan-app#253). */
+export const MAX_LEAD_CAP = 20;
+
+/** The most options a decision gate offers (isoplan-app#363). */
+export const MAX_GATE_OPTIONS = 4;
+/** The longest label of a gate's option. */
+export const MAX_GATE_LABEL_LENGTH = 100;
+/** The longest description of a gate's option. */
+export const MAX_GATE_DESCRIPTION_LENGTH = 500;
+
+/**
+ * A decision gate (isoplan-app#363, ADR 0014): a hold only a person opens, from the floor, by
+ * picking one of its options, under the needs-you beacon on the asking agent. `key` is the tool
+ * call's id: sent again under it, it is the same gate. Either from the session of `attempt`, which
+ * owns `task` and hasn't ended, with its `options` (2 to MAX_GATE_OPTIONS, each label its own): the
+ * task and the attempt are held, `needs-you`, until a person picks one; or from a lead its person
+ * allowed to start sessions, asking to run `sessions` at once, more than its cap, with no task,
+ * attempt or options: its person is offered to allow that many, which raises this lead's cap, or to
+ * keep the cap. `question` says what is to be decided and why. Answered `gate`, `open`; or refused
+ * as a task-message is, `gate-open` while a gate of the same attempt, or the lead's for sessions, is
+ * open, `not-allowed` for a lead not allowed to start sessions, and `within-cap` when its cap allows
+ * that many already. Once a person picks, or the gate's words were deleted before one did, `gate`
+ * comes down the asker's own link, again until it acks it (`gate-ack`); a gate whose attempt ended
+ * first is dropped, and not sent, as the session has ended its attempt.
+ */
+export const TaskGateMessageSchema = z
+  .object({
+    type: z.literal("task-gate"),
+    v: Version,
+    key: TaskKey,
+    question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH),
+    task: TaskIdSchema.optional(),
+    attempt: TaskIdSchema.optional(),
+    options: z
+      .array(z.object({ label: z.string().trim().min(1).max(MAX_GATE_LABEL_LENGTH), description: z.string().trim().min(1).max(MAX_GATE_DESCRIPTION_LENGTH).optional() }))
+      .min(2)
+      .max(MAX_GATE_OPTIONS)
+      .optional(),
+    sessions: z.number().int().min(2).max(MAX_LEAD_CAP).optional(),
+  })
+  .superRefine((m, context) => {
+    const forTask = m.task !== undefined && m.attempt !== undefined && m.options !== undefined && m.sessions === undefined;
+    const forSessions = m.sessions !== undefined && m.task === undefined && m.attempt === undefined && m.options === undefined;
+    if (!forTask && !forSessions) context.addIssue({ code: "custom", path: ["sessions"], message: "a gate names its task, attempt and options, or only how many sessions" });
+    if (m.options && new Set(m.options.map((o) => o.label)).size !== m.options.length) context.addIssue({ code: "custom", path: ["options"], message: "each option's label is its own" });
+  });
+
+/** The asking session's agent was shown how the gate `gate` ended (isoplan-app#363): the server stops sending it again. */
+export const GateAckMessageSchema = z.object({
+  type: z.literal("gate-ack"),
+  v: Version,
+  gate: RequestId,
 });
 
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
@@ -1038,6 +1102,9 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   LeadReplyMessageSchema,
   MessageSessionMessageSchema,
   LeadMessageAckMessageSchema,
+  TaskEscalationAckMessageSchema,
+  TaskGateMessageSchema,
+  GateAckMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1531,9 +1598,6 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
   z.object({ ...expertCreationSuggestionEnded, why: z.enum(["dismissed", "refused", "expired"]) }),
 ]);
 
-/** The most sessions a person may let one lead have running at once (isoplan-app#253). */
-export const MAX_LEAD_CAP = 20;
-
 /**
  * How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
  * session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
@@ -1586,8 +1650,10 @@ export const TaskAnswerMessageSchema = z.object({
  * For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up;
  * at-cap: a follow-up would take the lead past the sessions its person lets it have running at once. Its attempt-open also
  * means a session waits to start for the task, and its settled a done task that a task started since depends on.
+ * For a task-gate (isoplan-app#363): gate-open: a gate of the same attempt, or the lead's for sessions, is open;
+ * within-cap: the lead's cap allows that many sessions already.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question", "session-gone", "at-cap"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question", "session-gone", "at-cap", "gate-open", "within-cap"]);
 
 /** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
@@ -1680,6 +1746,54 @@ export const LeadMessageSchema = z.object({
   text: z.string().min(1).max(MAX_LEAD_MESSAGE_LENGTH),
 });
 
+/**
+ * Why a session started for a task stopped without reporting (isoplan-app#363): `exited`, its
+ * Isoplan app said its process ended (it crashed, or was stopped or removed); `lost`, its Isoplan app
+ * no longer lists it, so it can't be opened again. Silence alone is never taken for either.
+ */
+export const TaskStopSchema = z.enum(["exited", "lost"]);
+
+/**
+ * An escalation from the session of one of the lead's attempts (isoplan-app#363), sent on the lead's
+ * own link so a lead that has ended its turn is woken with it: the task as it stands after it (it
+ * waits), the attempt, and its `reason` and `details`. With `stop`, Isoplan raised it itself, as the
+ * session stopped without reporting; the lead may then start another attempt at the task, which
+ * replaces this one. It is sent again when the lead links, and every few minutes, until the lead
+ * acks it (`task-escalation-ack`) or the attempt ends, so the same escalation may come more than once.
+ */
+export const TaskEscalationMessageSchema = z.object({
+  type: z.literal("task-escalation"),
+  v: Version,
+  escalation: RequestId,
+  task: TaskFactSchema,
+  attempt: AttemptFactSchema,
+  reason: z.string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+  details: z.string().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
+  stop: TaskStopSchema.optional(),
+});
+
+/**
+ * A decision gate as it stands (isoplan-app#363): the answer to a `task-gate` under `key`, and, once
+ * it ended, sent on the asking session's own link until it acks it (`gate-ack`). `open` while it
+ * waits for a person; `opened` once `by`, the person, picked `choice`, one of its options' labels;
+ * `dropped` when its words were deleted first, as `note` says. For a lead's gate for sessions, `sessions`
+ * is how many it asked for, and `cap` its cap once the gate ended.
+ */
+export const GateMessageSchema = z.object({
+  type: z.literal("gate"),
+  v: Version,
+  key: TaskKey,
+  gate: RequestId,
+  state: z.enum(["open", "opened", "dropped"]),
+  task: TaskIdSchema.optional(),
+  attempt: TaskIdSchema.optional(),
+  sessions: z.number().int().min(2).max(MAX_LEAD_CAP).optional(),
+  choice: z.string().min(1).max(MAX_GATE_LABEL_LENGTH).optional(),
+  by: z.string().min(1).optional(),
+  cap: z.number().int().positive().max(MAX_LEAD_CAP).optional(),
+  note: Detail.optional(),
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -1708,6 +1822,8 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   TaskReportMessageSchema,
   LeadQuestionMessageSchema,
   LeadMessageSchema,
+  TaskEscalationMessageSchema,
+  GateMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;
@@ -1718,6 +1834,12 @@ export type MessageSessionMessage = z.infer<typeof MessageSessionMessageSchema>;
 export type LeadMessageAckMessage = z.infer<typeof LeadMessageAckMessageSchema>;
 export type LeadMessage = z.infer<typeof LeadMessageSchema>;
 export type SessionMessageSent = z.infer<typeof SessionMessageSentSchema>;
+export type TaskEscalationAckMessage = z.infer<typeof TaskEscalationAckMessageSchema>;
+export type TaskGateMessage = z.infer<typeof TaskGateMessageSchema>;
+export type GateAckMessage = z.infer<typeof GateAckMessageSchema>;
+export type TaskStop = z.infer<typeof TaskStopSchema>;
+export type TaskEscalationMessage = z.infer<typeof TaskEscalationMessageSchema>;
+export type GateMessage = z.infer<typeof GateMessageSchema>;
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;

@@ -252,7 +252,8 @@ export const ReportFactSchema = z.object({
  * submits the answers as the owner's own message. It never comes with `answerable` or `withheld`.
  * With neither, the floor shows the question read-only, and it is answered in the terminal.
  * `withheld`: the secret scan matched its text, or the patterns couldn't be read, so `questions` is
- * only a placeholder; it is answered in the terminal.
+ * only a placeholder; it is answered in the terminal. `gate` (isoplan-app#363): a decision gate the
+ * office server shows as a question, answered only by picking one of its options; a data layer never sends it.
  */
 export const QuestionFactSchema = z.object({
   id: z.string().min(1),
@@ -271,6 +272,7 @@ export const QuestionFactSchema = z.object({
   answerable: z.literal(true).optional(),
   asMessage: z.literal(true).optional(),
   withheld: z.literal(true).optional(),
+  gate: z.literal(true).optional(),
   extra: Extra,
 });
 

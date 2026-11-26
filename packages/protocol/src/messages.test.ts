@@ -344,6 +344,13 @@ const valid = {
   "lead-message": { type: "lead-message", v, message: "m-1", task: "t-2", attempt: "a-2", lead: "claude-code:s1", from: "lead", followUp: true, text: "Now add the migration." },
   "lead-message-ack": { type: "lead-message-ack", v, message: "m-1" },
   "asked of the lead": { type: "asked", v, question: "q-1", text: "Should the store keep files in the attempt's record?", state: "answered", answer: "Yes, and delete them with its text.", owner: "Adam", key: "toolu_19", lead: "claude-code:s1" },
+  "task-message escalation with details": { type: "task-message", v, key: "toolu_22", task: "t-2", attempt: "a-1", kind: "escalation", text: "I can't reach the staging database.", details: "The tunnel refuses this worktree's key." },
+  "task-escalation": { type: "task-escalation", v, escalation: "e-1", task: { ...taskFact, state: "waiting" }, attempt: { ...attemptFact, state: "waiting" }, reason: "The session's process ended before it reported.", stop: "exited" },
+  "task-escalation-ack": { type: "task-escalation-ack", v, escalation: "e-1" },
+  "task-gate": { type: "task-gate", v, key: "toolu_23", task: "t-2", attempt: "a-1", question: "Drop the old column now, or keep it a release?", options: [{ label: "Drop it now" }, { label: "Keep it", description: "Drop it in the next release." }] },
+  "task-gate for sessions": { type: "task-gate", v, key: "toolu_24", question: "The eight packages build apart, so eight at once halves the wait.", sessions: 8 },
+  gate: { type: "gate", v, key: "toolu_23", gate: "g-1", state: "opened", task: "t-2", attempt: "a-1", choice: "Keep it", by: "Adam" },
+  "gate-ack": { type: "gate-ack", v, gate: "g-1" },
 };
 
 const parsers = {
@@ -493,6 +500,13 @@ const parsers = {
   "lead-message": parseOfficeServerMessage,
   "lead-message-ack": parseDataLayerMessage,
   "asked of the lead": parseOfficeServerMessage,
+  "task-message escalation with details": parseDataLayerMessage,
+  "task-escalation": parseOfficeServerMessage,
+  "task-escalation-ack": parseDataLayerMessage,
+  "task-gate": parseDataLayerMessage,
+  "task-gate for sessions": parseDataLayerMessage,
+  gate: parseOfficeServerMessage,
+  "gate-ack": parseDataLayerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -643,6 +657,13 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "lead-message": [{ ...valid["lead-message"], from: "room" }, "from"],
   "lead-message-ack": [{ ...valid["lead-message-ack"], message: "" }, "message"],
   "asked of the lead": [{ ...valid["asked of the lead"], lead: "" }, "lead"],
+  "task-message escalation with details": [{ ...valid["task-message report"], details: "More." }, "details"],
+  "task-escalation": [{ ...valid["task-escalation"], stop: "quiet" }, "stop"],
+  "task-escalation-ack": [{ ...valid["task-escalation-ack"], escalation: "" }, "escalation"],
+  "task-gate": [{ ...valid["task-gate"], options: [{ label: "Drop it now" }, { label: "Drop it now" }] }, "options"],
+  "task-gate for sessions": [{ ...valid["task-gate for sessions"], task: "t-2" }, "sessions"],
+  gate: [{ ...valid.gate, state: "closed" }, "state"],
+  "gate-ack": [{ ...valid["gate-ack"], gate: "" }, "gate"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {
