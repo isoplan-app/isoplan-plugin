@@ -271,6 +271,63 @@ export const QuestionFactSchema = z.object({
   extra: Extra,
 });
 
+// Tasks and attempts (protocol 0.16.0, isoplan-app ADR 0014): durable records the office server
+// keeps outside any model. A lead creates a task and starts attempts at it; an attempt is one session
+// working on it. Only the attempt that owns the task, its latest, can move it. A task fails after
+// MAX_FAILED_ATTEMPTS failed attempts. They are keyed on sessions, never rooms.
+
+/** The longest spec a task carries: MAX_TASK_LENGTH, so a task's spec fits a spin-off's task. */
+export const MAX_TASK_SPEC_LENGTH = 4000;
+/** The most tasks one task depends on. */
+export const MAX_TASK_DEPS = 50;
+/** How many failed attempts fail a task. */
+export const MAX_FAILED_ATTEMPTS = 3;
+
+/** A task's or an attempt's id, as the server gives it. */
+export const TaskIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, `_` and `-`, at most 100");
+
+/**
+ * Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
+ * attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
+ * person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled. Done,
+ * failed and cancelled are its end.
+ */
+export const TaskStateSchema = z.enum(["ready", "working", "waiting", "needs-you", "done", "failed", "cancelled"]);
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; cancelled when it stopped owning it otherwise. */
+export const AttemptStateSchema = z.enum(["working", "waiting", "needs-you", "done", "failed", "cancelled"]);
+/** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
+export const OutcomeSchema = z.enum(["succeeded", "failed"]);
+
+/**
+ * A task, by its `id`. `spec`: what is to be done; null once the retention period after it settled
+ * has deleted it. `deps`: the tasks it depends on, which must be done before an attempt starts.
+ * `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
+ * account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
+ */
+export const TaskFactSchema = z.object({
+  id: TaskIdSchema,
+  spec: z.string().min(1).max(MAX_TASK_SPEC_LENGTH).nullable(),
+  deps: z.array(TaskIdSchema).max(MAX_TASK_DEPS),
+  lead: z.string().min(1),
+  createdBy: z.object({ id: z.string().min(1), name: z.string() }),
+  state: TaskStateSchema,
+  attempt: TaskIdSchema.nullable(),
+  failures: z.number().int().min(0).max(MAX_FAILED_ATTEMPTS),
+  createdAt: Time,
+  settledAt: Time.optional(),
+});
+
+/** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
+export const AttemptFactSchema = z.object({
+  id: TaskIdSchema,
+  task: TaskIdSchema,
+  session: z.string().min(1),
+  state: AttemptStateSchema,
+  outcome: OutcomeSchema.nullable(),
+  startedAt: Time,
+  endedAt: Time.optional(),
+});
+
 export const FactsSchema = z.object({
   session: SessionFactSchema,
   agents: z.array(AgentFactSchema),
@@ -331,6 +388,11 @@ export type WaitFact = z.infer<typeof WaitFactSchema>;
 export type ReportFact = z.infer<typeof ReportFactSchema>;
 export type QuestionFact = z.infer<typeof QuestionFactSchema>;
 export type WorkflowFact = z.infer<typeof WorkflowFactSchema>;
+export type TaskState = z.infer<typeof TaskStateSchema>;
+export type AttemptState = z.infer<typeof AttemptStateSchema>;
+export type Outcome = z.infer<typeof OutcomeSchema>;
+export type TaskFact = z.infer<typeof TaskFactSchema>;
+export type AttemptFact = z.infer<typeof AttemptFactSchema>;
 export type Facts = z.infer<typeof FactsSchema>;
 export type FactUpsert = z.infer<typeof FactUpsertSchema>;
 export type FactRemove = z.infer<typeof FactRemoveSchema>;

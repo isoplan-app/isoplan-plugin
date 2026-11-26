@@ -5822,6 +5822,67 @@ const QuestionFactSchema = object({
 	withheld: literal(true).optional(),
 	extra: Extra
 });
+/** The longest spec a task carries: MAX_TASK_LENGTH, so a task's spec fits a spin-off's task. */
+const MAX_TASK_SPEC_LENGTH = 4e3;
+/** A task's or an attempt's id, as the server gives it. */
+const TaskIdSchema = string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, `_` and `-`, at most 100");
+/**
+* Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
+* attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
+* person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled. Done,
+* failed and cancelled are its end.
+*/
+const TaskStateSchema = _enum([
+	"ready",
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; cancelled when it stopped owning it otherwise. */
+const AttemptStateSchema = _enum([
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
+const OutcomeSchema = _enum(["succeeded", "failed"]);
+/**
+* A task, by its `id`. `spec`: what is to be done; null once the retention period after it settled
+* has deleted it. `deps`: the tasks it depends on, which must be done before an attempt starts.
+* `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
+* account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
+*/
+const TaskFactSchema = object({
+	id: TaskIdSchema,
+	spec: string().min(1).max(MAX_TASK_SPEC_LENGTH).nullable(),
+	deps: array(TaskIdSchema).max(50),
+	lead: string().min(1),
+	createdBy: object({
+		id: string().min(1),
+		name: string()
+	}),
+	state: TaskStateSchema,
+	attempt: TaskIdSchema.nullable(),
+	failures: number().int().min(0).max(3),
+	createdAt: Time,
+	settledAt: Time.optional()
+});
+/** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
+const AttemptFactSchema = object({
+	id: TaskIdSchema,
+	task: TaskIdSchema,
+	session: string().min(1),
+	state: AttemptStateSchema,
+	outcome: OutcomeSchema.nullable(),
+	startedAt: Time,
+	endedAt: Time.optional()
+});
 const FactsSchema = object({
 	session: SessionFactSchema,
 	agents: array(AgentFactSchema),
@@ -6388,6 +6449,51 @@ const AskExpertMessageSchema = object({
 	blocking: boolean(),
 	key: string().min(1).max(100)
 });
+/** The longest text a task message carries: a report's three sentences, or an escalation's reason. */
+const MAX_TASK_MESSAGE_LENGTH = 4e3;
+const TaskKey = string().min(1).max(100);
+/** The sending session, as a lead, creates a task: `spec`, and `deps`, the tasks of its own that must be done first. */
+const TaskCreateMessageSchema = object({
+	type: literal("task-create"),
+	v: Version,
+	key: TaskKey,
+	spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+	deps: array(TaskIdSchema).max(50)
+});
+/**
+* The task's lead starts an attempt at `task`, by `session`, which then owns the task. Refused while
+* another attempt owns it and hasn't ended, once the task is settled, and until its deps are done.
+*/
+const AttemptStartMessageSchema = object({
+	type: literal("attempt-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
+* task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
+* counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
+* attempt before that. Either ends the attempt. `escalation`, with no outcome: the attempt is blocked
+* and its lead must act, so the task waits.
+*/
+const TaskMessageSchema = object({
+	type: literal("task-message"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	kind: _enum(["report", "escalation"]),
+	outcome: OutcomeSchema.optional(),
+	text: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH)
+}).superRefine((message, context) => {
+	if (message.kind === "report" !== (message.outcome !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["outcome"],
+		message: "a report has an outcome, and an escalation none"
+	});
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6713,7 +6819,10 @@ discriminatedUnion("type", [
 	ExpertSeniorMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
-	ExpertCreationProgressMessageSchema
+	ExpertCreationProgressMessageSchema,
+	TaskCreateMessageSchema,
+	AttemptStartMessageSchema,
+	TaskMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7182,6 +7291,53 @@ const expertCreationSuggestionEnded = {
 	v: Version,
 	id: ExpertCreationSuggestionId
 };
+/**
+* How the expert creation suggestion `id` ended (protocol 0.15.0), sent to the runner that sent it:
+* `made`, once the expert `key` is created and ready (with the key the person set, which may differ
+* from the draft's), so the runner can tell the session that showed the need; `dismissed`, by a person
+* on the floor, and only that; `refused`, the office won't keep it (its repo isn't taken there, the
+* session is someone else's, it names an id the office didn't ask for, and the like); `expired`,
+* unopened or with no expert created for the period the server keeps expert creation suggestions.
+*/
+const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why", [object({
+	...expertCreationSuggestionEnded,
+	why: literal("made"),
+	key: ExpertNameSchema
+}), object({
+	...expertCreationSuggestionEnded,
+	why: _enum([
+		"dismissed",
+		"refused",
+		"expired"
+	])
+})]);
+/**
+* The answer to a `task-create`, `attempt-start` or `task-message` under `key` (protocol 0.16.0):
+* the task as it stands now, with its attempts, oldest first.
+*/
+const TaskAnswerMessageSchema = object({
+	type: literal("task"),
+	v: Version,
+	key: TaskKey,
+	task: TaskFactSchema,
+	attempts: array(AttemptFactSchema)
+});
+/**
+* Why a task message was refused (protocol 0.16.0), by a stable code. unknown-task: no task of this
+* session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
+* task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
+* deps-not-done: a task it depends on isn't done. not-owner: the attempt isn't the one that owns the
+* task, or isn't the sending session's. attempt-ended: the attempt already reported.
+*/
+const TaskRefusalSchema = _enum([
+	"unknown-task",
+	"not-lead",
+	"settled",
+	"attempt-open",
+	"deps-not-done",
+	"not-owner",
+	"attempt-ended"
+]);
 discriminatedUnion("type", [
 	RepairMessageSchema,
 	WelcomeMessageSchema,
@@ -7202,18 +7358,15 @@ discriminatedUnion("type", [
 	CreateExpertFromSuggestionMessageSchema,
 	DraftOfficeWideExpertCreationSuggestionMessageSchema,
 	ExpertCreationSuggestionDismissalsMessageSchema,
-	discriminatedUnion("why", [object({
-		...expertCreationSuggestionEnded,
-		why: literal("made"),
-		key: ExpertNameSchema
-	}), object({
-		...expertCreationSuggestionEnded,
-		why: _enum([
-			"dismissed",
-			"refused",
-			"expired"
-		])
-	})])
+	ServerExpertCreationSuggestionEndedMessageSchema,
+	TaskAnswerMessageSchema,
+	object({
+		type: literal("task-refused"),
+		v: Version,
+		key: TaskKey,
+		code: TaskRefusalSchema,
+		instead: Detail
+	})
 ]);
 //#endregion
 //#region src/connect/dialog.ts

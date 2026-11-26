@@ -1,5 +1,18 @@
 import { z } from "zod";
-import { AreaPathSchema, FactRemoveSchema, FactsSchema, FactUpsertSchema, ProjectSchema, SourceSchema } from "./facts.js";
+import {
+  AreaPathSchema,
+  AttemptFactSchema,
+  FactRemoveSchema,
+  FactsSchema,
+  FactUpsertSchema,
+  MAX_TASK_DEPS,
+  MAX_TASK_SPEC_LENGTH,
+  OutcomeSchema,
+  ProjectSchema,
+  SourceSchema,
+  TaskFactSchema,
+  TaskIdSchema,
+} from "./facts.js";
 
 /**
  * The protocol version every message carries as `v`. Adding optional fields doesn't change it;
@@ -545,6 +558,61 @@ export const AskExpertMessageSchema = z.object({
   key: z.string().min(1).max(100),
 });
 
+// Tasks and attempts (protocol 0.16.0, isoplan-app ADR 0014; TaskFactSchema): a session sends these
+// with its own hello, as it asks an expert. Each carries `key`, the sending side's own id for it: sent
+// again under the same key, from the same session, it is the same create, start or message, answered
+// as the first was and never applied twice. The server answers each with `task`, or `task-refused`.
+
+/** The longest key a task message carries. */
+export const MAX_TASK_KEY_LENGTH = 100;
+/** The longest text a task message carries: a report's three sentences, or an escalation's reason. */
+export const MAX_TASK_MESSAGE_LENGTH = 4000;
+
+const TaskKey = z.string().min(1).max(MAX_TASK_KEY_LENGTH);
+
+/** The sending session, as a lead, creates a task: `spec`, and `deps`, the tasks of its own that must be done first. */
+export const TaskCreateMessageSchema = z.object({
+  type: z.literal("task-create"),
+  v: Version,
+  key: TaskKey,
+  spec: z.string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+  deps: z.array(TaskIdSchema).max(MAX_TASK_DEPS),
+});
+
+/**
+ * The task's lead starts an attempt at `task`, by `session`, which then owns the task. Refused while
+ * another attempt owns it and hasn't ended, once the task is settled, and until its deps are done.
+ */
+export const AttemptStartMessageSchema = z.object({
+  type: z.literal("attempt-start"),
+  v: Version,
+  key: TaskKey,
+  task: TaskIdSchema,
+  session: z.string().min(1),
+});
+
+/**
+ * A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
+ * task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
+ * counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
+ * attempt before that. Either ends the attempt. `escalation`, with no outcome: the attempt is blocked
+ * and its lead must act, so the task waits.
+ */
+export const TaskMessageSchema = z
+  .object({
+    type: z.literal("task-message"),
+    v: Version,
+    key: TaskKey,
+    task: TaskIdSchema,
+    attempt: TaskIdSchema,
+    kind: z.enum(["report", "escalation"]),
+    outcome: OutcomeSchema.optional(),
+    text: z.string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+  })
+  .superRefine((message, context) => {
+    if ((message.kind === "report") !== (message.outcome !== undefined)) context.addIssue({ code: "custom", path: ["outcome"], message: "a report has an outcome, and an escalation none" });
+  });
+
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
 // session's area facts, when the session would have been helped by an expert on one folder of its
 // repo. It drafts one on its machine, with no hooks, checks the draft for secrets there (a match means
@@ -832,6 +900,9 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   ExpertCreationSuggestionMessageSchema,
   RunnerExpertCreationSuggestionEndedMessageSchema,
   ExpertCreationProgressMessageSchema,
+  TaskCreateMessageSchema,
+  AttemptStartMessageSchema,
+  TaskMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1308,6 +1379,36 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
   z.object({ ...expertCreationSuggestionEnded, why: z.enum(["dismissed", "refused", "expired"]) }),
 ]);
 
+/**
+ * The answer to a `task-create`, `attempt-start` or `task-message` under `key` (protocol 0.16.0):
+ * the task as it stands now, with its attempts, oldest first.
+ */
+export const TaskAnswerMessageSchema = z.object({
+  type: z.literal("task"),
+  v: Version,
+  key: TaskKey,
+  task: TaskFactSchema,
+  attempts: z.array(AttemptFactSchema),
+});
+
+/**
+ * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-task: no task of this
+ * session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
+ * task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
+ * deps-not-done: a task it depends on isn't done. not-owner: the attempt isn't the one that owns the
+ * task, or isn't the sending session's. attempt-ended: the attempt already reported.
+ */
+export const TaskRefusalSchema = z.enum(["unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "not-owner", "attempt-ended"]);
+
+/** A `task-create`, `attempt-start` or `task-message` under `key` was refused: `instead` says, in one sentence, what to do instead. */
+export const TaskRefusedMessageSchema = z.object({
+  type: z.literal("task-refused"),
+  v: Version,
+  key: TaskKey,
+  code: TaskRefusalSchema,
+  instead: Detail,
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -1329,8 +1430,16 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   DraftOfficeWideExpertCreationSuggestionMessageSchema,
   ExpertCreationSuggestionDismissalsMessageSchema,
   ServerExpertCreationSuggestionEndedMessageSchema,
+  TaskAnswerMessageSchema,
+  TaskRefusedMessageSchema,
 ]);
 
+export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
+export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
+export type TaskMessage = z.infer<typeof TaskMessageSchema>;
+export type TaskAnswerMessage = z.infer<typeof TaskAnswerMessageSchema>;
+export type TaskRefusal = z.infer<typeof TaskRefusalSchema>;
+export type TaskRefusedMessage = z.infer<typeof TaskRefusedMessageSchema>;
 export type HandoffRepo = z.infer<typeof HandoffRepoSchema>;
 export type Handoff = z.infer<typeof HandoffSchema>;
 export type HelloMessage = z.infer<typeof HelloMessageSchema>;

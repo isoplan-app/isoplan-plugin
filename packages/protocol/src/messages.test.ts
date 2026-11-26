@@ -37,10 +37,12 @@ import {
   parseOfficeServerMessage,
   PROTOCOL_VERSION,
   type AgentFact,
+  type AttemptFact,
   type Facts,
   type FloorDriveRefusalReason,
   type Handoff,
   type ParseResult,
+  type TaskFact,
   type WorkflowFact,
 } from "./index.js";
 
@@ -155,6 +157,19 @@ const expertCreationSuggestion = {
 };
 const createExpertFromSuggestion = { type: "create-expert-from-suggestion", v, request: "make-x-0123456789", expertCreationSuggestionId: "o-4f9c2a", key: "pairing-tokens", subject: expertCreationSuggestion.subject, model: "sonnet", project: isoplan, area: ["packages/server/src/pairing", "docs/adr/0004-*.md"], proof: expertCreationSuggestion.proof, by: sam };
 const area = { folder: "packages/server/src/pairing", reads: 14, searches: 9, tokens: 36000, ms: 750000, corrections: 1 };
+
+const taskFact: TaskFact = {
+  id: "t-2",
+  spec: "Add the task store.",
+  deps: ["t-1"],
+  lead: "claude-code:s1",
+  createdBy: { id: "claude:adam", name: "Adam" },
+  state: "working",
+  attempt: "a-1",
+  failures: 0,
+  createdAt: at,
+};
+const attemptFact: AttemptFact = { id: "a-1", task: "t-2", session: "claude-code:s2", state: "working", outcome: null, startedAt: at };
 
 const valid = {
   hello: {
@@ -301,6 +316,13 @@ const valid = {
   "expert-creation-suggestion-ended expired": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "expired" },
   "expert-creation-suggestion-ended refused": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "refused" },
   "experts with areas": { type: "experts", v, experts: [{ ...expertListing, areas: ["docs/adr", "CONTEXT.md"] }] },
+  "task-create": { type: "task-create", v, key: "toolu_10", spec: "Add the task store.", deps: ["t-1"] },
+  "attempt-start": { type: "attempt-start", v, key: "toolu_11", task: "t-2", session: "claude-code:s2" },
+  "task-message report": { type: "task-message", v, key: "toolu_12", task: "t-2", attempt: "a-1", kind: "report", outcome: "failed", text: "I added the store. Its tests fail on Windows. The paths are left." },
+  "task-message escalation": { type: "task-message", v, key: "toolu_13", task: "t-2", attempt: "a-1", kind: "escalation", text: "The migration needs a decision." },
+  task: { type: "task", v, key: "toolu_11", task: taskFact, attempts: [attemptFact] },
+  "task settled": { type: "task", v, key: "toolu_12", task: { ...taskFact, spec: null, state: "done", settledAt: at }, attempts: [{ ...attemptFact, state: "done", outcome: "succeeded", endedAt: at }] },
+  "task-refused": { type: "task-refused", v, key: "toolu_12", code: "not-owner", instead: "Only the session of the task's latest attempt can message for it, so send it from that session." },
 };
 
 const parsers = {
@@ -422,6 +444,13 @@ const parsers = {
   "expert-creation-suggestion-ended expired": parseOfficeServerMessage,
   "expert-creation-suggestion-ended refused": parseOfficeServerMessage,
   "experts with areas": parseDataLayerMessage,
+  "task-create": parseDataLayerMessage,
+  "attempt-start": parseDataLayerMessage,
+  "task-message report": parseDataLayerMessage,
+  "task-message escalation": parseDataLayerMessage,
+  task: parseOfficeServerMessage,
+  "task settled": parseOfficeServerMessage,
+  "task-refused": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -544,6 +573,13 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "expert-creation-suggestion-ended expired": [{ ...valid["expert-creation-suggestion-ended expired"], why: "withdrawn" }, "why"],
   "expert-creation-suggestion-ended refused": [{ ...valid["expert-creation-suggestion-ended refused"], why: "no-draft" }, "why"],
   "experts with areas": [{ ...valid["experts with areas"], experts: [{ ...expertListing, areas: ["../x"] }] }, "experts[0].areas[0]"],
+  "task-create": [{ ...valid["task-create"], deps: ["t 1"] }, "deps[0]"],
+  "attempt-start": [{ ...valid["attempt-start"], key: "" }, "key"],
+  "task-message report": [{ ...valid["task-message report"], outcome: undefined }, "outcome"],
+  "task-message escalation": [{ ...valid["task-message escalation"], outcome: "succeeded" }, "outcome"],
+  task: [{ ...valid.task, task: { ...taskFact, state: "blocked" } }, "task.state"],
+  "task settled": [{ ...valid["task settled"], attempts: [{ ...attemptFact, outcome: "partly" }] }, "attempts[0].outcome"],
+  "task-refused": [{ ...valid["task-refused"], instead: "" }, "instead"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {
