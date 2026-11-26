@@ -12,6 +12,7 @@ import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { openSideLink } from "../handoff/connection.js";
 import type { Told } from "../pipe/pipe.js";
+import type { Sent } from "../runner/outbox.js";
 import { TokenExpired } from "../ask/ask.js";
 import { askIn, CONNECT_MS, hello, machinePairing } from "../ask/machine.js";
 import { checkEscalation, checkGate, checkReport, sendEscalation, sendGate, sendReport, type TaskReport } from "./report.js";
@@ -35,7 +36,7 @@ export interface MachineReport extends Omit<TaskReport, "task" | "attempt" | "ou
   scan(text: string): Promise<string | null>;
 }
 
-export async function reportFromMachine(a: MachineReport): Promise<Told> {
+export async function reportFromMachine(a: MachineReport): Promise<Sent> {
   const what: TaskSend = a.kind ?? "report";
   const unreachableReportText = (words: string) => unreachableTaskText(what, words);
   const problem = a.kind === "escalation" ? checkEscalation(a) : a.kind === "gate" ? checkGate(a, a.sessions !== undefined) : checkReport(a);
@@ -55,13 +56,13 @@ export async function reportFromMachine(a: MachineReport): Promise<Told> {
       const token = await pairing.token();
       const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
       const link = await openSideLink(office.server, said, CONNECT_MS).catch((err: Error) => err);
-      if (link instanceof Error) return { text: unreachableReportText(link.message), failed: true };
+      if (link instanceof Error) return { text: unreachableReportText(link.message), failed: true, offline: true };
       try {
         if (a.kind === "escalation") return await sendEscalation(link, { key: a.key, task: a.task!, attempt: a.attempt!, text: a.text, ...(a.details !== undefined && { details: a.details }) });
         if (a.kind === "gate") return await sendGate(link, a);
         return await sendReport(link, a as TaskReport);
       } catch (err) {
-        if (!(err instanceof TokenExpired) || tries > 0) return { text: unreachableReportText(String((err as Error)?.message ?? err)), failed: true };
+        if (!(err instanceof TokenExpired) || tries > 0) return { text: unreachableReportText(String((err as Error)?.message ?? err)), failed: true, ...(!(err instanceof TokenExpired) && { offline: true as const }) };
         await pairing.expired(token);
       } finally {
         await link.close();

@@ -19,6 +19,10 @@ export const REPLY_TOOL_DESCRIPTION = [
   "Answer from the task and your person's instructions. If they don't answer it, ask your person first (AskUserQuestion), then reply with what they said.",
 ].join("\n");
 
+/** What a session working on an attempt is told when it calls AskUserQuestion, which is refused there (ADR 0014). */
+export const NO_LOCAL_QUESTION =
+  "This session works on a task for its lead, and nobody sees its terminal, so it can't ask with a local question prompt. Ask your lead with ask_lead instead, or escalate if only it can act, then end your turn.";
+
 /** What the agent is told when no office has said this session works on an attempt. */
 export const NO_LEAD = "This session isn't working on a task Isoplan started it for, so it has no lead to ask: ask your person in your reply instead.";
 

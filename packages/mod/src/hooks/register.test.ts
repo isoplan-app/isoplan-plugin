@@ -1281,6 +1281,24 @@ test("hooks: a session started for a task gets ask_lead, which asks for its atte
   expect(h.ran[1]!.stdin).toBe("Isoplan: your lead answered your question q-1. You asked:\n> Keep files in the record?\n\nIts answer, as it wrote it:\n> Yes.\n\nCarry on with your task.");
 });
 
+test("hooks: a session started for a task is refused AskUserQuestion, told to ask its lead instead, and the prompt never runs (ADR 0014)", async () => {
+  const h = await start([connected, attemptRights], { stays: true, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  const next = vi.fn();
+  expect(await hooks["tool.call"]!(h.$, { tool: "AskUserQuestion", tool_use_id: "toolu_q", questions: [] }, next)).toEqual({ deny: expect.stringMatching(/Ask your lead with ask_lead instead/) });
+  expect(next).not.toHaveBeenCalled();
+});
+
+test("hooks: the office's refusal of a message the Isoplan app held while it couldn't be reached wakes the agent with it (isoplan-app#356)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "held-ended", text: "Isoplan: the office refused your report." }]);
+  await vi.waitFor(() => expect(h.ran).toEqual([{ argv: [...SCRIPT, "--wake"], stdin: "Isoplan: the office refused your report." }]));
+});
+
 test("hooks: a question from a session this one started wakes the lead with it and the reply tool, acked once it went in; reply answers it through the office it came through (#361)", async () => {
   const lines = feed();
   const h = await start([connected], { stays: true, feed: lines, run: driven });

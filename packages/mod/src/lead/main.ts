@@ -41,7 +41,7 @@ export async function runStartSession(argv: string[], stdin: string): Promise<{ 
     return { text: "The call's input wasn't JSON.", code: 2 };
   }
   const deps = Array.isArray(input.deps) ? input.deps.filter((d): d is string => typeof d === "string") : [];
-  const unreachable = { text: unreachableText("this session can't reach Isoplan's runner on this machine"), code: 2 as const };
+  const unreachable = { text: unreachableText("this session can't reach the Isoplan app on this machine"), code: 2 as const };
   let said: Told | null = null;
   try {
     const { dir: claudeDir } = claudePaths(process.env, os.homedir());

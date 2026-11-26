@@ -108,6 +108,9 @@
 // wakes the session that put it up. Once either went in, it is acked (dist/ask.js --ack-escalation,
 // --ack-gate), as a report is.
 //
+// In a session working on an attempt, AskUserQuestion is refused, saying to use ask_lead: nobody
+// sees its terminal, and its lead can't see the prompt (ADR 0014).
+//
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
 // waits for an answer from the floor too. One that comes first answers the call in the dialog's
@@ -153,7 +156,7 @@
 // the file the line names. One for a session id the process has left (a /clear) is not submitted.
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
-import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
+import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
@@ -341,6 +344,8 @@ export function register(on: On): void {
     if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
     if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
     if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
+    // A session working on an attempt never asks with a local prompt: its lead can't see it (ADR 0014).
+    if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
     try {
       void checkSession($);
@@ -752,6 +757,11 @@ function handle($: Host, text: string): void {
       break;
     case "expert-ready":
       expertReady($, line);
+      break;
+    case "held-ended":
+      if (!lead) break;
+      notes.set(lead, [...(notes.get(lead) ?? []), { text: line.text, at: arrivals++ }]);
+      void wake($);
       break;
     case "asked":
       addReply($, line);

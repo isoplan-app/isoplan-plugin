@@ -108,6 +108,7 @@ import { leadFromMachine } from "../ask/lead.js";
 import { askExpertFromMachine } from "../ask/expert-machine.js";
 import { startSessionFromMachine } from "../lead/machine.js";
 import { reportFromMachine } from "../task/machine.js";
+import { createOutbox } from "./outbox.js";
 import { hostExperts } from "./expert-link.js";
 import { createExperts, expertIgnored, forOffice, type Experts } from "./experts.js";
 import type { Woken } from "../pipe/pipe.js";
@@ -259,17 +260,22 @@ async function worker(): Promise<number> {
   // The expert creation suggestions (expert-creation-suggestions.ts), made once the offices' links and the experts are; a session's
   // report and its hooks module reach them from the start, so they are looked up when used.
   let expertCreationSuggestionsOnceStarted: ExpertCreationSuggestions | null = null;
-  const pipe = await createPipeServer({
+  // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
+  const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
     onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
     // A question for the room, or for a session's lead and the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362).
-    ask: (request) => (request.lead || request.reply !== undefined || request.message ? leadFromMachine : askFromMachine)({ ...request, appDir, scan: scanText }),
+    ask: (request) =>
+      request.lead || request.reply !== undefined || request.message
+        ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({ ...request, appDir, scan: scanText }))
+        : askFromMachine({ ...request, appDir, scan: scanText }),
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
-    report: (request) => reportFromMachine({ ...request, appDir, scan: scanText }),
+    report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
@@ -746,7 +752,7 @@ async function worker(): Promise<number> {
     },
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
     // Nor while it reports sessions: their links, and the pairing they share, would end with it.
-    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertCreationSuggestions.idle(),
+    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
     lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
     // An expert's host stays up to answer it.
     keep: async () => drive.held() > 0 || hosted.hosted().length > 0 || (await settings()).startAtLogin,
@@ -759,6 +765,7 @@ async function worker(): Promise<number> {
   live = links.live;
   const ended = await links.ended;
   for (const host of hosts) host.stop();
+  outbox.stop();
   // Each session's link closes, and its log says so, before the worker exits; one stuck in a pass is left after STOP_WAIT_MS (reporting.ts).
   await reporting.stop();
   await pipe?.close();

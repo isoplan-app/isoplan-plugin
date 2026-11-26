@@ -57,7 +57,7 @@ export async function runReport(argv: string[], stdin: string): Promise<{ text: 
   if (problem) return { text: problem, code: 2 };
   const what: TaskSend = kind ?? "report";
   const unreachableReportText = (words: string) => unreachableTaskText(what, words);
-  const unreachable = { text: unreachableReportText("this session can't reach Isoplan's runner on this machine"), code: 2 as const };
+  const unreachable = { text: unreachableReportText("this session can't reach the Isoplan app on this machine"), code: 2 as const };
   let said: Told | null = null;
   try {
     const { dir: claudeDir } = claudePaths(process.env, os.homedir());
@@ -98,7 +98,7 @@ export async function runReport(argv: string[], stdin: string): Promise<{ text: 
   // Set in the pipe's callback, which TypeScript doesn't follow.
   const told = said as Told | null;
   if (told) return { text: told.text, code: told.failed ? 2 : 0 };
-  return { text: kind ? `Isoplan's runner stopped before it said whether the office took the ${what}, so it may have. Call it again the same way: if the office took it, it answers as it stands.` : RUNNER_STOPPED_REPORT, code: 2 };
+  return { text: kind ? `The Isoplan app stopped before it said whether the office took the ${what}, so it may have. Call it again the same way: if the office took it, it answers as it stands.` : RUNNER_STOPPED_REPORT, code: 2 };
 }
 
 // Run as dist/report.js, it reports and prints; imported (its tests), it does nothing.

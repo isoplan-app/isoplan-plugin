@@ -1208,10 +1208,18 @@ export function createDriver(o: DriverOptions): Driver {
     if (!s.child) return "not-driven";
     const until = Date.now() + WAKE_WAIT_MS;
     while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until)
+      // Whichever ends the wait takes the other two away, so a long wait leaves no callbacks behind.
       await new Promise<void>((go) => {
-        const timer = setTimeout(go, until - Date.now());
-        gone?.addEventListener("abort", () => go(), { once: true });
-        s.turnOver.push(() => (clearTimeout(timer), go()));
+        const done = () => {
+          clearTimeout(timer);
+          gone?.removeEventListener("abort", done);
+          const i = s.turnOver.indexOf(done);
+          if (i >= 0) s.turnOver.splice(i, 1);
+          go();
+        };
+        const timer = setTimeout(done, until - Date.now());
+        gone?.addEventListener("abort", done, { once: true });
+        s.turnOver.push(done);
       });
     return new Promise<Woken>((resolve) =>
       queue(s, async () => {

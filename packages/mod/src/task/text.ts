@@ -35,7 +35,7 @@ export const unreachableTaskText = (what: TaskSend, words: string) => `The ${wha
 export const unreachableReportText = (words: string) => unreachableTaskText("report", words);
 
 export const RUNNER_STOPPED_REPORT =
-  "Isoplan's runner stopped before it said whether the office took the report, so it may have. Call report again with the same report: if the office took it, it says this attempt has ended.";
+  "The Isoplan app stopped before it said whether the office took the report, so it may have. Call report again with the same report: if the office took it, it says this attempt has ended.";
 
 // What the task's state means for the lead now.
 function next(m: TaskReportMessage): string {
@@ -112,3 +112,22 @@ export function gateEndText(m: GateMessage): string {
   }
   return `Isoplan: ${m.by ?? "your person"} decided your gate on task ${m.task}: "${m.choice}". Go on with the task as that says.`;
 }
+
+/** What the Isoplan app holds while the office can't be reached (isoplan-app#356, runner/outbox.ts). */
+export type HeldKind = TaskSend | "question" | "answer" | "message";
+
+const HELD_THEN: Record<HeldKind, string> = {
+  report: "End your turn now: if the office refuses it, Isoplan wakes you with why.",
+  escalation: "End your turn now: Isoplan wakes you with your lead's next message, or with why if the office refuses it.",
+  gate: "End your turn now: your person's choice wakes you once they made it, or Isoplan wakes you with why if the office refuses it.",
+  question: "End your turn now: Isoplan wakes you with the answer, or with why if the office refuses it.",
+  answer: "Carry on: if the office refuses it, Isoplan tells you why.",
+  message: "Carry on, and end your turn when you have nothing else to do: if the office refuses it, Isoplan tells you why.",
+};
+
+/** What the agent is told of a message the Isoplan app holds: it goes once the office can be reached, so don't send it again. */
+export const heldText = (what: HeldKind) =>
+  `The office can't be reached just now, so the Isoplan app on this computer holds your ${what} and sends it once it can, as this same call. Don't send it again. ${HELD_THEN[what]}`;
+
+/** The note the agent is woken with when the office refused a message the Isoplan app held. */
+export const heldRefusedText = (what: HeldKind, said: string) => `Isoplan: the office refused your ${what} that the Isoplan app held while the office couldn't be reached. It said:\n> ${said.split("\n").join("\n> ")}`;

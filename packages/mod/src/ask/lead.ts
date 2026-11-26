@@ -16,6 +16,7 @@ import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { openSideLink, type SideLink } from "../handoff/connection.js";
 import type { Told } from "../pipe/pipe.js";
+import type { Sent } from "../runner/outbox.js";
 import { TokenExpired } from "./ask.js";
 import { answeredAlreadyText, askedLeadText, messageSentText, notAskedText, notMessagedText, notRepliedText, repliedText, unreachableLeadText, unreachableMessageText, unreachableReplyText } from "./lead-text.js";
 import { askIn, CONNECT_MS, hello, machinePairing } from "./machine.js";
@@ -113,7 +114,7 @@ const KINDS = {
 };
 
 /** Asks the lead, replies as it, or messages a session it started, from this machine: what the agent is told. */
-export async function leadFromMachine(a: MachineLead): Promise<Told> {
+export async function leadFromMachine(a: MachineLead): Promise<Sent> {
   const kind = a.message ? "message" : a.reply === undefined ? "ask" : "reply";
   const { unreachable, what, give, max } = KINDS[kind];
   const text = ((kind === "message" ? a.message!.text : kind === "ask" ? a.question : a.answer) ?? "").trim();
@@ -136,12 +137,12 @@ export async function leadFromMachine(a: MachineLead): Promise<Told> {
       const token = await pairing.token();
       const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
       const link = await openSideLink(office.server, said, CONNECT_MS).catch((err: Error) => err);
-      if (link instanceof Error) return { text: unreachable(link.message), failed: true };
+      if (link instanceof Error) return { text: unreachable(link.message), failed: true, offline: true };
       try {
         if (kind === "message") return await messageSession(link, { key: a.key, attempt: a.message!.attempt, text });
         return kind === "ask" ? await askLead(link, { key: a.key, ...a.lead!, question: text }) : await replyToLead(link, { key: a.key, question: a.reply!, answer: text });
       } catch (err) {
-        if (!(err instanceof TokenExpired) || tries > 0) return { text: unreachable(String((err as Error)?.message ?? err)), failed: true };
+        if (!(err instanceof TokenExpired) || tries > 0) return { text: unreachable(String((err as Error)?.message ?? err)), failed: true, ...(!(err instanceof TokenExpired) && { offline: true as const }) };
         await pairing.expired(token);
       } finally {
         await link.close();

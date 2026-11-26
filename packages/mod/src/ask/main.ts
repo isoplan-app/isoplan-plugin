@@ -43,7 +43,7 @@ const unreachableFor = (argv: string[]): Told => ({
   text: argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
   failed: true,
 });
-const RUNNER_UNREACHABLE = "this session can't reach Isoplan's runner on this machine";
+const RUNNER_UNREACHABLE = "this session can't reach the Isoplan app on this machine";
 
 async function main(argv: string[]): Promise<Told> {
   const session = flag(argv, "--session");

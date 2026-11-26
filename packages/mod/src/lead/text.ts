@@ -55,7 +55,7 @@ export const waitingText = (a: { task: string; running: number; cap: number }) =
 export const refusedText = (a: { task: string | null; instead: string }) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
 
 export const RUNNER_STOPPED =
-  "Isoplan's runner stopped before it said whether the session started, so it may have. Calling start_session again starts another session for a new task, so first ask your person to look on the floor for a session this one started for it.";
+  "The Isoplan app stopped before it said whether the session started, so it may have. Calling start_session again starts another session for a new task, so first ask your person to look on the floor for a session this one started for it.";
 
 /** A start that waited, once it went (isoplan-app#253): the lead is woken with it. */
 export const waitedStartedText = (a: { session: string; task: string; attempt: string | null }) => `Isoplan: the start that waited went. ${startedText(a)}`;
