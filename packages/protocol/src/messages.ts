@@ -660,6 +660,16 @@ export const TaskCancelMessageSchema = z.object({
   attempt: TaskIdSchema.optional(),
 });
 
+/**
+ * The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+ * own: the server stops sending its `task-report` again.
+ */
+export const TaskReportAckMessageSchema = z.object({
+  type: z.literal("task-report-ack"),
+  v: Version,
+  attempt: TaskIdSchema,
+});
+
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
 // session's area facts, when the session would have been helped by an expert on one folder of its
 // repo. It drafts one on its machine, with no hooks, checks the draft for secrets there (a match means
@@ -951,6 +961,7 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AttemptStartMessageSchema,
   TaskMessageSchema,
   TaskCancelMessageSchema,
+  TaskReportAckMessageSchema,
   TaskStartMessageSchema,
 ]);
 
@@ -1522,7 +1533,9 @@ export const AttemptRightsMessageSchema = z.object({
 /**
  * A report from the session of one of the lead's attempts (isoplan-app#360), sent on the lead's own
  * link once the server took it, so a lead that has ended its turn is woken with it: the task as it
- * stands after it, the attempt that reported, and the report's `text`, `files` and `pr`.
+ * stands after it, the attempt that reported, and the report's `text`, `files` and `pr`. It is sent
+ * again when the lead next links, and every few minutes, until the lead acks it (`task-report-ack`)
+ * or its text is deleted, so the same report may come more than once.
  */
 export const TaskReportMessageSchema = z.object({
   type: z.literal("task-report"),
@@ -1566,6 +1579,7 @@ export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;
 export type TaskCancelMessage = z.infer<typeof TaskCancelMessageSchema>;
+export type TaskReportAckMessage = z.infer<typeof TaskReportAckMessageSchema>;
 export type TaskStartMessage = z.infer<typeof TaskStartMessageSchema>;
 export type TaskStart = z.infer<typeof TaskStartSchema>;
 export type LeadRightsMessage = z.infer<typeof LeadRightsMessageSchema>;
