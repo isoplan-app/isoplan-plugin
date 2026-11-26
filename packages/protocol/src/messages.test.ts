@@ -339,6 +339,10 @@ const valid = {
   "lead-question": { type: "lead-question", v, question: "q-1", task: "t-2", attempt: "a-1", session: "claude-code:s2", text: "Should the store keep files in the attempt's record?" },
   "lead-question-ack": { type: "lead-question-ack", v, question: "q-1" },
   "lead-reply": { type: "lead-reply", v, key: "toolu_20", question: "q-1", answer: "Yes, and delete them with its text." },
+  "message-session": { type: "message-session", v, key: "toolu_21", attempt: "a-1", text: "Keep the files in the attempt's record too." },
+  "task message sent": { type: "task", v, key: "toolu_21", task: taskFact, attempts: [attemptFact], message: { id: "m-1", delivery: "turn-end", attempt: "a-1", session: "claude-code:s2" } },
+  "lead-message": { type: "lead-message", v, message: "m-1", task: "t-2", attempt: "a-2", lead: "claude-code:s1", from: "lead", followUp: true, text: "Now add the migration." },
+  "lead-message-ack": { type: "lead-message-ack", v, message: "m-1" },
   "asked of the lead": { type: "asked", v, question: "q-1", text: "Should the store keep files in the attempt's record?", state: "answered", answer: "Yes, and delete them with its text.", owner: "Adam", key: "toolu_19", lead: "claude-code:s1" },
 };
 
@@ -484,6 +488,10 @@ const parsers = {
   "lead-question": parseOfficeServerMessage,
   "lead-question-ack": parseDataLayerMessage,
   "lead-reply": parseDataLayerMessage,
+  "message-session": parseDataLayerMessage,
+  "task message sent": parseOfficeServerMessage,
+  "lead-message": parseOfficeServerMessage,
+  "lead-message-ack": parseDataLayerMessage,
   "asked of the lead": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
@@ -630,6 +638,10 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "lead-question": [{ ...valid["lead-question"], attempt: "a 1" }, "attempt"],
   "lead-question-ack": [{ ...valid["lead-question-ack"], question: "" }, "question"],
   "lead-reply": [{ ...valid["lead-reply"], answer: " " }, "answer"],
+  "message-session": [{ ...valid["message-session"], text: "x".repeat(8001) }, "text"],
+  "task message sent": [{ ...valid["task message sent"], message: { id: "m-1", delivery: "now", attempt: "a-1", session: "claude-code:s2" } }, "message.delivery"],
+  "lead-message": [{ ...valid["lead-message"], from: "room" }, "from"],
+  "lead-message-ack": [{ ...valid["lead-message-ack"], message: "" }, "message"],
   "asked of the lead": [{ ...valid["asked of the lead"], lead: "" }, "lead"],
 };
 

@@ -712,6 +712,34 @@ export const LeadReplyMessageSchema = z.object({
   answer: z.string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH),
 });
 
+/** The longest message a lead, or its person from the floor, sends a session it started (isoplan-app#362). */
+export const MAX_LEAD_MESSAGE_LENGTH = 8000;
+
+/**
+ * The lead messages the session of `attempt`, one of its own (isoplan-app#362, ADR 0014), to steer it
+ * or give it follow-up work. `key` is the tool call's id: sent again under it, it is the same message.
+ * While the attempt owns its task and hasn't ended, the message waits for the session's turn to end
+ * (`turn-end`). Once it has ended, reported or cancelled, and the task is done or ready, the message
+ * starts a follow-up: a new attempt at the task, in the same session (`follow-up`). Answered `task`,
+ * with `message`, saying which; or refused `not-lead`, when another session leads the task,
+ * `not-owner`, when a later attempt owns it, `settled`, when it failed or was cancelled, or
+ * `session-gone`, when the office no longer holds the session for a follow-up.
+ */
+export const MessageSessionMessageSchema = z.object({
+  type: z.literal("message-session"),
+  v: Version,
+  key: TaskKey,
+  attempt: TaskIdSchema,
+  text: z.string().trim().min(1).max(MAX_LEAD_MESSAGE_LENGTH),
+});
+
+/** The session's agent was shown the `lead-message` `message` (isoplan-app#362): the server stops sending it again. */
+export const LeadMessageAckMessageSchema = z.object({
+  type: z.literal("lead-message-ack"),
+  v: Version,
+  message: RequestId,
+});
+
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
 // session's area facts, when the session would have been helped by an expert on one folder of its
 // repo. It drafts one on its machine, with no hooks, checks the draft for secrets there (a match means
@@ -1008,6 +1036,8 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AskLeadMessageSchema,
   LeadQuestionAckMessageSchema,
   LeadReplyMessageSchema,
+  MessageSessionMessageSchema,
+  LeadMessageAckMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1515,8 +1545,21 @@ export const TaskStartSchema = z.discriminatedUnion("state", [
 ]);
 
 /**
- * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
- * the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
+ * How a `message-session` went (isoplan-app#362): the message `id`, for `session`, on `attempt`.
+ * `turn-end`: the attempt is working, so the session is given the message once its turn ends.
+ * `follow-up`: the attempt had ended, so `attempt` is a new one at the task, in the same session,
+ * which it reports once; the session is woken with the message.
+ */
+export const SessionMessageSentSchema = z.object({
+  id: RequestId,
+  delivery: z.enum(["turn-end", "follow-up"]),
+  attempt: TaskIdSchema,
+  session: z.string().min(1),
+});
+
+/**
+ * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.16.0):
+ * the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
  */
 export const TaskAnswerMessageSchema = z.object({
   type: z.literal("task"),
@@ -1525,6 +1568,7 @@ export const TaskAnswerMessageSchema = z.object({
   task: TaskFactSchema,
   attempts: z.array(AttemptFactSchema),
   start: TaskStartSchema.optional(),
+  message: SessionMessageSentSchema.optional(),
 });
 
 /**
@@ -1539,8 +1583,9 @@ export const TaskAnswerMessageSchema = z.object({
  * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
  * start-failed: it couldn't start one, and the attempt was cancelled.
  * For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
+ * For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question", "session-gone"]);
 
 /** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
@@ -1613,6 +1658,26 @@ export const LeadQuestionMessageSchema = z.object({
   text: z.string().min(1).max(MAX_QUESTION_LENGTH),
 });
 
+/**
+ * A message to this session from its lead, or from the lead's person on the floor (`from`), on
+ * `attempt` of `task` (isoplan-app#362), sent on the session's own link. With `followUp`, `attempt`
+ * is a new attempt at the task, started by the message, which the session reports once; without, it
+ * steers the attempt the session works on, and is given to its agent once its turn ends. It is sent
+ * again when the session links, and every few minutes, until it acks it (`lead-message-ack`), so the
+ * same message may come more than once.
+ */
+export const LeadMessageSchema = z.object({
+  type: z.literal("lead-message"),
+  v: Version,
+  message: RequestId,
+  task: TaskIdSchema,
+  attempt: TaskIdSchema,
+  lead: z.string().min(1),
+  from: z.enum(["lead", "person"]),
+  followUp: z.boolean(),
+  text: z.string().min(1).max(MAX_LEAD_MESSAGE_LENGTH),
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -1640,12 +1705,17 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   AttemptRightsMessageSchema,
   TaskReportMessageSchema,
   LeadQuestionMessageSchema,
+  LeadMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;
 export type LeadQuestionAckMessage = z.infer<typeof LeadQuestionAckMessageSchema>;
 export type LeadReplyMessage = z.infer<typeof LeadReplyMessageSchema>;
 export type LeadQuestionMessage = z.infer<typeof LeadQuestionMessageSchema>;
+export type MessageSessionMessage = z.infer<typeof MessageSessionMessageSchema>;
+export type LeadMessageAckMessage = z.infer<typeof LeadMessageAckMessageSchema>;
+export type LeadMessage = z.infer<typeof LeadMessageSchema>;
+export type SessionMessageSent = z.infer<typeof SessionMessageSentSchema>;
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;
