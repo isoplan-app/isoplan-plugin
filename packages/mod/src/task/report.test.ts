@@ -4,8 +4,8 @@
 import { PROTOCOL_VERSION, type DataLayerMessage, type OfficeServerMessage, type TaskFact, type TaskReportMessage } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import type { SideLink } from "../handoff/connection.js";
-import { checkReport, sendReport } from "./report.js";
-import { leadReportText, notReportedText, reportedText } from "./text.js";
+import { checkEscalation, checkGate, checkReport, sendEscalation, sendGate, sendReport } from "./report.js";
+import { escalatedText, gatedText, leadGatedText, notReportedText, notSentText, leadReportText, reportedText } from "./text.js";
 
 const v = PROTOCOL_VERSION;
 const at = "2026-11-26T12:00:00.000Z";
@@ -78,4 +78,32 @@ test("the lead's note quotes the report, names its files and pull request, and s
   );
   expect(leadReportText({ ...m, task: task({ state: "done" }), files: undefined, pr: undefined }).split("\n").at(-1)).toBe("The task is done.");
   expect(leadReportText({ ...m, task: task({ state: "failed", failures: 3 }) })).toMatch(/The task failed: 3 attempts failed/);
+});
+
+test("an escalation goes under the call's id with its reason and details, and a gate with its options, or a lead's with how many sessions; refused, the agent is told what to do instead", async () => {
+  const { link, sent } = fakeServer((m) => {
+    const key = (m as { key: string }).key;
+    if (m.type === "task-gate") return key === "toolu_4" ? { type: "task-refused", v, key, code: "within-cap", instead: "This session may have 8 sessions running at once already, so start them without asking." } : { type: "gate", v, key, gate: "g-1", state: "open" };
+    return { type: "task", v, key, task: task({ state: "waiting" }), attempts: [] };
+  });
+  expect(await sendEscalation(link, { key: "toolu_1", task: "t-1", attempt: "a-1", text: " I can't reach the database. ", details: "The tunnel refuses this key." })).toEqual({ text: escalatedText("t-1") });
+  expect(await sendGate(link, { key: "toolu_2", task: "t-1", attempt: "a-1", text: "Drop the old column now?", options: [{ label: " Drop it now " }, { label: "Keep it", description: " Drop it next release. " }] })).toEqual({ text: gatedText("t-1") });
+  expect(await sendGate(link, { key: "toolu_3", text: "Eight packages build apart.", sessions: 8 })).toEqual({ text: leadGatedText(8) });
+  expect(sent).toEqual([
+    { type: "task-message", v, key: "toolu_1", task: "t-1", attempt: "a-1", kind: "escalation", text: "I can't reach the database.", details: "The tunnel refuses this key." },
+    { type: "task-gate", v, key: "toolu_2", question: "Drop the old column now?", task: "t-1", attempt: "a-1", options: [{ label: "Drop it now" }, { label: "Keep it", description: "Drop it next release." }] },
+    { type: "task-gate", v, key: "toolu_3", question: "Eight packages build apart.", sessions: 8 },
+  ]);
+  expect(await sendGate(link, { key: "toolu_4", text: "More.", sessions: 8 })).toEqual({ text: notSentText("gate", "This session may have 8 sessions running at once already, so start them without asking."), failed: true });
+});
+
+test("an escalation needs its reason, and a gate its question and 2 to 4 options of their own, or a lead's how many sessions", () => {
+  expect(checkEscalation({ text: " " })).toMatch(/reason/);
+  expect(checkEscalation({ text: "Blocked.", details: 3 })).toMatch(/details/);
+  expect(checkEscalation({ text: "Blocked." })).toBeNull();
+  expect(checkGate({ text: "Which?", options: [{ label: "A" }] }, false)).toMatch(/2 to 4 options/);
+  expect(checkGate({ text: "Which?", options: [{ label: "A" }, { label: "A" }] }, false)).toMatch(/label of its own/);
+  expect(checkGate({ text: "Which?", options: [{ label: "A" }, { label: "B" }] }, false)).toBeNull();
+  expect(checkGate({ text: "More.", sessions: 1 }, true)).toMatch(/whole number from 2/);
+  expect(checkGate({ text: "More.", sessions: 8 }, true)).toBeNull();
 });

@@ -30,10 +30,11 @@ export function leadBriefText(cap: number): string {
     "Isoplan lets this session start sessions for its tasks. Each is a new Claude Code session on your person's computer, working headless in a worktree of its own, shown on the floor as started by this session.",
     "Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report. You may still make small edits yourself.",
     "- Give each session one task, written so it stands on its own: it hasn't seen this conversation. Name the tasks it must wait for in deps, by their ids.",
-    `- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first, saying how many sessions and why.`,
+    `- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first with gate, saying how many sessions and why.`,
     "- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
     "- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
     "- To steer a session, or give it more work on its task once it has reported, call message with its attempt_id: a working session gets it once its turn ends, and a finished one starts a follow-up attempt in the same session.",
+    "- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan: start its task again with start_session and its task_id.",
     "- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails.",
   ].join("\n");
 }
@@ -49,7 +50,7 @@ export const startedText = (a: { session: string; task: string; attempt: string 
   `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
 
 export const waitingText = (a: { task: string; running: number; cap: number }) =>
-  `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first, saying how many and why.`;
+  `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
 
 export const refusedText = (a: { task: string | null; instead: string }) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
 

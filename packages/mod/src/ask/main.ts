@@ -8,6 +8,8 @@
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-question <question>  the lead was shown that question
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --key <id> --message <attempt>  the lead's message tool: the message on stdin (isoplan-app#362)
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-message <message>  the session was shown that message from its lead
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-escalation <id>  the lead was shown that escalation (isoplan-app#363)
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-gate <gate>  the session was shown how its decision gate ended
 //   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359); 3 when it drives it but couldn't now
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
@@ -51,17 +53,19 @@ async function main(argv: string[]): Promise<Told> {
   const ackQuestion = flag(argv, "--ack-question") ?? undefined;
   const reply = flag(argv, "--reply") ?? undefined;
   const ackMessage = flag(argv, "--ack-message") ?? undefined;
+  const ackEscalation = flag(argv, "--ack-escalation") ?? undefined;
+  const ackGate = flag(argv, "--ack-gate") ?? undefined;
   const messageTo = flag(argv, "--message") ?? undefined;
   const task = flag(argv, "--task");
   const attempt = flag(argv, "--attempt");
   const lead = argv.includes("--lead") && task && attempt ? { task, attempt } : undefined;
   const unreachable = unreachableFor(argv);
   if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>; or --lead --task <id> --attempt <id>; or --reply <question>; or --ack-question <question>; or --message <attempt>; or --ack-message <message>", failed: true };
-  const question = ack || ackReport || ackQuestion || ackMessage ? undefined : await readStdin();
+  const question = ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? undefined : await readStdin();
   const { dir: claudeDir } = claudePaths(process.env, os.homedir());
   const info = await readPipeInfo(claudeDir);
   if (!info) return unreachable;
-  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : messageTo ? { message: { attempt: messageTo, text: question ?? "" } } : reply !== undefined ? { reply, answer: question } : { question, ...(lead && { lead }) }) };
+  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : ackEscalation ? { ackEscalation } : ackGate ? { ackGate } : messageTo ? { message: { attempt: messageTo, text: question ?? "" } } : reply !== undefined ? { reply, answer: question } : { question, ...(lead && { lead }) }) };
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;

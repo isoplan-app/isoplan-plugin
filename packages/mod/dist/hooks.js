@@ -136,6 +136,8 @@ const REPORT_TOOL_DESCRIPTION = [
 ].join("\n");
 /** What the agent is told when no office has said this session works on an attempt. */
 const NO_ATTEMPT = "This session isn't working on a task Isoplan started it for, so there is nothing to report: tell your person in your reply instead.";
+/** What the agent is told when it escalates and no office has said this session works on an attempt. */
+const NO_ATTEMPT_TO_ESCALATE = "This session isn't working on a task Isoplan started it for, so it has no lead to escalate to: tell your person in your reply instead.";
 function next(m) {
 	if (m.task.state === "done") return "The task is done.";
 	if (m.task.state === "failed") return `The task failed: ${m.task.failures} attempts failed, so it can't be tried again. Tell your person, or plan the work another way.`;
@@ -150,6 +152,40 @@ function leadReportText(m) {
 		...m.pr ? [`Its pull request: ${m.pr}`] : [],
 		next(m)
 	].join("\n");
+}
+/** The escalate tool's description. */
+const ESCALATE_TOOL_DESCRIPTION = [
+	"Escalate to your lead when you are blocked and it must act: something only it can change or decide, not a question words can answer (use ask_lead for that).",
+	"- reason: one sentence saying what blocks you; details: what you tried and what you need, if it helps.",
+	"Your task waits until your lead acts. Then end your turn. Never poll or wait in a loop: Isoplan wakes you with your lead's next message."
+].join("\n");
+/** The gate tool's description, for a session started for a task. */
+const GATE_TOOL_DESCRIPTION = [
+	"Put up a decision gate on your task: a choice only your person may make, such as one with risk or cost they should own. They pick one of your options on the floor; nobody can answer it with words of their own.",
+	"- question: what is to be decided and why, on its own: they haven't seen this conversation.",
+	"- options: 2 to 4, each a short label and, if it helps, a description of what it means.",
+	"Your task is held until they pick. Then end your turn: their choice wakes you as your next turn. Never poll or wait in a loop."
+].join("\n");
+/** The gate tool's description, for a lead that may start sessions: asking its person for more at once than its cap. */
+const leadGateToolDescription = (cap) => [
+	`Ask your person, at a decision gate on the floor, to let this session run more than ${cap} of its sessions at once. Only they can allow it.`,
+	"- sessions: how many you want running at once; question: why, on its own: they haven't seen this conversation.",
+	"Starts past your cap wait meanwhile. Then end your turn: their choice wakes you as your next turn. Never poll or wait in a loop."
+].join("\n");
+/** The note the lead is woken with by an escalation: who is blocked and why, quoted, and what it can do. */
+function leadEscalationText(m) {
+	const said = m.stop ? "Isoplan escalated for it" : "It wrote";
+	return [
+		`Isoplan: session ${m.attempt.session} is blocked on task ${m.task.id} (attempt ${m.attempt.id}), and you must act. ${said}:`,
+		...[m.reason, ...m.details ? ["", m.details] : []].flatMap((text) => text.split("\n")).map((line) => `> ${line}`),
+		m.stop ? `Its session stopped without reporting, so it can't go on: to try again, call start_session with task_id ${m.task.id}, which replaces that attempt.` : `To unblock it, call message with attempt_id ${m.attempt.id}. If only your person can unblock it, ask them first, then message it.`
+	].join("\n");
+}
+/** The note the asker is woken with once its gate ended. */
+function gateEndText(m) {
+	if (m.state === "dropped") return `Isoplan: your decision gate${m.task ? ` on task ${m.task}` : ""} was dropped: ${m.note ?? "nobody can open it now."}`;
+	if (m.sessions !== void 0) return m.cap !== void 0 && m.cap >= m.sessions ? `Isoplan: ${m.by ?? "your person"} allowed this session ${m.sessions} sessions at once ("${m.choice}"). Starts that waited go as that allows.` : `Isoplan: ${m.by ?? "your person"} kept this session to ${m.cap ?? "its cap of"} sessions at once ("${m.choice}"). Plan the work within that.`;
+	return `Isoplan: ${m.by ?? "your person"} decided your gate on task ${m.task}: "${m.choice}". Go on with the task as that says.`;
 }
 //#endregion
 //#region src/lead/text.ts
@@ -173,10 +209,11 @@ function leadBriefText(cap) {
 		"Isoplan lets this session start sessions for its tasks. Each is a new Claude Code session on your person's computer, working headless in a worktree of its own, shown on the floor as started by this session.",
 		"Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report. You may still make small edits yourself.",
 		"- Give each session one task, written so it stands on its own: it hasn't seen this conversation. Name the tasks it must wait for in deps, by their ids.",
-		`- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first, saying how many sessions and why.`,
+		`- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first with gate, saying how many sessions and why.`,
 		"- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
 		"- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
 		"- To steer a session, or give it more work on its task once it has reported, call message with its attempt_id: a working session gets it once its turn ends, and a finished one starts a follow-up attempt in the same session.",
+		"- A session that escalates is blocked until you act: steer it with message, asking your person first if only they can unblock it. One whose session stopped without reporting is escalated by Isoplan: start its task again with start_session and its task_id.",
 		"- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails."
 	].join("\n");
 }
@@ -226,6 +263,8 @@ const notes = /* @__PURE__ */ new Map();
 const reports = /* @__PURE__ */ new Map();
 const leadQuestions = /* @__PURE__ */ new Map();
 const leadMessages = /* @__PURE__ */ new Map();
+const escalations = /* @__PURE__ */ new Map();
+const gateEnds = /* @__PURE__ */ new Map();
 let arrivals = 0;
 const replies = /* @__PURE__ */ new Map();
 const shown = /* @__PURE__ */ new Set();
@@ -253,6 +292,10 @@ let replyToolName = null;
 let replyToolAdding = false;
 let messageToolName = null;
 let messageToolAdding = false;
+let escalateToolName = null;
+let escalateToolAdding = false;
+let gateToolName = null;
+let gateToolDescribed = null;
 let asking = false;
 let lastError = null;
 const pairings = /* @__PURE__ */ new Map();
@@ -310,6 +353,8 @@ function register(on) {
 		if (askLeadToolName !== null && e.tool === askLeadToolName) return askLead($, e);
 		if (replyToolName !== null && e.tool === replyToolName) return reply($, e);
 		if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
+		if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
+		if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
 			checkSession($);
@@ -579,6 +624,8 @@ async function run($) {
 			reports.clear();
 			leadQuestions.clear();
 			leadMessages.clear();
+			escalations.clear();
+			gateEnds.clear();
 			replies.clear();
 			askedBy.clear();
 			toolAdded = false;
@@ -749,8 +796,13 @@ function handle($, text) {
 			break;
 		case "attempt-rights":
 			attemptRights = line;
-			addReportTool($);
-			addAskLeadTool($);
+			addTaskTools($);
+			break;
+		case "task-escalation":
+			taskEscalation($, line);
+			break;
+		case "gate":
+			gateEnded($, line);
 			break;
 		case "task-report":
 			taskReport($, line);
@@ -909,8 +961,7 @@ function leadMessage($, line) {
 			lead: line.lead,
 			server: line.server
 		};
-		addReportTool($);
-		addAskLeadTool($);
+		addTaskTools($);
 	}
 	notes.set(lead, [...notes.get(lead) ?? [], {
 		text: leadMessageText(line),
@@ -942,7 +993,65 @@ function ackMessage($, id, server) {
 		});
 	})().catch((err) => $.ui.log("isoplan: couldn't ack a message from the lead: " + message(err), { to: "debug" }));
 }
+function taskEscalation($, line) {
+	const held = escalations.get(line.escalation);
+	if (held === "shown") return ackLine($, "--ack-escalation", line.escalation, line.server, "an escalation");
+	if (!lead || held) return;
+	escalations.set(line.escalation, "held");
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: leadEscalationText(line),
+		at: arrivals++,
+		escalation: {
+			id: line.escalation,
+			server: line.server
+		}
+	}]);
+	wake($);
+}
+function gateEnded($, line) {
+	if (line.state === "open") return;
+	const held = gateEnds.get(line.gate);
+	if (held === "shown") return ackLine($, "--ack-gate", line.gate, line.server, "a decision gate's end");
+	if (!lead || held) return;
+	gateEnds.set(line.gate, "held");
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: gateEndText(line),
+		at: arrivals++,
+		gate: {
+			id: line.gate,
+			server: line.server
+		}
+	}]);
+	wake($);
+}
+function ackLine($, flag, id, server, what) {
+	(async () => {
+		const cwd = await $.session.cwd();
+		await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			...serverArgs(server),
+			flag,
+			id
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+	})().catch((err) => $.ui.log(`isoplan: couldn't ack ${what}: ` + message(err), { to: "debug" }));
+}
 function noteShown($, note) {
+	if (note.escalation) {
+		escalations.set(note.escalation.id, "shown");
+		ackLine($, "--ack-escalation", note.escalation.id, note.escalation.server, "an escalation");
+	}
+	if (note.gate) {
+		gateEnds.set(note.gate.id, "shown");
+		ackLine($, "--ack-gate", note.gate.id, note.gate.server, "a decision gate's end");
+	}
 	if (note.message) {
 		leadMessages.set(note.message.id, "shown");
 		ackMessage($, note.message.id, note.message.server);
@@ -1028,6 +1137,7 @@ function addStartTool($, cap) {
 		$.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
 	});
 	addMessageTool($);
+	addGateTool($, leadGateToolDescription(cap));
 }
 async function startSession($, e) {
 	const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
@@ -1118,6 +1228,157 @@ async function messageSession($, e) {
 	], text, "Your message couldn't be sent from here");
 }
 const startScript = ($) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
+function addTaskTools($) {
+	addReportTool($);
+	addAskLeadTool($);
+	addEscalateTool($);
+	addGateTool($, GATE_TOOL_DESCRIPTION);
+}
+function addEscalateTool($) {
+	if (escalateToolAdding) return;
+	escalateToolAdding = true;
+	$.tool.register({
+		name: "escalate",
+		description: ESCALATE_TOOL_DESCRIPTION,
+		inputSchema: {
+			type: "object",
+			properties: {
+				reason: {
+					type: "string",
+					description: "One sentence: what blocks you."
+				},
+				details: {
+					type: "string",
+					description: "What you tried and what you need, if it helps."
+				}
+			},
+			required: ["reason"]
+		},
+		isDeferred: false
+	}).then(({ tool }) => void (escalateToolName = tool)).catch((err) => {
+		escalateToolAdding = false;
+		$.ui.log("isoplan: the escalate tool couldn't be added: " + message(err), { to: "debug" });
+	});
+}
+function addGateTool($, description) {
+	if (gateToolDescribed === description) return;
+	gateToolDescribed = description;
+	const forTask = description === GATE_TOOL_DESCRIPTION;
+	const properties = forTask ? {
+		question: {
+			type: "string",
+			description: "What is to be decided and why, on its own."
+		},
+		options: {
+			type: "array",
+			minItems: 2,
+			maxItems: 4,
+			items: {
+				type: "object",
+				properties: {
+					label: { type: "string" },
+					description: { type: "string" }
+				},
+				required: ["label"]
+			},
+			description: "2 to 4 choices, each a short label and, if it helps, what it means."
+		}
+	} : {
+		sessions: {
+			type: "integer",
+			description: "How many of this session's sessions you want running at once."
+		},
+		question: {
+			type: "string",
+			description: "Why, on its own: your person hasn't seen this conversation."
+		}
+	};
+	$.tool.register({
+		name: "gate",
+		description,
+		inputSchema: {
+			type: "object",
+			properties,
+			required: forTask ? ["question", "options"] : ["sessions", "question"]
+		},
+		isDeferred: false
+	}).then(({ tool }) => void (gateToolName = tool)).catch((err) => {
+		gateToolDescribed = null;
+		$.ui.log("isoplan: the gate tool couldn't be added: " + message(err), { to: "debug" });
+	});
+}
+async function escalate($, e) {
+	const rights = attemptRights;
+	if (!rights) return {
+		result: NO_ATTEMPT_TO_ESCALATE,
+		isError: true
+	};
+	return runTaskScript($, "escalate", [
+		"--escalate",
+		"--task",
+		rights.task,
+		"--attempt",
+		rights.attempt,
+		...serverArgs(rights.server)
+	], e, {
+		reason: e.reason,
+		details: e.details
+	});
+}
+async function gate($, e) {
+	const rights = attemptRights;
+	if (rights) return runTaskScript($, "gate", [
+		"--gate",
+		"--task",
+		rights.task,
+		"--attempt",
+		rights.attempt,
+		...serverArgs(rights.server)
+	], e, {
+		question: e.question,
+		options: e.options
+	});
+	const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+	if (server === void 0) return {
+		result: NOT_ALLOWED,
+		isError: true
+	};
+	return runTaskScript($, "gate", ["--gate", ...serverArgs(server || void 0)], e, {
+		question: e.question,
+		sessions: e.sessions
+	});
+}
+async function runTaskScript($, tool, args, e, input) {
+	try {
+		const cwd = await $.session.cwd();
+		const script = $.plugin.root.replace(/\\/g, "/") + "/dist/report.js";
+		const r = await $.process.run([
+			"node",
+			script,
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--key",
+			e.tool_use_id,
+			...args
+		], {
+			cwd,
+			stdin: JSON.stringify(input)
+		});
+		if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : {
+			result: r.stdout.trim(),
+			isError: true
+		};
+		$.ui.log(`isoplan: ${tool}: ` + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+	} catch (err) {
+		$.ui.log(`isoplan: ${tool} couldn't run: ` + message(err), { to: "debug" });
+	}
+	return {
+		result: `Isoplan's script couldn't run here (Node.js is needed on PATH), so nothing was sent. Say in your reply what you would have sent with ${tool}.`,
+		isError: true
+	};
+}
 function addReportTool($) {
 	if (reportToolAdding) return;
 	reportToolAdding = true;

@@ -1,6 +1,9 @@
 // The report tool's script (isoplan-app#360), which the hooks module runs for a session started for a task:
 //
 //   node dist/report.js --session <id> --cwd <folder> --key <id> --task <id> --attempt <id> [--server <address>]...   { outcome, report, files?, pr? } as JSON on stdin
+//   node dist/report.js ... --escalate --task <id> --attempt <id>   { reason, details? }: an escalation to the lead (isoplan-app#363)
+//   node dist/report.js ... --gate --task <id> --attempt <id>       { question, options }: a decision gate on the task
+//   node dist/report.js ... --gate                                  { question, sessions }: a lead's gate for more sessions at once than its cap
 //
 // It prints what the agent is told and exits 2 when the report wasn't taken, so the hooks module
 // reports it as an error. `--key` is the tool call's id, which keys the report. `--server` names the
@@ -15,8 +18,8 @@ import { pathToFileURL } from "node:url";
 import type { Outcome } from "@isoplan/protocol";
 import { claudePaths } from "../data-layer/identity.js";
 import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeReport, type Told } from "../pipe/pipe.js";
-import { checkReport } from "./report.js";
-import { RUNNER_STOPPED_REPORT, unreachableReportText } from "./text.js";
+import { checkEscalation, checkGate, checkReport } from "./report.js";
+import { RUNNER_STOPPED_REPORT, unreachableTaskText, type TaskSend } from "./text.js";
 
 const flag = (argv: string[], name: string) => {
   const i = argv.indexOf(name);
@@ -37,17 +40,23 @@ export async function runReport(argv: string[], stdin: string): Promise<{ text: 
   const key = flag(argv, "--key");
   const task = flag(argv, "--task");
   const attempt = flag(argv, "--attempt");
-  if (!session || !cwd || !key || !task || !attempt) {
-    return { text: "usage: report.js --session <id> --cwd <folder> --key <id> --task <id> --attempt <id> [--server <address>]..., with { outcome, report, files?, pr? } on stdin", code: 2 };
+  const kind = argv.includes("--escalate") ? "escalation" : argv.includes("--gate") ? "gate" : undefined;
+  // Only a lead's gate for sessions names no task or attempt.
+  const forSessions = kind === "gate" && !task && !attempt;
+  if (!session || !cwd || !key || (!forSessions && (!task || !attempt))) {
+    return { text: "usage: report.js --session <id> --cwd <folder> --key <id> [--escalate | --gate] [--task <id> --attempt <id>] [--server <address>]..., with { outcome, report, files?, pr? }, { reason, details? } or { question, options | sessions } on stdin", code: 2 };
   }
-  let input: { outcome?: unknown; report?: unknown; files?: unknown; pr?: unknown };
+  let input: { outcome?: unknown; report?: unknown; files?: unknown; pr?: unknown; reason?: unknown; details?: unknown; question?: unknown; options?: unknown; sessions?: unknown };
   try {
     input = JSON.parse(stdin || "{}");
   } catch {
     return { text: "The call's input wasn't JSON.", code: 2 };
   }
-  const problem = checkReport({ ...input, text: input.report });
+  const text = kind === "escalation" ? input.reason : kind === "gate" ? input.question : input.report;
+  const problem = kind === "escalation" ? checkEscalation({ text, details: input.details }) : kind === "gate" ? checkGate({ text, options: input.options, sessions: input.sessions }, forSessions) : checkReport({ ...input, text });
   if (problem) return { text: problem, code: 2 };
+  const what: TaskSend = kind ?? "report";
+  const unreachableReportText = (words: string) => unreachableTaskText(what, words);
   const unreachable = { text: unreachableReportText("this session can't reach Isoplan's runner on this machine"), code: 2 as const };
   let said: Told | null = null;
   try {
@@ -62,12 +71,17 @@ export async function runReport(argv: string[], stdin: string): Promise<{ text: 
       cwd,
       servers: flags(argv, "--server"),
       key,
-      task,
-      attempt,
-      outcome: input.outcome as Outcome,
-      text: input.report as string,
-      ...(Array.isArray(input.files) && input.files.length ? { files: input.files as string[] } : {}),
-      ...(typeof input.pr === "string" ? { pr: input.pr } : {}),
+      ...(task && attempt && !forSessions ? { task, attempt } : {}),
+      text: text as string,
+      ...(kind === "escalation"
+        ? { kind, ...(typeof input.details === "string" && input.details.trim() ? { details: input.details } : {}) }
+        : kind === "gate"
+          ? { kind, ...(forSessions ? { sessions: input.sessions as number } : { options: input.options as { label: string; description?: string }[] }) }
+          : {
+              outcome: input.outcome as Outcome,
+              ...(Array.isArray(input.files) && input.files.length ? { files: input.files as string[] } : {}),
+              ...(typeof input.pr === "string" ? { pr: input.pr } : {}),
+            }),
     };
     const socket = await openPipe(info, (value) => {
       const answer = value as Partial<PipeAnswer>;
@@ -84,7 +98,7 @@ export async function runReport(argv: string[], stdin: string): Promise<{ text: 
   // Set in the pipe's callback, which TypeScript doesn't follow.
   const told = said as Told | null;
   if (told) return { text: told.text, code: told.failed ? 2 : 0 };
-  return { text: RUNNER_STOPPED_REPORT, code: 2 };
+  return { text: kind ? `Isoplan's runner stopped before it said whether the office took the ${what}, so it may have. Call it again the same way: if the office took it, it answers as it stands.` : RUNNER_STOPPED_REPORT, code: 2 };
 }
 
 // Run as dist/report.js, it reports and prints; imported (its tests), it does nothing.

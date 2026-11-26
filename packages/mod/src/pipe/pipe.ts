@@ -71,6 +71,9 @@ export interface PipeAsk {
   question?: string;
   ack?: string;
   ackReport?: string;
+  /** The lead was shown an escalation (isoplan-app#363), or the session how its decision gate ended. */
+  ackEscalation?: string;
+  ackGate?: string;
   lead?: { task: string; attempt: string };
   reply?: string;
   answer?: string;
@@ -112,7 +115,12 @@ export interface PipeStartSession {
   deps: string[];
 }
 
-/** What the report tool's script sends (isoplan-app#360): the session's one report of the attempt it works on. */
+/**
+ * What the report tool's script sends (isoplan-app#360): the session's one report of the attempt it
+ * works on, with its `outcome`. With `kind` (isoplan-app#363): an `escalation`, whose `text` is its
+ * reason, with `details`; or a `gate`, whose `text` is its question, with `options`, or, from a lead,
+ * `sessions` and no task or attempt.
+ */
 export interface PipeReport {
   type: "report";
   v: 1;
@@ -123,12 +131,16 @@ export interface PipeReport {
   servers: string[];
   /** The tool call's id: sent again under it, it is the same report. */
   key: string;
-  task: string;
-  attempt: string;
-  outcome: Outcome;
+  kind?: "escalation" | "gate";
+  task?: string;
+  attempt?: string;
+  outcome?: Outcome;
   text: string;
   files?: string[];
   pr?: string;
+  details?: string;
+  options?: { label: string; description?: string }[];
+  sessions?: number;
 }
 
 /**

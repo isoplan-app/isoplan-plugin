@@ -132,9 +132,10 @@ const isReport = (m: Partial<PipeReport>): m is PipeReport =>
   typeof m.key === "string" &&
   m.key.length > 0 &&
   m.key.length <= 100 &&
-  typeof m.task === "string" &&
-  typeof m.attempt === "string" &&
-  (m.outcome === "succeeded" || m.outcome === "failed") &&
+  (m.kind === undefined || m.kind === "escalation" || m.kind === "gate") &&
+  // Only a lead's gate for sessions names no task or attempt.
+  ((typeof m.task === "string" && typeof m.attempt === "string") || (m.kind === "gate" && m.task === undefined && m.attempt === undefined && typeof m.sessions === "number")) &&
+  (m.kind !== undefined || m.outcome === "succeeded" || m.outcome === "failed") &&
   typeof m.text === "string" &&
   (m.files === undefined || (Array.isArray(m.files) && m.files.every((f) => typeof f === "string"))) &&
   (m.pr === undefined || typeof m.pr === "string");
