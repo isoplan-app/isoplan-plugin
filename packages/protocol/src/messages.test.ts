@@ -331,6 +331,9 @@ const valid = {
   "lead-rights": { type: "lead-rights", v, allowed: false, offer: { open: 3 }, cap: 4 },
   "runner that starts sessions for tasks": { type: "runner", v, account: adam, machine: { name: "sevengill" }, drive: true, taskStarts: true },
   "drive start for a task": { type: "drive", v, kind: "start", id: "d14", by: adam, project: isoplan, permissions: "auto", task: { id: "t-2", attempt: "a-1", spec: "Add the task store.", lead: "claude-code:s1", session: "6f1c2b9e-8d4a-4c3b-9a7e-2f5d1c0b3a49" } },
+  "task-message report with files and a pull request": { type: "task-message", v, key: "toolu_18", task: "t-2", attempt: "a-1", kind: "report", outcome: "succeeded", text: "I added the store. Its tests pass. Nothing is left.", files: ["packages/server/src/task-store.ts"], pr: "https://github.com/isoplan-app/isoplan-app/pull/1" },
+  "attempt-rights": { type: "attempt-rights", v, task: "t-2", attempt: "a-1", lead: "claude-code:s1" },
+  "task-report": { type: "task-report", v, task: { ...taskFact, state: "ready", attempt: "a-1", failures: 1 }, attempt: { ...attemptFact, state: "failed", outcome: "failed", endedAt: at }, text: "I added the store. Its tests fail on Windows. The paths are left.", files: ["packages/server/src/task-store.ts"] },
 };
 
 const parsers = {
@@ -467,6 +470,9 @@ const parsers = {
   "lead-rights": parseOfficeServerMessage,
   "runner that starts sessions for tasks": parseDataLayerMessage,
   "drive start for a task": parseOfficeServerMessage,
+  "task-message report with files and a pull request": parseDataLayerMessage,
+  "attempt-rights": parseOfficeServerMessage,
+  "task-report": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -604,6 +610,9 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "lead-rights": [{ ...valid["lead-rights"], offer: { open: 0 } }, "offer.open"],
   "runner that starts sessions for tasks": [{ ...valid["runner that starts sessions for tasks"], taskStarts: false }, "taskStarts"],
   "drive start for a task": [{ ...valid["drive start for a task"], instruction: "Do this instead." }, "instruction"],
+  "task-message report with files and a pull request": [{ ...valid["task-message report with files and a pull request"], pr: "javascript:alert(1)" }, "pr"],
+  "attempt-rights": [{ ...valid["attempt-rights"], attempt: "a 1" }, "attempt"],
+  "task-report": [{ ...valid["task-report"], attempt: { ...attemptFact, outcome: null } }, "attempt.outcome"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {

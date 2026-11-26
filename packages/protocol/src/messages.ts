@@ -596,12 +596,19 @@ export const AttemptStartMessageSchema = z.object({
   session: z.string().min(1),
 });
 
+/** The most files a report names as changed (isoplan-app#360). */
+export const MAX_REPORT_FILES = 100;
+/** The longest path of a file a report names, and the longest pull request link. */
+export const MAX_REPORT_PATH_LENGTH = 500;
+
 /**
  * A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
  * task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
  * counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
- * attempt before that. Either ends the attempt. `escalation`, with no outcome: the attempt is blocked
- * and its lead must act, so the task waits.
+ * attempt before that. Either ends the attempt, so a second report from it is refused
+ * `attempt-ended`. A report may name the `files` it changed and its pull request (`pr`, an http
+ * link) (isoplan-app#360). `escalation`, with no outcome, files or pull request: the attempt is
+ * blocked and its lead must act, so the task waits.
  */
 export const TaskMessageSchema = z
   .object({
@@ -613,9 +620,12 @@ export const TaskMessageSchema = z
     kind: z.enum(["report", "escalation"]),
     outcome: OutcomeSchema.optional(),
     text: z.string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+    files: z.array(z.string().trim().min(1).max(MAX_REPORT_PATH_LENGTH)).max(MAX_REPORT_FILES).optional(),
+    pr: z.url({ protocol: /^https?$/ }).max(MAX_REPORT_PATH_LENGTH).optional(),
   })
   .superRefine((message, context) => {
     if ((message.kind === "report") !== (message.outcome !== undefined)) context.addIssue({ code: "custom", path: ["outcome"], message: "a report has an outcome, and an escalation none" });
+    if (message.kind === "escalation" && (message.files !== undefined || message.pr !== undefined)) context.addIssue({ code: "custom", path: ["files"], message: "only a report names files and a pull request" });
   });
 
 /**
@@ -1497,6 +1507,33 @@ export const LeadRightsMessageSchema = z.object({
   cap: z.number().int().positive().max(MAX_LEAD_CAP),
 });
 
+/**
+ * The session works on `attempt` of `task`, for the lead session `lead` (isoplan-app#360), sent on
+ * its own link once while that attempt owns the task and hasn't ended: it may report, once.
+ */
+export const AttemptRightsMessageSchema = z.object({
+  type: z.literal("attempt-rights"),
+  v: Version,
+  task: TaskIdSchema,
+  attempt: TaskIdSchema,
+  lead: z.string().min(1),
+});
+
+/**
+ * A report from the session of one of the lead's attempts (isoplan-app#360), sent on the lead's own
+ * link once the server took it, so a lead that has ended its turn is woken with it: the task as it
+ * stands after it, the attempt that reported, and the report's `text`, `files` and `pr`.
+ */
+export const TaskReportMessageSchema = z.object({
+  type: z.literal("task-report"),
+  v: Version,
+  task: TaskFactSchema,
+  attempt: AttemptFactSchema.extend({ outcome: OutcomeSchema }),
+  text: z.string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+  files: z.array(z.string().min(1).max(MAX_REPORT_PATH_LENGTH)).max(MAX_REPORT_FILES).optional(),
+  pr: z.url({ protocol: /^https?$/ }).max(MAX_REPORT_PATH_LENGTH).optional(),
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -1521,6 +1558,8 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   TaskAnswerMessageSchema,
   TaskRefusedMessageSchema,
   LeadRightsMessageSchema,
+  AttemptRightsMessageSchema,
+  TaskReportMessageSchema,
 ]);
 
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
@@ -1530,6 +1569,8 @@ export type TaskCancelMessage = z.infer<typeof TaskCancelMessageSchema>;
 export type TaskStartMessage = z.infer<typeof TaskStartMessageSchema>;
 export type TaskStart = z.infer<typeof TaskStartSchema>;
 export type LeadRightsMessage = z.infer<typeof LeadRightsMessageSchema>;
+export type AttemptRightsMessage = z.infer<typeof AttemptRightsMessageSchema>;
+export type TaskReportMessage = z.infer<typeof TaskReportMessageSchema>;
 export type TaskAnswerMessage = z.infer<typeof TaskAnswerMessageSchema>;
 export type TaskRefusal = z.infer<typeof TaskRefusalSchema>;
 export type TaskRefusedMessage = z.infer<typeof TaskRefusedMessageSchema>;
