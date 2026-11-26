@@ -1091,7 +1091,7 @@ const uuid$1 = (version) => {
 	return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
 /** Practical email validation */
-const email = /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
+const email$1 = /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
 const _emoji$1 = `^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$`;
 function emoji() {
 	return new RegExp(_emoji$1, "u");
@@ -1630,7 +1630,7 @@ const $ZodUUID = /*@__PURE__*/ $constructor("$ZodUUID", (inst, def) => {
 	$ZodStringFormat.init(inst, def);
 });
 const $ZodEmail = /*@__PURE__*/ $constructor("$ZodEmail", (inst, def) => {
-	def.pattern ?? (def.pattern = email);
+	def.pattern ?? (def.pattern = email$1);
 	$ZodStringFormat.init(inst, def);
 });
 function canParseURL(input) {
@@ -5143,6 +5143,9 @@ const ZodEmail = /*@__PURE__*/ $constructor("ZodEmail", (inst, def) => {
 	$ZodEmail.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function email(params) {
+	return /* @__PURE__ */ _email(ZodEmail, params);
+}
 const ZodGUID = /*@__PURE__*/ $constructor("ZodGUID", (inst, def) => {
 	$ZodGUID.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -5696,7 +5699,7 @@ function datetime(params) {
 //#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
-const Time = datetime({ offset: true });
+const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
 const SourceSchema = _enum(["claude-code"]);
@@ -5725,7 +5728,7 @@ const SessionFactSchema = object({
 	titleFrom: _enum(["source", "branch"]),
 	branch: string().nullable(),
 	checkout: string().optional(),
-	lastActive: Time,
+	lastActive: Time$1,
 	status: _enum(["active", "idle"]),
 	lights: _enum(["on", "off"]),
 	contextWindow: number().int().positive().optional(),
@@ -5760,8 +5763,8 @@ const AgentFactSchema = object({
 		"stopped",
 		"failed"
 	]),
-	statusSince: Time,
-	lastActive: Time,
+	statusSince: Time$1,
+	lastActive: Time$1,
 	doing: object({
 		kind: _enum([
 			"write",
@@ -5771,21 +5774,21 @@ const AgentFactSchema = object({
 			"talk"
 		]),
 		file: string().optional(),
-		since: Time,
+		since: Time$1,
 		...Elsewhere
 	}).nullable(),
 	usage: TokenCounts.extend({
 		model: string().min(1),
 		context: TokenCount,
 		over100k: TokenCounts,
-		at: Time
+		at: Time$1
 	}).nullable(),
 	checkout: string().optional(),
 	branch: string().nullable().optional(),
 	checkIns: array(object({
 		with: string().min(1),
 		kind: _enum(["talk", "read"]),
-		since: Time
+		since: Time$1
 	})).max(20).optional(),
 	workflow: object({
 		id: string().min(1),
@@ -5821,8 +5824,8 @@ const WorkflowFactSchema = object({
 		"stopped",
 		"failed"
 	]),
-	startedAt: Time,
-	endedAt: Time.optional(),
+	startedAt: Time$1,
+	endedAt: Time$1.optional(),
 	usage: object({ tokens: TokenCount }).optional(),
 	moreAgents: number().int().positive().optional(),
 	extra: Extra
@@ -5834,7 +5837,7 @@ const WorkflowFactSchema = object({
 const FileFactSchema = object({
 	agent: string().min(1),
 	file: string().min(1),
-	at: Time,
+	at: Time$1,
 	...Elsewhere,
 	extra: Extra
 });
@@ -5869,7 +5872,7 @@ const AreaFactSchema = object({
 const WaitFactSchema = object({
 	waiter: string().min(1),
 	on: string().min(1),
-	since: Time,
+	since: Time$1,
 	extra: Extra
 });
 /**
@@ -5883,7 +5886,7 @@ const WaitFactSchema = object({
 */
 const ReportFactSchema = object({
 	agent: string().min(1),
-	at: Time,
+	at: Time$1,
 	text: string(),
 	cut: literal(true).optional(),
 	withheld: object({ id: string().min(1) }).optional(),
@@ -5907,7 +5910,7 @@ const ReportFactSchema = object({
 const QuestionFactSchema = object({
 	id: string().min(1),
 	agent: string().min(1),
-	at: Time,
+	at: Time$1,
 	questions: array(object({
 		question: string().min(1),
 		header: string(),
@@ -5972,8 +5975,8 @@ const TaskFactSchema = object({
 	state: TaskStateSchema,
 	attempt: TaskIdSchema.nullable(),
 	failures: number().int().min(0).max(3),
-	createdAt: Time,
-	settledAt: Time.optional()
+	createdAt: Time$1,
+	settledAt: Time$1.optional()
 });
 /** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
 const AttemptFactSchema = object({
@@ -5982,8 +5985,8 @@ const AttemptFactSchema = object({
 	session: string().min(1),
 	state: AttemptStateSchema,
 	outcome: OutcomeSchema.nullable(),
-	startedAt: Time,
-	endedAt: Time.optional()
+	startedAt: Time$1,
+	endedAt: Time$1.optional()
 });
 const FactsSchema = object({
 	session: SessionFactSchema,
@@ -6213,6 +6216,10 @@ const HelloMessageSchema = object({
 * start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
 * server sends `task` only to a runner that says it: one from before would drop the field and start
 * a session with no task.
+* `employees` (isoplan-app#341): this runner runs employees: it publishes their job definitions,
+* says how their runs go, sends their drafts, takes their owner's decisions and says how finishing
+* an approved draft goes, suggests making an employee, and makes one from the floor, in the
+* messages of "Employees". The server sends none of them to a runner that didn't say it.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6229,7 +6236,8 @@ const RunnerHelloMessageSchema = object({
 	canCreateExpertsFromSuggestions: literal(true).optional(),
 	expertInstances: literal(true).optional(),
 	sharesWhatExpertInstancesLearn: literal(true).optional(),
-	taskStarts: literal(true).optional()
+	taskStarts: literal(true).optional(),
+	employees: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6801,6 +6809,145 @@ const ExpertCreationProgressMessageSchema = object({
 	state: ExpertCreationProgressStateSchema,
 	detail: Detail.optional()
 });
+/**
+* The built-in Claude Code tools a job may list: none of them sends, posts, merges, pays, runs a
+* command or writes a file, so Bash and the tools that write files stay outside every job. `Read` is
+* always among a job's tools, as grounding reads the job's documents with it.
+*/
+const JOB_BUILT_IN_TOOLS = [
+	"Read",
+	"Grep",
+	"Glob",
+	"Agent",
+	"WebSearch",
+	"WebFetch"
+];
+/** A skill's name as its person typed it, without the slash: `outreach`, `isoplan:take`. */
+const SkillName = string().regex(/^[a-z0-9][a-z0-9:_-]{0,99}$/, "a skill's name without its slash: lowercase letters, digits and : _ -, at most 100");
+const McpToolName = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/;
+const SkillToolName = /^Skill\(([^()]*)\)$/;
+/**
+* One tool a job lists, named as Claude Code's `--allowedTools` names it: one of
+* JOB_BUILT_IN_TOOLS; one tool of its owner's own MCP connections, `mcp__<server>__<tool>`
+* (`mcp__claude_ai_Gmail__create_draft`), never a whole server; or one of its owner's own skills,
+* `Skill(<name>)` (`Skill(outreach)`). Isoplan's own tools (`mcp__isoplan__ask_expert` and
+* `mcp__isoplan__leave_draft`) come with every job and are never listed. Whether its owner's
+* computer has an MCP tool or a skill is checked there, when the job is.
+*/
+const JobToolSchema = string().max(200).superRefine((name, context) => {
+	if (name.toLowerCase().startsWith("mcp__isoplan__")) return context.addIssue({
+		code: "custom",
+		message: "Isoplan's own tools come with every job, so a job never lists them"
+	});
+	const skill = SkillToolName.exec(name)?.[1];
+	if (!(JOB_BUILT_IN_TOOLS.includes(name) || McpToolName.test(name) || skill !== void 0 && SkillName.safeParse(skill).success)) context.addIssue({
+		code: "custom",
+		message: `one of ${JOB_BUILT_IN_TOOLS.join(", ")}, an MCP tool as mcp__<server>__<tool>, or a skill as Skill(<name>): never Bash or a tool that writes files`
+	});
+});
+/** The longest brief a job carries. */
+const MAX_JOB_BRIEF_LENGTH = 8e3;
+/** The longest rule of a job. */
+const MAX_JOB_RULE_LENGTH = 1e3;
+/** Adds an issue at `path(i)` for each of `values` that an earlier one named. */
+const checkEachOnce = (path, values, context) => {
+	const seen = /* @__PURE__ */ new Set();
+	values.forEach((value, i) => {
+		if (seen.has(value)) context.addIssue({
+			code: "custom",
+			path: path(i),
+			message: `${value} is named once only`
+		});
+		seen.add(value);
+	});
+};
+const Weekday = _enum([
+	"monday",
+	"tuesday",
+	"wednesday",
+	"thursday",
+	"friday",
+	"saturday",
+	"sunday"
+]);
+/**
+* When a job runs: every day, every weekday (Monday to Friday), or once a week on the day `on`,
+* which a weekly job names and no other does; at `at`, 24-hour HH:MM; in `timeZone`, an IANA zone
+* such as `Europe/London`, or, absent, its owner's computer's own.
+*/
+const JobScheduleSchema = object({
+	every: _enum([
+		"day",
+		"weekday",
+		"week"
+	]),
+	at: string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a 24-hour time, HH:MM"),
+	on: Weekday.optional(),
+	timeZone: string().max(100).regex(/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/, "an IANA time zone, such as Europe/London").optional()
+}).superRefine((schedule, context) => {
+	if (schedule.every === "week" && schedule.on === void 0) context.addIssue({
+		code: "custom",
+		path: ["on"],
+		message: "the day a weekly job runs on"
+	});
+	if (schedule.every !== "week" && schedule.on !== void 0) context.addIssue({
+		code: "custom",
+		path: ["on"],
+		message: "only a weekly job names a day"
+	});
+});
+/** A job's limits, each absent being its runner's default: minutes and tokens per run and per rolling 24 hours, and drafts per run. */
+const JobLimits = object({
+	runMinutes: number().int().positive().max(1440),
+	dayMinutes: number().int().positive().max(1440),
+	runTokens: number().int().positive(),
+	dayTokens: number().int().positive(),
+	draftsPerRun: number().int().positive().max(50)
+}).partial();
+/**
+* What happens once its owner approves one of the job's drafts: a fork of the employee's trunk, on
+* its owner's computer only, is given the approved draft (as its owner changed it, where they did),
+* this `brief` and only these `tools` (each once), such as its owner's own mail, to make a mail
+* draft or send it, or their own CRM, to record who was contacted.
+*/
+const JobAfterApprovalSchema = object({
+	brief: string().trim().min(1).max(MAX_JOB_BRIEF_LENGTH),
+	tools: array(JobToolSchema).min(1).max(50)
+}).superRefine((afterApproval, context) => checkEachOnce((i) => ["tools", i], afterApproval.tools, context));
+/**
+* What an employee is set up to do and when (CONTEXT.md: Job), as its owner's job file says it: its
+* `brief` and `rules` as written; the paths in its project of its `documents` and `examples`, which
+* it reads while grounding (never their contents); its `schedule`, and `missedRunWindowMinutes`,
+* how late a missed run still runs (absent: half the gap to the next scheduled time); the `tools`
+* its runs may use (each once, `Read` among them), which may read through its owner's own MCP
+* connections, such as a CRM before drafting; the `experts` it may ask (each once);
+* `afterApproval`, what happens once its owner approves a draft, where anything that sends or
+* changes something outside belongs (absent: its owner finishes each approved draft themselves);
+* `draftsWaitHours`, how long its drafts wait for their owner before they expire; and its `limits`.
+* Any field absent takes its runner's default, and a runner sends only the fields the job file sets,
+* so a default changing on a computer changes no definition.
+*/
+const JobSchema = object({
+	brief: string().trim().min(1).max(MAX_JOB_BRIEF_LENGTH),
+	rules: array(string().trim().min(1).max(MAX_JOB_RULE_LENGTH)).max(50),
+	documents: array(AreaPathSchema).max(50),
+	examples: array(AreaPathSchema).max(50),
+	schedule: JobScheduleSchema,
+	missedRunWindowMinutes: number().int().positive().max(10080).optional(),
+	tools: array(JobToolSchema).max(50),
+	experts: array(ExpertNameSchema).max(20),
+	afterApproval: JobAfterApprovalSchema.optional(),
+	draftsWaitHours: number().int().positive().max(720).optional(),
+	limits: JobLimits.optional()
+}).superRefine((job, context) => {
+	checkEachOnce((i) => ["tools", i], job.tools, context);
+	checkEachOnce((i) => ["experts", i], job.experts, context);
+	if (!job.tools.includes("Read")) context.addIssue({
+		code: "custom",
+		path: ["tools"],
+		message: "Read among them: grounding reads the job's documents with it"
+	});
+});
 /** The most expert records an `expert-directory` or an `expert-instance-states` names. */
 const MAX_EXPERT_RECORDS = 1e3;
 /** The most times an `expert-questions-asked-on-your-other-computers` lists for the last day. */
@@ -6817,6 +6964,8 @@ const BasedOn = object({
 	expertRecordId: ExpertRecordIdSchema,
 	revision: Revision
 });
+/** A definition's project: one with a remote, never a folder on one computer (`local:`, in any case). */
+const ProjectWithARemote = ProjectSchema.refine((project) => !project.id.toLowerCase().startsWith("local:"), "a project with a remote: a definition never names a folder on one computer");
 /**
 * What every computer's instance of an expert shares, as its owner's expert file says it: its key;
 * its project, one with a remote, never a folder on one computer (`local:`); its subject; the model
@@ -6829,16 +6978,41 @@ const BasedOn = object({
 * from before 0.18.0 publishes the definition without it, which the server takes as a change, so
 * every computer of a person is updated.
 * The rest of an expert file is that computer's own, and never leaves it.
+* `job` (isoplan-app#341): the record is an employee's, and this is its job, as its owner's job file
+* says it. An employee's definition has no proof question, since its owner decides every draft, and
+* covers no area (`areas` is []); one without a `job` is an expert's and has its proof, as before.
+* Only a side that takes employees meets a definition with a `job` (see "Employees"), so code that
+* reads a definition's `proof` reads it only where there is no `job`.
 */
 const ExpertDefinitionSchema = object({
 	key: ExpertNameSchema,
-	project: ProjectSchema.refine((project) => !project.id.toLowerCase().startsWith("local:"), "a project with a remote: an expert's definition never names a folder on one computer"),
+	project: ProjectWithARemote,
 	subject: Subject,
 	model: Model,
 	promoteAtTokens: number().int().positive(),
 	areas: array(AreaPathSchema).max(20),
-	proof: Proof,
-	learnedElsewhereTokensPerQuestion: number().int().positive().max(1e6).optional()
+	proof: Proof.optional(),
+	learnedElsewhereTokensPerQuestion: number().int().positive().max(1e6).optional(),
+	job: JobSchema.optional()
+}).superRefine((definition, context) => {
+	if (definition.job === void 0) {
+		if (definition.proof === void 0) context.addIssue({
+			code: "custom",
+			path: ["proof"],
+			message: "an expert's proof question and the answer expected"
+		});
+		return;
+	}
+	if (definition.proof !== void 0) context.addIssue({
+		code: "custom",
+		path: ["proof"],
+		message: "none for an employee: its owner decides every draft"
+	});
+	if (definition.areas.length > 0) context.addIssue({
+		code: "custom",
+		path: ["areas"],
+		message: "none for an employee: [], as it covers no area"
+	});
 });
 /**
 * Where this computer's instance of the expert `key` stands, set up from (or, on its owner's
@@ -6880,6 +7054,8 @@ const ExpertInstanceStateSchema = object({
 * One expert record in an `expert-directory`: one whose project an office holds. `owner` is the
 * expert's owner, `yours` marks a record this runner's person owns, `revision` is its definition's
 * revision now, and `groundingTokens` a junior's context after grounding, as an instance last said.
+* `employee` (isoplan-app#341): the record is an employee's, listed only to its owner's runners
+* whose hello said `employees`.
 */
 const ExpertDirectoryEntrySchema = object({
 	key: ExpertNameSchema,
@@ -6888,7 +7064,8 @@ const ExpertDirectoryEntrySchema = object({
 	owner: Account,
 	yours: literal(true).optional(),
 	revision: Revision,
-	groundingTokens: number().int().positive().optional()
+	groundingTokens: number().int().positive().optional(),
+	employee: literal(true).optional()
 });
 /** Adds an issue for each entry of the list `field` that names a key an earlier entry named. */
 const checkEachKeyOnce = (field, entries, context) => {
@@ -6935,7 +7112,10 @@ const ExpertRecordWantedMessageSchema = object({
 * Every instance on this computer of this server's expert records whose project this server takes
 * (protocol 0.17.0), the whole list each time: the first on each connection always, even an empty
 * one, then only when it differs. An instance set up from one office server is never named to
-* another. Each key once.
+* another. Each key once. A runner that runs employees (isoplan-app#341) also names each employee of
+* this computer tied to a record of this server, as `setting-up` at `grounding`, `ready`, or
+* `failed` (`clone` or `other`), at once and with why, even while a grounding that failed waits to
+* be tried again.
 */
 const ExpertInstanceStatesMessageSchema = object({
 	type: literal("expert-instance-states"),
@@ -6950,6 +7130,9 @@ const ExpertInstanceStatesMessageSchema = object({
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
 * `id` and `state` again is the same record.
+* `employee` (isoplan-app#341): a run of this computer's employee of that key asked it, not a
+* session, and `session` is then `employee:<key>`. Sent only to a server whose directory said
+* `employees`.
 */
 const ExpertQuestionMessageSchema = object({
 	type: literal("expert-question"),
@@ -6958,6 +7141,7 @@ const ExpertQuestionMessageSchema = object({
 	key: ExpertNameSchema,
 	expertRecordId: ExpertRecordIdSchema,
 	session: string().min(1),
+	employee: ExpertNameSchema.optional(),
 	blocking: boolean(),
 	state: _enum([
 		"asking",
@@ -6968,6 +7152,12 @@ const ExpertQuestionMessageSchema = object({
 	senior: literal(true).optional(),
 	askedAt: datetime({ offset: true }),
 	endedAt: datetime({ offset: true }).optional()
+}).superRefine((message, context) => {
+	if (message.employee !== void 0 && message.session !== `employee:${message.employee}`) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: `employee:${message.employee}, for a question its run asked`
+	});
 });
 /**
 * An agent on this computer asked the expert `key`, of which this computer has no instance, so its
@@ -7026,7 +7216,7 @@ const NoArrivalNumber = never().optional();
 const whatWasLearned = {
 	id: WhatWasLearnedIdSchema,
 	text: string().min(1).max(MAX_WHAT_WAS_LEARNED_LENGTH),
-	files: array(FileWhatWasLearnedRestsOnSchema).min(1).max(50),
+	files: array(FileWhatWasLearnedRestsOnSchema).max(50),
 	learnedAt: datetime({ offset: true })
 };
 /**
@@ -7060,6 +7250,11 @@ const WhatWasLearnedEntrySchema = discriminatedUnion("kind", [
 * computer, after each listing this connection sends and again while unanswered or refused
 * `not-an-instance-here`, until `expert-instance-learned-received` for its id comes `kept`,
 * `removed` or refused `record-gone`. The same id again is the same thing learned.
+* `files` names at least one file for an expert's record. For an employee's record (isoplan-app#341)
+* it may name none, for what an employee learned from its owner's corrections and changes, which
+* rest on no file: a server that takes employees keeps a thing with no files only in an employee's
+* record, whose entries go only to its owner's runners that run employees, so a runner without
+* employees never meets one.
 */
 const ExpertInstanceLearnedMessageSchema = object({
 	type: literal("expert-instance-learned"),
@@ -7083,6 +7278,271 @@ const ExpertLearnedWantedAfterMessageSchema = object({
 	expertRecordId: ExpertRecordIdSchema,
 	afterArrivalNumber: ArrivalNumberOrNone,
 	chain: ArrivalChain
+});
+const JobLimitSchema = _enum([
+	"run-minutes",
+	"day-minutes",
+	"run-tokens",
+	"day-tokens",
+	"context"
+]);
+/** The longest draft's text. */
+const MAX_DRAFT_LENGTH = 2e4;
+/** The longest correction an owner types when they reject a draft. */
+const MAX_CORRECTION_LENGTH = 4e3;
+const Time = datetime({ offset: true });
+/** One run of an employee, by the id its runner made. */
+const RunId = uuid();
+/** One draft, by the id its runner made. */
+const DraftId = uuid();
+const DraftCount = number().int().nonnegative().max(50);
+const DraftText = string().min(1).max(MAX_DRAFT_LENGTH);
+const DraftSubject = string().trim().min(1).max(300);
+/**
+* An employee creation suggestion's id: its runner's own random id, which the floor's link names
+* (`/?employee-creation-suggestion=<id>`), so it keeps to letters, digits, `_` and `-`.
+*/
+const EmployeeCreationSuggestionId = string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, `_` and `-`, at most 100");
+/** One recipient of a draft: their address, and their name and organisation where the run has them. */
+const DraftRecipient = object({
+	name: string().trim().min(1).max(200).optional(),
+	address: email().max(320),
+	organisation: string().trim().min(1).max(200).optional()
+});
+/**
+* One draft a run left (CONTEXT.md: Draft), waiting for its owner: its `text`, `subject` and
+* recipient (`to`) where it has them; `askedExperts`, the run's experts whose answers cited a file,
+* which its owner may teach as well when they reject it (each once); `afterACorrection`, an earlier
+* draft to the same recipient was rejected; and `expiresAt`, when it stops waiting.
+*/
+const EmployeeDraftSchema = object({
+	id: DraftId,
+	text: DraftText,
+	subject: DraftSubject.optional(),
+	to: DraftRecipient.optional(),
+	askedExperts: array(ExpertNameSchema).max(20),
+	afterACorrection: literal(true).optional(),
+	expiresAt: Time
+}).superRefine((draft, context) => checkEachOnce((i) => ["askedExperts", i], draft.askedExperts, context));
+/**
+* One run of an employee that ended: `scheduledFor`, the scheduled time it was for; `startedAt`,
+* when it started, if it did; `endedAt`; and its `outcome`: `ran`; `failed`, with why in `why`;
+* `missed`, its runner wasn't running inside its missed-run window; `held-back`, more drafts waited
+* for its owner than one run leaves, until its window passed; or `stopped`, at the `limit` it names,
+* which only a stopped run does. `drafts`: those it left that went to the floor; `heldBySecretCheck`:
+* those the secret check held on this computer. `tryingAgainAt`: when its one try again starts;
+* `wasTheTryAgain`: it was that try.
+*/
+const EndedRun = object({
+	run: RunId,
+	scheduledFor: Time,
+	startedAt: Time.optional(),
+	endedAt: Time,
+	outcome: _enum([
+		"ran",
+		"failed",
+		"missed",
+		"held-back",
+		"stopped"
+	]),
+	limit: JobLimitSchema.optional(),
+	drafts: DraftCount,
+	heldBySecretCheck: DraftCount,
+	why: Detail.optional(),
+	tryingAgainAt: Time.optional(),
+	wasTheTryAgain: literal(true).optional()
+}).superRefine((run, context) => {
+	if (run.outcome === "stopped" !== (run.limit !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["limit"],
+		message: "the limit a stopped run stopped at: with `stopped`, and only then"
+	});
+});
+/**
+* How one employee's runs go on this computer: `running`, the run under way; `heldBack`, a
+* scheduled time waiting while `draftsWaiting` drafts wait for its owner; `ended`, its runs that
+* ended in the last 7 days, newest first, each run once; `nextRunAt`; and `jobFileGone`, its job
+* file was removed from this computer, so it doesn't run here.
+*/
+const EmployeeRuns = object({
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	running: object({
+		run: RunId,
+		scheduledFor: Time,
+		since: Time
+	}).optional(),
+	heldBack: object({
+		scheduledFor: Time,
+		draftsWaiting: number().int().positive()
+	}).optional(),
+	ended: array(EndedRun).max(20),
+	nextRunAt: Time.optional(),
+	jobFileGone: literal(true).optional()
+}).superRefine((employee, context) => checkEachOnce((i) => [
+	"ended",
+	i,
+	"run"
+], employee.ended.map((run) => run.run), context));
+/**
+* How the runs go of every employee of this computer tied to a record of this server
+* (isoplan-app#341), the whole list each time, each key once: the first on each connection always,
+* after its listing, then on each change. No words but a failure's `why`, secret-checked on this
+* computer (a match sends only that its log there says why). The server counts each ended run once,
+* by its `run`, so a run that ended while the link was down still counts.
+*/
+const EmployeeRunsMessageSchema = object({
+	type: literal("employee-runs"),
+	v: Version,
+	employees: array(EmployeeRuns).max(100)
+}).superRefine((message, context) => checkEachKeyOnce("employees", message.employees, context));
+/**
+* What the run `run` of the employee `key` left (isoplan-app#341), once the secret check passed each
+* draft on this computer: a draft the check held never leaves, and is only counted in
+* `employee-runs`. Sent until `employee-drafts-received` names each id: after each listing on a
+* connection, and on the link's timer while unanswered. The same id again is the same draft.
+*/
+const EmployeeDraftsMessageSchema = object({
+	type: literal("employee-drafts"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	run: RunId,
+	drafts: array(EmployeeDraftSchema).min(1).max(50)
+}).superRefine((message, context) => checkEachOnce((i) => [
+	"drafts",
+	i,
+	"id"
+], message.drafts.map((draft) => draft.id), context));
+/**
+* The answer to `employee-draft-decided`, by its draft's id (isoplan-app#341), sent as soon as the
+* decision is recorded on this computer: applied, or `refused`, as `unknown-draft`, this computer no
+* longer has the draft, or `not-yours`, `by` isn't this runner's person. For an approval whose job
+* says what happens after approval, `employee-draft-after-approval` follows. A repeat of the
+* decision gets the same answer.
+*/
+const EmployeeDraftDecisionAppliedMessageSchema = object({
+	type: literal("employee-draft-decision-applied"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	draft: DraftId,
+	refused: _enum(["unknown-draft", "not-yours"]).optional()
+});
+const employeeDraftAfterApproval = {
+	type: literal("employee-draft-after-approval"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	draft: DraftId
+};
+/**
+* How finishing the approved draft `draft` of the employee `key` goes on this computer
+* (isoplan-app#341), for a job that says what happens after approval (JobSchema's `afterApproval`):
+* `running`, a fork of the employee's trunk has the approved draft, as its owner changed it where
+* they did, with only the job's after-approval brief and tools; `finished`; or `failed`, with `why`,
+* secret-checked on this computer (a match sends only that its log there says why). Sent at each
+* state, and again after each listing on a new connection until its last state went. The same state
+* again is the same message.
+*/
+const EmployeeDraftAfterApprovalMessageSchema = discriminatedUnion("state", [object({
+	...employeeDraftAfterApproval,
+	state: _enum(["running", "finished"])
+}), object({
+	...employeeDraftAfterApproval,
+	state: literal("failed"),
+	why: Detail
+})]);
+/** The rhythm a job was started on by hand: on `days` of the last 7, or in each of the last `weeks` weeks. */
+const Rhythm = discriminatedUnion("kind", [object({
+	kind: literal("days"),
+	days: number().int().min(1).max(7)
+}), object({
+	kind: literal("weeks"),
+	weeks: number().int().min(2).max(52)
+})]);
+/**
+* This computer's person keeps doing the same job by hand: they started it with the same skill
+* (`skill`, where it was one) or the same first prompt on `rhythm`, and a job written from those
+* sessions waits on this computer (isoplan-app#341, ADR 0013): an employee creation suggestion,
+* `id`, made at `at`. Sent to one office only, the one the employee would be published to, once, and
+* again after each new connection's first directory there until it ended. Never any of the job.
+*/
+const EmployeeCreationSuggestionMessageSchema = object({
+	type: literal("employee-creation-suggestion"),
+	v: Version,
+	id: EmployeeCreationSuggestionId,
+	rhythm: Rhythm,
+	skill: SkillName.optional(),
+	at: Time
+});
+/**
+* The job this computer wrote from its person's sessions for the employee creation suggestion `id`,
+* in answer to `employee-creation-suggestion-job-wanted` under its `request` (isoplan-app#341),
+* carried as an expert creation suggestion carries its definition: the employee's `key`, `subject`,
+* `project` and `model` where it has them, and its `job`, checked again on this computer against the
+* secret and personal-data patterns first; or only `gone`, when a pattern matched or the job is
+* gone. The server relays it to its person's browser and keeps none of it.
+*/
+const EmployeeCreationSuggestionJobMessageSchema = object({
+	type: literal("employee-creation-suggestion-job"),
+	v: Version,
+	request: RequestId,
+	id: EmployeeCreationSuggestionId,
+	key: ExpertNameSchema.optional(),
+	subject: Subject.optional(),
+	project: ProjectWithARemote.optional(),
+	model: Model.optional(),
+	job: JobSchema.optional(),
+	gone: literal(true).optional()
+}).superRefine((message, context) => {
+	if (message.gone) {
+		for (const field of [
+			"key",
+			"subject",
+			"project",
+			"model",
+			"job"
+		]) if (message[field] !== void 0) context.addIssue({
+			code: "custom",
+			path: [field],
+			message: "nothing of the job when it is gone"
+		});
+		return;
+	}
+	for (const field of [
+		"key",
+		"subject",
+		"job"
+	]) if (message[field] === void 0) context.addIssue({
+		code: "custom",
+		path: [field],
+		message: "the employee's key, subject and job, or gone"
+	});
+});
+/**
+* How a `make-an-employee` goes on this computer, under its `request` (isoplan-app#341), at each
+* state: `cloning`, it finds this computer's checkout of the project or clones it;
+* `setting-up-experts`, it sets up here each expert of the job this computer keeps no instance of;
+* `grounding`; `ready`, grounded, and its first run starts now; or `failed`, with why in `detail`,
+* secret-checked on this computer (for a definition the personal-data patterns matched, the field).
+* A making that failed leaves nothing behind: its runner removes the job file it wrote, and the
+* server deletes the record it made of `key` for this making.
+*/
+const MakingAnEmployeeStateSchema = _enum([
+	"cloning",
+	"setting-up-experts",
+	"grounding",
+	"ready",
+	"failed"
+]);
+const MakingAnEmployeeMessageSchema = object({
+	type: literal("making-an-employee"),
+	v: Version,
+	request: RequestId,
+	key: ExpertNameSchema,
+	state: MakingAnEmployeeStateSchema,
+	detail: Detail.optional()
 });
 const driven = {
 	type: literal("driven"),
@@ -7337,7 +7797,14 @@ discriminatedUnion("type", [
 	LeadMessageAckMessageSchema,
 	TaskEscalationAckMessageSchema,
 	TaskGateMessageSchema,
-	GateAckMessageSchema
+	GateAckMessageSchema,
+	EmployeeRunsMessageSchema,
+	EmployeeDraftsMessageSchema,
+	EmployeeDraftDecisionAppliedMessageSchema,
+	EmployeeDraftAfterApprovalMessageSchema,
+	EmployeeCreationSuggestionMessageSchema,
+	EmployeeCreationSuggestionJobMessageSchema,
+	MakingAnEmployeeMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7836,6 +8303,8 @@ const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why
 * it (see "Expert records and instances"). Each key once. `sharesWhatExpertInstancesLearn` (protocol
 * 0.18.0): this server takes and sends the messages of "What instances learn", said only to a runner
 * whose hello said it; the first directory on a connection decides it for that connection.
+* `employees` (isoplan-app#341): this server takes employees and sends the messages of "Employees",
+* said only to a runner whose hello said it, and decided for a connection by its first directory too.
 */
 const ExpertDirectoryMessageSchema = object({
 	type: literal("expert-directory"),
@@ -7846,7 +8315,8 @@ const ExpertDirectoryMessageSchema = object({
 		perPersonPerDay: number().int().positive(),
 		maxAgeHours: number().positive()
 	}),
-	sharesWhatExpertInstancesLearn: literal(true).optional()
+	sharesWhatExpertInstancesLearn: literal(true).optional(),
+	employees: literal(true).optional()
 }).superRefine((message, context) => checkEachKeyOnce("experts", message.experts, context));
 /**
 * The expert record `expertRecordId` at `revision`, with its definition (protocol 0.17.0): in answer
@@ -7880,28 +8350,38 @@ const expertDefinitionRefused = {
 * writes the record's `definition`, at `revision`, into the expert file; `key-taken`, another
 * person's expert has the key; `not-owner`, the record `basedOn` named is now another person's, its
 * owner changed; `project-not-in-an-office`, no office on this server holds its project; `deleted`,
-* the record `basedOn` named was deleted on the floor.
+* the record `basedOn` named was deleted on the floor; `runs-elsewhere` (isoplan-app#341), for an
+* employee's definition only: the employee runs on another computer of its owner's, `machineName`,
+* the one it was first published from, so this one neither publishes nor runs it.
 */
 const ExpertDefinitionResultMessageSchema = discriminatedUnion("outcome", [object({
 	...expertDefinitionResult,
 	outcome: literal("published"),
 	expertRecordId: ExpertRecordIdSchema,
 	revision: Revision
-}), discriminatedUnion("reason", [object({
-	...expertDefinitionRefused,
-	reason: literal("edited-elsewhere"),
-	expertRecordId: ExpertRecordIdSchema,
-	revision: Revision,
-	definition: ExpertDefinitionSchema
-}), object({
-	...expertDefinitionRefused,
-	reason: _enum([
-		"key-taken",
-		"not-owner",
-		"project-not-in-an-office",
-		"deleted"
-	])
-})])]);
+}), discriminatedUnion("reason", [
+	object({
+		...expertDefinitionRefused,
+		reason: literal("edited-elsewhere"),
+		expertRecordId: ExpertRecordIdSchema,
+		revision: Revision,
+		definition: ExpertDefinitionSchema
+	}),
+	object({
+		...expertDefinitionRefused,
+		reason: _enum([
+			"key-taken",
+			"not-owner",
+			"project-not-in-an-office",
+			"deleted"
+		])
+	}),
+	object({
+		...expertDefinitionRefused,
+		reason: literal("runs-elsewhere"),
+		machineName: string().min(1)
+	})
+])]);
 /**
 * The expert record `expertRecordId` of the expert `key` was deleted on the floor, by `by` (protocol
 * 0.17.0): sent to every linked runner then, and to each runner that links within the 30 days after.
@@ -7920,7 +8400,10 @@ const ExpertDeletedMessageSchema = object({
 * it again now). Sent to that person's own runner on the computer they chose; `by` is the account
 * that runner said hello as, which the runner checks is its own, starting nothing otherwise. Nothing
 * is queued: the server refuses at once when that runner isn't linked. How the set-up goes, the
-* runner says in `expert-instance-states`.
+* runner says in `expert-instance-states`. To a runner that runs employees (isoplan-app#341) it may
+* name an employee's key and record, with `again`: its owner's Try again after a failed grounding,
+* sent to the runner of the computer the employee runs on, which grounds it again now. No expert on
+* a computer shares a key with one of its employees, so that runner sends the key to its employee.
 */
 const SetUpExpertInstanceMessageSchema = object({
 	type: literal("set-up-expert-instance"),
@@ -8233,6 +8716,123 @@ const LeadMessageSchema = object({
 * no longer lists it, so it can't be opened again. Silence alone is never taken for either.
 */
 const TaskStopSchema = _enum(["exited", "lost"]);
+/**
+* An escalation from the session of one of the lead's attempts (isoplan-app#363), sent on the lead's
+* own link so a lead that has ended its turn is woken with it: the task as it stands after it (it
+* waits), the attempt, and its `reason` and `details`. With `stop`, Isoplan raised it itself, as the
+* session stopped without reporting, which counts as a failed attempt; the lead may then start another
+* attempt at the task, which replaces this one, unless that made MAX_FAILED_ATTEMPTS, when the attempt
+* and the task come failed. It is sent again when the lead links, and every few minutes, until the lead
+* acks it (`task-escalation-ack`) or the attempt ends, as a failed one with `stop` doesn't, so the same
+* escalation may come more than once.
+*/
+const TaskEscalationMessageSchema = object({
+	type: literal("task-escalation"),
+	v: Version,
+	escalation: RequestId,
+	task: TaskFactSchema,
+	attempt: AttemptFactSchema,
+	reason: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	details: string().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
+	stop: TaskStopSchema.optional()
+});
+/**
+* A decision gate as it stands (isoplan-app#363): the answer to a `task-gate` under `key`, and, once
+* it ended, sent on the asking session's own link until it acks it (`gate-ack`). `open` while it
+* waits for a person; `opened` once `by`, the person, picked `choice`, one of its options' labels;
+* `dropped` when its words were deleted first, as `note` says. For a lead's gate for sessions, `sessions`
+* is how many it asked for, and `cap` its cap once the gate ended.
+*/
+const GateMessageSchema = object({
+	type: literal("gate"),
+	v: Version,
+	key: TaskKey,
+	gate: RequestId,
+	state: _enum([
+		"open",
+		"opened",
+		"dropped"
+	]),
+	task: TaskIdSchema.optional(),
+	attempt: TaskIdSchema.optional(),
+	sessions: number().int().min(2).max(20).optional(),
+	choice: string().min(1).max(100).optional(),
+	by: string().min(1).optional(),
+	cap: number().int().positive().max(20).optional(),
+	note: Detail.optional()
+});
+/**
+* The answer to `employee-drafts` (isoplan-app#341): `kept`, the drafts of the run `run` the server
+* keeps for their owner; `refused`, each other one and why: `record-gone`, the office holds no
+* record of that id under the key; `not-this-computer`, the employee isn't its owner's on the
+* computer it runs on. Each draft once. A repeat gets the same answer.
+*/
+const EmployeeDraftsReceivedMessageSchema = object({
+	type: literal("employee-drafts-received"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	run: RunId,
+	kept: array(DraftId).max(50),
+	refused: array(object({
+		id: DraftId,
+		reason: _enum(["record-gone", "not-this-computer"])
+	})).max(50)
+}).superRefine((message, context) => {
+	const kept = message.kept.length;
+	checkEachOnce((i) => i < kept ? ["kept", i] : [
+		"refused",
+		i - kept,
+		"id"
+	], [...message.kept, ...message.refused.map((refused) => refused.id)], context);
+});
+const employeeDraftDecided = {
+	type: literal("employee-draft-decided"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	draft: DraftId,
+	by: Account,
+	at: Time
+};
+/**
+* The owner of the employee `key` decided its draft `draft` on the floor, at `at` (isoplan-app#341):
+* `approved`, as the run left it or, with `edited`, as its owner changed it on the floor first (its
+* text, and its subject where it has one, as they then stood): approved after an edit, whose change
+* becomes what the employee learned, as a correction does, and which is the draft that what happens
+* after approval is given; `rejected`, with the `correction` they typed, `repeat` when they marked
+* it as a mistake made before, and `teach`, the draft's `askedExperts` they chose to teach as well
+* (each once); or `skipped`. `by` is the account that runner said hello as, which the runner checks
+* is its own person, refusing `not-yours` otherwise. Sent at once to every linked runner of the
+* computer the employee runs on, and again after each new connection's first directory until
+* `employee-draft-decision-applied` came.
+*/
+const EmployeeDraftDecidedMessageSchema = discriminatedUnion("decision", [
+	object({
+		...employeeDraftDecided,
+		decision: literal("approved"),
+		edited: object({
+			text: DraftText,
+			subject: DraftSubject.optional()
+		}).optional()
+	}),
+	object({
+		...employeeDraftDecided,
+		decision: literal("rejected"),
+		correction: string().trim().min(1).max(MAX_CORRECTION_LENGTH),
+		repeat: literal(true).optional(),
+		teach: array(ExpertNameSchema).max(20)
+	}).superRefine((message, context) => checkEachOnce((i) => ["teach", i], message.teach, context)),
+	object({
+		...employeeDraftDecided,
+		decision: literal("skipped")
+	})
+]);
+const employeeCreationSuggestionEnded = {
+	type: literal("employee-creation-suggestion-ended"),
+	v: Version,
+	id: EmployeeCreationSuggestionId
+};
 discriminatedUnion("type", [
 	RepairMessageSchema,
 	WelcomeMessageSchema,
@@ -8270,33 +8870,49 @@ discriminatedUnion("type", [
 	TaskReportMessageSchema,
 	LeadQuestionMessageSchema,
 	LeadMessageSchema,
+	TaskEscalationMessageSchema,
+	GateMessageSchema,
+	EmployeeDraftsReceivedMessageSchema,
+	EmployeeDraftDecidedMessageSchema,
+	discriminatedUnion("why", [object({
+		...employeeCreationSuggestionEnded,
+		why: literal("dismissed"),
+		until: Time.optional(),
+		forever: literal(true).optional()
+	}).superRefine((message, context) => {
+		if (message.until === void 0 === (message.forever === void 0)) context.addIssue({
+			code: "custom",
+			path: ["until"],
+			message: "a dismissal lasts until a time, or forever: one of the two"
+		});
+	}), object({
+		...employeeCreationSuggestionEnded,
+		why: _enum([
+			"made",
+			"expired",
+			"refused"
+		])
+	})]),
 	object({
-		type: literal("task-escalation"),
+		type: literal("employee-creation-suggestion-job-wanted"),
 		v: Version,
-		escalation: RequestId,
-		task: TaskFactSchema,
-		attempt: AttemptFactSchema,
-		reason: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
-		details: string().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
-		stop: TaskStopSchema.optional()
+		request: RequestId,
+		id: EmployeeCreationSuggestionId,
+		by: Account
 	}),
 	object({
-		type: literal("gate"),
+		type: literal("make-an-employee"),
 		v: Version,
-		key: TaskKey,
-		gate: RequestId,
-		state: _enum([
-			"open",
-			"opened",
-			"dropped"
-		]),
-		task: TaskIdSchema.optional(),
-		attempt: TaskIdSchema.optional(),
-		sessions: number().int().min(2).max(20).optional(),
-		choice: string().min(1).max(100).optional(),
-		by: string().min(1).optional(),
-		cap: number().int().positive().max(20).optional(),
-		note: Detail.optional()
+		request: RequestId,
+		by: Account,
+		employeeCreationSuggestionId: EmployeeCreationSuggestionId.optional(),
+		definition: ExpertDefinitionSchema
+	}).superRefine((message, context) => {
+		if (message.definition.job === void 0) context.addIssue({
+			code: "custom",
+			path: ["definition", "job"],
+			message: "the employee's job"
+		});
 	})
 ]);
 //#endregion
