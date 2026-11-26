@@ -1,8 +1,10 @@
 // Starting a session for a task (isoplan-app#253, protocol 0.16.0), as the lead's start_session tool
 // does it, on the session's short link (handoff/connection.ts): a new task is created first
 // (`task-create`), then `task-start` asks the office to have this machine's Isoplan app start a
-// session for it. Each goes under the tool call's id, so a call sent again is the same task and the
-// same start, never a second. The server decides whether this session may start sessions.
+// session for it. Each goes under the tool call's id, so the server answers a message sent again for
+// the same call as it stands, never making a second task or start; a new call, even with the same
+// input, is a new task. The server decides whether this session may start sessions. A start that
+// waits is answered again on the session's own link once it goes (hooks/register.ts).
 
 import { MAX_TASK_DEPS, MAX_TASK_SPEC_LENGTH, PROTOCOL_VERSION, type OfficeServerMessage, type TaskAnswerMessage, type TaskRefusedMessage } from "@isoplan/protocol";
 import type { SideLink } from "../handoff/connection.js";

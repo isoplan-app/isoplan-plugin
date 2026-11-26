@@ -18,7 +18,7 @@
 //         "started": "<ISO time>",     when Isoplan first started a process for it
 //         "lastActivity": "<ISO time>",
 //         "state": "working" | "idle" | "closed",
-//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"? }   driven only
+//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"? }   driven only
 //       }
 //     ]
 //   }
@@ -88,6 +88,8 @@ export interface DrivenFields {
   name?: string;
   /** The runner wrote `name` from the session's first instruction (naming.ts), so its data layer gives it to the floor as the session's title. */
   named?: true;
+  /** The lead's task it was started for (isoplan-app#253): not under the per-project cap. */
+  task?: string;
 }
 
 export interface ProcessRecord {

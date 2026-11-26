@@ -79,7 +79,10 @@
 //   new branch, isoplan/task/<task>-<attempt>, made beside the folder of the lead session this machine
 //   has its own record of (`no-folder` without one) from where its HEAD is, under the uuid the server
 //   gave the task's attempt, and its first instruction is the brief prompts/task-session.md gives it,
-//   with the task, its attempt and the protocol's rules. It is held and capped as any start.
+//   with the task, its attempt and the protocol's rules. It is held as any start, but not under
+//   `drivenPerProject`, and doesn't count toward it: the office caps a lead's sessions running at once
+//   by its person's setting (isoplan-app#253), and frees a place once its task settles, while a
+//   session that reported stays held here until it idles out.
 // - A turn is named by the instruction that started it; one at a time (`busy`). Each tool use is
 //   sent as `tool` with a short summary of what for; the turn's `result` text as `reply`; then
 //   `turn-ended`. The turn's full output (instruction, the agent's words, tools and their results) is
@@ -126,7 +129,8 @@
 //   then is kept in the registry as the session's `name`, `named`, which the desktop app's menu shows
 //   and its data layer gives the floor as the session's title. A take keeps the name it opened with.
 // - At most `drivenPerProject` held sessions per project on the machine (sessions opening and takes
-//   about to open count too); a start or reopen past it is refused `cap-reached` with the limit.
+//   about to open count too, sessions for tasks don't); a start or reopen past it is refused
+//   `cap-reached` with the limit.
 // - The runner's restart: a session whose process an earlier run left is ended by the registry
 //   (`restore`, under the runner's lock), listed in `holding` as not held, and opened again with
 //   --resume on the next instruction (`held restored`).
@@ -720,7 +724,7 @@ export function createDriver(o: DriverOptions): Driver {
 
   function heldIn(project: string): number {
     let n = 0;
-    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project) n++;
+    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task) n++;
     for (const t of takes.values()) if (t.project === project) n++;
     return n;
   }
@@ -1110,8 +1114,6 @@ export function createDriver(o: DriverOptions): Driver {
       if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
       const lead = await office.folder([m.task.lead]);
       if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
-      const cap = capOf(await o.settings());
-      if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
       const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
       const made = await office.taskFolder(lead, branch).catch((err: Error) => ({ error: err?.stack ?? String(err) }));
       if (typeof made !== "string") {
@@ -1155,13 +1157,13 @@ export function createDriver(o: DriverOptions): Driver {
     const st = await o.settings();
     const cap = capOf(st);
     // Checked and taken with no await between, so two starts can't both take the last place.
-    if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
+    if (m.task === undefined && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
     const at = iso(now());
     const session = `claude-code:${uuid ?? newId()}`;
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
-      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked: m.permissions, transcript: false } },
+      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked: m.permissions, transcript: false, ...(m.task !== undefined && { task: m.task.id }) } },
       false,
     );
     s.opening = true;
@@ -1238,7 +1240,7 @@ export function createDriver(o: DriverOptions): Driver {
     }
     if (!s.child) {
       const cap = capOf(await o.settings());
-      if (heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
+      if (!s.record.driven.task && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
       const why = s.fromBefore ? "restored" : "reopened";
       const problem = await open(s);
       if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });

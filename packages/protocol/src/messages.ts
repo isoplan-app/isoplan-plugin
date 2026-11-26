@@ -626,7 +626,8 @@ export const TaskMessageSchema = z
  * person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
  * person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
  * them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
- * `no-machine` or `start-failed`.
+ * `no-machine` or `start-failed`. A start answered `waiting` is answered again under its key once it
+ * went or didn't, down the lead's data layer link: `task` with `start` `started`, or `task-refused`.
  */
 export const TaskStartMessageSchema = z.object({
   type: z.literal("task-start"),

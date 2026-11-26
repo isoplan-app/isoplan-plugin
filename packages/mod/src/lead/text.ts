@@ -47,8 +47,16 @@ export const startedText = (a: { session: string; task: string; attempt: string 
   `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
 
 export const waitingText = (a: { task: string; running: number; cap: number }) =>
-  `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles. If you need more running at once, ask your person first, saying how many and why.`;
+  `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first, saying how many and why.`;
 
 export const refusedText = (a: { task: string | null; instead: string }) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
+
+export const RUNNER_STOPPED =
+  "Isoplan's runner stopped before it said whether the session started, so it may have. Calling start_session again starts another session for a new task, so first ask your person to look on the floor for a session this one started for it.";
+
+/** A start that waited, once it went (isoplan-app#253): the lead is woken with it. */
+export const waitedStartedText = (a: { session: string; task: string; attempt: string | null }) => `Isoplan: the start that waited went. ${startedText(a)}`;
+
+export const waitedRefusedText = (instead: string) => `Isoplan: a start that waited didn't go, so no session was started. ${instead}`;
 
 export const unreachableText = (words: string) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;

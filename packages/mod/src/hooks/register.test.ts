@@ -1170,3 +1170,23 @@ test("hooks: allowed, the session gets start_session, whose description is the l
   expect(ran.argv).toEqual(["node", "C:/plugins/isoplan/dist/start-session.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_9", "--server", DEV]);
   expect(JSON.parse(ran.stdin!)).toEqual({ task: "Build part 1.", deps: ["t-0"] });
 });
+
+test("hooks: a start that waited wakes a lead that has ended its turn once it went, or didn't, in the order they came (isoplan-app#253)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const task = { id: "t-5", lead: "claude-code:s1", spec: "Build part 5.", deps: [], state: "working", attempt: "a-1", failures: 0, created: "2026-11-26T12:00:00.000Z", changed: "2026-11-26T12:00:00.000Z" };
+  lines.push([
+    { type: "task", v: PROTOCOL_VERSION, key: "toolu_5", task, attempts: [], start: { state: "started", session: "claude-code:s-5" } } as unknown as DataLayerLine,
+    { type: "task-refused", v: PROTOCOL_VERSION, key: "toolu_6", code: "start-failed", instead: "Task t-6 waited, and then: No session was started for this task." } as DataLayerLine,
+  ]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toMatch(/^Isoplan: the start that waited went\. Started session claude-code:s-5 for task t-5 \(attempt a-1\)/);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]).toEqual([{ text: "Isoplan: a start that waited didn't go, so no session was started. Task t-6 waited, and then: No session was started for this task." }]);
+});

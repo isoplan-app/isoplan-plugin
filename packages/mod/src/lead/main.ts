@@ -3,7 +3,7 @@
 //   node dist/start-session.js --session <id> --cwd <folder> --key <id> [--server <address>]...   { task?, task_id?, deps? } as JSON on stdin
 //
 // It prints what the agent is told and exits 2 when no session was started or will be, so the hooks
-// module reports it as an error. `--key` is the tool call's id, so a call sent again is the same
+// module reports it as an error. `--key` is the tool call's id, which keys the task and the
 // start. `--server` names an office server that lets the session start sessions. It starts through
 // the machine's runner, over the runner's pipe (src/pipe), as ask-expert.js asks: the runner speaks
 // to the office as this session (machine.ts), only while this session's hooks module is connected to it.
@@ -14,7 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { claudePaths } from "../data-layer/identity.js";
 import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeStartSession, type Told } from "../pipe/pipe.js";
-import { unreachableText } from "./text.js";
+import { RUNNER_STOPPED, unreachableText } from "./text.js";
 
 const flag = (argv: string[], name: string) => {
   const i = argv.indexOf(name);
@@ -74,8 +74,8 @@ export async function runStartSession(argv: string[], stdin: string): Promise<{ 
   // Set in the pipe's callback, which TypeScript doesn't follow.
   const told = said as Told | null;
   if (told) return { text: told.text, code: told.failed ? 2 : 0 };
-  // A runner that stopped mid-start may have started it: the same call again, under its key, says.
-  return { text: "Isoplan's runner stopped before it said whether the session started. Call start_session again with the same input to find out; it won't start a second one.", code: 2 };
+  // A runner that stopped mid-start may have started it, and a new call is a new task.
+  return { text: RUNNER_STOPPED, code: 2 };
 }
 
 // Run as dist/start-session.js, it starts and prints; imported (its tests), it does nothing.

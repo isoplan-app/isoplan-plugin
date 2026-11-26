@@ -67,7 +67,9 @@
 // Allowed, the agent gets start_session, whose description is the lead's brief (delegate by default,
 // and the protocol's rules: lead/text.ts), and the brief comes once on its next tool result too. A
 // call starts a session for a new task, or another attempt at one, through dist/start-session.js,
-// which asks through the runner; the office decides, and the agent is told how it went.
+// which asks through the runner; the office decides, and the agent is told how it went. A start that
+// waited is told once it went or didn't (a `task` with its session, or `task-refused`, on the
+// session's own link), as a note that wakes a lead that has ended its turn.
 //
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
@@ -117,7 +119,7 @@ import type { AskedMessage, ConflictMessage, ExpertRight } from "@isoplan/protoc
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
-import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription } from "../lead/text.js";
+import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type FromOffice, type LeadRightsLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -673,6 +675,12 @@ function handle($: Host, text: string): void {
     case "lead-rights":
       leadRightsCame($, line);
       break;
+    case "task":
+      if (line.start?.state === "started") waitedStart($, waitedStartedText({ session: line.start.session, task: line.task.id, attempt: line.task.attempt }));
+      break;
+    case "task-refused":
+      waitedStart($, waitedRefusedText(line.instead));
+      break;
     case "owner-answer":
       ownerAnswer($, line);
       break;
@@ -772,6 +780,13 @@ function leadRightsCame($: Host, line: LeadRightsLine): void {
   if (!lead || leadBriefed) return;
   leadBriefed = true;
   notes.set(lead, [...(notes.get(lead) ?? []), { text: `Isoplan: ${leadBriefText(line.cap)}`, at: arrivals++ }]);
+}
+
+// How a start that waited went: for the lead's next tool result, or a turn of its own once it has ended its turn.
+function waitedStart($: Host, text: string): void {
+  if (!lead) return;
+  notes.set(lead, [...(notes.get(lead) ?? []), { text, at: arrivals++ }]);
+  void wake($);
 }
 
 // start_session, once an office lets this session start sessions, registered again when its cap changes.

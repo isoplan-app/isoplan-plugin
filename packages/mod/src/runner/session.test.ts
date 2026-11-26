@@ -970,6 +970,23 @@ test("cap: a start or a reopen past drivenPerProject held sessions in the projec
   expect(t.driver.held()).toBe(1);
 });
 
+test("cap: sessions for a lead's tasks aren't under drivenPerProject, and don't count toward it: the office caps them by lead (isoplan-app#253)", async () => {
+  const t = await setUp({ settings: { drivenPerProject: 1 } });
+  t.drive(start("d1"));
+  await t.until(() => t.of("held").length === 1);
+  for (const [n, uuid] of [UUIDS[1], UUIDS[2]].entries()) {
+    const worktree = path.join(t.root, `app-task-t-${n}`);
+    fs.mkdirSync(worktree);
+    t.listing.taskFolders.set(`${t.folder} isoplan/task/t-${n}-a-${n}`, worktree);
+    t.drive({ id: `task-${n}`, kind: "start", project: PROJECT, permissions: "auto", task: { id: `t-${n}`, attempt: `a-${n}`, spec: `Build part ${n}.`, lead: "claude-code:room-1", session: uuid! } });
+  }
+  await t.until(() => t.of("started").length === 3);
+  expect(t.of("refused")).toEqual([]);
+  t.drive(start("d2"));
+  await t.until(() => t.of("refused").length === 1);
+  expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "cap-reached", limit: 1 });
+});
+
 test("cap: a drivenPerProject that isn't a whole number counts as the whole number below it, at least one, so the refusal fits the protocol", async () => {
   const t = await setUp({ settings: { drivenPerProject: 1.5 } });
   t.drive(start("d1"));
