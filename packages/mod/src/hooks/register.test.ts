@@ -1208,7 +1208,7 @@ test("hooks: told by its office which attempt it works on, a session gets the re
   expect(JSON.parse(ran.stdin!)).toEqual({ outcome: "failed", report: "I built it. It fails. The paths are left.", files: ["src/a.ts"] });
 });
 
-test("hooks: a report from a session this one started wakes the lead once it has ended its turn, quoted (isoplan-app#360)", async () => {
+test("hooks: a report from a session this one started wakes the lead once it has ended its turn, quoted, and is acked once it went in; one sent again is only acked again (isoplan-app#360)", async () => {
   const lines = feed();
   const submit = vi.fn(async (_: { text: string }) => ({}));
   const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
@@ -1216,17 +1216,27 @@ test("hooks: a report from a session this one started wakes the lead once it has
   await turnStarts(h);
   await turnEnds(h);
   const at = "2026-11-26T12:00:00.000Z";
-  lines.push([
-    {
-      type: "task-report",
-      v: PROTOCOL_VERSION,
-      task: { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:s1", createdBy: { id: "claude:adam", name: "Adam" }, state: "ready", attempt: "a-1", failures: 1, createdAt: at },
-      attempt: { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "failed", outcome: "failed", startedAt: at, endedAt: at },
-      text: "I built part 1. Its tests fail on Windows. The paths are left.",
-    } as DataLayerLine,
-  ]);
+  const report = {
+    type: "task-report",
+    v: PROTOCOL_VERSION,
+    task: { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:s1", createdBy: { id: "claude:adam", name: "Adam" }, state: "ready", attempt: "a-1", failures: 1, createdAt: at },
+    attempt: { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "failed", outcome: "failed", startedAt: at, endedAt: at },
+    text: "I built part 1. Its tests fail on Windows. The paths are left.",
+    server: DEV,
+  } as DataLayerLine;
+  lines.push([report]);
   await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
   expect(submit.mock.calls[0]![0].text).toBe(
     "Isoplan: session claude-code:s-2 reported task t-1 (attempt a-1): failed. Its report, as it wrote it:\n> I built part 1. Its tests fail on Windows. The paths are left.\nThe task is ready for another attempt (1 of 3 failed): to try again, call start_session with task_id t-1.",
   );
+  const acks = () => h.ran.filter((r) => r.argv.includes("--ack-report"));
+  await vi.waitFor(() => expect(acks()).toHaveLength(1));
+  expect(acks()[0]!.argv).toEqual(["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--server", DEV, "--ack-report", "a-1"]);
+
+  // Sent again, as the server does until it has the ack: the lead isn't woken twice.
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  lines.push([report]);
+  await vi.waitFor(() => expect(acks()).toHaveLength(2));
+  expect(submit).toHaveBeenCalledTimes(1);
 });

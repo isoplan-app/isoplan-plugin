@@ -76,7 +76,10 @@
 // (succeeded or failed), three sentences, and the files it changed and its pull request, through
 // dist/report.js, which reports through the runner; the office takes one report from an attempt and
 // refuses another. A report from a session this one started (a `task-report` line) is a note that
-// wakes this lead once it has ended its turn, quoted as that session wrote it (task/text.ts).
+// wakes this lead once it has ended its turn, quoted as that session wrote it (task/text.ts). Once it
+// went in, on a tool result or as a turn, it is acked (dist/ask.js --ack-report), so the server
+// stops sending it again; one sent again while it waits is dropped, and one shown already is only
+// acked again.
 //
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
@@ -122,7 +125,7 @@
 // went in, or waits its turn (it hasn't gone in after SUBMIT_WAIT_MS), or why not, goes back through
 // the file the line names. One for a session id the process has left (a /clear) is not submitted.
 
-import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight } from "@isoplan/protocol";
+import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, TaskReportMessage } from "@isoplan/protocol";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
@@ -170,8 +173,11 @@ let stop: (() => void) | null = null; // ends the current run, for a new session
 let started = false;
 // Notes waiting for their agent's next tool result, by agent id, each with when it came among the
 // late replies (`at`), so the lead is woken by them in the order they came.
-type Note = { text: string; at: number };
+// A report's note names its attempt and the office it came through, to ack it once shown.
+type Note = { text: string; at: number; report?: { attempt: string; server?: string } };
 const notes = new Map<string, Note[]>();
+// The reports of the lead's sessions it holds as notes, or was shown, by attempt.
+const reports = new Map<string, "held" | "shown">();
 let arrivals = 0;
 // Late replies from the room waiting for a tool result, by question id, each for the agent that
 // asked (null for the lead) and the office it came through; those shown; and which agent made each
@@ -282,6 +288,7 @@ export function register(on: On): void {
       const agent = e.agentId ? "claude-code:" + e.agentId : lead;
       const waiting = notes.get(agent) ?? [];
       notes.delete(agent);
+      for (const note of waiting) if (note.report) reportShown($, note.report);
       const ready = await lateFor($, e.agentId ?? null);
       const late: [string, Reply][] = [];
       let chars = 0;
@@ -531,6 +538,7 @@ async function run($: Host): Promise<void> {
     const cwd = await $.session.cwd();
     if (session !== running) {
       notes.clear();
+      reports.clear();
       replies.clear();
       askedBy.clear();
       // The new session has rights only once the server says so.
@@ -701,7 +709,7 @@ function handle($: Host, text: string): void {
       addReportTool($);
       break;
     case "task-report":
-      waitedStart($, leadReportText(line));
+      taskReport($, line);
       break;
     case "owner-answer":
       ownerAnswer($, line);
@@ -809,6 +817,29 @@ function waitedStart($: Host, text: string): void {
   if (!lead) return;
   notes.set(lead, [...(notes.get(lead) ?? []), { text, at: arrivals++ }]);
   void wake($);
+}
+
+// A report from a session this one started, sent again until it is acked: a note that wakes the lead.
+function taskReport($: Host, line: FromOffice<TaskReportMessage>): void {
+  const attempt = line.attempt.id;
+  if (reports.get(attempt) === "shown") return ackReport($, attempt, line.server);
+  if (!lead || reports.has(attempt)) return;
+  reports.set(attempt, "held");
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadReportText(line), at: arrivals++, report: { attempt, server: line.server } }]);
+  void wake($);
+}
+
+function reportShown($: Host, report: { attempt: string; server?: string }): void {
+  reports.set(report.attempt, "shown");
+  ackReport($, report.attempt, report.server);
+}
+
+// Tells the server the lead was shown the attempt's report, so it isn't sent again.
+function ackReport($: Host, attempt: string, server: string | undefined): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), "--ack-report", attempt], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log("isoplan: couldn't ack a session's report: " + message(err), { to: "debug" }));
 }
 
 // start_session, once an office lets this session start sessions, registered again when its cap changes.
@@ -964,8 +995,10 @@ async function wake($: Host): Promise<void> {
     if ((!first && !note) || mainTurn !== "ended") return;
     if (note && (!first || note.at < first[1].at)) {
       notes.get(forLead)!.shift();
-      if (await wakeWith($, note.text)) mainTurn = "running";
-      else if (lead === forLead) notes.set(forLead, [note, ...(notes.get(forLead) ?? [])]);
+      if (await wakeWith($, note.text)) {
+        mainTurn = "running";
+        if (note.report) reportShown($, note.report);
+      } else if (lead === forLead) notes.set(forLead, [note, ...(notes.get(forLead) ?? [])]);
       return;
     }
     const [question, reply] = first!;

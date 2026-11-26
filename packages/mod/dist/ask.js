@@ -6537,6 +6537,15 @@ const TaskCancelMessageSchema = object({
 	task: TaskIdSchema,
 	attempt: TaskIdSchema.optional()
 });
+/**
+* The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+* own: the server stops sending its `task-report` again.
+*/
+const TaskReportAckMessageSchema = object({
+	type: literal("task-report-ack"),
+	v: Version,
+	attempt: TaskIdSchema
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6867,6 +6876,7 @@ discriminatedUnion("type", [
 	AttemptStartMessageSchema,
 	TaskMessageSchema,
 	TaskCancelMessageSchema,
+	TaskReportAckMessageSchema,
 	TaskStartMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
@@ -7629,11 +7639,12 @@ async function main(argv) {
 	const session = flag(argv, "--session");
 	const cwd = flag(argv, "--cwd");
 	const ack = flag(argv, "--ack") ?? void 0;
+	const ackReport = flag(argv, "--ack-report") ?? void 0;
 	if (!session || !cwd) return {
-		text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>",
+		text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>",
 		failed: true
 	};
-	const question = ack ? void 0 : await readStdin();
+	const question = ack || ackReport ? void 0 : await readStdin();
 	const { dir: claudeDir } = claudePaths(process.env, os.homedir());
 	const info = await readPipeInfo(claudeDir);
 	if (!info) return unreachable;
@@ -7651,7 +7662,7 @@ async function main(argv) {
 		cwd,
 		servers: flags(argv, "--server"),
 		...flag(argv, "--key") ? { key: flag(argv, "--key") } : {},
-		...ack ? { ack } : { question }
+		...ack ? { ack } : ackReport ? { ackReport } : { question }
 	};
 	let said = null;
 	const socket = await openPipe(info, (value) => {

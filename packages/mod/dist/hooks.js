@@ -186,6 +186,7 @@ let lead = null;
 let stop = null;
 let started = false;
 const notes = /* @__PURE__ */ new Map();
+const reports = /* @__PURE__ */ new Map();
 let arrivals = 0;
 const replies = /* @__PURE__ */ new Map();
 const shown = /* @__PURE__ */ new Set();
@@ -269,6 +270,7 @@ function register(on) {
 			const agent = e.agentId ? "claude-code:" + e.agentId : lead;
 			const waiting = notes.get(agent) ?? [];
 			notes.delete(agent);
+			for (const note of waiting) if (note.report) reportShown($, note.report);
 			const ready = await lateFor($, e.agentId ?? null);
 			const late = [];
 			let chars = 0;
@@ -523,6 +525,7 @@ async function run($) {
 		const cwd = await $.session.cwd();
 		if (session !== running) {
 			notes.clear();
+			reports.clear();
 			replies.clear();
 			askedBy.clear();
 			toolAdded = false;
@@ -696,7 +699,7 @@ function handle($, text) {
 			addReportTool($);
 			break;
 		case "task-report":
-			waitedStart($, leadReportText(line));
+			taskReport($, line);
 			break;
 		case "owner-answer":
 			ownerAnswer($, line);
@@ -797,6 +800,44 @@ function waitedStart($, text) {
 		at: arrivals++
 	}]);
 	wake($);
+}
+function taskReport($, line) {
+	const attempt = line.attempt.id;
+	if (reports.get(attempt) === "shown") return ackReport($, attempt, line.server);
+	if (!lead || reports.has(attempt)) return;
+	reports.set(attempt, "held");
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: leadReportText(line),
+		at: arrivals++,
+		report: {
+			attempt,
+			server: line.server
+		}
+	}]);
+	wake($);
+}
+function reportShown($, report) {
+	reports.set(report.attempt, "shown");
+	ackReport($, report.attempt, report.server);
+}
+function ackReport($, attempt, server) {
+	(async () => {
+		const cwd = await $.session.cwd();
+		await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			...serverArgs(server),
+			"--ack-report",
+			attempt
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+	})().catch((err) => $.ui.log("isoplan: couldn't ack a session's report: " + message(err), { to: "debug" }));
 }
 function addStartTool($, cap) {
 	if (startToolCap === cap) return;
@@ -1009,8 +1050,10 @@ async function wake($) {
 		if (!first && !note || mainTurn !== "ended") return;
 		if (note && (!first || note.at < first[1].at)) {
 			notes.get(forLead).shift();
-			if (await wakeWith($, note.text)) mainTurn = "running";
-			else if (lead === forLead) notes.set(forLead, [note, ...notes.get(forLead) ?? []]);
+			if (await wakeWith($, note.text)) {
+				mainTurn = "running";
+				if (note.report) reportShown($, note.report);
+			} else if (lead === forLead) notes.set(forLead, [note, ...notes.get(forLead) ?? []]);
 			return;
 		}
 		const [question, reply] = first;

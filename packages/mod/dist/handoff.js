@@ -6595,6 +6595,15 @@ const TaskCancelMessageSchema = object({
 	task: TaskIdSchema,
 	attempt: TaskIdSchema.optional()
 });
+/**
+* The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+* own: the server stops sending its `task-report` again.
+*/
+const TaskReportAckMessageSchema = object({
+	type: literal("task-report-ack"),
+	v: Version,
+	attempt: TaskIdSchema
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6925,6 +6934,7 @@ discriminatedUnion("type", [
 	AttemptStartMessageSchema,
 	TaskMessageSchema,
 	TaskCancelMessageSchema,
+	TaskReportAckMessageSchema,
 	TaskStartMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */

@@ -6631,6 +6631,15 @@ const TaskCancelMessageSchema = object({
 	task: TaskIdSchema,
 	attempt: TaskIdSchema.optional()
 });
+/**
+* The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+* own: the server stops sending its `task-report` again.
+*/
+const TaskReportAckMessageSchema = object({
+	type: literal$1("task-report-ack"),
+	v: Version,
+	attempt: TaskIdSchema
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6990,6 +6999,7 @@ discriminatedUnion("type", [
 	AttemptStartMessageSchema,
 	TaskMessageSchema,
 	TaskCancelMessageSchema,
+	TaskReportAckMessageSchema,
 	TaskStartMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
@@ -22083,10 +22093,10 @@ async function askFromMachine(a) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 	const isoplanDir = path.join(claudeDir, "isoplan");
 	const io = nodeIo();
-	const { session, cwd, ack } = a;
+	const { session, cwd, ack, ackReport } = a;
 	const key = a.key || void 0;
-	const question = ack ? "" : (a.question ?? "").trim();
-	if (!ack && !question) return {
+	const question = ack || ackReport ? "" : (a.question ?? "").trim();
+	if (!ack && !ackReport && !question) return {
 		text: "Give the question to ask the earlier session.",
 		failed: true
 	};
@@ -22127,6 +22137,14 @@ async function askFromMachine(a) {
 						question: ack
 					});
 					return { text: `acked ${ack}` };
+				}
+				if (ackReport) {
+					link.send({
+						type: "task-report-ack",
+						v: 1,
+						attempt: ackReport
+					});
+					return { text: `acked ${ackReport}` };
 				}
 				return await askRoom(link, question, settings, {
 					key,

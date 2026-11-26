@@ -52,7 +52,7 @@ export interface PipeHello {
   env?: Record<string, string>;
 }
 
-/** What the ask_earlier_session script sends: a question for the room, or that the agent was shown one's end (`ack`). */
+/** What the ask_earlier_session script sends: a question for the room, or that the agent was shown one's end (`ack`), or a report (`ackReport`, isoplan-app#360). */
 export interface PipeAsk {
   type: "ask";
   v: 1;
@@ -64,6 +64,7 @@ export interface PipeAsk {
   key?: string;
   question?: string;
   ack?: string;
+  ackReport?: string;
 }
 
 /** What the ask_expert script sends: a question for one of the office's experts. */

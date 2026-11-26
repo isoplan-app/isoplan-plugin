@@ -2,6 +2,7 @@
 //
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>]... [--key <id>]   the question on stdin; prints what the agent is told
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack <question>  the agent was shown that question's end
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-report <attempt>  the lead was shown that attempt's report (isoplan-app#360)
 //   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359); 3 when it drives it but couldn't now
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
@@ -36,12 +37,13 @@ async function main(argv: string[]): Promise<Told> {
   const session = flag(argv, "--session");
   const cwd = flag(argv, "--cwd");
   const ack = flag(argv, "--ack") ?? undefined;
-  if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>", failed: true };
-  const question = ack ? undefined : await readStdin();
+  const ackReport = flag(argv, "--ack-report") ?? undefined;
+  if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>", failed: true };
+  const question = ack || ackReport ? undefined : await readStdin();
   const { dir: claudeDir } = claudePaths(process.env, os.homedir());
   const info = await readPipeInfo(claudeDir);
   if (!info) return unreachable;
-  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : { question }) };
+  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : { question }) };
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;
