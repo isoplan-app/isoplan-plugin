@@ -6584,6 +6584,31 @@ const LeadReplyMessageSchema = object({
 	question: RequestId,
 	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
 });
+/** The longest message a lead, or its person from the floor, sends a session it started (isoplan-app#362). */
+const MAX_LEAD_MESSAGE_LENGTH = 8e3;
+/**
+* The lead messages the session of `attempt`, one of its own (isoplan-app#362, ADR 0014), to steer it
+* or give it follow-up work. `key` is the tool call's id: sent again under it, it is the same message.
+* While the attempt owns its task and hasn't ended, the message waits for the session's turn to end
+* (`turn-end`). Once it has ended, reported or cancelled, and the task is done or ready, the message
+* starts a follow-up: a new attempt at the task, in the same session (`follow-up`). Answered `task`,
+* with `message`, saying which; or refused `not-lead`, when another session leads the task,
+* `not-owner`, when a later attempt owns it, `settled`, when it failed or was cancelled, or
+* `session-gone`, when the office no longer holds the session for a follow-up.
+*/
+const MessageSessionMessageSchema = object({
+	type: literal("message-session"),
+	v: Version,
+	key: TaskKey,
+	attempt: TaskIdSchema,
+	text: string().trim().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/** The session's agent was shown the `lead-message` `message` (isoplan-app#362): the server stops sending it again. */
+const LeadMessageAckMessageSchema = object({
+	type: literal("lead-message-ack"),
+	v: Version,
+	message: RequestId
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6918,7 +6943,9 @@ discriminatedUnion("type", [
 	TaskStartMessageSchema,
 	AskLeadMessageSchema,
 	LeadQuestionAckMessageSchema,
-	LeadReplyMessageSchema
+	LeadReplyMessageSchema,
+	MessageSessionMessageSchema,
+	LeadMessageAckMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7447,8 +7474,20 @@ const TaskStartSchema = discriminatedUnion("state", [object({
 	cap: number().int().positive().max(20)
 })]);
 /**
-* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
-* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
+* How a `message-session` went (isoplan-app#362): the message `id`, for `session`, on `attempt`.
+* `turn-end`: the attempt is working, so the session is given the message once its turn ends.
+* `follow-up`: the attempt had ended, so `attempt` is a new one at the task, in the same session,
+* which it reports once; the session is woken with the message.
+*/
+const SessionMessageSentSchema = object({
+	id: RequestId,
+	delivery: _enum(["turn-end", "follow-up"]),
+	attempt: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.16.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
 */
 const TaskAnswerMessageSchema = object({
 	type: literal("task"),
@@ -7456,7 +7495,8 @@ const TaskAnswerMessageSchema = object({
 	key: TaskKey,
 	task: TaskFactSchema,
 	attempts: array(AttemptFactSchema),
-	start: TaskStartSchema.optional()
+	start: TaskStartSchema.optional(),
+	message: SessionMessageSentSchema.optional()
 });
 /**
 * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
@@ -7470,6 +7510,7 @@ const TaskAnswerMessageSchema = object({
 * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
 * start-failed: it couldn't start one, and the attempt was cancelled.
 * For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
+* For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7484,7 +7525,8 @@ const TaskRefusalSchema = _enum([
 	"not-allowed",
 	"no-machine",
 	"start-failed",
-	"unknown-question"
+	"unknown-question",
+	"session-gone"
 ]);
 discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7546,6 +7588,17 @@ discriminatedUnion("type", [
 		attempt: TaskIdSchema,
 		session: string().min(1),
 		text: string().min(1).max(MAX_QUESTION_LENGTH)
+	}),
+	object({
+		type: literal("lead-message"),
+		v: Version,
+		message: RequestId,
+		task: TaskIdSchema,
+		attempt: TaskIdSchema,
+		lead: string().min(1),
+		from: _enum(["lead", "person"]),
+		followUp: boolean(),
+		text: string().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
 	})
 ]);
 //#endregion
@@ -7681,6 +7734,12 @@ const writeLine = (socket, value) => {
 ["Answer a question that a session you started for a task asked you, by the question_id Isoplan gave with it. The session is woken with your answer.", "Answer from the task and your person's instructions. If they don't answer it, ask your person first (AskUserQuestion), then reply with what they said."].join("\n");
 const unreachableLeadText = (words) => `Your lead wasn't asked: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same question.`;
 const unreachableReplyText = (words) => `Your answer wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same answer.`;
+[
+	"Message a session you started for a task, by the attempt_id its start or its report gave, to steer it or give it more work on that task.",
+	"If it is working, it gets your message once its current turn ends. If it has reported, your message starts a follow-up: a new attempt at the same task, in the same session, which reports once again.",
+	"Write the message on its own: the session hasn't seen this conversation. Then end your turn when you have nothing else to do; never poll or wait in a loop for its report."
+].join("\n");
+const unreachableMessageText = (words) => `Your message wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same message.`;
 //#endregion
 //#region src/ask/main.ts
 const flag = (argv, name) => {
@@ -7695,7 +7754,7 @@ async function readStdin() {
 	return Buffer.concat(chunks).toString("utf8");
 }
 const unreachableFor = (argv) => ({
-	text: argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : UNREACHABLE,
+	text: argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
 	failed: true
 });
 const RUNNER_UNREACHABLE = "this session can't reach Isoplan's runner on this machine";
@@ -7706,6 +7765,8 @@ async function main(argv) {
 	const ackReport = flag(argv, "--ack-report") ?? void 0;
 	const ackQuestion = flag(argv, "--ack-question") ?? void 0;
 	const reply = flag(argv, "--reply") ?? void 0;
+	const ackMessage = flag(argv, "--ack-message") ?? void 0;
+	const messageTo = flag(argv, "--message") ?? void 0;
 	const task = flag(argv, "--task");
 	const attempt = flag(argv, "--attempt");
 	const lead = argv.includes("--lead") && task && attempt ? {
@@ -7714,10 +7775,10 @@ async function main(argv) {
 	} : void 0;
 	const unreachable = unreachableFor(argv);
 	if (!session || !cwd) return {
-		text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>; or --lead --task <id> --attempt <id>; or --reply <question>; or --ack-question <question>",
+		text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>; or --lead --task <id> --attempt <id>; or --reply <question>; or --ack-question <question>; or --message <attempt>; or --ack-message <message>",
 		failed: true
 	};
-	const question = ack || ackReport || ackQuestion ? void 0 : await readStdin();
+	const question = ack || ackReport || ackQuestion || ackMessage ? void 0 : await readStdin();
 	const { dir: claudeDir } = claudePaths(process.env, os.homedir());
 	const info = await readPipeInfo(claudeDir);
 	if (!info) return unreachable;
@@ -7735,7 +7796,10 @@ async function main(argv) {
 		cwd,
 		servers: flags(argv, "--server"),
 		...flag(argv, "--key") ? { key: flag(argv, "--key") } : {},
-		...ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : reply !== void 0 ? {
+		...ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : messageTo ? { message: {
+			attempt: messageTo,
+			text: question ?? ""
+		} } : reply !== void 0 ? {
 			reply,
 			answer: question
 		} : {

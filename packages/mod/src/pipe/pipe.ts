@@ -56,6 +56,8 @@ export interface PipeHello {
  * What the ask_earlier_session script sends: a question for the room, or that the agent was shown one's end (`ack`), or a report (`ackReport`, isoplan-app#360).
  * For ask_lead (isoplan-app#361): a question for the session's lead, with `lead`, the attempt it works on; for reply, the lead's
  * `answer` to the question `reply`; or that the lead was shown a question (`ackQuestion`).
+ * For the lead's message tool (isoplan-app#362): a `message` to the session of an attempt it started;
+ * or that the session was shown a message from its lead (`ackMessage`).
  */
 export interface PipeAsk {
   type: "ask";
@@ -73,6 +75,8 @@ export interface PipeAsk {
   reply?: string;
   answer?: string;
   ackQuestion?: string;
+  message?: { attempt: string; text: string };
+  ackMessage?: string;
 }
 
 /** What the ask_expert script sends: a question for one of the office's experts. */

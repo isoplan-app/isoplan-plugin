@@ -1153,7 +1153,7 @@ test("hooks: allowed, the session gets start_session, whose description is the l
   const h = await start([connected, leadRights({ offer: { open: 3 } })], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Started session claude-code:s-2 for task t-1.\n", stderr: "" }) });
   await vi.waitFor(() => expect(h.status.at(-1)).toContain("let it start sessions"));
   more.push([leadRights({ allowed: true })]);
-  await vi.waitFor(() => expect(h.tools).toEqual(["start_session"]));
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message"]));
   expect(h.status.at(-1)).toBe("Isoplan: dev ✓");
   const spec = h.specs[0]!;
   expect(spec.description).toContain("Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report.");
@@ -1282,4 +1282,41 @@ test("hooks: a question from a session this one started wakes the lead with it a
   expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_8", question_id: "q-1", answer: " Yes. " }, vi.fn())).toEqual({ result: "Your answer to question q-1 is sent." });
   expect(h.ran[3]).toEqual({ argv: [...SCRIPT, "--key", "toolu_8", "--reply", "q-1", "--server", TEAM], stdin: "Yes." });
   expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_9", question_id: "q-1" }, vi.fn())).toMatchObject({ isError: true });
+});
+
+test("hooks: a lead its office lets start sessions gets the message tool, which sends its message to the session of an attempt through that office (#362)", async () => {
+  const h = await start([connected, leadRights({ allowed: true })], { stays: true, run: async () => ({ exitCode: 0, stdout: "Session claude-code:s2 is working on attempt a-1, so it gets your message once its current turn ends.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message"]));
+  expect(h.specs.find((s) => s.name === "message")!.description).toMatch(/once its current turn ends[\s\S]*starts a follow-up/);
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__message", tool_use_id: "toolu_10", attempt_id: "a-1", message: " Keep the paths relative. " }, vi.fn())).toEqual({ result: "Session claude-code:s2 is working on attempt a-1, so it gets your message once its current turn ends." });
+  expect(h.ran.at(-1)).toEqual({ argv: [...SCRIPT, "--key", "toolu_10", "--message", "a-1", "--server", DEV], stdin: "Keep the paths relative." });
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__message", tool_use_id: "toolu_11", attempt_id: "a-1" }, vi.fn())).toMatchObject({ isError: true });
+});
+
+test("hooks: a message from the lead waits for the turn to end, never on a tool result, then wakes the session and is acked; a follow-up's attempt is the one it reports (#362)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead"]));
+  await turnStarts(h);
+  const steer: DataLayerLine = { type: "lead-message", v: PROTOCOL_VERSION, message: "m-1", task: "t-1", attempt: "a-1", lead: "claude-code:lead-1", from: "lead", followUp: false, text: "Keep the paths relative.", server: TEAM };
+  lines.push([steer]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect((await call(h, {})).context).toBeUndefined();
+  expect(h.ran).toEqual([]);
+  await turnEnds(h);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack-message", "m-1"]]));
+  expect(h.ran[0]!.stdin).toBe(
+    "Isoplan: Your lead, session claude-code:lead-1, sends you a message on task t-1 (attempt a-1), as they wrote it:\n> Keep the paths relative.\n\nTake it into account and carry on with your task. If you have reported already, end your turn.",
+  );
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([steer]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(3));
+  expect(h.ran[2]!.argv).toEqual([...SCRIPT, "--server", TEAM, "--ack-message", "m-1"]);
+
+  await turnEnds(h, "turn-2");
+  lines.push([{ ...steer, message: "m-2", attempt: "a-2", followUp: true, text: "Now add the migration." } as DataLayerLine]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(5));
+  expect(h.ran[3]!.stdin).toMatch(/gives you follow-up work on task t-1[\s\S]*This is a new attempt at the task, a-2\. Do it, then report it once/);
+  await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__report", tool_use_id: "toolu_12", outcome: "succeeded", report: "I added it. It runs. Nothing is left." }, vi.fn());
+  expect(h.ran.at(-1)!.argv).toEqual(["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_12", "--task", "t-1", "--attempt", "a-2", "--server", TEAM]);
 });

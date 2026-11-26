@@ -44,6 +44,8 @@ export interface MachineAsk {
   ackReport?: string;
   /** Instead, the question from one of its sessions the lead was shown (isoplan-app#361). */
   ackQuestion?: string;
+  /** Instead, the message from its lead the session was shown (isoplan-app#362). */
+  ackMessage?: string;
   /** The folder with runner.json and config.json (the runner's copy). */
   appDir: string;
   /** The name of the secret pattern the question matches, or null: one that matches isn't sent. */
@@ -57,9 +59,9 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
   const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
   const isoplanDir = path.join(claudeDir, "isoplan");
   const io = nodeIo();
-  const { session, cwd, ack, ackReport, ackQuestion } = a;
+  const { session, cwd, ack, ackReport, ackQuestion, ackMessage } = a;
   const key = a.key || undefined;
-  const acking = ack || ackReport || ackQuestion;
+  const acking = ack || ackReport || ackQuestion || ackMessage;
   const question = acking ? "" : (a.question ?? "").trim();
   if (!acking && !question) return { text: "Give the question to ask the earlier session.", failed: true };
   if (question.length > MAX_QUESTION_LENGTH) return { text: `That question is too long to ask the earlier session: keep it under ${MAX_QUESTION_LENGTH} characters.`, failed: true };
@@ -93,6 +95,10 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
         if (ackQuestion) {
           link.send({ type: "lead-question-ack", v: PROTOCOL_VERSION, question: ackQuestion });
           return { text: `acked ${ackQuestion}` };
+        }
+        if (ackMessage) {
+          link.send({ type: "lead-message-ack", v: PROTOCOL_VERSION, message: ackMessage });
+          return { text: `acked ${ackMessage}` };
         }
         // Named so an answer from this person's own session reads as that (#109).
         return await askRoom(link, question, settings, { key, deadline, me: said.account.name || undefined });

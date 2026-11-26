@@ -38,6 +38,18 @@ function leadEndText(m) {
 	if (m.state === "answered") return `Isoplan: your lead answered your question ${m.question}. ${asked}Its answer, as it wrote it:\n${quote(m.answer ?? "")}\n\nCarry on with your task.`;
 	return `Isoplan: your question ${m.question} to your lead won't be answered. ${asked}Isoplan's reason, as data:\n${quote(m.note ?? "It was dropped.")}\n\nCarry on without it.`;
 }
+const MESSAGE_TOOL_DESCRIPTION = [
+	"Message a session you started for a task, by the attempt_id its start or its report gave, to steer it or give it more work on that task.",
+	"If it is working, it gets your message once its current turn ends. If it has reported, your message starts a follow-up: a new attempt at the same task, in the same session, which reports once again.",
+	"Write the message on its own: the session hasn't seen this conversation. Then end your turn when you have nothing else to do; never poll or wait in a loop for its report."
+].join("\n");
+/** The message the session is given, as a turn of its own once its turn ended: who sent it, quoted, and what to do with it. */
+function leadMessageText(m) {
+	const who = m.from === "person" ? "Your lead's person, from the floor," : `Your lead, session ${m.lead},`;
+	const words = `as they wrote it:\n${quote(m.text)}`;
+	if (m.followUp) return `Isoplan: ${who} gives you follow-up work on task ${m.task}, ${words}\n\nThis is a new attempt at the task, ${m.attempt}. Do it, then report it once with the report tool, the outcome succeeded or failed, and end your turn.`;
+	return `Isoplan: ${who} sends you a message on task ${m.task} (attempt ${m.attempt}), ${words}\n\nTake it into account and carry on with your task. If you have reported already, end your turn.`;
+}
 //#endregion
 //#region src/ask/expert-text.ts
 const machineOf = (host) => host ? `${host}'s machine` : "the host's machine";
@@ -164,6 +176,7 @@ function leadBriefText(cap) {
 		`- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first, saying how many sessions and why.`,
 		"- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
 		"- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
+		"- To steer a session, or give it more work on its task once it has reported, call message with its attempt_id: a working session gets it once its turn ends, and a finished one starts a follow-up attempt in the same session.",
 		"- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails."
 	].join("\n");
 }
@@ -212,6 +225,7 @@ let started = false;
 const notes = /* @__PURE__ */ new Map();
 const reports = /* @__PURE__ */ new Map();
 const leadQuestions = /* @__PURE__ */ new Map();
+const leadMessages = /* @__PURE__ */ new Map();
 let arrivals = 0;
 const replies = /* @__PURE__ */ new Map();
 const shown = /* @__PURE__ */ new Set();
@@ -237,6 +251,8 @@ let askLeadToolName = null;
 let askLeadToolAdding = false;
 let replyToolName = null;
 let replyToolAdding = false;
+let messageToolName = null;
+let messageToolAdding = false;
 let asking = false;
 let lastError = null;
 const pairings = /* @__PURE__ */ new Map();
@@ -293,14 +309,18 @@ function register(on) {
 		if (reportToolName !== null && e.tool === reportToolName) return report($, e);
 		if (askLeadToolName !== null && e.tool === askLeadToolName) return askLead($, e);
 		if (replyToolName !== null && e.tool === replyToolName) return reply($, e);
+		if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
 			checkSession($);
 			sendWindow($);
 			if (!lead || r.deny || r.isError) return r;
 			const agent = e.agentId ? "claude-code:" + e.agentId : lead;
-			const waiting = notes.get(agent) ?? [];
-			notes.delete(agent);
+			const all = notes.get(agent) ?? [];
+			const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
+			const forTurnEnd = all.filter((n) => !waiting.includes(n));
+			if (forTurnEnd.length) notes.set(agent, forTurnEnd);
+			else notes.delete(agent);
 			for (const note of waiting) noteShown($, note);
 			const ready = await lateFor($, e.agentId ?? null);
 			const late = [];
@@ -558,6 +578,7 @@ async function run($) {
 			notes.clear();
 			reports.clear();
 			leadQuestions.clear();
+			leadMessages.clear();
 			replies.clear();
 			askedBy.clear();
 			toolAdded = false;
@@ -737,6 +758,9 @@ function handle($, text) {
 		case "lead-question":
 			leadQuestion($, line);
 			break;
+		case "lead-message":
+			leadMessage($, line);
+			break;
 		case "owner-answer":
 			ownerAnswer($, line);
 			break;
@@ -871,7 +895,58 @@ function leadQuestion($, line) {
 	}]);
 	wake($);
 }
+function leadMessage($, line) {
+	const held = leadMessages.get(line.message);
+	if (held === "shown") return ackMessage($, line.message, line.server);
+	if (!lead || held) return;
+	leadMessages.set(line.message, "held");
+	if (line.followUp) {
+		attemptRights = {
+			type: "attempt-rights",
+			v: line.v,
+			task: line.task,
+			attempt: line.attempt,
+			lead: line.lead,
+			server: line.server
+		};
+		addReportTool($);
+		addAskLeadTool($);
+	}
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: leadMessageText(line),
+		at: arrivals++,
+		message: {
+			id: line.message,
+			server: line.server
+		},
+		turnEnd: true
+	}]);
+	wake($);
+}
+function ackMessage($, id, server) {
+	(async () => {
+		const cwd = await $.session.cwd();
+		await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			...serverArgs(server),
+			"--ack-message",
+			id
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+	})().catch((err) => $.ui.log("isoplan: couldn't ack a message from the lead: " + message(err), { to: "debug" }));
+}
 function noteShown($, note) {
+	if (note.message) {
+		leadMessages.set(note.message.id, "shown");
+		ackMessage($, note.message.id, note.message.server);
+	}
 	if (note.report) reportShown($, note.report);
 	if (note.question) {
 		leadQuestions.set(note.question.id, {
@@ -952,6 +1027,7 @@ function addStartTool($, cap) {
 		startToolCap = null;
 		$.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
 	});
+	addMessageTool($);
 }
 async function startSession($, e) {
 	const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
@@ -994,6 +1070,52 @@ async function startSession($, e) {
 		result: "No session was started: Isoplan's script couldn't run here (Node.js is needed on PATH). Carry on with the work yourself.",
 		isError: true
 	};
+}
+function addMessageTool($) {
+	if (messageToolAdding) return;
+	messageToolAdding = true;
+	$.tool.register({
+		name: "message",
+		description: MESSAGE_TOOL_DESCRIPTION,
+		inputSchema: {
+			type: "object",
+			properties: {
+				attempt_id: {
+					type: "string",
+					description: "The attempt of the session to message, as its start or its report gave it."
+				},
+				message: {
+					type: "string",
+					description: "The message, on its own: the session hasn't seen this conversation."
+				}
+			},
+			required: ["attempt_id", "message"]
+		},
+		isDeferred: false
+	}).then(({ tool }) => void (messageToolName = tool)).catch((err) => {
+		messageToolAdding = false;
+		$.ui.log("isoplan: the message tool couldn't be added: " + message(err), { to: "debug" });
+	});
+}
+async function messageSession($, e) {
+	const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+	if (server === void 0) return {
+		result: NOT_ALLOWED,
+		isError: true
+	};
+	const attempt = typeof e.attempt_id === "string" ? e.attempt_id.trim() : "";
+	const text = typeof e.message === "string" ? e.message.trim() : "";
+	if (!attempt || !text) return {
+		result: "Give the session's attempt as `attempt_id` and your message as `message`.",
+		isError: true
+	};
+	return runAsk($, "message", [
+		"--key",
+		e.tool_use_id,
+		"--message",
+		attempt,
+		...serverArgs(server || void 0)
+	], text, "Your message couldn't be sent from here");
 }
 const startScript = ($) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
 function addReportTool($) {

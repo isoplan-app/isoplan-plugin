@@ -89,6 +89,15 @@
 // --reply, or asks its person first. Once it went in, it is acked (dist/ask.js --ack-question), as a
 // report is.
 //
+// A lead its office lets start sessions gets the message tool too (isoplan-app#362): a message to a
+// session it started, by attempt, through dist/ask.js --message, which sends it through the runner;
+// it is told whether the session gets it once its turn ends, or it started a follow-up attempt. A
+// message from this session's lead, or the lead's person on the floor (a `lead-message` line), waits
+// for the main loop's turn to end, and never goes on a tool result while a turn runs, so a working
+// session takes it as its next turn; in a build without turn events it is a note, as answers are. A
+// follow-up names a new attempt, which is the one the session reports from then on. Once it went in,
+// it is acked (dist/ask.js --ack-message), as a question is.
+//
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
 // waits for an answer from the floor too. One that comes first answers the call in the dialog's
@@ -133,8 +142,8 @@
 // went in, or waits its turn (it hasn't gone in after SUBMIT_WAIT_MS), or why not, goes back through
 // the file the line names. One for a session id the process has left (a /clear) is not submitted.
 
-import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, LeadQuestionMessage, TaskReportMessage } from "@isoplan/protocol";
-import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadQuestionText, NO_LEAD, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
+import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, LeadMessage, LeadQuestionMessage, TaskReportMessage } from "@isoplan/protocol";
+import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
@@ -183,12 +192,15 @@ let started = false;
 // Notes waiting for their agent's next tool result, by agent id, each with when it came among the
 // late replies (`at`), so the lead is woken by them in the order they came.
 // A report's note names its attempt and the office it came through, to ack it once shown, and a question's note its id.
-type Note = { text: string; at: number; report?: { attempt: string; server?: string }; question?: { id: string; server?: string } };
+// A message from the lead (isoplan-app#362) names its id, and waits for the turn to end (`turnEnd`).
+type Note = { text: string; at: number; report?: { attempt: string; server?: string }; question?: { id: string; server?: string }; message?: { id: string; server?: string }; turnEnd?: true };
 const notes = new Map<string, Note[]>();
 // The reports of the lead's sessions it holds as notes, or was shown, by attempt.
 const reports = new Map<string, "held" | "shown">();
 // The questions of the lead's sessions it holds as notes, or was shown, by id, with the office each came through (isoplan-app#361).
 const leadQuestions = new Map<string, { state: "held" | "shown"; server?: string }>();
+// The messages from this session's lead it holds as notes, or was shown, by id (isoplan-app#362).
+const leadMessages = new Map<string, "held" | "shown">();
 let arrivals = 0;
 // Late replies from the room waiting for a tool result, by question id, each for the agent that
 // asked (null for the lead) and the office it came through; those shown; and which agent made each
@@ -224,6 +236,8 @@ let askLeadToolName: string | null = null; // the ask_lead tool's full name, as 
 let askLeadToolAdding = false;
 let replyToolName: string | null = null; // the reply tool's full name, as registering it answered
 let replyToolAdding = false;
+let messageToolName: string | null = null; // the message tool's full name, as registering it answered
+let messageToolAdding = false;
 let asking = false; // one title call at a time
 let lastError: string | null = null;
 const pairings = new Map<string, PairLine>(); // each office's link waiting to be clicked, last shown
@@ -297,14 +311,19 @@ export function register(on: On): void {
     if (reportToolName !== null && e.tool === reportToolName) return report($, e);
     if (askLeadToolName !== null && e.tool === askLeadToolName) return askLead($, e);
     if (replyToolName !== null && e.tool === replyToolName) return reply($, e);
+    if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
     try {
       void checkSession($);
       void sendWindow($);
       if (!lead || r.deny || r.isError) return r;
       const agent = e.agentId ? "claude-code:" + e.agentId : lead;
-      const waiting = notes.get(agent) ?? [];
-      notes.delete(agent);
+      // A message from the lead waits for the turn to end, once turn events say when that is.
+      const all = notes.get(agent) ?? [];
+      const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
+      const forTurnEnd = all.filter((n) => !waiting.includes(n));
+      if (forTurnEnd.length) notes.set(agent, forTurnEnd);
+      else notes.delete(agent);
       for (const note of waiting) noteShown($, note);
       const ready = await lateFor($, e.agentId ?? null);
       const late: [string, Reply][] = [];
@@ -557,6 +576,7 @@ async function run($: Host): Promise<void> {
       notes.clear();
       reports.clear();
       leadQuestions.clear();
+      leadMessages.clear();
       replies.clear();
       askedBy.clear();
       // The new session has rights only once the server says so.
@@ -733,6 +753,9 @@ function handle($: Host, text: string): void {
     case "lead-question":
       leadQuestion($, line);
       break;
+    case "lead-message":
+      leadMessage($, line);
+      break;
     case "owner-answer":
       ownerAnswer($, line);
       break;
@@ -864,8 +887,36 @@ function leadQuestion($: Host, line: FromOffice<LeadQuestionMessage>): void {
   void wake($);
 }
 
-// A note went in, on a tool result or as a turn: a report or a question in it is acked.
+// A message from this session's lead, or its person, sent again until it is acked: a note for the
+// turn's end. A follow-up's attempt is the one this session works on and reports from now.
+function leadMessage($: Host, line: FromOffice<LeadMessage>): void {
+  const held = leadMessages.get(line.message);
+  if (held === "shown") return ackMessage($, line.message, line.server);
+  if (!lead || held) return;
+  leadMessages.set(line.message, "held");
+  if (line.followUp) {
+    attemptRights = { type: "attempt-rights", v: line.v, task: line.task, attempt: line.attempt, lead: line.lead, server: line.server };
+    addReportTool($);
+    addAskLeadTool($);
+  }
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadMessageText(line), at: arrivals++, message: { id: line.message, server: line.server }, turnEnd: true }]);
+  void wake($);
+}
+
+// Tells the server the session was shown its lead's message, so it isn't sent again.
+function ackMessage($: Host, id: string, server: string | undefined): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), "--ack-message", id], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log("isoplan: couldn't ack a message from the lead: " + message(err), { to: "debug" }));
+}
+
+// A note went in, on a tool result or as a turn: a report, a question or a message in it is acked.
 function noteShown($: Host, note: Note): void {
+  if (note.message) {
+    leadMessages.set(note.message.id, "shown");
+    ackMessage($, note.message.id, note.message.server);
+  }
   if (note.report) reportShown($, note.report);
   if (note.question) {
     leadQuestions.set(note.question.id, { state: "shown", server: note.question.server });
@@ -894,7 +945,8 @@ function ackReport($: Host, attempt: string, server: string | undefined): void {
   })().catch((err) => $.ui.log("isoplan: couldn't ack a session's report: " + message(err), { to: "debug" }));
 }
 
-// start_session, once an office lets this session start sessions, registered again when its cap changes.
+// start_session, once an office lets this session start sessions, registered again when its cap
+// changes; and the message tool with it, registered once.
 function addStartTool($: Host, cap: number): void {
   if (startToolCap === cap) return;
   startToolCap = cap;
@@ -917,6 +969,7 @@ function addStartTool($: Host, cap: number): void {
       startToolCap = null;
       $.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
     });
+  addMessageTool($);
 }
 
 // start_session: the script starts it as this session, in an office that lets it, under the tool call's id.
@@ -935,6 +988,40 @@ async function startSession($: Host, e: ToolCallInput): Promise<ToolCallResult> 
     $.ui.log("isoplan: start_session couldn't run: " + message(err), { to: "debug" });
   }
   return { result: "No session was started: Isoplan's script couldn't run here (Node.js is needed on PATH). Carry on with the work yourself.", isError: true };
+}
+
+function addMessageTool($: Host): void {
+  if (messageToolAdding) return;
+  messageToolAdding = true;
+  void $.tool
+    .register({
+      name: "message",
+      description: MESSAGE_TOOL_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          attempt_id: { type: "string", description: "The attempt of the session to message, as its start or its report gave it." },
+          message: { type: "string", description: "The message, on its own: the session hasn't seen this conversation." },
+        },
+        required: ["attempt_id", "message"],
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (messageToolName = tool))
+    .catch((err) => {
+      messageToolAdding = false;
+      $.ui.log("isoplan: the message tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// message: the script sends it as this session, through an office that lets it start sessions, under the tool call's id.
+async function messageSession($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+  if (server === undefined) return { result: NOT_ALLOWED, isError: true };
+  const attempt = typeof e.attempt_id === "string" ? e.attempt_id.trim() : "";
+  const text = typeof e.message === "string" ? e.message.trim() : "";
+  if (!attempt || !text) return { result: "Give the session's attempt as `attempt_id` and your message as `message`.", isError: true };
+  return runAsk($, "message", ["--key", e.tool_use_id, "--message", attempt, ...serverArgs(server || undefined)], text, "Your message couldn't be sent from here");
 }
 
 const startScript = ($: Host) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";

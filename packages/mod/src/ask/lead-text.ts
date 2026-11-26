@@ -1,9 +1,11 @@
 // What Isoplan says about a session started for a task asking its lead (isoplan-app#361, ADR 0014):
 // the ask_lead and reply tools' descriptions, what a call is answered, the note the lead is woken
-// with, and the end the asker is woken with. The question and the answer are another agent's words,
-// so they are quoted as data (text.ts).
+// with, and the end the asker is woken with; and a lead messaging a session it started
+// (isoplan-app#362): the message tool's description, what a call is answered, and the message the
+// session is given. The question, the answer and the message are another agent's words, so they are
+// quoted as data (text.ts).
 
-import type { AskedMessage, LeadQuestionMessage } from "@isoplan/protocol";
+import type { LeadMessage, AskedMessage, LeadQuestionMessage, SessionMessageSent } from "@isoplan/protocol";
 import { quote } from "./text.js";
 
 export const ASK_LEAD_TOOL_DESCRIPTION = [
@@ -51,3 +53,28 @@ export const answeredAlreadyText = (m: Pick<AskedMessage, "question" | "answer">
 export const notRepliedText = (instead: string) => `Your answer wasn't sent. ${instead}`;
 
 export const unreachableReplyText = (words: string) => `Your answer wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same answer.`;
+
+export const MESSAGE_TOOL_DESCRIPTION = [
+  "Message a session you started for a task, by the attempt_id its start or its report gave, to steer it or give it more work on that task.",
+  "If it is working, it gets your message once its current turn ends. If it has reported, your message starts a follow-up: a new attempt at the same task, in the same session, which reports once again.",
+  "Write the message on its own: the session hasn't seen this conversation. Then end your turn when you have nothing else to do; never poll or wait in a loop for its report.",
+].join("\n");
+
+/** What the lead is told of its message: which of the two happened. */
+export function messageSentText(m: Pick<SessionMessageSent, "delivery" | "attempt" | "session">, task: string): string {
+  const end = "When you have nothing else to do, end your turn: its report reaches you through Isoplan.";
+  if (m.delivery === "follow-up") return `Session ${m.session} had finished, so your message started a follow-up on task ${task}: attempt ${m.attempt}, in the same session, which is woken with your message and reports once. ${end}`;
+  return `Session ${m.session} is working on attempt ${m.attempt}, so it gets your message once its current turn ends. ${end}`;
+}
+
+export const notMessagedText = (instead: string) => `Your message wasn't sent. ${instead}`;
+
+export const unreachableMessageText = (words: string) => `Your message wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same message.`;
+
+/** The message the session is given, as a turn of its own once its turn ended: who sent it, quoted, and what to do with it. */
+export function leadMessageText(m: Pick<LeadMessage, "task" | "attempt" | "lead" | "from" | "followUp" | "text">): string {
+  const who = m.from === "person" ? "Your lead's person, from the floor," : `Your lead, session ${m.lead},`;
+  const words = `as they wrote it:\n${quote(m.text)}`;
+  if (m.followUp) return `Isoplan: ${who} gives you follow-up work on task ${m.task}, ${words}\n\nThis is a new attempt at the task, ${m.attempt}. Do it, then report it once with the report tool, the outcome succeeded or failed, and end your turn.`;
+  return `Isoplan: ${who} sends you a message on task ${m.task} (attempt ${m.attempt}), ${words}\n\nTake it into account and carry on with your task. If you have reported already, end your turn.`;
+}

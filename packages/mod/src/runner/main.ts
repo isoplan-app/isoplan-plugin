@@ -263,8 +263,8 @@ async function worker(): Promise<number> {
     claudeDir,
     log,
     onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
-    // A question for the room, or for a session's lead and the lead's reply (isoplan-app#361).
-    ask: (request) => (request.lead || request.reply !== undefined ? leadFromMachine : askFromMachine)({ ...request, appDir, scan: scanText }),
+    // A question for the room, or for a session's lead and the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362).
+    ask: (request) => (request.lead || request.reply !== undefined || request.message ? leadFromMachine : askFromMachine)({ ...request, appDir, scan: scanText }),
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),

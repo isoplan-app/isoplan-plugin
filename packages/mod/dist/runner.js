@@ -6678,6 +6678,31 @@ const LeadReplyMessageSchema = object({
 	question: RequestId,
 	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
 });
+/** The longest message a lead, or its person from the floor, sends a session it started (isoplan-app#362). */
+const MAX_LEAD_MESSAGE_LENGTH = 8e3;
+/**
+* The lead messages the session of `attempt`, one of its own (isoplan-app#362, ADR 0014), to steer it
+* or give it follow-up work. `key` is the tool call's id: sent again under it, it is the same message.
+* While the attempt owns its task and hasn't ended, the message waits for the session's turn to end
+* (`turn-end`). Once it has ended, reported or cancelled, and the task is done or ready, the message
+* starts a follow-up: a new attempt at the task, in the same session (`follow-up`). Answered `task`,
+* with `message`, saying which; or refused `not-lead`, when another session leads the task,
+* `not-owner`, when a later attempt owns it, `settled`, when it failed or was cancelled, or
+* `session-gone`, when the office no longer holds the session for a follow-up.
+*/
+const MessageSessionMessageSchema = object({
+	type: literal$1("message-session"),
+	v: Version,
+	key: TaskKey,
+	attempt: TaskIdSchema,
+	text: string().trim().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/** The session's agent was shown the `lead-message` `message` (isoplan-app#362): the server stops sending it again. */
+const LeadMessageAckMessageSchema = object({
+	type: literal$1("lead-message-ack"),
+	v: Version,
+	message: RequestId
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -7041,7 +7066,9 @@ discriminatedUnion("type", [
 	TaskStartMessageSchema,
 	AskLeadMessageSchema,
 	LeadQuestionAckMessageSchema,
-	LeadReplyMessageSchema
+	LeadReplyMessageSchema,
+	MessageSessionMessageSchema,
+	LeadMessageAckMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7570,8 +7597,20 @@ const TaskStartSchema = discriminatedUnion("state", [object({
 	cap: number().int().positive().max(20)
 })]);
 /**
-* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
-* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
+* How a `message-session` went (isoplan-app#362): the message `id`, for `session`, on `attempt`.
+* `turn-end`: the attempt is working, so the session is given the message once its turn ends.
+* `follow-up`: the attempt had ended, so `attempt` is a new one at the task, in the same session,
+* which it reports once; the session is woken with the message.
+*/
+const SessionMessageSentSchema = object({
+	id: RequestId,
+	delivery: _enum(["turn-end", "follow-up"]),
+	attempt: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.16.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
 */
 const TaskAnswerMessageSchema = object({
 	type: literal$1("task"),
@@ -7579,7 +7618,8 @@ const TaskAnswerMessageSchema = object({
 	key: TaskKey,
 	task: TaskFactSchema,
 	attempts: array(AttemptFactSchema),
-	start: TaskStartSchema.optional()
+	start: TaskStartSchema.optional(),
+	message: SessionMessageSentSchema.optional()
 });
 /**
 * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
@@ -7593,6 +7633,7 @@ const TaskAnswerMessageSchema = object({
 * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
 * start-failed: it couldn't start one, and the attempt was cancelled.
 * For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
+* For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7607,7 +7648,8 @@ const TaskRefusalSchema = _enum([
 	"not-allowed",
 	"no-machine",
 	"start-failed",
-	"unknown-question"
+	"unknown-question",
+	"session-gone"
 ]);
 const OfficeServerMessageSchema = discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7669,6 +7711,17 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 		attempt: TaskIdSchema,
 		session: string().min(1),
 		text: string().min(1).max(MAX_QUESTION_LENGTH)
+	}),
+	object({
+		type: literal$1("lead-message"),
+		v: Version,
+		message: RequestId,
+		task: TaskIdSchema,
+		attempt: TaskIdSchema,
+		lead: string().min(1),
+		from: _enum(["lead", "person"]),
+		followUp: boolean(),
+		text: string().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
 	})
 ]);
 /** Validates a message a data layer received from an office server. */
@@ -9562,7 +9615,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		} else if (message.type === "error" && message.code === "forged-hello") {
 			isTaken = true;
 			emit(message);
-		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question") {
+		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message") {
 			emit(message);
 			if (message.type === "error" && message.code === "not-wanted") {
 				isUnwanted = true;
@@ -21192,7 +21245,7 @@ async function reporting(o, c) {
 				...line,
 				server,
 				label
-			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" || line.type === "lead-question" ? {
+			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" || line.type === "lead-question" || line.type === "lead-message" ? {
 				...line,
 				server
 			} : line);
@@ -22148,9 +22201,9 @@ async function askFromMachine(a) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 	const isoplanDir = path.join(claudeDir, "isoplan");
 	const io = nodeIo();
-	const { session, cwd, ack, ackReport, ackQuestion } = a;
+	const { session, cwd, ack, ackReport, ackQuestion, ackMessage } = a;
 	const key = a.key || void 0;
-	const acking = ack || ackReport || ackQuestion;
+	const acking = ack || ackReport || ackQuestion || ackMessage;
 	const question = acking ? "" : (a.question ?? "").trim();
 	if (!acking && !question) return {
 		text: "Give the question to ask the earlier session.",
@@ -22209,6 +22262,14 @@ async function askFromMachine(a) {
 						question: ackQuestion
 					});
 					return { text: `acked ${ackQuestion}` };
+				}
+				if (ackMessage) {
+					link.send({
+						type: "lead-message-ack",
+						v: 1,
+						message: ackMessage
+					});
+					return { text: `acked ${ackMessage}` };
 				}
 				return await askRoom(link, question, settings, {
 					key,
@@ -22308,6 +22369,19 @@ const repliedText = (m) => `Your answer to question ${m.question} is sent: the s
 const answeredAlreadyText = (m) => `Question ${m.question} was answered already, and that first answer stands:\n${quote(m.answer ?? "")}`;
 const notRepliedText = (instead) => `Your answer wasn't sent. ${instead}`;
 const unreachableReplyText = (words) => `Your answer wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same answer.`;
+[
+	"Message a session you started for a task, by the attempt_id its start or its report gave, to steer it or give it more work on that task.",
+	"If it is working, it gets your message once its current turn ends. If it has reported, your message starts a follow-up: a new attempt at the same task, in the same session, which reports once again.",
+	"Write the message on its own: the session hasn't seen this conversation. Then end your turn when you have nothing else to do; never poll or wait in a loop for its report."
+].join("\n");
+/** What the lead is told of its message: which of the two happened. */
+function messageSentText(m, task) {
+	const end = "When you have nothing else to do, end your turn: its report reaches you through Isoplan.";
+	if (m.delivery === "follow-up") return `Session ${m.session} had finished, so your message started a follow-up on task ${task}: attempt ${m.attempt}, in the same session, which is woken with your message and reports once. ${end}`;
+	return `Session ${m.session} is working on attempt ${m.attempt}, so it gets your message once its current turn ends. ${end}`;
+}
+const notMessagedText = (instead) => `Your message wasn't sent. ${instead}`;
+const unreachableMessageText = (words) => `Your message wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same message.`;
 //#endregion
 //#region src/ask/lead.ts
 const ANSWER_MS$2 = 2e4;
@@ -22359,31 +22433,77 @@ async function replyToLead(link, r) {
 	};
 	return got.answer === answer ? { text: repliedText(got) } : { text: answeredAlreadyText(got) };
 }
-/** Asks the lead, or replies as it, from this machine: what the agent is told. */
+/** What the lead is told of its message: whether the session gets it once its turn ends or it started a follow-up, or why not (`failed`). */
+async function messageSession(link, m) {
+	link.send({
+		type: "message-session",
+		v: 1,
+		key: m.key,
+		attempt: m.attempt,
+		text: m.text.trim()
+	});
+	const got = await link.next((x) => (x.type === "task" || x.type === "task-refused") && x.key === m.key, ANSWER_MS$2);
+	if (got.type === "error") {
+		if (got.code === "token-expired") throw new TokenExpired(got.message);
+		return {
+			text: unreachableMessageText(got.message || got.code),
+			failed: true
+		};
+	}
+	if (got.type === "task-refused") return {
+		text: notMessagedText(got.instead),
+		failed: true
+	};
+	if (!got.message) return {
+		text: unreachableMessageText("the office answered without saying how the message went"),
+		failed: true
+	};
+	return { text: messageSentText(got.message, got.task.id) };
+}
+const KINDS = {
+	ask: {
+		unreachable: unreachableLeadText,
+		what: "question",
+		give: "Give the question to ask your lead as `question`.",
+		max: MAX_QUESTION_LENGTH
+	},
+	reply: {
+		unreachable: unreachableReplyText,
+		what: "answer",
+		give: "Give your answer as `answer`.",
+		max: MAX_LEAD_ANSWER_LENGTH
+	},
+	message: {
+		unreachable: unreachableMessageText,
+		what: "message",
+		give: "Give the message as `message`.",
+		max: MAX_LEAD_MESSAGE_LENGTH
+	}
+};
+/** Asks the lead, replies as it, or messages a session it started, from this machine: what the agent is told. */
 async function leadFromMachine(a) {
-	const asking = a.reply === void 0;
-	const unreachable = asking ? unreachableLeadText : unreachableReplyText;
-	const text = ((asking ? a.question : a.answer) ?? "").trim();
+	const kind = a.message ? "message" : a.reply === void 0 ? "ask" : "reply";
+	const { unreachable, what, give, max } = KINDS[kind];
+	const text = ((kind === "message" ? a.message.text : kind === "ask" ? a.question : a.answer) ?? "").trim();
 	if (!a.key) return {
 		text: "The tool call has no id to send it under.",
 		failed: true
 	};
 	if (!text) return {
-		text: asking ? "Give the question to ask your lead as `question`." : "Give your answer as `answer`.",
+		text: give,
 		failed: true
 	};
-	const max = asking ? MAX_QUESTION_LENGTH : MAX_LEAD_ANSWER_LENGTH;
 	if (text.length > max) return {
-		text: `That ${asking ? "question" : "answer"} is too long: keep it under ${max} characters.`,
+		text: `That ${what} is too long: keep it under ${max} characters.`,
 		failed: true
 	};
-	if (asking && !a.lead) return {
+	if (kind === "ask" && !a.lead) return {
 		text: "The tool call names no attempt to ask for.",
 		failed: true
 	};
 	const hit = await a.scan(text);
 	if (hit) return {
-		text: `The ${asking ? "question" : "answer"} wasn't sent: it looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		text: `The ${what} wasn't sent: it looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
 		failed: true
 	};
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
@@ -22410,7 +22530,12 @@ async function leadFromMachine(a) {
 				failed: true
 			};
 			try {
-				return asking ? await askLead(link, {
+				if (kind === "message") return await messageSession(link, {
+					key: a.key,
+					attempt: a.message.attempt,
+					text
+				});
+				return kind === "ask" ? await askLead(link, {
 					key: a.key,
 					...a.lead,
 					question: text
@@ -25359,7 +25484,7 @@ async function worker() {
 		claudeDir,
 		log,
 		onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
-		ask: (request) => (request.lead || request.reply !== void 0 ? leadFromMachine : askFromMachine)({
+		ask: (request) => (request.lead || request.reply !== void 0 || request.message ? leadFromMachine : askFromMachine)({
 			...request,
 			appDir,
 			scan: scanText

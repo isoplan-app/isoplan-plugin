@@ -1,11 +1,12 @@
-// Asking the lead (isoplan-app#361): askLead and replyToLead against a fake office server on a fake
-// side link, and what the agent is told of each answer.
+// Asking the lead (isoplan-app#361): askLead and replyToLead, and a lead messaging a session it
+// started (isoplan-app#362): messageSession, against a fake office server on a fake side link, and
+// what the agent is told of each answer.
 
-import { PROTOCOL_VERSION, type AskedMessage, type DataLayerMessage, type OfficeServerMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type AskedMessage, type DataLayerMessage, type OfficeServerMessage, type TaskFact } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import type { SideLink } from "../handoff/connection.js";
-import { askLead, replyToLead } from "./lead.js";
-import { answeredAlreadyText, askedLeadText, notAskedText, repliedText } from "./lead-text.js";
+import { askLead, messageSession, replyToLead } from "./lead.js";
+import { answeredAlreadyText, askedLeadText, messageSentText, notAskedText, notMessagedText, repliedText } from "./lead-text.js";
 
 const v = PROTOCOL_VERSION;
 
@@ -47,4 +48,20 @@ test("a reply is sent for the question; one answered already keeps its first ans
   expect(sent).toEqual([{ type: "lead-reply", v, key: "toolu_3", question: "q-1", answer: "Yes." }]);
   const again = fakeServer(() => asked({ state: "answered", answer: "Yes." }));
   expect(await replyToLead(again.link, { key: "toolu_4", question: "q-1", answer: "No." })).toEqual({ text: answeredAlreadyText({ question: "q-1", answer: "Yes." }) });
+});
+
+test("a message goes once under the call's id, for the attempt, and the lead is told which happened: the turn's end or a follow-up (#362)", async () => {
+  const task = { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:lead-1", createdBy: { id: "claude:adam", name: "Adam" }, state: "working", attempt: "a-2", failures: 0, createdAt: "2026-11-26T12:00:00.000Z" } satisfies TaskFact;
+  const answer = (delivery: "turn-end" | "follow-up", attempt: string) => (m: DataLayerMessage): OfficeServerMessage => ({ type: "task", v, key: (m as { key: string }).key, task, attempts: [], message: { id: "m-1", delivery, attempt, session: "claude-code:s2" } });
+  const steer = fakeServer(answer("turn-end", "a-1"));
+  expect(await messageSession(steer.link, { key: "toolu_5", attempt: "a-1", text: " Keep the paths relative. " })).toEqual({ text: messageSentText({ delivery: "turn-end", attempt: "a-1", session: "claude-code:s2" }, "t-1") });
+  expect(steer.sent).toEqual([{ type: "message-session", v, key: "toolu_5", attempt: "a-1", text: "Keep the paths relative." }]);
+  expect(messageSentText({ delivery: "turn-end", attempt: "a-1", session: "claude-code:s2" }, "t-1")).toMatch(/gets your message once its current turn ends/);
+
+  const more = fakeServer(answer("follow-up", "a-2"));
+  expect((await messageSession(more.link, { key: "toolu_6", attempt: "a-1", text: "Now add the migration." })).text).toMatch(/started a follow-up on task t-1: attempt a-2, in the same session/);
+
+  const instead = "Only the lead that started this session, or that lead's person from the floor, can message it, so ask them to send it.";
+  const refused = fakeServer((m) => ({ type: "task-refused", v, key: (m as { key: string }).key, code: "not-lead", instead }));
+  expect(await messageSession(refused.link, { key: "toolu_7", attempt: "a-1", text: "Stop." })).toEqual({ text: notMessagedText(instead), failed: true });
 });
