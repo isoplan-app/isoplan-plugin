@@ -670,6 +670,47 @@ export const TaskReportAckMessageSchema = z.object({
   attempt: TaskIdSchema,
 });
 
+/** The longest answer a lead gives a question from one of its sessions (isoplan-app#361). */
+export const MAX_LEAD_ANSWER_LENGTH = 8000;
+
+/**
+ * A session started for a task asks its lead a question (isoplan-app#361, ADR 0014), from the
+ * session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
+ * call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
+ * while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
+ * a task-message is. Its end, `answered` or `dropped`, comes down the session's own link as an
+ * `asked`, again until it is acked (`asked-ack`), as for a room question.
+ */
+export const AskLeadMessageSchema = z.object({
+  type: z.literal("ask-lead"),
+  v: Version,
+  key: TaskKey,
+  task: TaskIdSchema,
+  attempt: TaskIdSchema,
+  question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH),
+});
+
+/** The lead's agent was shown the `lead-question` `question` (isoplan-app#361): the server stops sending it again. */
+export const LeadQuestionAckMessageSchema = z.object({
+  type: z.literal("lead-question-ack"),
+  v: Version,
+  question: RequestId,
+});
+
+/**
+ * The lead answers `question`, asked of it by one of its sessions (isoplan-app#361), from its live
+ * session. `key` is the tool call's id. Answered `asked`, the question as it stands: `answered`, with
+ * the first answer it was given; or refused `unknown-question`, when no question of that id was asked
+ * of this session, or `attempt-ended`, when the asker's attempt ended first.
+ */
+export const LeadReplyMessageSchema = z.object({
+  type: z.literal("lead-reply"),
+  v: Version,
+  key: TaskKey,
+  question: RequestId,
+  answer: z.string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH),
+});
+
 // Expert creation suggestions (protocol 0.15.0, isoplan-app#328, ADR 0013): a runner notices, from a
 // session's area facts, when the session would have been helped by an expert on one folder of its
 // repo. It drafts one on its machine, with no hooks, checks the draft for secrets there (a match means
@@ -963,6 +1004,9 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   TaskCancelMessageSchema,
   TaskReportAckMessageSchema,
   TaskStartMessageSchema,
+  AskLeadMessageSchema,
+  LeadQuestionAckMessageSchema,
+  LeadReplyMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -1174,6 +1218,8 @@ export const HandedOverMessageSchema = z.object({
  * A question asked of an expert (protocol 0.13.0) has `expert`, and `owner` is the host's name; its
  * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
  * answer describes.
+ * A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
+ * session, and `owner` is the lead's person.
  */
 export const AskedMessageSchema = z.object({
   type: z.literal("asked"),
@@ -1190,6 +1236,7 @@ export const AskedMessageSchema = z.object({
   code: ExpertCodeSchema.optional(),
   commit: Commit.optional(),
   branch: BranchName.optional(),
+  lead: z.string().min(1).optional(),
 });
 
 /**
@@ -1490,8 +1537,9 @@ export const TaskAnswerMessageSchema = z.object({
  * For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
  * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
  * start-failed: it couldn't start one, and the attempt was cancelled.
+ * For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
  */
-export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed"]);
+export const TaskRefusalSchema = z.enum(["unknown-session", "unknown-task", "not-lead", "settled", "attempt-open", "deps-not-done", "dep-ended", "not-owner", "attempt-ended", "not-allowed", "no-machine", "start-failed", "unknown-question"]);
 
 /** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
 export const TaskRefusedMessageSchema = z.object({
@@ -1547,6 +1595,23 @@ export const TaskReportMessageSchema = z.object({
   pr: z.url({ protocol: /^https?$/ }).max(MAX_REPORT_PATH_LENGTH).optional(),
 });
 
+/**
+ * A question from `session`, which works on `attempt` of `task`, one of the lead's (isoplan-app#361),
+ * sent on the lead's own link so a lead that has ended its turn is woken with it. The lead answers it
+ * by its id with `lead-reply`. It is sent again when the lead next links, and every few minutes,
+ * until the lead acks it (`lead-question-ack`) or answers it, so the same question may come more
+ * than once.
+ */
+export const LeadQuestionMessageSchema = z.object({
+  type: z.literal("lead-question"),
+  v: Version,
+  question: RequestId,
+  task: TaskIdSchema,
+  attempt: TaskIdSchema,
+  session: z.string().min(1),
+  text: z.string().min(1).max(MAX_QUESTION_LENGTH),
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -1573,8 +1638,13 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   LeadRightsMessageSchema,
   AttemptRightsMessageSchema,
   TaskReportMessageSchema,
+  LeadQuestionMessageSchema,
 ]);
 
+export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;
+export type LeadQuestionAckMessage = z.infer<typeof LeadQuestionAckMessageSchema>;
+export type LeadReplyMessage = z.infer<typeof LeadReplyMessageSchema>;
+export type LeadQuestionMessage = z.infer<typeof LeadQuestionMessageSchema>;
 export type TaskCreateMessage = z.infer<typeof TaskCreateMessageSchema>;
 export type AttemptStartMessage = z.infer<typeof AttemptStartMessageSchema>;
 export type TaskMessage = z.infer<typeof TaskMessageSchema>;

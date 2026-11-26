@@ -335,6 +335,11 @@ const valid = {
   "task-message report with files and a pull request": { type: "task-message", v, key: "toolu_18", task: "t-2", attempt: "a-1", kind: "report", outcome: "succeeded", text: "I added the store. Its tests pass. Nothing is left.", files: ["packages/server/src/task-store.ts"], pr: "https://github.com/isoplan-app/isoplan-app/pull/1" },
   "attempt-rights": { type: "attempt-rights", v, task: "t-2", attempt: "a-1", lead: "claude-code:s1" },
   "task-report": { type: "task-report", v, task: { ...taskFact, state: "ready", attempt: "a-1", failures: 1 }, attempt: { ...attemptFact, state: "failed", outcome: "failed", endedAt: at }, text: "I added the store. Its tests fail on Windows. The paths are left.", files: ["packages/server/src/task-store.ts"] },
+  "ask-lead": { type: "ask-lead", v, key: "toolu_19", task: "t-2", attempt: "a-1", question: "Should the store keep files in the attempt's record?" },
+  "lead-question": { type: "lead-question", v, question: "q-1", task: "t-2", attempt: "a-1", session: "claude-code:s2", text: "Should the store keep files in the attempt's record?" },
+  "lead-question-ack": { type: "lead-question-ack", v, question: "q-1" },
+  "lead-reply": { type: "lead-reply", v, key: "toolu_20", question: "q-1", answer: "Yes, and delete them with its text." },
+  "asked of the lead": { type: "asked", v, question: "q-1", text: "Should the store keep files in the attempt's record?", state: "answered", answer: "Yes, and delete them with its text.", owner: "Adam", key: "toolu_19", lead: "claude-code:s1" },
 };
 
 const parsers = {
@@ -475,6 +480,11 @@ const parsers = {
   "task-message report with files and a pull request": parseDataLayerMessage,
   "attempt-rights": parseOfficeServerMessage,
   "task-report": parseOfficeServerMessage,
+  "ask-lead": parseDataLayerMessage,
+  "lead-question": parseOfficeServerMessage,
+  "lead-question-ack": parseDataLayerMessage,
+  "lead-reply": parseDataLayerMessage,
+  "asked of the lead": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -616,6 +626,11 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "task-message report with files and a pull request": [{ ...valid["task-message report with files and a pull request"], pr: "javascript:alert(1)" }, "pr"],
   "attempt-rights": [{ ...valid["attempt-rights"], attempt: "a 1" }, "attempt"],
   "task-report": [{ ...valid["task-report"], attempt: { ...attemptFact, outcome: null } }, "attempt.outcome"],
+  "ask-lead": [{ ...valid["ask-lead"], question: "x".repeat(4001) }, "question"],
+  "lead-question": [{ ...valid["lead-question"], attempt: "a 1" }, "attempt"],
+  "lead-question-ack": [{ ...valid["lead-question-ack"], question: "" }, "question"],
+  "lead-reply": [{ ...valid["lead-reply"], answer: " " }, "answer"],
+  "asked of the lead": [{ ...valid["asked of the lead"], lead: "" }, "lead"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {
