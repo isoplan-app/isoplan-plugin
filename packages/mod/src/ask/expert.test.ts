@@ -58,7 +58,7 @@ const types = (sent: DataLayerMessage[]) => sent.map((m) => m.type);
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-test("expert: an answer that comes 5 s into a blocking wait is the call's result, checked on meanwhile, and acked once it was written to the script", async () => {
+test("expert: an answer that comes 5 s into a blocking wait is the call's result, with nothing sent meanwhile, and acked once it was written to the script", async () => {
   const s = fakeServer((m) => (m.type === "ask-expert" || m.type === "ask-check" ? asked("asking") : null));
   setTimeout(() => s.push(asked("answered", { answer: "Only ids.", commit, branch: "main" })), 5000);
   const told = askExpert(s.link, question(true), { deadline: Date.now() + 10000 });
@@ -66,9 +66,10 @@ test("expert: an answer that comes 5 s into a blocking wait is the call's result
   const { shown, ...text } = await told;
   expect(text).toEqual({ text: answeredText({ ...about, answer: "Only ids.", commit, branch: "main" }) });
   expect(s.sent[0]).toEqual({ type: "ask-expert", v: PROTOCOL_VERSION, expert: "reporting", question: "How are sessions reported?", blocking: true, key: "k1" });
-  expect(types(s.sent)).toEqual(["ask-expert", "ask-check", "ask-check"]);
+  // Nothing polls: the wait is for the server's news alone (#359).
+  expect(types(s.sent)).toEqual(["ask-expert"]);
   await shown!(true);
-  expect(types(s.sent)).toEqual(["ask-expert", "ask-check", "ask-check", "asked-ack"]);
+  expect(types(s.sent)).toEqual(["ask-expert", "asked-ack"]);
 });
 
 test("expert: an answer that couldn't be written to the script isn't acked, so the server tells it again as a note", async () => {

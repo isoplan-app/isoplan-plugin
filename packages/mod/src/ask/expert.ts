@@ -2,9 +2,9 @@
 // question goes to the office server on the session's short link, as askRoom's does (ask.ts), and
 // the server sends it on to the runner that hosts the expert. A question that isn't blocking returns
 // once the server has taken it. A blocking one waits for the answer until `deadline` (the runner's
-// expertWaitSeconds after the question reached it), the server's news cutting each wait short and
-// an ask-check every `pollMs` in between; then the agent is told to explore meanwhile. Whatever
-// isn't answered by then arrives later as a note (hooks/register.ts). An end told here is acked only
+// expertWaitSeconds after the question reached it), on the server's news of each change, never
+// polling (#359); then the agent is told to explore meanwhile. Whatever isn't answered by then
+// arrives later, as a note or as a turn of its own (hooks/register.ts). An end told here is acked only
 // once it has reached the ask_expert script (`shown`, which pipe/server.ts calls after its write): an
 // ack makes the server forget the end, so one acked before the script got it would be lost. Not
 // acked, the server tells it again, as a late note.
@@ -20,7 +20,7 @@ import type { Told } from "../pipe/pipe.js";
 import { TokenExpired } from "./ask.js";
 import { answeredText, askedText, expertText, exploreMeanwhileText, mayBeAskedText, notSentText, pendingText, type ExpertAbout, type ExpertTextCode } from "./expert-text.js";
 
-// How long the server has to answer the ask and each check.
+// How long the server has to answer the ask.
 const ANSWER_MS = 20000;
 
 // The server's refusals of an ask-expert that end it with their own code. Any other refusal (the
@@ -46,7 +46,6 @@ export interface ExpertWait {
   /** When a blocking ask stops waiting, in ms. */
   deadline: number;
   now?: () => number;
-  pollMs?: number;
 }
 
 /**
@@ -101,7 +100,7 @@ export async function askExpertThrough(open: (ms: number) => Promise<SideLink>, 
 const isAsked = (id: string | null) => (m: OfficeServerMessage): m is AskedMessage => m.type === "asked" && (id === null || m.question === id);
 
 /** What the agent is told: the answer, where the question stands, or why it failed (`failed`, with its code); an end with its `shown`. */
-export async function askExpert(link: SideLink, a: ExpertQuestion, { deadline, now = Date.now, pollMs = 2000 }: ExpertWait): Promise<ExpertTold> {
+export async function askExpert(link: SideLink, a: ExpertQuestion, { deadline, now = Date.now }: ExpertWait): Promise<ExpertTold> {
   const left = () => (a.blocking ? deadline - now() : ANSWER_MS);
   const about = (id: string, more: Partial<ExpertAbout> = {}): ExpertAbout => ({ expert: a.expert, id, ...more });
   link.send({ type: "ask-expert", v: PROTOCOL_VERSION, expert: a.expert, question: a.question, blocking: a.blocking, key: a.key });
@@ -117,21 +116,12 @@ export async function askExpert(link: SideLink, a: ExpertQuestion, { deadline, n
   if (a.blocking) {
     try {
       while (waits(latest) && left() > 0) {
-        // A change the server sends ends the wait early; otherwise the check asks where it stands.
-        const pushed = await link.next(isAsked(id), Math.min(pollMs, left())).catch(() => null);
-        if (pushed?.type === "error") break;
-        if (pushed) {
-          latest = pushed;
-          continue;
-        }
-        if (left() <= 0) break;
-        link.send({ type: "ask-check", v: PROTOCOL_VERSION, question: id });
-        const checked = await link.next(isAsked(id), Math.min(ANSWER_MS, left()));
-        if (checked.type === "error") break;
-        latest = checked;
+        const pushed = await link.next(isAsked(id), left()).catch(() => null);
+        if (!pushed || pushed.type === "error") break;
+        latest = pushed;
       }
     } catch {
-      // The link went, or the last check ran out of time: what the server said last stands.
+      // The link went: what the server said last stands.
     }
   }
   // No runner holds an expert's answer, so a question the server says is withheld is told, and acked, as dropped.
