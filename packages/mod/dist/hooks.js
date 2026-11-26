@@ -90,6 +90,37 @@ function expertCreationSuggestionTranscriptText(line) {
 /** The note on a later tool result once the expert created from the session's suggestion is ready. */
 const readyNoteText = (line) => `Isoplan: the ${line.name} is ready. Ask it with ask_expert, expert "${line.key}", before you search ${folderWords(line.folder)} again.`;
 //#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+const items = (n) => n === 1 ? "1 open item" : `${n} open items`;
+/** The offer's part of the status line, after its office's. */
+const leadOfferStatusText = (line) => `this session's plan has ${items(line.offer.open)} · let it start sessions for them: ${line.server ? floorUrl(line.server) : "on the floor"}`;
+/** The offer, once, in the transcript. */
+const leadOfferTranscriptText = (line) => `Isoplan: this session's plan has ${items(line.offer.open)}. It can start sessions for them, each working headless on this computer in a worktree of its own and shown on the floor. Only you can allow it, on the floor${line.server ? ` (${floorUrl(line.server)})` : ""}.`;
+/** The lead's brief: what starting sessions is, the protocol's rules for a lead, and delegating by default. */
+function leadBriefText(cap) {
+	return [
+		"Isoplan lets this session start sessions for its tasks. Each is a new Claude Code session on your person's computer, working headless in a worktree of its own, shown on the floor as started by this session.",
+		"Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report. You may still make small edits yourself.",
+		"- Give each session one task, written so it stands on its own: it hasn't seen this conversation. Name the tasks it must wait for in deps, by their ids.",
+		`- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first, saying how many sessions and why.`,
+		"- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
+		"- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails."
+	].join("\n");
+}
+/** The start_session tool's description. */
+const startToolDescription = (cap) => `Start a session for a task: ${leadBriefText(cap)}`;
+/** What the agent is told when no office lets this session start sessions now. */
+const NOT_ALLOWED = "This session isn't allowed to start sessions: its person allows it from Isoplan's offer on the floor, or with Always allow my leads to start sessions in Your settings. Carry on with the work yourself, or ask your person to allow it.";
+//#endregion
 //#region src/lines.ts
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
 const SUPERSEDED_RECHECK_MS = 6e4;
@@ -115,6 +146,7 @@ const SUBMIT_SINCE = [
 	312
 ];
 const SUBMIT_WAIT_MS = 2e3;
+const START_TIMEOUT_MS = 18e4;
 const EXPERT_TOOL_SETTLE_MS = 2e3;
 const EXPERT_TOOL_RETRY_MS = 5e3;
 const EXPERT_TOOL_RETRIES = 3;
@@ -136,6 +168,11 @@ let expertListed = null;
 let expertFailures = 0;
 let expertTried = null;
 let expertSettling = null;
+const leadRights = /* @__PURE__ */ new Map();
+let startToolName = null;
+let startToolCap = null;
+const offersSaid = /* @__PURE__ */ new Set();
+let leadBriefed = false;
 let asking = false;
 let lastError = null;
 const pairings = /* @__PURE__ */ new Map();
@@ -188,6 +225,7 @@ function register(on) {
 	on("tool.call", async ($, e, next) => {
 		if (toolName !== null && e.tool === toolName) return askRoom($, e);
 		if (expertToolName !== null && e.tool === expertToolName) return askExpert($, e);
+		if (startToolName !== null && e.tool === startToolName) return startSession($, e);
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
 			checkSession($);
@@ -459,6 +497,8 @@ async function run($) {
 			expertRights.clear();
 			if (expertListed !== null) expertListed = "";
 			expertFailures = 0;
+			leadRights.clear();
+			leadBriefed = false;
 		}
 		offices.clear();
 		openExpertCreationSuggestionsByOffice.clear();
@@ -602,6 +642,9 @@ function handle($, text) {
 			expertRights.set(line.server ?? "", line.experts);
 			settleExpertTool($);
 			break;
+		case "lead-rights":
+			leadRightsCame($, line);
+			break;
 		case "owner-answer":
 			ownerAnswer($, line);
 			break;
@@ -643,6 +686,11 @@ function statusText() {
 	for (const [server, part] of offices) {
 		if (!part) continue;
 		parts.push(part);
+		const offer = leadRights.get(server);
+		if (offer?.offer) parts.push(leadOfferStatusText({
+			...offer,
+			offer: offer.offer
+		}));
 		const suggestion = [...openExpertCreationSuggestionsByOffice.get(server)?.values() ?? []].reverse().find((o) => !linked.has(o.id));
 		if (!suggestion) continue;
 		linked.add(suggestion.id);
@@ -669,6 +717,99 @@ function expertReady($, line) {
 	}]);
 	wake($);
 }
+function leadRightsCame($, line) {
+	leadRights.set(line.server ?? "", line);
+	const server = line.server ?? "";
+	if (line.offer && !offersSaid.has(server)) {
+		offersSaid.add(server);
+		$.ui.log(leadOfferTranscriptText({
+			...line,
+			offer: line.offer
+		}));
+	}
+	show($, statusText());
+	if (!line.allowed) return;
+	addStartTool($, line.cap);
+	if (!lead || leadBriefed) return;
+	leadBriefed = true;
+	notes.set(lead, [...notes.get(lead) ?? [], {
+		text: `Isoplan: ${leadBriefText(line.cap)}`,
+		at: arrivals++
+	}]);
+}
+function addStartTool($, cap) {
+	if (startToolCap === cap) return;
+	startToolCap = cap;
+	$.tool.register({
+		name: "start_session",
+		description: startToolDescription(cap),
+		inputSchema: {
+			type: "object",
+			properties: {
+				task: {
+					type: "string",
+					description: "The task for the new session, on its own: what to do and how to know it is done. It hasn't seen this conversation."
+				},
+				task_id: {
+					type: "string",
+					description: "Instead of task: the id of one of this session's tasks, to start another attempt at it, such as after one failed."
+				},
+				deps: {
+					type: "array",
+					items: { type: "string" },
+					description: "The ids of this session's tasks that must be done before this one starts."
+				}
+			}
+		},
+		isDeferred: false
+	}).then(({ tool }) => void (startToolName = tool)).catch((err) => {
+		startToolCap = null;
+		$.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
+	});
+}
+async function startSession($, e) {
+	const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+	if (server === void 0) return {
+		result: NOT_ALLOWED,
+		isError: true
+	};
+	try {
+		const session = await $.session.id();
+		const cwd = await $.session.cwd();
+		const input = {
+			task: e.task,
+			task_id: e.task_id,
+			deps: e.deps
+		};
+		const r = await $.process.run([
+			"node",
+			startScript($),
+			"--session",
+			session,
+			"--cwd",
+			cwd,
+			"--key",
+			e.tool_use_id,
+			...serverArgs(server || void 0)
+		], {
+			cwd,
+			stdin: JSON.stringify(input),
+			timeoutMs: START_TIMEOUT_MS
+		});
+		if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : {
+			result: r.stdout.trim(),
+			isError: true
+		};
+		$.ui.log("isoplan: start_session: " + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+	} catch (err) {
+		$.ui.log("isoplan: start_session couldn't run: " + message(err), { to: "debug" });
+	}
+	return {
+		result: "No session was started: Isoplan's script couldn't run here (Node.js is needed on PATH). Carry on with the work yourself.",
+		isError: true
+	};
+}
+const startScript = ($) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
 function officeText(line) {
 	const label = line.label ?? line.server;
 	switch (line.state) {

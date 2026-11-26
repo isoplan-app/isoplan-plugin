@@ -34,7 +34,8 @@
 // A runner that hosts experts (protocol 0.13.0) is told which of them the server lists (`hosting`,
 // to `onHosting`), and sends its listing (`experts`) through `sendLive` as well: it is live-only, as
 // is `expert-senior` (protocol 0.14.0), sent only to a server whose hosting says it reads it.
-// A session's link passes the experts it may ask (`expert-rights`) on as a line, as `ask-rights`.
+// A session's link passes the experts it may ask (`expert-rights`) on as a line, as `ask-rights`, and
+// whether it may start sessions for its tasks (`lead-rights`, isoplan-app#253).
 // A runner that can create experts from suggestions (protocol 0.15.0) is given the server's `expert-creation-suggestion-dismissals`,
 // `draft-office-wide-expert-creation-suggestion`, `create-expert-from-suggestion` and `expert-creation-suggestion-ended` (`onExpertCreationSuggestionMessages`), and sends its `expert-creation-suggestion`,
 // `expert-creation-suggestion-ended` and `expert-creation-progress` live as well (runner/expert-creation-suggestions.ts).
@@ -398,7 +399,7 @@ export function createLink({
     } else if (message.type === "error" && message.code === "forged-hello") {
       isTaken = true;
       emit(message);
-    } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights") {
+    } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights") {
       emit(message);
       if (message.type === "error" && message.code === "not-wanted") {
         isUnwanted = true;

@@ -987,7 +987,7 @@ const guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9
 /** Returns a regex for validating an RFC 9562/4122 UUID.
 *
 * @param version Optionally specify a version 1-8. If no version is specified, all versions are supported. */
-const uuid = (version) => {
+const uuid$1 = (version) => {
 	if (!version) return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 	return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
@@ -1526,8 +1526,8 @@ const $ZodUUID = /*@__PURE__*/ $constructor("$ZodUUID", (inst, def) => {
 			v8: 8
 		}[def.version];
 		if (v === void 0) throw new Error(`Invalid UUID version: "${def.version}"`);
-		def.pattern ?? (def.pattern = uuid(v));
-	} else def.pattern ?? (def.pattern = uuid());
+		def.pattern ?? (def.pattern = uuid$1(v));
+	} else def.pattern ?? (def.pattern = uuid$1());
 	$ZodStringFormat.init(inst, def);
 });
 const $ZodEmail = /*@__PURE__*/ $constructor("$ZodEmail", (inst, def) => {
@@ -5052,6 +5052,9 @@ const ZodUUID = /*@__PURE__*/ $constructor("ZodUUID", (inst, def) => {
 	$ZodUUID.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function uuid(params) {
+	return /* @__PURE__ */ _uuid(ZodUUID, params);
+}
 const ZodURL = /*@__PURE__*/ $constructor("ZodURL", (inst, def) => {
 	$ZodURL.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -5630,6 +5633,7 @@ const SessionFactSchema = object({
 	takesMessages: literal(true).optional(),
 	hooks: literal(true).optional(),
 	asksExperts: literal(true).optional(),
+	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
 });
 const TokenCount = number().int().nonnegative();
@@ -6097,6 +6101,10 @@ const HelloMessageSchema = object({
 * `expert-creation-suggestion-dismissals`, `draft-office-wide-expert-creation-suggestion`,
 * `create-expert-from-suggestion` and `expert-creation-suggestion-ended`; the server sends none of
 * these to a runner that didn't say it.
+* `taskStarts` (protocol 0.16.0, isoplan-app#253): this runner starts a session for a lead's task (a
+* start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
+* server sends `task` only to a runner that says it: one from before would drop the field and start
+* a session with no task.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6111,7 +6119,8 @@ const RunnerHelloMessageSchema = object({
 	starts: array(StartModeSchema).max(4).optional(),
 	experts: literal(true).optional(),
 	hiddenStarts: literal(true).optional(),
-	canCreateExpertsFromSuggestions: literal(true).optional()
+	canCreateExpertsFromSuggestions: literal(true).optional(),
+	taskStarts: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6492,6 +6501,22 @@ const TaskMessageSchema = object({
 	});
 });
 /**
+* The task's lead asks for a session to be started for `task` (isoplan-app#253, ADR 0014): a new
+* attempt, worked on by a headless session the lead's own Isoplan app runs as a driven session, in
+* a worktree of its own beside the lead's folder, whose first instruction is a brief with the task,
+* its attempt and the protocol's rules. Only a lead its person allowed to start sessions, or whose
+* person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
+* person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
+* them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
+* `no-machine` or `start-failed`.
+*/
+const TaskStartMessageSchema = object({
+	type: literal("task-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema
+});
+/**
 * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
 * as when its session stopped or went off course: the attempt is cancelled and the task is ready for
 * another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
@@ -6833,7 +6858,8 @@ discriminatedUnion("type", [
 	TaskCreateMessageSchema,
 	AttemptStartMessageSchema,
 	TaskMessageSchema,
-	TaskCancelMessageSchema
+	TaskCancelMessageSchema,
+	TaskStartMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7111,8 +7137,31 @@ const DriveMessageSchema = discriminatedUnion("kind", [
 			"desktop",
 			"driven"
 		]).optional(),
-		hidden: boolean().optional()
+		hidden: boolean().optional(),
+		task: object({
+			id: TaskIdSchema,
+			attempt: TaskIdSchema,
+			spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+			lead: DrivenSessionId,
+			session: uuid()
+		}).optional()
 	}).superRefine((message, context) => {
+		if (message.task !== void 0) {
+			for (const key of [
+				"room",
+				"folder",
+				"branch",
+				"roomSessions",
+				"mode",
+				"hidden",
+				"instruction"
+			]) if (message[key] !== void 0) context.addIssue({
+				code: "custom",
+				path: [key],
+				message: "a start for a task opens beside its lead's folder, with the runner's brief"
+			});
+			return;
+		}
 		if (message.hidden && message.mode === "orca") context.addIssue({
 			code: "custom",
 			path: ["hidden"],
@@ -7323,15 +7372,29 @@ const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why
 	])
 })]);
 /**
-* The answer to a `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` (protocol 0.16.0):
-* the task as it stands now, with its attempts, oldest first.
+* How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
+* session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
+* already, its person's `cap`: the start goes once one of them settles.
+*/
+const TaskStartSchema = discriminatedUnion("state", [object({
+	state: literal("started"),
+	session: DrivenSessionId
+}), object({
+	state: literal("waiting"),
+	running: number().int().nonnegative(),
+	cap: number().int().positive().max(20)
+})]);
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
 */
 const TaskAnswerMessageSchema = object({
 	type: literal("task"),
 	v: Version,
 	key: TaskKey,
 	task: TaskFactSchema,
-	attempts: array(AttemptFactSchema)
+	attempts: array(AttemptFactSchema),
+	start: TaskStartSchema.optional()
 });
 /**
 * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
@@ -7341,6 +7404,9 @@ const TaskAnswerMessageSchema = object({
 * deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
 * failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
 * the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
+* For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
+* sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
+* start-failed: it couldn't start one, and the attempt was cancelled.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7351,7 +7417,10 @@ const TaskRefusalSchema = _enum([
 	"deps-not-done",
 	"dep-ended",
 	"not-owner",
-	"attempt-ended"
+	"attempt-ended",
+	"not-allowed",
+	"no-machine",
+	"start-failed"
 ]);
 discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7381,6 +7450,13 @@ discriminatedUnion("type", [
 		key: TaskKey,
 		code: TaskRefusalSchema,
 		instead: Detail
+	}),
+	object({
+		type: literal("lead-rights"),
+		v: Version,
+		allowed: boolean(),
+		offer: object({ open: number().int().positive() }).nullable(),
+		cap: number().int().positive().max(20)
 	})
 ]);
 //#endregion

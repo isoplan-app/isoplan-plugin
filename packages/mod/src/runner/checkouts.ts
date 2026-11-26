@@ -187,6 +187,25 @@ export async function branchFolder(run: RunGit, checkout: string, branch: string
 }
 
 /**
+ * The folder a session started for a lead's task opens in (isoplan-app#253): a new worktree beside
+ * `checkout`, the lead's folder, on a new branch `branch` made from where the lead's HEAD is, so the
+ * session starts from the lead's committed work and the lead's own branch never moves. The error
+ * says why there is none, such as a branch of that name being there already.
+ */
+export async function taskFolder(run: RunGit, checkout: string, branch: string, timeoutMs: number): Promise<string | { error: string }> {
+  const git = (args: string[]) => run(args, { cwd: checkout, timeoutMs });
+  const hooksOff = await noHooks();
+  const base = `${normalize(checkout)}-task-${asName(branch.slice(branch.lastIndexOf("/") + 1))}`;
+  for (let n = 1; n < 10; n++) {
+    const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
+    if (await fs.stat(dir).then(() => true, () => false)) continue;
+    const made = await git([...hooksOff, "worktree", "add", "-b", branch, dir, "HEAD"]);
+    return made.code === 0 ? dir : { error: `git worktree add -b ${branch} ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
+  }
+  return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+
+/**
  * The folder a start from the floor into Orca opens in (#85), as branchFolder's, but in Orca: the
  * checkout when there is no `branch` or the checkout is on it; else a worktree Orca makes in the
  * repo's Orca workspace, `branch-<branch>`, from origin's branch, fetched now, when the repo has no

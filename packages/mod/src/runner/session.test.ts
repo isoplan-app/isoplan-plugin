@@ -207,7 +207,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
   // What the office's repoFolders lists, and the folders its home says are no longer in their repo;
   // how long each listing takes, and when each began and ended.
   // The folder each branch opens in, by "<folder> <branch>", or why there is none; and each asked for.
-  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[] };
+  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[], taskFolders: new Map<string, string>(), briefBranches: [] as string[] };
   // What the driver sent while the office's link was down, which the link drops.
   const dropped: DrivenMessage[] = [];
   const link = { up: true };
@@ -233,8 +233,11 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
         },
         home: async (f) => (listing.gone.has(f) ? null : (listing.repos.find((r) => r.folders.includes(f))?.project ?? null)),
         branchFolder: async (f, branch) => (listing.branchAsked.push(`${f} ${branch}`), hiddenClones ? branchFolder(createRunGit(), f, branch, 30000) : (listing.branchFolders.get(`${f} ${branch}`) ?? { error: "no worktree" })),
+        taskFolder: async (f, branch) => listing.taskFolders.get(`${f} ${branch}`) ?? { error: "no worktree" },
       },
     ],
+    // No "ask" in it, which the fake reads as a permission prompt: the branch, isoplan/task/..., is kept apart.
+    taskBrief: async ({ task, attempt, spec, lead, branch }) => (listing.briefBranches.push(branch), `Brief ${task} ${attempt} from ${lead}: ${spec}`),
     registry,
     binary: async () => bin,
     settings: async () => current,
@@ -335,6 +338,26 @@ test("start on a branch: a listed one opens in the folder the office gives for i
   expect(t.listing.branchAsked).toEqual([`${t.folder} feat/dark`, `${t.folder} feat/broken`]);
   expect(t.logs.some((l) => l.includes("git worktree add failed"))).toBe(true);
   expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
+});
+
+test("start for a task: a new worktree beside the lead's folder, under the uuid its attempt was given, with the runner's brief as its first turn; a lead this machine has no record of is no-folder (isoplan-app#253)", async () => {
+  const t = await setUp();
+  const worktree = path.join(t.root, "app-task-t-1-a-1");
+  fs.mkdirSync(worktree);
+  t.listing.taskFolders.set(`${t.folder} isoplan/task/t-1-a-1`, worktree);
+  const session = "6f1c2b9e-8d4a-4c3b-9a7e-2f5d1c0b3a49";
+  t.drive({ id: "d1", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-1", attempt: "a-1", spec: "Build part 1.", lead: "claude-code:room-1", session } });
+  await t.until(() => t.of("turn-ended").length === 1);
+  expect(t.of("started")[0]).toMatchObject({ id: "d1", session: `claude-code:${session}`, room: `room:claude-code:${session}` });
+  const ran = t.fakeLog().find((l) => l.argv)!;
+  expect(fs.realpathSync(ran.cwd)).toBe(fs.realpathSync(worktree));
+  expect(ran.argv[ran.argv.indexOf("--session-id") + 1]).toBe(session);
+  expect(t.fakeLog().find((l) => l.turn)!.turn).toBe("Brief t-1 a-1 from claude-code:room-1: Build part 1.");
+  expect(t.listing.briefBranches).toEqual(["isoplan/task/t-1-a-1"]);
+
+  t.drive({ id: "d2", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-2", attempt: "a-2", spec: "Build part 2.", lead: "claude-code:elsewhere", session: UUIDS[1] } });
+  await t.until(() => t.of("refused").length === 1);
+  expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "no-folder" });
 });
 
 // The person's clone of a repo with a branch on its remote, listed for new sessions, for a hidden start.

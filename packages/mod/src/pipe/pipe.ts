@@ -17,7 +17,8 @@
 // hello for its session and is sent that session's lines (src/lines.ts); the ask_earlier_session script
 // (src/ask/main.ts) asks once and is sent the answer, and so does the ask_expert script
 // (src/ask/expert-main.ts, protocol 0.13.0), whose connection a runner from before experts closes,
-// as it does on any message it doesn't know; the desktop app (packages/app) asks the runner
+// as it does on any message it doesn't know, and so does the start_session script (src/lead/main.ts,
+// isoplan-app#253); the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
 
@@ -79,6 +80,22 @@ export interface PipeAskExpert {
   blocking: boolean;
   /** The tool call's id: asked again under it, it is the same question. */
   key: string;
+}
+
+/** What the start_session script sends (isoplan-app#253): start a session for a new task (`spec`) or another attempt at one of the session's (`task`). */
+export interface PipeStartSession {
+  type: "start-session";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+  /** The office servers that let the session start sessions. */
+  servers: string[];
+  /** The tool call's id: sent again under it, it is the same start. */
+  key: string;
+  spec?: string;
+  task?: string;
+  deps: string[];
 }
 
 /**

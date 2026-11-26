@@ -1074,7 +1074,7 @@ const guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9
 /** Returns a regex for validating an RFC 9562/4122 UUID.
 *
 * @param version Optionally specify a version 1-8. If no version is specified, all versions are supported. */
-const uuid = (version) => {
+const uuid$1 = (version) => {
 	if (!version) return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 	return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
 };
@@ -1613,8 +1613,8 @@ const $ZodUUID = /*@__PURE__*/ $constructor("$ZodUUID", (inst, def) => {
 			v8: 8
 		}[def.version];
 		if (v === void 0) throw new Error(`Invalid UUID version: "${def.version}"`);
-		def.pattern ?? (def.pattern = uuid(v));
-	} else def.pattern ?? (def.pattern = uuid());
+		def.pattern ?? (def.pattern = uuid$1(v));
+	} else def.pattern ?? (def.pattern = uuid$1());
 	$ZodStringFormat.init(inst, def);
 });
 const $ZodEmail = /*@__PURE__*/ $constructor("$ZodEmail", (inst, def) => {
@@ -5139,6 +5139,9 @@ const ZodUUID = /*@__PURE__*/ $constructor("ZodUUID", (inst, def) => {
 	$ZodUUID.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function uuid(params) {
+	return /* @__PURE__ */ _uuid(ZodUUID, params);
+}
 const ZodURL = /*@__PURE__*/ $constructor("ZodURL", (inst, def) => {
 	$ZodURL.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -5717,6 +5720,7 @@ const SessionFactSchema = object({
 	takesMessages: literal$1(true).optional(),
 	hooks: literal$1(true).optional(),
 	asksExperts: literal$1(true).optional(),
+	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
 });
 const TokenCount = number().int().nonnegative();
@@ -6184,6 +6188,10 @@ const HelloMessageSchema = object({
 * `expert-creation-suggestion-dismissals`, `draft-office-wide-expert-creation-suggestion`,
 * `create-expert-from-suggestion` and `expert-creation-suggestion-ended`; the server sends none of
 * these to a runner that didn't say it.
+* `taskStarts` (protocol 0.16.0, isoplan-app#253): this runner starts a session for a lead's task (a
+* start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
+* server sends `task` only to a runner that says it: one from before would drop the field and start
+* a session with no task.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal$1("runner"),
@@ -6198,7 +6206,8 @@ const RunnerHelloMessageSchema = object({
 	starts: array(StartModeSchema).max(4).optional(),
 	experts: literal$1(true).optional(),
 	hiddenStarts: literal$1(true).optional(),
-	canCreateExpertsFromSuggestions: literal$1(true).optional()
+	canCreateExpertsFromSuggestions: literal$1(true).optional(),
+	taskStarts: literal$1(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6584,6 +6593,22 @@ const TaskMessageSchema = object({
 	});
 });
 /**
+* The task's lead asks for a session to be started for `task` (isoplan-app#253, ADR 0014): a new
+* attempt, worked on by a headless session the lead's own Isoplan app runs as a driven session, in
+* a worktree of its own beside the lead's folder, whose first instruction is a brief with the task,
+* its attempt and the protocol's rules. Only a lead its person allowed to start sessions, or whose
+* person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
+* person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
+* them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
+* `no-machine` or `start-failed`.
+*/
+const TaskStartMessageSchema = object({
+	type: literal$1("task-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema
+});
+/**
 * The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
 * as when its session stopped or went off course: the attempt is cancelled and the task is ready for
 * another, and a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. Without it, the task:
@@ -6954,7 +6979,8 @@ discriminatedUnion("type", [
 	TaskCreateMessageSchema,
 	AttemptStartMessageSchema,
 	TaskMessageSchema,
-	TaskCancelMessageSchema
+	TaskCancelMessageSchema,
+	TaskStartMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7232,8 +7258,31 @@ const DriveMessageSchema = discriminatedUnion("kind", [
 			"desktop",
 			"driven"
 		]).optional(),
-		hidden: boolean().optional()
+		hidden: boolean().optional(),
+		task: object({
+			id: TaskIdSchema,
+			attempt: TaskIdSchema,
+			spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+			lead: DrivenSessionId,
+			session: uuid()
+		}).optional()
 	}).superRefine((message, context) => {
+		if (message.task !== void 0) {
+			for (const key of [
+				"room",
+				"folder",
+				"branch",
+				"roomSessions",
+				"mode",
+				"hidden",
+				"instruction"
+			]) if (message[key] !== void 0) context.addIssue({
+				code: "custom",
+				path: [key],
+				message: "a start for a task opens beside its lead's folder, with the runner's brief"
+			});
+			return;
+		}
 		if (message.hidden && message.mode === "orca") context.addIssue({
 			code: "custom",
 			path: ["hidden"],
@@ -7444,15 +7493,29 @@ const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why
 	])
 })]);
 /**
-* The answer to a `task-create`, `attempt-start`, `task-message` or `task-cancel` under `key` (protocol 0.16.0):
-* the task as it stands now, with its attempts, oldest first.
+* How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
+* session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
+* already, its person's `cap`: the start goes once one of them settles.
+*/
+const TaskStartSchema = discriminatedUnion("state", [object({
+	state: literal$1("started"),
+	session: DrivenSessionId
+}), object({
+	state: literal$1("waiting"),
+	running: number().int().nonnegative(),
+	cap: number().int().positive().max(20)
+})]);
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` (protocol 0.16.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`).
 */
 const TaskAnswerMessageSchema = object({
 	type: literal$1("task"),
 	v: Version,
 	key: TaskKey,
 	task: TaskFactSchema,
-	attempts: array(AttemptFactSchema)
+	attempts: array(AttemptFactSchema),
+	start: TaskStartSchema.optional()
 });
 /**
 * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
@@ -7462,6 +7525,9 @@ const TaskAnswerMessageSchema = object({
 * deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
 * failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
 * the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
+* For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
+* sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
+* start-failed: it couldn't start one, and the attempt was cancelled.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7472,7 +7538,10 @@ const TaskRefusalSchema = _enum([
 	"deps-not-done",
 	"dep-ended",
 	"not-owner",
-	"attempt-ended"
+	"attempt-ended",
+	"not-allowed",
+	"no-machine",
+	"start-failed"
 ]);
 const OfficeServerMessageSchema = discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7502,6 +7571,13 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 		key: TaskKey,
 		code: TaskRefusalSchema,
 		instead: Detail
+	}),
+	object({
+		type: literal$1("lead-rights"),
+		v: Version,
+		allowed: boolean(),
+		offer: object({ open: number().int().positive() }).nullable(),
+		cap: number().int().positive().max(20)
 	})
 ]);
 /** Validates a message a data layer received from an office server. */
@@ -9395,7 +9471,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		} else if (message.type === "error" && message.code === "forged-hello") {
 			isTaken = true;
 			emit(message);
-		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights") {
+		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights") {
 			emit(message);
 			if (message.type === "error" && message.code === "not-wanted") {
 				isUnwanted = true;
@@ -9685,7 +9761,7 @@ function scan(text, patterns) {
 	return patterns.find((p) => p.regex.test(text))?.name ?? null;
 }
 /** An error's stack (or its text) to log; in its place, a note when it matches a secret pattern, or the patterns can't be read. */
-function errorText(err, patterns) {
+function errorText$1(err, patterns) {
 	const text = String(err?.stack ?? err);
 	const hit = scan(text, patterns);
 	return hit === null ? text : hit === "unreadable patterns: everything is held" ? "(its text is left out: the secret patterns can't be read)" : `(its text is left out: it matches the secret pattern ${hit})`;
@@ -10881,6 +10957,7 @@ const DOING = {
 	SendMessage: "talk"
 };
 const ASK_TOOL = "AskUserQuestion";
+const TODO_TOOL = "TodoWrite";
 const READ_TOOLS$1 = ["Read"];
 const encoder = new TextEncoder();
 /**
@@ -11187,7 +11264,8 @@ function createClaudeCode(io) {
 				checkout: where.toplevel,
 				lastActive: iso$1(c.lastActive),
 				status: now - c.lastActive <= config.activeMinutes * 6e4 ? "active" : "idle",
-				lights: c.lights
+				lights: c.lights,
+				...main.todos ? { openTodos: main.todos } : {}
 			},
 			agents: [],
 			edits: [],
@@ -11471,6 +11549,7 @@ function newTranscriptState() {
 		compacted: false,
 		asks: /* @__PURE__ */ new Map(),
 		workflows: /* @__PURE__ */ new Map(),
+		todos: null,
 		area: {
 			tallies: /* @__PURE__ */ new Map(),
 			calls: /* @__PURE__ */ new Map(),
@@ -11540,6 +11619,7 @@ function foldLine(st, line, home, isDir) {
 				at,
 				input: c.input
 			});
+			if (c.name === TODO_TOOL && Array.isArray(c.input?.todos)) st.todos = c.input.todos.filter((t) => t?.status !== "completed").length;
 			const input = c.input || {};
 			const cwd = ev.cwd || st.cwd;
 			areaCall(st.area, c, cwd, at);
@@ -16121,6 +16201,35 @@ async function branchFolder(run, checkout, branch, timeoutMs) {
 	return { error: `${base} and the next eight names beside it are taken by other folders` };
 }
 /**
+* The folder a session started for a lead's task opens in (isoplan-app#253): a new worktree beside
+* `checkout`, the lead's folder, on a new branch `branch` made from where the lead's HEAD is, so the
+* session starts from the lead's committed work and the lead's own branch never moves. The error
+* says why there is none, such as a branch of that name being there already.
+*/
+async function taskFolder(run, checkout, branch, timeoutMs) {
+	const git = (args) => run(args, {
+		cwd: checkout,
+		timeoutMs
+	});
+	const hooksOff = await noHooks();
+	const base = `${normalize(checkout)}-task-${asName(branch.slice(branch.lastIndexOf("/") + 1))}`;
+	for (let n = 1; n < 10; n++) {
+		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
+		if (await fs.stat(dir).then(() => true, () => false)) continue;
+		const made = await git([
+			...hooksOff,
+			"worktree",
+			"add",
+			"-b",
+			branch,
+			dir,
+			"HEAD"
+		]);
+		return made.code === 0 ? dir : { error: `git worktree add -b ${branch} ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
+	}
+	return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+/**
 * The folder a start from the floor into Orca opens in (#85), as branchFolder's, but in Orca: the
 * checkout when there is no `branch` or the checkout is on it; else a worktree Orca makes in the
 * repo's Orca workspace, `branch-<branch>`, from origin's branch, fetched now, when the repo has no
@@ -18333,6 +18442,9 @@ const NO_FOLDER = "This computer has no folder for this session: open Claude Cod
 const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
 const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
 const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
+const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
+const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
+const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
@@ -19116,7 +19228,33 @@ function createDriver(o) {
 		if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
 		const office = offices.get(server);
 		let folder;
-		if (m.folder !== void 0) {
+		let instruction = m.instruction;
+		let uuid = null;
+		if (m.task !== void 0) {
+			if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
+			const lead = await office.folder([m.task.lead]);
+			if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
+			const cap = capOf(await o.settings());
+			if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
+				limit: cap,
+				detail: capReached(cap)
+			});
+			const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
+			const made = await office.taskFolder(lead, branch).catch((err) => ({ error: err?.stack ?? String(err) }));
+			if (typeof made !== "string") {
+				o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
+				return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
+			}
+			folder = made;
+			uuid = m.task.session;
+			instruction = await o.taskBrief({
+				task: m.task.id,
+				attempt: m.task.attempt,
+				spec: m.task.spec,
+				lead: m.task.lead,
+				branch
+			});
+		} else if (m.folder !== void 0) {
 			const repo = listed.get(server)?.repos.get(project);
 			const own = repo?.folders.get(pathKey(m.folder));
 			folder = own !== void 0 && await office.home(own).catch(() => null) === project ? own : null;
@@ -19154,7 +19292,7 @@ function createDriver(o) {
 			detail: capReached(cap)
 		});
 		const at = iso(now());
-		const session = `claude-code:${newId()}`;
+		const session = `claude-code:${uuid ?? newId()}`;
 		const room = m.room ?? `room:${session}`;
 		const s = newSession({
 			kind: "driven",
@@ -19202,9 +19340,9 @@ function createDriver(o) {
 				permissions
 			}));
 			sayPromptsOn(s);
-			if (m.instruction) {
-				await beginTurn(s, m.id, m.instruction);
-				nameLater(s, m.instruction);
+			if (instruction) {
+				await beginTurn(s, m.id, instruction);
+				nameLater(s, m.task?.spec ?? instruction);
 			}
 		});
 	}
@@ -20602,10 +20740,10 @@ function contained(patterns) {
 		why: () => why,
 		fail(err) {
 			if (why) return;
-			why = patterns().catch(() => null).then((p) => `something went wrong in reporting it: ${errorText(err, p)}`);
+			why = patterns().catch(() => null).then((p) => `something went wrong in reporting it: ${errorText$1(err, p)}`);
 			failed();
 		},
-		message: (err) => patterns().catch(() => null).then((p) => errorText(String(err?.message ?? err), p)),
+		message: (err) => patterns().catch(() => null).then((p) => errorText$1(String(err?.message ?? err), p)),
 		guard: (fn, fallback) => (...args) => {
 			try {
 				return fn(...args);
@@ -20639,7 +20777,7 @@ async function reportSession(o) {
 			});
 			if (earlier) o.emit({
 				type: "log",
-				text: `then, as it stopped, something else went wrong: ${errorText(err, await patterns().catch(() => null))}`
+				text: `then, as it stopped, something else went wrong: ${errorText$1(err, await patterns().catch(() => null))}`
 			});
 		} catch {
 			throw new Error(why);
@@ -20962,6 +21100,10 @@ async function reporting(o, c) {
 			}
 			emit(line.type === "status" || line.type === "pair" ? {
 				...line,
+				label
+			} : line.type === "lead-rights" ? {
+				...line,
+				server,
 				label
 			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" ? {
 				...line,
@@ -21504,7 +21646,7 @@ function watchSessions(o) {
 				s.holdOff = ended.holdOff;
 				s.notWanted = ended.holdOff.notWanted;
 			}
-		}, async (err) => o.log(`couldn't report session ${id}: ${errorText(err, await o.patterns().catch(() => null))}`)).finally(async () => {
+		}, async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).finally(async () => {
 			if (hooks) {
 				const lock = await readLock(lockPath(claudeDir, id)).catch(() => null);
 				if (lock?.pid && lock.pid !== pid && isAlive(lock.pid)) s.tookBack = lock.pid;
@@ -22335,6 +22477,136 @@ function within(p, ms) {
 		const timer = setTimeout(() => resolve(null), ms);
 		p.then((value) => (clearTimeout(timer), resolve({ value })), (err) => (clearTimeout(timer), reject(err)));
 	});
+}
+//#endregion
+//#region src/lead/text.ts
+const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
+const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles. If you need more running at once, ask your person first, saying how many and why.`;
+const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
+const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
+//#endregion
+//#region src/lead/start.ts
+const CREATE_MS = 2e4;
+const START_MS = 9e4;
+/** Why a call can't be sent as it is, or null. */
+function checkStart(a) {
+	if (!a.task && !a.spec?.trim()) return "Give the task as `task`, written so it stands on its own, or an existing task's id as `task_id`.";
+	if ((a.spec?.trim().length ?? 0) > 4e3) return `That task is too long: keep it under ${MAX_TASK_SPEC_LENGTH} characters, and put the detail in the repo where the session can read it.`;
+	if (a.deps.length > 50) return `A task can depend on at most 50 others.`;
+	return null;
+}
+const answerTo = (key) => (m) => (m.type === "task" || m.type === "task-refused") && m.key === key;
+/** What the agent is told of a start: the session started, the start waits, or why not (`failed`). */
+async function startSession(link, a) {
+	let task = a.task ?? null;
+	if (!task) {
+		const key = `${a.key.slice(0, 90)}:create`;
+		link.send({
+			type: "task-create",
+			v: 1,
+			key,
+			spec: a.spec.trim(),
+			deps: a.deps
+		});
+		const created = await link.next(answerTo(key), CREATE_MS);
+		if (created.type === "error") return errorText(created);
+		if (created.type === "task-refused") return {
+			text: refusedText({
+				task: null,
+				instead: created.instead
+			}),
+			failed: true
+		};
+		task = created.task.id;
+	}
+	link.send({
+		type: "task-start",
+		v: 1,
+		key: a.key,
+		task
+	});
+	const started = await link.next(answerTo(a.key), START_MS);
+	if (started.type === "error") return errorText(started);
+	if (started.type === "task-refused") return {
+		text: refusedText({
+			task,
+			instead: started.instead
+		}),
+		failed: true
+	};
+	if (started.start?.state === "waiting") return { text: waitingText({
+		task,
+		running: started.start.running,
+		cap: started.start.cap
+	}) };
+	if (started.start?.state === "started") return { text: startedText({
+		session: started.start.session,
+		task,
+		attempt: started.task.attempt
+	}) };
+	return {
+		text: unreachableText("the office server answered from before sessions for tasks"),
+		failed: true
+	};
+}
+function errorText(m) {
+	if (m.code === "token-expired") throw new TokenExpired(m.message);
+	return {
+		text: unreachableText(m.message || m.code),
+		failed: true
+	};
+}
+//#endregion
+//#region src/lead/machine.ts
+async function startSessionFromMachine(a) {
+	const problem = checkStart(a);
+	if (problem) return {
+		text: problem,
+		failed: true
+	};
+	const hit = a.spec ? await a.scan(a.spec) : null;
+	if (hit) return {
+		text: `No session was started: the task looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		failed: true
+	};
+	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+	const io = nodeIo();
+	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const found = await askIn(config, a.servers, a.session, a.cwd, claudeDir);
+	if (!found) return {
+		text: unreachableText(`${a.servers.join(", ")} isn't one of the office servers in config.json`),
+		failed: true
+	};
+	if ("refused" in found) return {
+		text: unreachableText(found.refused),
+		failed: true
+	};
+	const { office, home } = found;
+	const pairing = await machinePairing(office, config.allowPlainWs, claudeDir, claudeJson, io);
+	try {
+		for (let tries = 0;; tries++) {
+			const token = await pairing.token();
+			const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
+			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
+			if (link instanceof Error) return {
+				text: unreachableText(link.message),
+				failed: true
+			};
+			try {
+				return await startSession(link, a);
+			} catch (err) {
+				if (!(err instanceof TokenExpired) || tries > 0) return {
+					text: unreachableText(String(err?.message ?? err)),
+					failed: true
+				};
+				await pairing.expired(token);
+			} finally {
+				await link.close();
+			}
+		}
+	} finally {
+		await pairing.close();
+	}
 }
 //#endregion
 //#region src/runner/expert-files.ts
@@ -24075,6 +24347,7 @@ function compareVersions(a, b) {
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
 async function createPipeServer(o) {
@@ -24169,6 +24442,24 @@ async function createPipeServer(o) {
 		socket.end();
 		await shown?.(written);
 	};
+	const startSession = async (socket, request, start) => {
+		const hooked = registered.get(request.session);
+		const told = hooked ? await start({
+			...request,
+			cwd: hooked.cwd
+		}).catch((err) => ({
+			text: unreachableText(String(err?.message ?? err)),
+			failed: true
+		})) : {
+			text: unreachableText("this session isn't connected to Isoplan's runner"),
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const wake = async (socket, request) => {
 		const gone = new AbortController();
 		socket.once("close", () => gone.abort());
@@ -24220,6 +24511,7 @@ async function createPipeServer(o) {
 			if (isHello(m)) return register(socket, m);
 			if (isAsk(m)) return void answer(socket, m);
 			if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
+			if (o.startSession && isStartSession(m)) return void startSession(socket, m, o.startSession);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -24636,7 +24928,7 @@ async function worker() {
 	const errorPatterns = () => loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
 	onEscapes({
 		on: (event, handler) => void process.on(event, handler),
-		said: async (err) => errorText(err, await errorPatterns()),
+		said: async (err) => errorText$1(err, await errorPatterns()),
 		log,
 		exit: () => void logging.then(() => process.exit(1))
 	});
@@ -24720,6 +25012,11 @@ async function worker() {
 			appDir,
 			scan: scanText
 		}),
+		startSession: (request) => startSessionFromMachine({
+			...request,
+			appDir,
+			scan: scanText
+		}),
 		close: (close, remove) => closeFor(close, remove),
 		wake: (session, text, gone) => wakeFor(session, text, gone)
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
@@ -24787,7 +25084,7 @@ async function worker() {
 					...expertCreationSuggestionSignals
 				});
 			} catch (err) {
-				said.say(`stopping: something went wrong: ${errorText(err, await errorPatterns().catch(() => null))}`);
+				said.say(`stopping: something went wrong: ${errorText$1(err, await errorPatterns().catch(() => null))}`);
 				throw err;
 			} finally {
 				await said.flushed();
@@ -24949,7 +25246,8 @@ async function worker() {
 			},
 			repoFolders: () => listRepos(true),
 			home,
-			branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs())
+			branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs()),
+			taskFolder: async (folder, branch) => taskFolder(git, folder, branch, await gitMs())
 		};
 		return {
 			pairing,
@@ -25065,6 +25363,7 @@ async function worker() {
 	const drive = createDriver({
 		claudeDir,
 		account,
+		taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
 		offices: drives,
 		registry,
 		binary,
@@ -25185,7 +25484,8 @@ async function worker() {
 					claude: claude.state(),
 					starts: startPlaces(process.platform, hasOrca, hasDesktop),
 					hiddenStarts: true,
-					canCreateExpertsFromSuggestions: true
+					canCreateExpertsFromSuggestions: true,
+					taskStarts: true
 				}
 			});
 		},

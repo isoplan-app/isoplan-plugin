@@ -4,7 +4,7 @@
 // anything it sends back goes through a file the line names, which the runner reads. "The data
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
-import type { AskedMessage, AskRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertRightsMessage } from "@isoplan/protocol";
+import type { AskedMessage, AskRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertRightsMessage, LeadRightsMessage } from "@isoplan/protocol";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -253,9 +253,13 @@ export interface TitleReply {
  * waiting, and `ask-rights` whether the session may ask its room (#49), each with the office server
  * it came from (#105), which the room is asked through. An `asked` with `expert` is the end of a
  * question the agent asked an expert, and `expert-rights` the experts the session may ask through
- * that office (protocol 0.13.0).
+ * that office (protocol 0.13.0). `lead-rights` says whether the session may start sessions for its
+ * tasks, or is offered it (isoplan-app#253), with the office's label as the status line names it.
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine;
+
+/** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
+export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };
 
 /** A server's message, with the data-layer address of the office server that sent it; none from a data layer before #105. */
 export type FromOffice<M> = M & { server?: string };

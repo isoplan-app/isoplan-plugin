@@ -75,6 +75,11 @@
 //   worktree of it for a branch (`office.branchFolder` on the clone), else in the clone's own
 //   checkout, and otherwise as any start. One that can't have that clone is refused `unavailable`
 //   with why, before any folder is made, as is one the cap would refuse.
+// - A start with `task` (isoplan-app#253), a session for a lead's task, opens in a new worktree on a
+//   new branch, isoplan/task/<task>-<attempt>, made beside the folder of the lead session this machine
+//   has its own record of (`no-folder` without one) from where its HEAD is, under the uuid the server
+//   gave the task's attempt, and its first instruction is the brief prompts/task-session.md gives it,
+//   with the task, its attempt and the protocol's rules. It is held and capped as any start.
 // - A turn is named by the instruction that started it; one at a time (`busy`). Each tool use is
 //   sent as `tool` with a short summary of what for; the turn's `result` text as `reply`; then
 //   `turn-ended`. The turn's full output (instruction, the agent's words, tools and their results) is
@@ -240,6 +245,8 @@ export interface DriveOffice {
   home(folder: string): Promise<string | null>;
   /** The folder a session on `branch` of the checkout `folder` opens in: the checkout when it is on it, else a worktree of it; or why there is none. */
   branchFolder(folder: string, branch: string): Promise<string | { error: string }>;
+  /** A new worktree beside `folder` on a new branch `branch` from its HEAD, for a session started for a task (isoplan-app#253); or why there is none. */
+  taskFolder?(folder: string, branch: string): Promise<string | { error: string }>;
 }
 
 /** A start that opens outside the floor (#85): where, in the folder the runner listed, on `branch` if named, with `instruction` its first message, under `session`, a fresh bare uuid. */
@@ -281,6 +288,8 @@ export interface DriverOptions {
   log: (text: string) => void;
   /** The id of the project a folder is in, for a driven take's cap. */
   projectOf: (folder: string) => Promise<string | null>;
+  /** The first instruction of a session started for a lead's task (isoplan-app#253), filled with the task's values (prompts/task-session.md). */
+  taskBrief?: (values: { task: string; attempt: string; spec: string; lead: string; branch: string }) => Promise<string>;
   /** Opens a start outside the floor (start-where.ts): `opened`, and what still needs the person, or why it didn't open. */
   elsewhere?: (start: StartElsewhere, bin: string) => Promise<{ opened: boolean; problem: string | null }>;
   /** Isoplan's own clone of a project, for a hidden start (isoplan-clone.ts); by default, under claudeDir, made with git. */
@@ -395,6 +404,9 @@ const NO_FOLDER = "This computer has no folder for this session: open Claude Cod
 const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
 const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
 const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
+const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
+const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
+const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
@@ -1091,7 +1103,25 @@ export function createDriver(o: DriverOptions): Driver {
     if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
     const office = offices.get(server)!;
     let folder: string | null;
-    if (m.folder !== undefined) {
+    // A session for a lead's task (isoplan-app#253): a new worktree beside the lead's folder, under the uuid the server gave its attempt, with the runner's brief.
+    let instruction = m.instruction;
+    let uuid: string | null = null;
+    if (m.task !== undefined) {
+      if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
+      const lead = await office.folder([m.task.lead]);
+      if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
+      const cap = capOf(await o.settings());
+      if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
+      const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
+      const made = await office.taskFolder(lead, branch).catch((err: Error) => ({ error: err?.stack ?? String(err) }));
+      if (typeof made !== "string") {
+        o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
+        return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
+      }
+      folder = made;
+      uuid = m.task.session;
+      instruction = await o.taskBrief({ task: m.task.id, attempt: m.task.attempt, spec: m.task.spec, lead: m.task.lead, branch });
+    } else if (m.folder !== undefined) {
       // Only a folder this runner listed for the project, still in its repo, spelled as listed: never the server's path unchecked.
       const repo = listed.get(server)?.repos.get(project);
       const own = repo?.folders.get(pathKey(m.folder));
@@ -1127,7 +1157,7 @@ export function createDriver(o: DriverOptions): Driver {
     // Checked and taken with no await between, so two starts can't both take the last place.
     if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
     const at = iso(now());
-    const session = `claude-code:${newId()}`;
+    const session = `claude-code:${uuid ?? newId()}`;
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
@@ -1148,9 +1178,9 @@ export function createDriver(o: DriverOptions): Driver {
       emit(s, () => ({ ...driven, kind: "held", session: s.record.session, room, why: "started", permissions }));
       // A drive-policy that came after the check above.
       sayPromptsOn(s);
-      if (m.instruction) {
-        await beginTurn(s, m.id, m.instruction);
-        nameLater(s, m.instruction);
+      if (instruction) {
+        await beginTurn(s, m.id, instruction);
+        nameLater(s, m.task?.spec ?? instruction);
       }
     });
   }

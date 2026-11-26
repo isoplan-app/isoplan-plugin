@@ -79,6 +79,15 @@ test("before the transcript exists, the session's own folder is tried every pass
   expect(searches()).toBe(2);
 });
 
+test("openTodos counts the items of the lead's newest todo list not completed, and is absent before it has one (isoplan-app#253)", async () => {
+  const { home, main } = office();
+  const todos = (...statuses: string[]) => ({ todos: statuses.map((status, i) => ({ content: `Step ${i}`, activeForm: `Doing step ${i}`, status })) });
+  session(home, "planned", [line.user(main, "plan it", 30), line.tool(main, "TodoWrite", todos("pending", "pending"), 20), line.tool(main, "TodoWrite", todos("completed", "in_progress", "pending", "pending"), 10)]);
+  session(home, "unplanned", [line.user(main, "hi", 30)]);
+  expect((await factsOf(home, "planned")).session.openTodos).toBe(3);
+  expect((await factsOf(home, "unplanned")).session).not.toHaveProperty("openTodos");
+});
+
 test("titleFrom says whose the title is; an agent's task is its meta.json description, a lead's null", async () => {
   const { home, main } = office();
   session(home, "named", [line.user(main, "hi", 30, { gitBranch: "main" }), line.title("Room label")]);

@@ -7,7 +7,7 @@ import { tempRoot } from "../data-layer/fixture.js";
 import { createRunGit } from "../handoff/git.js";
 import { fakeOrca, git, remoteAndClone, setIdentity } from "../handoff/fixture.js";
 import { orcaRunner } from "../handoff/orca.js";
-import { asName, branchFolder, createCheckouts, createRemoteBranches, mainCheckout, orcaBranchFolder, parseHeads } from "./checkouts.js";
+import { asName, branchFolder, createCheckouts, createRemoteBranches, mainCheckout, orcaBranchFolder, parseHeads, taskFolder } from "./checkouts.js";
 
 // The empty folder git runs with as its hooks (handoff/take.ts noHooks) is made in the Claude folder: a temp one, never this machine's.
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
@@ -125,6 +125,18 @@ test("a branch other than the checkout's opens in a new worktree beside it, then
   expect(git(made as string, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/feat/dark");
   expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   same((await branchFolder(run, clone, "feat/dark", 30000)) as string, made as string);
+});
+
+test("a session for a task opens in a new worktree beside the lead's folder, on a new branch from its HEAD; the lead's branch doesn't move (isoplan-app#253)", async () => {
+  const root = tempRoot();
+  const { clone } = remoteAndClone(root, "app");
+  const tip = git(clone, "rev-parse", "HEAD");
+  const made = await taskFolder(run, clone, "isoplan/task/t-1-a-1", 30000);
+  same(made as string, path.join(root, "app-task-t-1-a-1"));
+  expect(git(made as string, "rev-parse", "--abbrev-ref", "HEAD")).toBe("isoplan/task/t-1-a-1");
+  expect(git(made as string, "rev-parse", "HEAD")).toBe(tip);
+  expect(git(clone, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  expect(await taskFolder(run, clone, "isoplan/task/t-1-a-1", 30000)).toMatchObject({ error: expect.stringContaining("git worktree add -b isoplan/task/t-1-a-1") });
 });
 
 test("a local branch of that name is used as it is, its own commits kept; a branch on no remote is an error", async () => {

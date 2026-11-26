@@ -82,7 +82,7 @@ import { endStrays } from "./strays.js";
 import { claudeBinary } from "./claude-binary.js";
 import { createClaudeSetup } from "./claude-setup.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
-import { loadPrompts } from "./prompts.js";
+import { fill, loadPrompts } from "./prompts.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, prepare, pushHandoff, type Prepared } from "../handoff/git.js";
 import { focusHandoff } from "../handoff/focus.js";
 import { findOrca, orcaRunner } from "../handoff/orca.js";
@@ -92,7 +92,7 @@ import { answerOffices } from "./offices.js";
 import { createForkSlots, createRunner, PushFailed, type RunnerSettings } from "./runner.js";
 import { errorText, loadPatterns, scan } from "./scan.js";
 import { createRegistry, registryPath } from "./registry.js";
-import { branchFolder, createCheckouts, createRemoteBranches, orcaBranchFolder } from "./checkouts.js";
+import { branchFolder, createCheckouts, createRemoteBranches, orcaBranchFolder, taskFolder } from "./checkouts.js";
 import { createIsoplanClones } from "./isoplan-clone.js";
 import { readClonesFolders, repoFolders, useClonesFolder } from "./repo-folders.js";
 import { createNamer, type NamingSettings } from "./naming.js";
@@ -105,6 +105,7 @@ import { recordedState } from "../install/install.js";
 import { reportSession, sessionLog } from "../data-layer/report-session.js";
 import { askFromMachine } from "../ask/machine.js";
 import { askExpertFromMachine } from "../ask/expert-machine.js";
+import { startSessionFromMachine } from "../lead/machine.js";
 import { hostExperts } from "./expert-link.js";
 import { createExperts, expertIgnored, forOffice, type Experts } from "./experts.js";
 import type { Woken } from "../pipe/pipe.js";
@@ -262,6 +263,8 @@ async function worker(): Promise<number> {
     onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
     ask: (request) => askFromMachine({ ...request, appDir, scan: scanText }),
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
+    // A lead's session for a task (isoplan-app#253): the office decides whether it may.
+    startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
@@ -490,6 +493,7 @@ async function worker(): Promise<number> {
       repoFolders: () => listRepos(true),
       home,
       branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs()),
+      taskFolder: async (folder, branch) => taskFolder(git, folder, branch, await gitMs()),
     };
     const runner = createRunner({
       answerer,
@@ -594,6 +598,8 @@ async function worker(): Promise<number> {
   const drive: Driver = createDriver({
     claudeDir,
     account,
+    // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
+    taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
     offices: drives,
     registry,
     binary,
@@ -729,6 +735,7 @@ async function worker(): Promise<number> {
           starts: startPlaces(process.platform, hasOrca, hasDesktop),
           hiddenStarts: true,
           canCreateExpertsFromSuggestions: true,
+          taskStarts: true,
         },
       });
     },

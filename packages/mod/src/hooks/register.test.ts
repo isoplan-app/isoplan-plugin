@@ -1136,3 +1136,37 @@ test("the hooks module calls each of $'s events and reads none as a value", () =
   const read = [...code.matchAll(/\$\.\w+!?\.\w+\b(?!!?\()/g)].map((m) => m[0]).filter((m) => m !== "$.plugin.root");
   expect(read).toEqual([]);
 });
+
+const leadRights = (more: Record<string, unknown>): DataLayerLine => ({ type: "lead-rights", v: PROTOCOL_VERSION, allowed: false, offer: null, cap: 4, server: DEV, label: "dev", ...more }) as DataLayerLine;
+
+test("hooks: an office's offer to let the session start sessions is in the status line, with the floor's link, and in the transcript once; until allowed there is no start_session (isoplan-app#253)", async () => {
+  const h = await start([connected, leadRights({ offer: { open: 3 } }), leadRights({ offer: { open: 4 } })], { stays: true });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan: dev ✓ · this session's plan has 4 open items · let it start sessions for them: http://127.0.0.1:4747/"));
+  expect(h.logged.filter((l) => l.includes("plan has"))).toEqual([
+    "Isoplan: this session's plan has 3 open items. It can start sessions for them, each working headless on this computer in a worktree of its own and shown on the floor. Only you can allow it, on the floor (http://127.0.0.1:4747/).",
+  ]);
+  expect(h.tools).toEqual([]);
+});
+
+test("hooks: allowed, the session gets start_session, whose description is the lead's brief, and the brief once on its next tool result; a call runs the script as this session (isoplan-app#253)", async () => {
+  const more = feed();
+  const h = await start([connected, leadRights({ offer: { open: 3 } })], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Started session claude-code:s-2 for task t-1.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.status.at(-1)).toContain("let it start sessions"));
+  more.push([leadRights({ allowed: true })]);
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session"]));
+  expect(h.status.at(-1)).toBe("Isoplan: dev ✓");
+  const spec = h.specs[0]!;
+  expect(spec.description).toContain("Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report.");
+  expect(spec.description).toContain("At most 4 of this session's sessions run at once");
+  expect(spec.description).toContain("never poll for them");
+
+  const first = await call(h, {});
+  expect(first.context).toEqual([expect.stringContaining("Isoplan: Isoplan lets this session start sessions for its tasks.")]);
+  expect((await call(h, {})).context).toBeUndefined();
+
+  const result = await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__start_session", tool_use_id: "toolu_9", task: "Build part 1.", deps: ["t-0"] }, vi.fn());
+  expect(result).toEqual({ result: "Started session claude-code:s-2 for task t-1." });
+  const ran = h.ran.at(-1)!;
+  expect(ran.argv).toEqual(["node", "C:/plugins/isoplan/dist/start-session.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_9", "--server", DEV]);
+  expect(JSON.parse(ran.stdin!)).toEqual({ task: "Build part 1.", deps: ["t-0"] });
+});

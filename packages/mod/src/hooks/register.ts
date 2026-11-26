@@ -61,6 +61,14 @@
 // ready (an `expert-ready` line), the lead is told on its next tool result, as a conflict note is,
 // to ask it before searching that folder again (expert-creation-suggestion/text.ts has the words).
 //
+// Once an office offers to let this session start sessions for its tasks (a `lead-rights` line with
+// `offer`, isoplan-app#253, ADR 0013: its lead's plan has 3 or more open items), the status line says so,
+// with the link to the floor, where only its person can allow it, and the transcript says so once.
+// Allowed, the agent gets start_session, whose description is the lead's brief (delegate by default,
+// and the protocol's rules: lead/text.ts), and the brief comes once on its next tool result too. A
+// call starts a session for a new task, or another attempt at one, through dist/start-session.js,
+// which asks through the runner; the office decides, and the agent is told how it went.
+//
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
 // waits for an answer from the floor too. One that comes first answers the call in the dialog's
@@ -109,7 +117,8 @@ import type { AskedMessage, ConflictMessage, ExpertRight } from "@isoplan/protoc
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
-import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type FromOffice, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription } from "../lead/text.js";
+import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type FromOffice, type LeadRightsLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -137,6 +146,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const SUBMIT_SINCE = [2, 1, 312];
 // A message not in after this long waits for the running turn, or an earlier message, to end.
 const SUBMIT_WAIT_MS = 2000;
+// A start waits for the office, which waits for this machine's Isoplan app to start the session: this only ends a script that hangs.
+const START_TIMEOUT_MS = 3 * 60 * 1000;
 // ask_expert is registered this long after the first rights, so another office's that come moments later are in it.
 const EXPERT_TOOL_SETTLE_MS = 2000;
 // A registration of ask_expert that failed is tried again this long after, this many times in a row at most.
@@ -172,6 +183,12 @@ let expertListed: string | null = null;
 let expertFailures = 0; // registrations of ask_expert that failed in a row
 let expertTried: string | null = null; // the description the last registration tried
 let expertSettling: { cancel(): void } | null = null; // the registration waiting for the rights to settle
+// What each office server last said of this session starting sessions for its tasks (isoplan-app#253), by its address ("" from a line that names none).
+const leadRights = new Map<string, LeadRightsLine>();
+let startToolName: string | null = null; // the start_session tool's full name, as registering it answered
+let startToolCap: number | null = null; // the cap start_session's description was registered with, or is being
+const offersSaid = new Set<string>(); // the offices whose offer was put in the transcript, since this module started
+let leadBriefed = false; // the lead was given its brief on a tool result, for this session id
 let asking = false; // one title call at a time
 let lastError: string | null = null;
 const pairings = new Map<string, PairLine>(); // each office's link waiting to be clicked, last shown
@@ -241,6 +258,7 @@ export function register(on: On): void {
   on("tool.call", async ($, e, next) => {
     if (toolName !== null && e.tool === toolName) return askRoom($, e);
     if (expertToolName !== null && e.tool === expertToolName) return askExpert($, e);
+    if (startToolName !== null && e.tool === startToolName) return startSession($, e);
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
     try {
       void checkSession($);
@@ -508,6 +526,9 @@ async function run($: Host): Promise<void> {
       expertRights.clear();
       if (expertListed !== null) expertListed = "";
       expertFailures = 0;
+      // start_session stays registered, and refuses until an office lets the new session id start sessions.
+      leadRights.clear();
+      leadBriefed = false;
     }
     // A pipe's end that starts has its offices named again, and the session's open expert creation suggestions.
     offices.clear();
@@ -649,6 +670,9 @@ function handle($: Host, text: string): void {
       expertRights.set(line.server ?? "", line.experts);
       settleExpertTool($);
       break;
+    case "lead-rights":
+      leadRightsCame($, line);
+      break;
     case "owner-answer":
       ownerAnswer($, line);
       break;
@@ -702,6 +726,8 @@ function statusText(): string | undefined {
   for (const [server, part] of offices) {
     if (!part) continue;
     parts.push(part);
+    const offer = leadRights.get(server);
+    if (offer?.offer) parts.push(leadOfferStatusText({ ...offer, offer: offer.offer }));
     const suggestion = [...(openExpertCreationSuggestionsByOffice.get(server)?.values() ?? [])].reverse().find((o) => !linked.has(o.id));
     if (!suggestion) continue;
     linked.add(suggestion.id);
@@ -729,6 +755,69 @@ function expertReady($: Host, line: ExpertReadyLine): void {
   notes.set(lead, [...(notes.get(lead) ?? []), { text: readyNoteText(line), at: arrivals++ }]);
   void wake($);
 }
+
+// An office's word on this session starting sessions (isoplan-app#253): its offer in the status line
+// while it stands, and in the transcript once; once allowed, start_session, and the lead's brief on its
+// next tool result, once. The brief doesn't wake a lead that has ended its turn: it is for when it plans.
+function leadRightsCame($: Host, line: LeadRightsLine): void {
+  leadRights.set(line.server ?? "", line);
+  const server = line.server ?? "";
+  if (line.offer && !offersSaid.has(server)) {
+    offersSaid.add(server);
+    $.ui.log(leadOfferTranscriptText({ ...line, offer: line.offer }));
+  }
+  show($, statusText());
+  if (!line.allowed) return;
+  addStartTool($, line.cap);
+  if (!lead || leadBriefed) return;
+  leadBriefed = true;
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: `Isoplan: ${leadBriefText(line.cap)}`, at: arrivals++ }]);
+}
+
+// start_session, once an office lets this session start sessions, registered again when its cap changes.
+function addStartTool($: Host, cap: number): void {
+  if (startToolCap === cap) return;
+  startToolCap = cap;
+  void $.tool
+    .register({
+      name: "start_session",
+      description: startToolDescription(cap),
+      inputSchema: {
+        type: "object",
+        properties: {
+          task: { type: "string", description: "The task for the new session, on its own: what to do and how to know it is done. It hasn't seen this conversation." },
+          task_id: { type: "string", description: "Instead of task: the id of one of this session's tasks, to start another attempt at it, such as after one failed." },
+          deps: { type: "array", items: { type: "string" }, description: "The ids of this session's tasks that must be done before this one starts." },
+        },
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (startToolName = tool))
+    .catch((err) => {
+      startToolCap = null;
+      $.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// start_session: the script starts it as this session, in an office that lets it, under the tool call's id.
+async function startSession($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+  if (server === undefined) return { result: NOT_ALLOWED, isError: true };
+  try {
+    const session = await $.session.id();
+    const cwd = await $.session.cwd();
+    const input = { task: e.task, task_id: e.task_id, deps: e.deps };
+    const r = await $.process.run(["node", startScript($), "--session", session, "--cwd", cwd, "--key", e.tool_use_id, ...serverArgs(server || undefined)], { cwd, stdin: JSON.stringify(input), timeoutMs: START_TIMEOUT_MS });
+    // The script exits 2 when no session was started (lead/main.ts): the agent is told why, as an error.
+    if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : { result: r.stdout.trim(), isError: true };
+    $.ui.log("isoplan: start_session: " + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+  } catch (err) {
+    $.ui.log("isoplan: start_session couldn't run: " + message(err), { to: "debug" });
+  }
+  return { result: "No session was started: Isoplan's script couldn't run here (Node.js is needed on PATH). Carry on with the work yourself.", isError: true };
+}
+
+const startScript = ($: Host) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
 
 // One office's part of the status line, by its label.
 function officeText(line: StatusLine): string | undefined {
