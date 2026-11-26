@@ -6553,8 +6553,9 @@ const MAX_LEAD_ANSWER_LENGTH = 8e3;
 * session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
 * call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
 * while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
-* a task-message is. Its end, `answered` or `dropped`, comes down the session's own link as an
-* `asked`, again until it is acked (`asked-ack`), as for a room question.
+* a task-message is. Its answer comes down the session's own link as an `asked`, again until it is
+* acked (`asked-ack`), as for a room question. A question whose attempt ended before an answer is
+* dropped and not sent: the session has ended its attempt, so it waits for nothing.
 */
 const AskLeadMessageSchema = object({
 	type: literal("ask-lead"),

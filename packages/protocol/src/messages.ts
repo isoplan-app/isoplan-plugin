@@ -678,8 +678,9 @@ export const MAX_LEAD_ANSWER_LENGTH = 8000;
  * session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
  * call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
  * while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
- * a task-message is. Its end, `answered` or `dropped`, comes down the session's own link as an
- * `asked`, again until it is acked (`asked-ack`), as for a room question.
+ * a task-message is. Its answer comes down the session's own link as an `asked`, again until it is
+ * acked (`asked-ack`), as for a room question. A question whose attempt ended before an answer is
+ * dropped and not sent: the session has ended its attempt, so it waits for nothing.
  */
 export const AskLeadMessageSchema = z.object({
   type: z.literal("ask-lead"),
@@ -1598,9 +1599,9 @@ export const TaskReportMessageSchema = z.object({
 /**
  * A question from `session`, which works on `attempt` of `task`, one of the lead's (isoplan-app#361),
  * sent on the lead's own link so a lead that has ended its turn is woken with it. The lead answers it
- * by its id with `lead-reply`. It is sent again when the lead next links, and every few minutes,
- * until the lead acks it (`lead-question-ack`) or answers it, so the same question may come more
- * than once.
+ * by its id with `lead-reply`. It is sent again every few minutes until the lead acks it
+ * (`lead-question-ack`), and whenever the lead links again until it answers it, acked or not, so a
+ * lead whose hooks module started again can still reply; the same question may come more than once.
  */
 export const LeadQuestionMessageSchema = z.object({
   type: z.literal("lead-question"),

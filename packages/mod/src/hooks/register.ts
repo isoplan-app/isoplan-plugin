@@ -851,7 +851,8 @@ function taskReport($: Host, line: FromOffice<TaskReportMessage>): void {
   void wake($);
 }
 
-// A question from a session this one started, sent again until it is acked: a note that wakes the
+// A question from a session this one started, sent again until it is acked, and on every new link
+// until it is answered, as this module may have started again since: a note that wakes the
 // lead, with the reply tool to answer it.
 function leadQuestion($: Host, line: FromOffice<LeadQuestionMessage>): void {
   const held = leadQuestions.get(line.question);
