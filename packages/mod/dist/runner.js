@@ -6640,6 +6640,43 @@ const TaskReportAckMessageSchema = object({
 	v: Version,
 	attempt: TaskIdSchema
 });
+/** The longest answer a lead gives a question from one of its sessions (isoplan-app#361). */
+const MAX_LEAD_ANSWER_LENGTH = 8e3;
+/**
+* A session started for a task asks its lead a question (isoplan-app#361, ADR 0014), from the
+* session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
+* call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
+* while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
+* a task-message is. Its end, `answered` or `dropped`, comes down the session's own link as an
+* `asked`, again until it is acked (`asked-ack`), as for a room question.
+*/
+const AskLeadMessageSchema = object({
+	type: literal$1("ask-lead"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH)
+});
+/** The lead's agent was shown the `lead-question` `question` (isoplan-app#361): the server stops sending it again. */
+const LeadQuestionAckMessageSchema = object({
+	type: literal$1("lead-question-ack"),
+	v: Version,
+	question: RequestId
+});
+/**
+* The lead answers `question`, asked of it by one of its sessions (isoplan-app#361), from its live
+* session. `key` is the tool call's id. Answered `asked`, the question as it stands: `answered`, with
+* the first answer it was given; or refused `unknown-question`, when no question of that id was asked
+* of this session, or `attempt-ended`, when the asker's attempt ended first.
+*/
+const LeadReplyMessageSchema = object({
+	type: literal$1("lead-reply"),
+	v: Version,
+	key: TaskKey,
+	question: RequestId,
+	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -7000,7 +7037,10 @@ discriminatedUnion("type", [
 	TaskMessageSchema,
 	TaskCancelMessageSchema,
 	TaskReportAckMessageSchema,
-	TaskStartMessageSchema
+	TaskStartMessageSchema,
+	AskLeadMessageSchema,
+	LeadQuestionAckMessageSchema,
+	LeadReplyMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7187,6 +7227,8 @@ const HandedOverMessageSchema = object({
 * A question asked of an expert (protocol 0.13.0) has `expert`, and `owner` is the host's name; its
 * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
 * answer describes.
+* A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
+* session, and `owner` is the lead's person.
 */
 const AskedMessageSchema = object({
 	type: literal$1("asked"),
@@ -7208,7 +7250,8 @@ const AskedMessageSchema = object({
 	expert: ExpertNameSchema.optional(),
 	code: ExpertCodeSchema.optional(),
 	commit: Commit.optional(),
-	branch: BranchName.optional()
+	branch: BranchName.optional(),
+	lead: string().min(1).optional()
 });
 /**
 * Whether this session may ask `room` now (#49), sent down its own link when it connects in a room
@@ -7548,6 +7591,7 @@ const TaskAnswerMessageSchema = object({
 * For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
 * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
 * start-failed: it couldn't start one, and the attempt was cancelled.
+* For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7561,7 +7605,8 @@ const TaskRefusalSchema = _enum([
 	"attempt-ended",
 	"not-allowed",
 	"no-machine",
-	"start-failed"
+	"start-failed",
+	"unknown-question"
 ]);
 const OfficeServerMessageSchema = discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7614,6 +7659,15 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 		text: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
 		files: array(string().min(1).max(500)).max(100).optional(),
 		pr: url({ protocol: /^https?$/ }).max(500).optional()
+	}),
+	object({
+		type: literal$1("lead-question"),
+		v: Version,
+		question: RequestId,
+		task: TaskIdSchema,
+		attempt: TaskIdSchema,
+		session: string().min(1),
+		text: string().min(1).max(MAX_QUESTION_LENGTH)
 	})
 ]);
 /** Validates a message a data layer received from an office server. */
@@ -9009,7 +9063,7 @@ async function commandHome(folder, io, list) {
 //#region src/data-layer/remote-names.ts
 /** Where the answers are kept. */
 const remoteNamesPath = (claudeDir) => path.join(claudeDir, "isoplan", "remote-names.json");
-const ANSWER_MS$3 = 864e5;
+const ANSWER_MS$4 = 864e5;
 const RETRY_MS$1 = 3e5;
 const ASK_TIMEOUT_MS = 1e4;
 /**
@@ -9020,7 +9074,7 @@ function remoteNames({ file, ask = null, now = Date.now }) {
 	let entries = null;
 	const asking = /* @__PURE__ */ new Map();
 	const load = () => entries ??= readEntries(file);
-	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$3, RETRY_MS$1 * 2 ** (e.failures - 1)) : ANSWER_MS$3);
+	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$4, RETRY_MS$1 * 2 ** (e.failures - 1)) : ANSWER_MS$4);
 	const refresh = (id, owner, repo) => {
 		const running = asking.get(id);
 		if (running) return running;
@@ -9507,7 +9561,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		} else if (message.type === "error" && message.code === "forged-hello") {
 			isTaken = true;
 			emit(message);
-		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report") {
+		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question") {
 			emit(message);
 			if (message.type === "error" && message.code === "not-wanted") {
 				isUnwanted = true;
@@ -21137,7 +21191,7 @@ async function reporting(o, c) {
 				...line,
 				server,
 				label
-			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" ? {
+			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" || line.type === "lead-question" ? {
 				...line,
 				server
 			} : line);
@@ -22016,7 +22070,7 @@ function waitText(m) {
 }
 //#endregion
 //#region src/ask/ask.ts
-const ANSWER_MS$2 = 2e4;
+const ANSWER_MS$3 = 2e4;
 const isAsked$1 = (id) => (m) => m.type === "asked" && (id === null || m.question === id);
 /** The server refused the hello as `token-expired`: the caller renews the token and asks again, under the same key. */
 var TokenExpired = class extends Error {};
@@ -22041,7 +22095,7 @@ async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAI
 		question,
 		...key ? { key } : {}
 	});
-	const first = left() > 0 ? await link.next(isAsked$1(null), Math.min(ANSWER_MS$2, left())).catch(() => null) : null;
+	const first = left() > 0 ? await link.next(isAsked$1(null), Math.min(ANSWER_MS$3, left())).catch(() => null) : null;
 	if (!first) return { text: UNCONFIRMED };
 	if (first.type === "error") {
 		if (first.code === "token-expired") throw new TokenExpired(first.message);
@@ -22093,10 +22147,11 @@ async function askFromMachine(a) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 	const isoplanDir = path.join(claudeDir, "isoplan");
 	const io = nodeIo();
-	const { session, cwd, ack, ackReport } = a;
+	const { session, cwd, ack, ackReport, ackQuestion } = a;
 	const key = a.key || void 0;
-	const question = ack || ackReport ? "" : (a.question ?? "").trim();
-	if (!ack && !ackReport && !question) return {
+	const acking = ack || ackReport || ackQuestion;
+	const question = acking ? "" : (a.question ?? "").trim();
+	if (!acking && !question) return {
 		text: "Give the question to ask the earlier session.",
 		failed: true
 	};
@@ -22145,6 +22200,14 @@ async function askFromMachine(a) {
 						attempt: ackReport
 					});
 					return { text: `acked ${ackReport}` };
+				}
+				if (ackQuestion) {
+					link.send({
+						type: "lead-question-ack",
+						v: 1,
+						question: ackQuestion
+					});
+					return { text: `acked ${ackQuestion}` };
 				}
 				return await askRoom(link, question, settings, {
 					key,
@@ -22228,6 +22291,146 @@ async function machinePairing(office, allowPlainWs, claudeDir, claudeJson, io) {
 		expired: (sent) => pairing.refused("token-expired", sent).catch(() => {}),
 		close: () => pairing.close().catch(() => {})
 	};
+}
+[
+	"Ask your lead, the session that started this one for its task, a question when you need to know something to go on. It answers from its own live session, which planned the work.",
+	"Never ask with a local question prompt (AskUserQuestion): nobody sees this session's terminal.",
+	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with the answer as your next turn."
+].join("\n");
+["Answer a question that a session you started for a task asked you, by the question_id Isoplan gave with it. The session is woken with your answer.", "Answer from the task and your person's instructions. If they don't answer it, ask your person first (AskUserQuestion), then reply with what they said."].join("\n");
+/** A question the office took: the asker ends its turn. */
+const askedLeadText = (m) => `Asked your lead (question ${m.question}). End your turn now, and don't poll or wait for the answer: Isoplan wakes you with it as your next turn.`;
+const notAskedText = (instead) => `Your lead wasn't asked. ${instead}`;
+const unreachableLeadText = (words) => `Your lead wasn't asked: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same question.`;
+/** What the lead is told of its reply: sent, or the question had an answer already, which stands. */
+const repliedText = (m) => `Your answer to question ${m.question} is sent: the session that asked is woken with it.`;
+const answeredAlreadyText = (m) => `Question ${m.question} was answered already, and that first answer stands:\n${quote(m.answer ?? "")}`;
+const notRepliedText = (instead) => `Your answer wasn't sent. ${instead}`;
+const unreachableReplyText = (words) => `Your answer wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same answer.`;
+//#endregion
+//#region src/ask/lead.ts
+const ANSWER_MS$2 = 2e4;
+/** What the asker is told of its question: asked, so end your turn, or why not (`failed`). */
+async function askLead(link, a) {
+	link.send({
+		type: "ask-lead",
+		v: 1,
+		key: a.key,
+		task: a.task,
+		attempt: a.attempt,
+		question: a.question.trim()
+	});
+	const answer = await link.next((m) => (m.type === "asked" || m.type === "task-refused") && m.key === a.key, ANSWER_MS$2);
+	if (answer.type === "error") {
+		if (answer.code === "token-expired") throw new TokenExpired(answer.message);
+		return {
+			text: unreachableLeadText(answer.message || answer.code),
+			failed: true
+		};
+	}
+	if (answer.type === "task-refused") return {
+		text: notAskedText(answer.instead),
+		failed: true
+	};
+	return { text: askedLeadText(answer) };
+}
+/** What the lead is told of its answer: sent, or the question's first answer, or why not (`failed`). */
+async function replyToLead(link, r) {
+	const answer = r.answer.trim();
+	link.send({
+		type: "lead-reply",
+		v: 1,
+		key: r.key,
+		question: r.question,
+		answer
+	});
+	const got = await link.next((m) => m.type === "asked" && m.question === r.question || m.type === "task-refused" && m.key === r.key, ANSWER_MS$2);
+	if (got.type === "error") {
+		if (got.code === "token-expired") throw new TokenExpired(got.message);
+		return {
+			text: unreachableReplyText(got.message || got.code),
+			failed: true
+		};
+	}
+	if (got.type === "task-refused") return {
+		text: notRepliedText(got.instead),
+		failed: true
+	};
+	return got.answer === answer ? { text: repliedText(got) } : { text: answeredAlreadyText(got) };
+}
+/** Asks the lead, or replies as it, from this machine: what the agent is told. */
+async function leadFromMachine(a) {
+	const asking = a.reply === void 0;
+	const unreachable = asking ? unreachableLeadText : unreachableReplyText;
+	const text = ((asking ? a.question : a.answer) ?? "").trim();
+	if (!a.key) return {
+		text: "The tool call has no id to send it under.",
+		failed: true
+	};
+	if (!text) return {
+		text: asking ? "Give the question to ask your lead as `question`." : "Give your answer as `answer`.",
+		failed: true
+	};
+	const max = asking ? MAX_QUESTION_LENGTH : MAX_LEAD_ANSWER_LENGTH;
+	if (text.length > max) return {
+		text: `That ${asking ? "question" : "answer"} is too long: keep it under ${max} characters.`,
+		failed: true
+	};
+	if (asking && !a.lead) return {
+		text: "The tool call names no attempt to ask for.",
+		failed: true
+	};
+	const hit = await a.scan(text);
+	if (hit) return {
+		text: `The ${asking ? "question" : "answer"} wasn't sent: it looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		failed: true
+	};
+	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+	const io = nodeIo();
+	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const found = await askIn(config, a.servers, a.session, a.cwd, claudeDir);
+	if (!found) return {
+		text: unreachable(`${a.servers.join(", ")} isn't one of the office servers in config.json`),
+		failed: true
+	};
+	if ("refused" in found) return {
+		text: unreachable(found.refused),
+		failed: true
+	};
+	const { office, home } = found;
+	const pairing = await machinePairing(office, config.allowPlainWs, claudeDir, claudeJson, io);
+	try {
+		for (let tries = 0;; tries++) {
+			const token = await pairing.token();
+			const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
+			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
+			if (link instanceof Error) return {
+				text: unreachable(link.message),
+				failed: true
+			};
+			try {
+				return asking ? await askLead(link, {
+					key: a.key,
+					...a.lead,
+					question: text
+				}) : await replyToLead(link, {
+					key: a.key,
+					question: a.reply,
+					answer: text
+				});
+			} catch (err) {
+				if (!(err instanceof TokenExpired) || tries > 0) return {
+					text: unreachable(String(err?.message ?? err)),
+					failed: true
+				};
+				await pairing.expired(token);
+			} finally {
+				await link.close();
+			}
+		}
+	} finally {
+		await pairing.close();
+	}
 }
 //#endregion
 //#region src/ask/expert-text.ts
@@ -25155,7 +25358,7 @@ async function worker() {
 		claudeDir,
 		log,
 		onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
-		ask: (request) => askFromMachine({
+		ask: (request) => (request.lead || request.reply !== void 0 ? leadFromMachine : askFromMachine)({
 			...request,
 			appDir,
 			scan: scanText

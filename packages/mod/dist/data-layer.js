@@ -6551,6 +6551,43 @@ const TaskReportAckMessageSchema = object({
 	v: Version,
 	attempt: TaskIdSchema
 });
+/** The longest answer a lead gives a question from one of its sessions (isoplan-app#361). */
+const MAX_LEAD_ANSWER_LENGTH = 8e3;
+/**
+* A session started for a task asks its lead a question (isoplan-app#361, ADR 0014), from the
+* session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
+* call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
+* while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
+* a task-message is. Its end, `answered` or `dropped`, comes down the session's own link as an
+* `asked`, again until it is acked (`asked-ack`), as for a room question.
+*/
+const AskLeadMessageSchema = object({
+	type: literal("ask-lead"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH)
+});
+/** The lead's agent was shown the `lead-question` `question` (isoplan-app#361): the server stops sending it again. */
+const LeadQuestionAckMessageSchema = object({
+	type: literal("lead-question-ack"),
+	v: Version,
+	question: RequestId
+});
+/**
+* The lead answers `question`, asked of it by one of its sessions (isoplan-app#361), from its live
+* session. `key` is the tool call's id. Answered `asked`, the question as it stands: `answered`, with
+* the first answer it was given; or refused `unknown-question`, when no question of that id was asked
+* of this session, or `attempt-ended`, when the asker's attempt ended first.
+*/
+const LeadReplyMessageSchema = object({
+	type: literal("lead-reply"),
+	v: Version,
+	key: TaskKey,
+	question: RequestId,
+	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
+});
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
 /**
@@ -6882,7 +6919,10 @@ discriminatedUnion("type", [
 	TaskMessageSchema,
 	TaskCancelMessageSchema,
 	TaskReportAckMessageSchema,
-	TaskStartMessageSchema
+	TaskStartMessageSchema,
+	AskLeadMessageSchema,
+	LeadQuestionAckMessageSchema,
+	LeadReplyMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7069,6 +7109,8 @@ const HandedOverMessageSchema = object({
 * A question asked of an expert (protocol 0.13.0) has `expert`, and `owner` is the host's name; its
 * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
 * answer describes.
+* A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
+* session, and `owner` is the lead's person.
 */
 const AskedMessageSchema = object({
 	type: literal("asked"),
@@ -7090,7 +7132,8 @@ const AskedMessageSchema = object({
 	expert: ExpertNameSchema.optional(),
 	code: ExpertCodeSchema.optional(),
 	commit: Commit.optional(),
-	branch: BranchName.optional()
+	branch: BranchName.optional(),
+	lead: string().min(1).optional()
 });
 /**
 * Whether this session may ask `room` now (#49), sent down its own link when it connects in a room
@@ -7430,6 +7473,7 @@ const TaskAnswerMessageSchema = object({
 * For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
 * sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
 * start-failed: it couldn't start one, and the attempt was cancelled.
+* For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
 */
 const TaskRefusalSchema = _enum([
 	"unknown-session",
@@ -7443,7 +7487,8 @@ const TaskRefusalSchema = _enum([
 	"attempt-ended",
 	"not-allowed",
 	"no-machine",
-	"start-failed"
+	"start-failed",
+	"unknown-question"
 ]);
 discriminatedUnion("type", [
 	RepairMessageSchema,
@@ -7496,6 +7541,15 @@ discriminatedUnion("type", [
 		text: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
 		files: array(string().min(1).max(500)).max(100).optional(),
 		pr: url({ protocol: /^https?$/ }).max(500).optional()
+	}),
+	object({
+		type: literal("lead-question"),
+		v: Version,
+		question: RequestId,
+		task: TaskIdSchema,
+		attempt: TaskIdSchema,
+		session: string().min(1),
+		text: string().min(1).max(MAX_QUESTION_LENGTH)
 	})
 ]);
 //#endregion

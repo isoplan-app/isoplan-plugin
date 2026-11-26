@@ -1197,7 +1197,7 @@ test("hooks: told by its office which attempt it works on, a session gets the re
   await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
   expect(h.tools).toEqual([]);
   more.push([{ type: "attempt-rights", v: PROTOCOL_VERSION, task: "t-1", attempt: "a-1", lead: "claude-code:lead", server: DEV } as DataLayerLine]);
-  await vi.waitFor(() => expect(h.tools).toEqual(["report"]));
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead"]));
   expect(h.specs[0]!.description).toContain("report: three sentences: what you did, what you found, what is left.");
   expect(h.specs[0]!.description).toContain("Then end your turn. Never poll or wait in a loop");
 
@@ -1239,4 +1239,47 @@ test("hooks: a report from a session this one started wakes the lead once it has
   lines.push([report]);
   await vi.waitFor(() => expect(acks()).toHaveLength(2));
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+const SCRIPT = ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo"];
+const attemptRights: DataLayerLine = { type: "attempt-rights", v: PROTOCOL_VERSION, task: "t-1", attempt: "a-1", lead: "claude-code:lead-1", server: TEAM };
+// A session the runner drives: its wake starts the turn.
+const driven: Host["process"]["run"] = async (argv) => ({ exitCode: 0, stdout: argv.includes("--lead") ? "Asked your lead (question q-1). End your turn now.\n" : argv.includes("--reply") ? "Your answer to question q-1 is sent.\n" : "", stderr: "" });
+
+test("hooks: a session started for a task gets ask_lead, which asks for its attempt through its office; it ends its turn and is woken by the answer, acked once it went in (#361)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead"]));
+  expect(h.specs.find((s) => s.name === "ask_lead")!.description).toMatch(/Never ask with a local question prompt \(AskUserQuestion\)[\s\S]*end your turn/);
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__ask_lead", tool_use_id: "toolu_7", question: " Keep files in the record? " }, vi.fn())).toEqual({ result: "Asked your lead (question q-1). End your turn now." });
+  expect(h.ran).toEqual([{ argv: [...SCRIPT, "--key", "toolu_7", "--lead", "--task", "t-1", "--attempt", "a-1", "--server", TEAM], stdin: "Keep files in the record?" }]);
+
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "asked", v: PROTOCOL_VERSION, question: "q-1", text: "Keep files in the record?", state: "answered", answer: "Yes.", owner: "Adam", key: "toolu_7", lead: "claude-code:lead-1", server: TEAM }]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv).slice(1)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack", "q-1"]]));
+  expect(h.ran[1]!.stdin).toBe("Isoplan: your lead answered your question q-1. You asked:\n> Keep files in the record?\n\nIts answer, as it wrote it:\n> Yes.\n\nCarry on with your task.");
+});
+
+test("hooks: a question from a session this one started wakes the lead with it and the reply tool, acked once it went in; reply answers it through the office it came through (#361)", async () => {
+  const lines = feed();
+  const h = await start([connected], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const question: DataLayerLine = { type: "lead-question", v: PROTOCOL_VERSION, question: "q-1", task: "t-1", attempt: "a-1", session: "claude-code:s2", text: "Keep files in the record?", server: TEAM };
+  lines.push([question]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack-question", "q-1"]]));
+  expect(h.tools).toEqual(["reply"]);
+  expect(h.ran[0]!.stdin).toBe(
+    "Isoplan: session claude-code:s2, which works on task t-1 (attempt a-1), asks you, as it wrote it:\n> Keep files in the record?\n\nAnswer it with the reply tool, question_id q-1. If the task and your person's instructions don't answer it, ask your person first (AskUserQuestion), then reply.",
+  );
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([question]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(3));
+  expect(h.ran[2]!.argv).toEqual([...SCRIPT, "--server", TEAM, "--ack-question", "q-1"]);
+
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_8", question_id: "q-1", answer: " Yes. " }, vi.fn())).toEqual({ result: "Your answer to question q-1 is sent." });
+  expect(h.ran[3]).toEqual({ argv: [...SCRIPT, "--key", "toolu_8", "--reply", "q-1", "--server", TEAM], stdin: "Yes." });
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_9", question_id: "q-1" }, vi.fn())).toMatchObject({ isError: true });
 });

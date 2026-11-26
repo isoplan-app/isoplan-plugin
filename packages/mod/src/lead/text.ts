@@ -32,6 +32,7 @@ export function leadBriefText(cap: number): string {
     "- Give each session one task, written so it stands on its own: it hasn't seen this conversation. Name the tasks it must wait for in deps, by their ids.",
     `- At most ${cap} of this session's sessions run at once; a start past that waits until one of them settles. If you plan more parallel work than that, ask your person first, saying how many sessions and why.`,
     "- After starting sessions, end your turn. Their questions, escalations and reports reach you through Isoplan as a turn of their own: never poll for them, and never wait in a loop.",
+    "- Answer a session's question with reply, from the task and your person's instructions. If they don't answer it, ask your person first, then reply.",
     "- A session reports once, with the outcome succeeded or failed. To try a failed task again, call start_session with its task_id; after 3 failed attempts the task fails.",
   ].join("\n");
 }

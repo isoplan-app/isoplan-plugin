@@ -42,6 +42,8 @@ export interface MachineAsk {
   ack?: string;
   /** Instead, the attempt whose report the lead was shown (isoplan-app#360). */
   ackReport?: string;
+  /** Instead, the question from one of its sessions the lead was shown (isoplan-app#361). */
+  ackQuestion?: string;
   /** The folder with runner.json and config.json (the runner's copy). */
   appDir: string;
   /** The name of the secret pattern the question matches, or null: one that matches isn't sent. */
@@ -55,10 +57,11 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
   const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
   const isoplanDir = path.join(claudeDir, "isoplan");
   const io = nodeIo();
-  const { session, cwd, ack, ackReport } = a;
+  const { session, cwd, ack, ackReport, ackQuestion } = a;
   const key = a.key || undefined;
-  const question = ack || ackReport ? "" : (a.question ?? "").trim();
-  if (!ack && !ackReport && !question) return { text: "Give the question to ask the earlier session.", failed: true };
+  const acking = ack || ackReport || ackQuestion;
+  const question = acking ? "" : (a.question ?? "").trim();
+  if (!acking && !question) return { text: "Give the question to ask the earlier session.", failed: true };
   if (question.length > MAX_QUESTION_LENGTH) return { text: `That question is too long to ask the earlier session: keep it under ${MAX_QUESTION_LENGTH} characters.`, failed: true };
   // Nothing leaves the machine without the secret scan (runner/scan.ts).
   const hit = question ? await a.scan(question) : null;
@@ -86,6 +89,10 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
         if (ackReport) {
           link.send({ type: "task-report-ack", v: PROTOCOL_VERSION, attempt: ackReport });
           return { text: `acked ${ackReport}` };
+        }
+        if (ackQuestion) {
+          link.send({ type: "lead-question-ack", v: PROTOCOL_VERSION, question: ackQuestion });
+          return { text: `acked ${ackQuestion}` };
         }
         // Named so an answer from this person's own session reads as that (#109).
         return await askRoom(link, question, settings, { key, deadline, me: said.account.name || undefined });

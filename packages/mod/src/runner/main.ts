@@ -104,6 +104,7 @@ import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
 import { reportSession, sessionLog } from "../data-layer/report-session.js";
 import { askFromMachine } from "../ask/machine.js";
+import { leadFromMachine } from "../ask/lead.js";
 import { askExpertFromMachine } from "../ask/expert-machine.js";
 import { startSessionFromMachine } from "../lead/machine.js";
 import { reportFromMachine } from "../task/machine.js";
@@ -262,7 +263,8 @@ async function worker(): Promise<number> {
     claudeDir,
     log,
     onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session)),
-    ask: (request) => askFromMachine({ ...request, appDir, scan: scanText }),
+    // A question for the room, or for a session's lead and the lead's reply (isoplan-app#361).
+    ask: (request) => (request.lead || request.reply !== undefined ? leadFromMachine : askFromMachine)({ ...request, appDir, scan: scanText }),
     askExpert: (request) => askExpertFromMachine({ ...request, appDir, scan: scanText }),
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
