@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { DataLayerLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -30,6 +30,8 @@ interface HostOptions {
   abort?: NonNullable<Host["turn"]>["abort"];
   /** $.clock.after keeps its callbacks in `timers` rather than run them at once. */
   heldTimers?: boolean;
+  /** $.process.run, in place of one that answers every command as an answered ask. */
+  run?: Host["process"]["run"];
 }
 
 // Lines for a data layer to write once pushed, batch by batch.
@@ -48,7 +50,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, abort, heldTimers = false }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, abort, heldTimers = false, run }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -88,6 +90,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
       },
       run: async (argv, init) => {
         ran.push({ argv, stdin: init?.stdin });
+        if (run) return run(argv, init);
         return { exitCode: 0, stdout: "The earlier session answered your question (q-1):\n\nBecause.\n", stderr: "" };
       },
     },
@@ -587,6 +590,132 @@ test("hooks: a late reply goes to the subagent that asked while it runs, and to 
   expect(await call(h, { agentId: "w1" })).toEqual({ result: "ok", context: [expect.stringContaining("main (q-1).")] });
 });
 
+// The main loop's turn starting and ending, as Claude Code's turn events say.
+const turnStarts = (h: ReturnType<typeof host>, turnId = "turn-1") => hooks["turn.start"]!(h.$, { turnId, text: "" }, async () => ({ turnId }));
+const turnEnds = (h: ReturnType<typeof host>, turnId = "turn-1") => hooks["turn.complete"]!(h.$, { turnId, answer: "" }, async () => ({ text: "" }));
+const WAKE = ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--wake"];
+const ACK = (question: string) => ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--ack", question];
+const lateAnswer = (question: string): DataLayerLine => ({ type: "asked", v: PROTOCOL_VERSION, question, text: "Which branch?", state: "answered", answer: `main (${question}).`, owner: "Adam" });
+// A terminal session: the runner doesn't drive it, so the script's wake fails.
+const notDriven: Host["process"]["run"] = async (argv) => ({ exitCode: argv.includes("--wake") ? 2 : 0, stdout: "", stderr: "" });
+
+test("hooks: a lead that ends its turn after asking is woken by the answer as a turn of its own; one per turn, in order, each acked once it went in (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  // Nothing waits yet, so nothing is woken, and nothing polls.
+  expect(h.ran).toEqual([]);
+  lines.push([lateAnswer("q-1"), lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, ACK("q-1")]));
+  expect(h.ran[0]!.stdin).toContain("main (q-1).");
+  // Submitted as the plugin's message, not as the person's own words.
+  expect(submit.mock.calls).toEqual([[{ text: expect.stringContaining("main (q-1).") }]]);
+  // The woken turn runs: the second answer waits for its end.
+  await turnStarts(h, "turn-2");
+  await new Promise((r) => setTimeout(r, 10));
+  expect(submit).toHaveBeenCalledTimes(1);
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, ACK("q-1"), WAKE, ACK("q-2")]));
+  expect(submit.mock.calls[1]).toEqual([{ text: expect.stringContaining("main (q-2).") }]);
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv).at(-1)).toEqual(ACK("q-1")));
+  expect(submit).toHaveBeenCalledTimes(2);
+});
+
+test("hooks: while a turn runs, an answer stays a note on a tool result; in a session the runner drives, the runner starts the woken turn and nothing is submitted (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async () => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: async () => ({ exitCode: 0, stdout: "woken", stderr: "" }) });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  lines.push([lateAnswer("q-1")]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.ran).toEqual([]);
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1).")]);
+  await turnEnds(h);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([ACK("q-1")]));
+  lines.push([lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([ACK("q-1"), WAKE, ACK("q-2")]));
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test("hooks: an answer that couldn't go in as a turn waits, in its place, for the next tool result", async () => {
+  const lines = feed();
+  const h = await start([connected], { stays: true, feed: lines, submit: async () => ({ drop: "a hook said no" }), run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([lateAnswer("q-1"), lateAnswer("q-2")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-2).")]);
+});
+
+test("hooks: in a session the runner drives, an answer it couldn't take now, or whose script didn't answer, is never submitted: it waits for the next turn's end and goes in once, acked once (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async () => ({}));
+  // The runner drives the session: a floor instruction's turn is still running (3), then the script times out, then it starts the turn.
+  const outcomes: (number | Error)[] = [3, new Error("timed out after 60000 ms"), 0];
+  const h = await start([connected], {
+    stays: true,
+    submit,
+    feed: lines,
+    run: async (argv) => {
+      if (!argv.includes("--wake")) return { exitCode: 0, stdout: "", stderr: "" };
+      const next = outcomes.shift()!;
+      if (next instanceof Error) throw next;
+      return { exitCode: next, stdout: "", stderr: "" };
+    },
+  });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  // The instruction's turn ends; this time the script doesn't answer.
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE]));
+  await new Promise((r) => setTimeout(r, 10));
+  await turnStarts(h, "turn-3");
+  await turnEnds(h, "turn-3");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE, WAKE, ACK("q-1")]));
+  expect(h.ran.slice(0, 3).map((r) => r.stdin)).toEqual([expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-1)."), expect.stringContaining("main (q-1).")]);
+  expect(submit).not.toHaveBeenCalled();
+  await turnStarts(h, "turn-4");
+  expect((await call(h, {})).context).toBeUndefined();
+});
+
+test("hooks: a conflict note or word of a ready expert for a lead that has ended its turn wakes it too, in the order they came with answers (#359)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "conflict", v: PROTOCOL_VERSION, agent: "claude-code:s1:lead", file: "a.md", text: "Bea is in a.md." }, lateAnswer("q-1")]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]).toEqual([{ text: "Bea is in a.md." }]);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]).toEqual([{ text: expect.stringContaining("main (q-1).") }]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([WAKE, WAKE, ACK("q-1")]));
+});
+
+test("hooks: before any turn event, an answer is only a note, as in a build without them", async () => {
+  const h = await start([lateAnswer("q-1")], { stays: true, submit: vi.fn(async () => ({})), run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.ran).toEqual([]);
+  expect((await call(h, {})).context).toEqual([expect.stringContaining("main (q-1).")]);
+});
+
 test("hooks: a question runs at once, so the terminal shows it; an answer from the floor that comes first is the call's result", async () => {
   const file = "C:/Users/ada/.claude/isoplan/answers/s1-1.json";
   const next = vi.fn(() => new Promise<ToolCallResult>(() => {})); // the dialog, still open
@@ -1021,4 +1150,292 @@ test("the hooks module calls each of $'s events and reads none as a value", () =
   const code = readFileSync(path.join(import.meta.dirname, "register.ts"), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
   const read = [...code.matchAll(/\$\.\w+!?\.\w+\b(?!!?\()/g)].map((m) => m[0]).filter((m) => m !== "$.plugin.root");
   expect(read).toEqual([]);
+});
+
+const leadRights = (more: Record<string, unknown>): DataLayerLine => ({ type: "lead-rights", v: PROTOCOL_VERSION, allowed: false, offer: null, cap: 4, server: DEV, label: "dev", ...more }) as DataLayerLine;
+
+test("hooks: an office's offer to let the session start sessions is in the status line, with the floor's link, and in the transcript once; until allowed there is no start_session (isoplan-app#253)", async () => {
+  const h = await start([connected, leadRights({ offer: { open: 3 } }), leadRights({ offer: { open: 4 } })], { stays: true });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan: dev ✓ · this session's plan has 4 open items · let it start sessions for them: http://127.0.0.1:4747/"));
+  expect(h.logged.filter((l) => l.includes("plan has"))).toEqual([
+    "Isoplan: this session's plan has 3 open items. It can start sessions for them, each working headless on this computer in a worktree of its own and shown on the floor. Only you can allow it, on the floor (http://127.0.0.1:4747/).",
+  ]);
+  expect(h.tools).toEqual([]);
+});
+
+test("hooks: allowed, the session gets start_session, whose description is the lead's brief, and the brief once on its next tool result; a call runs the script as this session (isoplan-app#253)", async () => {
+  const more = feed();
+  const h = await start([connected, leadRights({ offer: { open: 3 } })], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Started session claude-code:s-2 for task t-1.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.status.at(-1)).toContain("let it start sessions"));
+  more.push([leadRights({ allowed: true })]);
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message", "gate"]));
+  expect(h.status.at(-1)).toBe("Isoplan: dev ✓");
+  const spec = h.specs[0]!;
+  expect(spec.description).toContain("Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report.");
+  expect(spec.description).toContain("At most 4 of this session's sessions run at once");
+  expect(spec.description).toContain("never poll for them");
+
+  const first = await call(h, {});
+  expect(first.context).toEqual([expect.stringContaining("Isoplan: Isoplan lets this session start sessions for its tasks.")]);
+  expect((await call(h, {})).context).toBeUndefined();
+
+  const result = await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__start_session", tool_use_id: "toolu_9", task: "Build part 1.", deps: ["t-0"] }, vi.fn());
+  expect(result).toEqual({ result: "Started session claude-code:s-2 for task t-1." });
+  const ran = h.ran.at(-1)!;
+  expect(ran.argv).toEqual(["node", "C:/plugins/isoplan/dist/start-session.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_9", "--server", DEV]);
+  expect(JSON.parse(ran.stdin!)).toEqual({ task: "Build part 1.", deps: ["t-0"] });
+});
+
+test("hooks: a start that waited wakes a lead that has ended its turn once it went, or didn't, in the order they came (isoplan-app#253)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const task = { id: "t-5", lead: "claude-code:s1", spec: "Build part 5.", deps: [], state: "working", attempt: "a-1", failures: 0, created: "2026-11-26T12:00:00.000Z", changed: "2026-11-26T12:00:00.000Z" };
+  lines.push([
+    { type: "task", v: PROTOCOL_VERSION, key: "toolu_5", task, attempts: [], start: { state: "started", session: "claude-code:s-5" } } as unknown as DataLayerLine,
+    { type: "task-refused", v: PROTOCOL_VERSION, key: "toolu_6", code: "start-failed", instead: "Task t-6 waited, and then: No session was started for this task." } as DataLayerLine,
+  ]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toMatch(/^Isoplan: the start that waited went\. Started session claude-code:s-5 for task t-5 \(attempt a-1\)/);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]).toEqual([{ text: "Isoplan: a start that waited didn't go, so no session was started. Task t-6 waited, and then: No session was started for this task." }]);
+});
+
+test("hooks: a step its person took on a task from the floor wakes a lead that has ended its turn: a stop, a cancel or a retry (isoplan-app#364)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const task = { id: "t-5", lead: "claude-code:s1", spec: "Build part 5.", deps: [], state: "ready", attempt: "a-1", failures: 0, created: "2026-11-26T12:00:00.000Z", changed: "2026-11-26T12:00:00.000Z" };
+  lines.push([
+    { type: "task", v: PROTOCOL_VERSION, key: "floor-1", task, attempts: [], steered: "stopped" } as unknown as DataLayerLine,
+    { type: "task", v: PROTOCOL_VERSION, key: "floor-2", task: { ...task, state: "working", attempt: "a-2" }, attempts: [], steered: "retried", start: { state: "started", session: "claude-code:s-6" } } as unknown as DataLayerLine,
+  ]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toMatch(/^Isoplan: your person stopped the session working on task t-5 from the floor, so no report comes from it, and the task is ready again\./);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]![0].text).toMatch(/^Isoplan: your person started task t-5 again from the floor\. Started session claude-code:s-6 for task t-5 \(attempt a-2\)/);
+});
+
+test("hooks: told by its office which attempt it works on, a session gets the report tool, whose description has the three-sentence rule; a call runs the script for that attempt (isoplan-app#360)", async () => {
+  const more = feed();
+  const h = await start([connected], { feed: more, stays: true, run: async () => ({ exitCode: 0, stdout: "Reported task t-1: failed.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  expect(h.tools).toEqual([]);
+  more.push([{ type: "attempt-rights", v: PROTOCOL_VERSION, task: "t-1", attempt: "a-1", lead: "claude-code:lead", server: DEV } as DataLayerLine]);
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  expect(h.specs[0]!.description).toContain("report: three sentences: what you did, what you found, what is left.");
+  expect(h.specs[0]!.description).toContain("Then end your turn. Never poll or wait in a loop");
+
+  const result = await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__report", tool_use_id: "toolu_7", outcome: "failed", report: "I built it. It fails. The paths are left.", files: ["src/a.ts"] }, vi.fn());
+  expect(result).toEqual({ result: "Reported task t-1: failed." });
+  const ran = h.ran.at(-1)!;
+  expect(ran.argv).toEqual(["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_7", "--task", "t-1", "--attempt", "a-1", "--server", DEV]);
+  expect(JSON.parse(ran.stdin!)).toEqual({ outcome: "failed", report: "I built it. It fails. The paths are left.", files: ["src/a.ts"] });
+});
+
+test("hooks: a report from a session this one started wakes the lead once it has ended its turn, quoted, and is acked once it went in; one sent again is only acked again (isoplan-app#360)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const at = "2026-11-26T12:00:00.000Z";
+  const report = {
+    type: "task-report",
+    v: PROTOCOL_VERSION,
+    task: { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:s1", createdBy: { id: "claude:adam", name: "Adam" }, state: "ready", attempt: "a-1", failures: 1, createdAt: at },
+    attempt: { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "failed", outcome: "failed", startedAt: at, endedAt: at },
+    text: "I built part 1. Its tests fail on Windows. The paths are left.",
+    server: DEV,
+  } as DataLayerLine;
+  lines.push([report]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toBe(
+    "Isoplan: session claude-code:s-2 reported task t-1 (attempt a-1): failed. Its report, as it wrote it:\n> I built part 1. Its tests fail on Windows. The paths are left.\nThe task is ready for another attempt (1 of 3 failed): to try again, call start_session with task_id t-1.",
+  );
+  const acks = () => h.ran.filter((r) => r.argv.includes("--ack-report"));
+  await vi.waitFor(() => expect(acks()).toHaveLength(1));
+  expect(acks()[0]!.argv).toEqual(["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--server", DEV, "--ack-report", "a-1"]);
+
+  // Sent again, as the server does until it has the ack: the lead isn't woken twice.
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  lines.push([report]);
+  await vi.waitFor(() => expect(acks()).toHaveLength(2));
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+const SCRIPT = ["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo"];
+const attemptRights: DataLayerLine = { type: "attempt-rights", v: PROTOCOL_VERSION, task: "t-1", attempt: "a-1", lead: "claude-code:lead-1", server: TEAM };
+// A session the runner drives: its wake starts the turn.
+const driven: Host["process"]["run"] = async (argv) => ({ exitCode: 0, stdout: argv.includes("--lead") ? "Asked your lead (question q-1). End your turn now.\n" : argv.includes("--reply") ? "Your answer to question q-1 is sent.\n" : "", stderr: "" });
+
+test("hooks: a session started for a task gets ask_lead, which asks for its attempt through its office; it ends its turn and is woken by the answer, acked once it went in (#361)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  expect(h.specs.find((s) => s.name === "ask_lead")!.description).toMatch(/Never ask with a local question prompt \(AskUserQuestion\)[\s\S]*end your turn/);
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__ask_lead", tool_use_id: "toolu_7", question: " Keep files in the record? " }, vi.fn())).toEqual({ result: "Asked your lead (question q-1). End your turn now." });
+  expect(h.ran).toEqual([{ argv: [...SCRIPT, "--key", "toolu_7", "--lead", "--task", "t-1", "--attempt", "a-1", "--server", TEAM], stdin: "Keep files in the record?" }]);
+
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "asked", v: PROTOCOL_VERSION, question: "q-1", text: "Keep files in the record?", state: "answered", answer: "Yes.", owner: "Adam", key: "toolu_7", lead: "claude-code:lead-1", server: TEAM }]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv).slice(1)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack", "q-1"]]));
+  expect(h.ran[1]!.stdin).toBe("Isoplan: your lead answered your question q-1. You asked:\n> Keep files in the record?\n\nIts answer, as it wrote it:\n> Yes.\n\nCarry on with your task.");
+});
+
+test("hooks: a session started for a task is refused AskUserQuestion, told to ask its lead instead, and the prompt never runs (ADR 0014)", async () => {
+  const h = await start([connected, attemptRights], { stays: true, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  const next = vi.fn();
+  expect(await hooks["tool.call"]!(h.$, { tool: "AskUserQuestion", tool_use_id: "toolu_q", questions: [] }, next)).toEqual({ deny: expect.stringMatching(/Ask your lead with ask_lead instead/) });
+  expect(next).not.toHaveBeenCalled();
+});
+
+test("hooks: the office's refusal of a message the Isoplan app held while it couldn't be reached wakes the agent with it (isoplan-app#356)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  await turnStarts(h);
+  await turnEnds(h);
+  lines.push([{ type: "held-ended", text: "Isoplan: the office refused your report." }]);
+  await vi.waitFor(() => expect(h.ran).toEqual([{ argv: [...SCRIPT, "--wake"], stdin: "Isoplan: the office refused your report." }]));
+});
+
+test("hooks: a question from a session this one started wakes the lead with it and the reply tool, acked once it went in; reply answers it through the office it came through (#361)", async () => {
+  const lines = feed();
+  const h = await start([connected], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  await turnStarts(h);
+  await turnEnds(h);
+  const question: DataLayerLine = { type: "lead-question", v: PROTOCOL_VERSION, question: "q-1", task: "t-1", attempt: "a-1", session: "claude-code:s2", text: "Keep files in the record?", server: TEAM };
+  lines.push([question]);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack-question", "q-1"]]));
+  expect(h.tools).toEqual(["reply"]);
+  expect(h.ran[0]!.stdin).toBe(
+    "Isoplan: session claude-code:s2, which works on task t-1 (attempt a-1), asks you, as it wrote it:\n> Keep files in the record?\n\nAnswer it with the reply tool, question_id q-1. If the task and your person's instructions don't answer it, ask your person first (AskUserQuestion), then reply.",
+  );
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([question]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(3));
+  expect(h.ran[2]!.argv).toEqual([...SCRIPT, "--server", TEAM, "--ack-question", "q-1"]);
+
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_8", question_id: "q-1", answer: " Yes. " }, vi.fn())).toEqual({ result: "Your answer to question q-1 is sent." });
+  expect(h.ran[3]).toEqual({ argv: [...SCRIPT, "--key", "toolu_8", "--reply", "q-1", "--server", TEAM], stdin: "Yes." });
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__reply", tool_use_id: "toolu_9", question_id: "q-1" }, vi.fn())).toMatchObject({ isError: true });
+});
+
+test("hooks: a lead its office lets start sessions gets the message tool, which sends its message to the session of an attempt through that office (#362)", async () => {
+  const h = await start([connected, leadRights({ allowed: true })], { stays: true, run: async () => ({ exitCode: 0, stdout: "Session claude-code:s2 is working on attempt a-1, so it gets your message once its current turn ends.\n", stderr: "" }) });
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message", "gate"]));
+  expect(h.specs.find((s) => s.name === "message")!.description).toMatch(/once its current turn ends[\s\S]*starts a follow-up/);
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__message", tool_use_id: "toolu_10", attempt_id: "a-1", message: " Keep the paths relative. " }, vi.fn())).toEqual({ result: "Session claude-code:s2 is working on attempt a-1, so it gets your message once its current turn ends." });
+  expect(h.ran.at(-1)).toEqual({ argv: [...SCRIPT, "--key", "toolu_10", "--message", "a-1", "--server", DEV], stdin: "Keep the paths relative." });
+  expect(await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__message", tool_use_id: "toolu_11", attempt_id: "a-1" }, vi.fn())).toMatchObject({ isError: true });
+});
+
+test("hooks: a message from the lead waits for the turn to end, never on a tool result, then wakes the session and is acked; a follow-up's attempt is the one it reports (#362)", async () => {
+  const lines = feed();
+  const h = await start([connected, attemptRights], { stays: true, feed: lines, run: driven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  await turnStarts(h);
+  const steer: DataLayerLine = { type: "lead-message", v: PROTOCOL_VERSION, message: "m-1", task: "t-1", attempt: "a-1", lead: "claude-code:lead-1", from: "lead", followUp: false, text: "Keep the paths relative.", server: TEAM };
+  lines.push([steer]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect((await call(h, {})).context).toBeUndefined();
+  expect(h.ran).toEqual([]);
+  await turnEnds(h);
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([[...SCRIPT, "--wake"], [...SCRIPT, "--server", TEAM, "--ack-message", "m-1"]]));
+  expect(h.ran[0]!.stdin).toBe(
+    "Isoplan: Your lead, session claude-code:lead-1, sends you a message on task t-1 (attempt a-1), as they wrote it:\n> Keep the paths relative.\n\nTake it into account and carry on with your task. If you have reported already, end your turn.",
+  );
+  // Sent again by the server, one shown already is only acked again.
+  lines.push([steer]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(3));
+  expect(h.ran[2]!.argv).toEqual([...SCRIPT, "--server", TEAM, "--ack-message", "m-1"]);
+
+  await turnEnds(h, "turn-2");
+  lines.push([{ ...steer, message: "m-2", attempt: "a-2", followUp: true, text: "Now add the migration." } as DataLayerLine]);
+  await vi.waitFor(() => expect(h.ran).toHaveLength(5));
+  expect(h.ran[3]!.stdin).toMatch(/gives you follow-up work on task t-1[\s\S]*This is a new attempt at the task, a-2\. Do it, then report it once/);
+  await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__report", tool_use_id: "toolu_12", outcome: "succeeded", report: "I added it. It runs. Nothing is left." }, vi.fn());
+  expect(h.ran.at(-1)!.argv).toEqual(["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_12", "--task", "t-1", "--attempt", "a-2", "--server", TEAM]);
+});
+
+test("hooks: a session started for a task escalates and puts up a decision gate through the report tool's script; its person's choice wakes it, acked once it went in (isoplan-app#363)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected, attemptRights], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
+  expect(h.specs.find((s) => s.name === "gate")!.description).toContain("They pick one of your options on the floor");
+  const REPORT = ["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo"];
+
+  await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__escalate", tool_use_id: "toolu_e", reason: "I can't reach the staging database.", details: "The tunnel refuses this key." }, vi.fn());
+  expect(h.ran.at(-1)).toEqual({ argv: [...REPORT, "--key", "toolu_e", "--escalate", "--task", "t-1", "--attempt", "a-1", "--server", TEAM], stdin: JSON.stringify({ reason: "I can't reach the staging database.", details: "The tunnel refuses this key." }) });
+  const options = [{ label: "Drop it now" }, { label: "Keep it" }];
+  await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__gate", tool_use_id: "toolu_g", question: "Drop the old column now?", options }, vi.fn());
+  expect(h.ran.at(-1)).toEqual({ argv: [...REPORT, "--key", "toolu_g", "--gate", "--task", "t-1", "--attempt", "a-1", "--server", TEAM], stdin: JSON.stringify({ question: "Drop the old column now?", options }) });
+
+  await turnStarts(h);
+  await turnEnds(h);
+  const opened = { type: "gate", v: PROTOCOL_VERSION, key: "toolu_g", gate: "g-1", state: "opened", task: "t-1", attempt: "a-1", choice: "Keep it", by: "Adam", server: TEAM } as DataLayerLine;
+  lines.push([opened]);
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toBe('Isoplan: Adam decided your gate on task t-1: "Keep it". Go on with the task as that says.');
+  const acks = () => h.ran.filter((r) => r.argv.includes("--ack-gate"));
+  await vi.waitFor(() => expect(acks()).toHaveLength(1));
+  expect(acks()[0]!.argv).toEqual([...SCRIPT, "--server", TEAM, "--ack-gate", "g-1"]);
+  // Sent again until the server has the ack: it is only acked again.
+  lines.push([opened]);
+  await vi.waitFor(() => expect(acks()).toHaveLength(2));
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("hooks: an escalation from a session this lead started wakes it, quoted, with what it can do, acked once it went in; the lead asks its person for more sessions with gate (isoplan-app#363)", async () => {
+  const lines = feed();
+  const submit = vi.fn(async (_: { text: string }) => ({}));
+  const h = await start([connected, leadRights({ allowed: true })], { stays: true, submit, feed: lines, run: notDriven });
+  await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message", "gate"]));
+  expect(h.specs.find((s) => s.name === "gate")!.description).toContain("run more than 4 of its sessions at once");
+  await hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__gate", tool_use_id: "toolu_more", question: "Eight packages build apart.", sessions: 8 }, vi.fn());
+  expect(h.ran.at(-1)).toEqual({ argv: ["node", "C:/plugins/isoplan/dist/report.js", "--session", "s1", "--cwd", "C:/w/repo", "--key", "toolu_more", "--gate", "--server", DEV], stdin: JSON.stringify({ question: "Eight packages build apart.", sessions: 8 }) });
+
+  await turnStarts(h);
+  await turnEnds(h);
+  const at = "2026-11-26T12:00:00.000Z";
+  lines.push([
+    {
+      type: "task-escalation",
+      v: PROTOCOL_VERSION,
+      escalation: "e-1",
+      task: { id: "t-1", spec: "Build part 1.", deps: [], lead: "claude-code:s1", createdBy: { id: "claude:adam", name: "Adam" }, state: "waiting", attempt: "a-1", failures: 0, createdAt: at },
+      attempt: { id: "a-1", task: "t-1", session: "claude-code:s-2", state: "waiting", outcome: null, startedAt: at },
+      reason: "The session's process ended before it reported.",
+      stop: "exited",
+      server: DEV,
+    } as DataLayerLine,
+  ]);
+  // The lead's brief, which came first, goes in first; the escalation as the next turn.
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(submit.mock.calls[0]![0].text).toMatch(/^Isoplan: Isoplan lets this session start sessions/);
+  await turnStarts(h, "turn-2");
+  await turnEnds(h, "turn-2");
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+  expect(submit.mock.calls[1]![0].text).toBe(
+    "Isoplan: session claude-code:s-2 is blocked on task t-1 (attempt a-1), and you must act. Isoplan escalated for it:\n> The session's process ended before it reported.\nIts session stopped without reporting, so it can't go on: to try again, call start_session with task_id t-1, which replaces that attempt.",
+  );
+  await vi.waitFor(() => expect(h.ran.filter((r) => r.argv.includes("--ack-escalation"))).toHaveLength(1));
+  expect(h.ran.find((r) => r.argv.includes("--ack-escalation"))!.argv).toEqual([...SCRIPT, "--server", DEV, "--ack-escalation", "e-1"]);
 });

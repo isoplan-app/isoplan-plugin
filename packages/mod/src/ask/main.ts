@@ -2,6 +2,15 @@
 //
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>]... [--key <id>]   the question on stdin; prints what the agent is told
 //   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack <question>  the agent was shown that question's end
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-report <attempt>  the lead was shown that attempt's report (isoplan-app#360)
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --key <id> --lead --task <id> --attempt <id>  ask_lead: the question on stdin (isoplan-app#361)
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --key <id> --reply <question>  reply: the lead's answer on stdin
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-question <question>  the lead was shown that question
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --key <id> --message <attempt>  the lead's message tool: the message on stdin (isoplan-app#362)
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-message <message>  the session was shown that message from its lead
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-escalation <id>  the lead was shown that escalation (isoplan-app#363)
+//   node dist/ask.js --session <id> --cwd <folder> [--server <address>] --ack-gate <gate>  the session was shown how its decision gate ended
+//   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359); 3 when it drives it but couldn't now
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
 // names an office server that gave the session its rights (#105), once per office that did. It asks
@@ -12,7 +21,8 @@
 
 import os from "node:os";
 import { claudePaths } from "../data-layer/identity.js";
-import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type Told } from "../pipe/pipe.js";
+import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type PipeWake, type Told } from "../pipe/pipe.js";
+import { unreachableLeadText, unreachableMessageText, unreachableReplyText } from "./lead-text.js";
 
 const flag = (argv: string[], name: string) => {
   const i = argv.indexOf(name);
@@ -29,22 +39,37 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-const unreachable: Told = { text: UNREACHABLE, failed: true };
+const unreachableFor = (argv: string[]): Told => ({
+  text: argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
+  failed: true,
+});
+const RUNNER_UNREACHABLE = "this session can't reach the Isoplan app on this machine";
 
 async function main(argv: string[]): Promise<Told> {
   const session = flag(argv, "--session");
   const cwd = flag(argv, "--cwd");
   const ack = flag(argv, "--ack") ?? undefined;
-  if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>", failed: true };
-  const question = ack ? undefined : await readStdin();
+  const ackReport = flag(argv, "--ack-report") ?? undefined;
+  const ackQuestion = flag(argv, "--ack-question") ?? undefined;
+  const reply = flag(argv, "--reply") ?? undefined;
+  const ackMessage = flag(argv, "--ack-message") ?? undefined;
+  const ackEscalation = flag(argv, "--ack-escalation") ?? undefined;
+  const ackGate = flag(argv, "--ack-gate") ?? undefined;
+  const messageTo = flag(argv, "--message") ?? undefined;
+  const task = flag(argv, "--task");
+  const attempt = flag(argv, "--attempt");
+  const lead = argv.includes("--lead") && task && attempt ? { task, attempt } : undefined;
+  const unreachable = unreachableFor(argv);
+  if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>; or --lead --task <id> --attempt <id>; or --reply <question>; or --ack-question <question>; or --message <attempt>; or --ack-message <message>", failed: true };
+  const question = ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? undefined : await readStdin();
   const { dir: claudeDir } = claudePaths(process.env, os.homedir());
   const info = await readPipeInfo(claudeDir);
   if (!info) return unreachable;
-  const request: PipeAsk = { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : { question }) };
+  const request: PipeAsk | PipeWake = argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : ackEscalation ? { ackEscalation } : ackGate ? { ackGate } : messageTo ? { message: { attempt: messageTo, text: question ?? "" } } : reply !== undefined ? { reply, answer: question } : { question, ...(lead && { lead }) }) };
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;
-    if (answer?.type === "answer" && typeof answer.text === "string") said = answer.failed === true ? { text: answer.text, failed: true } : { text: answer.text };
+    if (answer?.type === "answer" && typeof answer.text === "string") said = answer.failed === true ? { text: answer.text, failed: true, ...(answer.driven === true && { driven: true }) } : { text: answer.text };
   });
   if (!socket) return unreachable;
   return new Promise((resolve) => {
@@ -53,7 +78,7 @@ async function main(argv: string[]): Promise<Told> {
   });
 }
 
-// What the agent is told goes to stdout; an ask that failed exits 2, so the hooks module reports it as an error.
+// What the agent is told goes to stdout; an ask that failed exits 2, so the hooks module reports it as an error, and a wake the runner of a session it drives couldn't take now, 3.
 let told: Told;
 try {
   told = await main(process.argv.slice(2));
@@ -61,4 +86,4 @@ try {
   told = { text: `The earlier session couldn't be asked: ${(err as Error)?.message ?? String(err)}. Carry on without the answer.`, failed: true };
 }
 process.stdout.write(told.text + "\n");
-process.exit(told.failed ? 2 : 0);
+process.exit(told.failed ? (told.driven ? 3 : 2) : 0);

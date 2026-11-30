@@ -1604,6 +1604,7 @@ const RUNNER_FILES = [
 	"prompts/expert-judge.md",
 	"prompts/correction.md",
 	"prompts/expert-draft.md",
+	"prompts/task-session.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

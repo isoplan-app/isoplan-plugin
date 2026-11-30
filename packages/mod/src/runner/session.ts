@@ -75,10 +75,27 @@
 //   worktree of it for a branch (`office.branchFolder` on the clone), else in the clone's own
 //   checkout, and otherwise as any start. One that can't have that clone is refused `unavailable`
 //   with why, before any folder is made, as is one the cap would refuse.
+// - A start with `task` (isoplan-app#253), a session for a lead's task, opens in a new worktree on a
+//   new branch, isoplan/task/<task>-<attempt>, made beside the folder of the lead session this machine
+//   has its own record of (`no-folder` without one) from where its HEAD is, under the uuid the server
+//   gave the task's attempt, and its first instruction is the brief prompts/task-session.md gives it,
+//   with the task, its attempt and the protocol's rules. It is held as any start, but not under
+//   `drivenPerProject`, and doesn't count toward it: the office caps a lead's sessions running at once
+//   by its person's setting (isoplan-app#253), and frees a place once its task settles, while a
+//   session that reported stays held here until it idles out.
 // - A turn is named by the instruction that started it; one at a time (`busy`). Each tool use is
 //   sent as `tool` with a short summary of what for; the turn's `result` text as `reply`; then
 //   `turn-ended`. The turn's full output (instruction, the agent's words, tools and their results) is
 //   kept in memory for `output`; the whole session's comes from its transcript on disk.
+// - A message for the session's agent once it has ended its turn (#359: an answer to a question it
+//   asked, which its hooks module holds) comes through the runner's pipe as a wake: the runner starts
+//   a turn with it, as an instruction, once the running turn has ended, named by a fresh id, so the
+//   agent is woken by it and nothing polls. With no process running for the session it is
+//   `not-driven`: the hooks module asking runs in a process the runner didn't start, which takes the
+//   message itself. A process it runs that can't take it now (a turn still running after
+//   WAKE_WAIT_MS, the process ending, bypass withdrawn, or the hooks module's script gone while it
+//   waited) is `not-now`, and the hooks module keeps the message for its next turn's end: nothing else
+//   puts it in, so it never goes in twice and the runner tracks every turn the process runs.
 // - Held: while a process holds the session (registry.ts records it). `stop` ends the process at
 //   once, mid-turn or not; `hand-back` closes stdin and gives it `drivenCloseSeconds` to finish by
 //   itself, then ends it, and answers with `claude --resume <uuid>` and the folder: the session is
@@ -112,7 +129,8 @@
 //   then is kept in the registry as the session's `name`, `named`, which the desktop app's menu shows
 //   and its data layer gives the floor as the session's title. A take keeps the name it opened with.
 // - At most `drivenPerProject` held sessions per project on the machine (sessions opening and takes
-//   about to open count too); a start or reopen past it is refused `cap-reached` with the limit.
+//   about to open count too, sessions for tasks don't); a start or reopen past it is refused
+//   `cap-reached` with the limit.
 // - The runner's restart: a session whose process an earlier run left is ended by the registry
 //   (`restore`, under the runner's lock), listed in `holding` as not held, and opened again with
 //   --resume on the next instruction (`held restored`).
@@ -189,6 +207,7 @@ import {
 } from "@isoplan/protocol";
 import { pathKey } from "../data-layer/git.js";
 import { createRunGit } from "../handoff/git.js";
+import type { Woken } from "../pipe/pipe.js";
 import { claudeCommand } from "./claude-binary.js";
 import { forkEnv, hiddenSpawn, killTree, SESSION_MARKER, userTurn, type Spawn } from "./claude.js";
 import { createIsoplanClones, type IsoplanClone } from "./isoplan-clone.js";
@@ -230,6 +249,8 @@ export interface DriveOffice {
   home(folder: string): Promise<string | null>;
   /** The folder a session on `branch` of the checkout `folder` opens in: the checkout when it is on it, else a worktree of it; or why there is none. */
   branchFolder(folder: string, branch: string): Promise<string | { error: string }>;
+  /** A new worktree beside `folder` on a new branch `branch` from its HEAD, for a session started for a task (isoplan-app#253); or why there is none. */
+  taskFolder?(folder: string, branch: string): Promise<string | { error: string }>;
 }
 
 /** A start that opens outside the floor (#85): where, in the folder the runner listed, on `branch` if named, with `instruction` its first message, under `session`, a fresh bare uuid. */
@@ -271,6 +292,8 @@ export interface DriverOptions {
   log: (text: string) => void;
   /** The id of the project a folder is in, for a driven take's cap. */
   projectOf: (folder: string) => Promise<string | null>;
+  /** The first instruction of a session started for a lead's task (isoplan-app#253), filled with the task's values (prompts/task-session.md). */
+  taskBrief?: (values: { task: string; attempt: string; spec: string; lead: string; branch: string }) => Promise<string>;
   /** Opens a start outside the floor (start-where.ts): `opened`, and what still needs the person, or why it didn't open. */
   elsewhere?: (start: StartElsewhere, bin: string) => Promise<{ opened: boolean; problem: string | null }>;
   /** Isoplan's own clone of a project, for a hidden start (isoplan-clone.ts); by default, under claudeDir, made with git. */
@@ -315,6 +338,13 @@ export interface Driver {
    * no such session, or its process didn't end.
    */
   end(session: string, remove?: boolean): Promise<boolean>;
+  /**
+   * Starts a turn with `text`, a message for the agent of the driven session `session`
+   * (`claude-code:<uuid>`), once its running turn has ended: `woken` once it did; `not-driven` when
+   * this runner has no process running for the session; `not-now` when it has one but the turn
+   * couldn't start, or `gone` was aborted first.
+   */
+  wake(session: string, text: string, gone?: AbortSignal): Promise<Woken>;
   /** Ends every process at once, as the worker exits. */
   close(): void;
   /** Resolves once every request and message so far has been handled. */
@@ -362,6 +392,9 @@ const STARTS_KEPT = 200;
 const TAKES_KEPT = 20;
 // How long a process that was ended at once gets to say it has gone.
 const KILL_WAIT_MS = 10000;
+// How long a wake waits for the running turn to end before it is not-now; under the hooks module's
+// minute for its script, so it is answered, never cut off.
+const WAKE_WAIT_MS = 30000;
 
 /**
  * How long a Close from the desktop app's menu waits for the runner's answer: a fork or a take's first
@@ -375,6 +408,9 @@ const NO_FOLDER = "This computer has no folder for this session: open Claude Cod
 const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
 const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
 const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
+const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
+const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
+const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
@@ -457,6 +493,8 @@ interface Session {
   work: Promise<void>;
   /** Its messages, in order. */
   out: Promise<void>;
+  /** Called once the running turn has ended, for the wakes waiting on it. */
+  turnOver: (() => void)[];
 }
 
 const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
@@ -625,7 +663,7 @@ export function createDriver(o: DriverOptions): Driver {
   let closed = false;
 
   function newSession(record: ProcessRecord & { driven: DrivenFields }, fromBefore: boolean): Session {
-    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve() };
+    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [] };
   }
 
   const bypassAllowed = (server: string, project: string) => policies.get(server)?.has(project) === true;
@@ -686,7 +724,7 @@ export function createDriver(o: DriverOptions): Driver {
 
   function heldIn(project: string): number {
     let n = 0;
-    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project) n++;
+    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task) n++;
     for (const t of takes.values()) if (t.project === project) n++;
     return n;
   }
@@ -936,8 +974,14 @@ export function createDriver(o: DriverOptions): Driver {
     endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
   }
 
+  // The running turn has ended: the wakes waiting on it go on.
+  const turnOver = (s: Session) => {
+    for (const go of s.turnOver.splice(0)) go();
+  };
+
   function endTurn(s: Session, turn: string, e: Record<string, unknown>): void {
     s.turn = null;
+    turnOver(s);
     keepTurn(s, turn);
     const failed = e.is_error === true || e.subtype !== "success";
     // Claude Code ends an interrupted turn as an error (see the probe above): it was stopped, not failed.
@@ -982,6 +1026,7 @@ export function createDriver(o: DriverOptions): Driver {
     endPrompts(s);
     const turn = s.turn;
     s.turn = null;
+    turnOver(s);
     s.interrupting = null;
     if (turn) keepTurn(s, turn);
     const session = s.record.session;
@@ -1062,7 +1107,23 @@ export function createDriver(o: DriverOptions): Driver {
     if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
     const office = offices.get(server)!;
     let folder: string | null;
-    if (m.folder !== undefined) {
+    // A session for a lead's task (isoplan-app#253): a new worktree beside the lead's folder, under the uuid the server gave its attempt, with the runner's brief.
+    let instruction = m.instruction;
+    let uuid: string | null = null;
+    if (m.task !== undefined) {
+      if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
+      const lead = await office.folder([m.task.lead]);
+      if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
+      const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
+      const made = await office.taskFolder(lead, branch).catch((err: Error) => ({ error: err?.stack ?? String(err) }));
+      if (typeof made !== "string") {
+        o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
+        return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
+      }
+      folder = made;
+      uuid = m.task.session;
+      instruction = await o.taskBrief({ task: m.task.id, attempt: m.task.attempt, spec: m.task.spec, lead: m.task.lead, branch });
+    } else if (m.folder !== undefined) {
       // Only a folder this runner listed for the project, still in its repo, spelled as listed: never the server's path unchecked.
       const repo = listed.get(server)?.repos.get(project);
       const own = repo?.folders.get(pathKey(m.folder));
@@ -1096,13 +1157,13 @@ export function createDriver(o: DriverOptions): Driver {
     const st = await o.settings();
     const cap = capOf(st);
     // Checked and taken with no await between, so two starts can't both take the last place.
-    if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
+    if (m.task === undefined && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
     const at = iso(now());
-    const session = `claude-code:${newId()}`;
+    const session = `claude-code:${uuid ?? newId()}`;
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
-      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked: m.permissions, transcript: false } },
+      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked: m.permissions, transcript: false, ...(m.task !== undefined && { task: m.task.id }) } },
       false,
     );
     s.opening = true;
@@ -1119,9 +1180,9 @@ export function createDriver(o: DriverOptions): Driver {
       emit(s, () => ({ ...driven, kind: "held", session: s.record.session, room, why: "started", permissions }));
       // A drive-policy that came after the check above.
       sayPromptsOn(s);
-      if (m.instruction) {
-        await beginTurn(s, m.id, m.instruction);
-        nameLater(s, m.instruction);
+      if (instruction) {
+        await beginTurn(s, m.id, instruction);
+        nameLater(s, m.task?.spec ?? instruction);
       }
     });
   }
@@ -1140,6 +1201,42 @@ export function createDriver(o: DriverOptions): Driver {
     sendTo(server, { ...driven, kind: "opened", id: m.id, session, room: `room:${session}`, mode, ...(said ? { note: said } : {}) });
   }
 
+  // A message for the agent: a turn of its own once no turn runs, while the process does. Waited for
+  // outside the session's queue, so a stop isn't held up behind it, and only while the one waking
+  // still waits too: a turn started for a script that has gone would be put in again.
+  async function wake(s: Session, text: string, gone?: AbortSignal): Promise<Woken> {
+    if (!s.child) return "not-driven";
+    const until = Date.now() + WAKE_WAIT_MS;
+    while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until)
+      // Whichever ends the wait takes the other two away, so a long wait leaves no callbacks behind.
+      await new Promise<void>((go) => {
+        const done = () => {
+          clearTimeout(timer);
+          gone?.removeEventListener("abort", done);
+          const i = s.turnOver.indexOf(done);
+          if (i >= 0) s.turnOver.splice(i, 1);
+          go();
+        };
+        const timer = setTimeout(done, until - Date.now());
+        gone?.addEventListener("abort", done, { once: true });
+        s.turnOver.push(done);
+      });
+    return new Promise<Woken>((resolve) =>
+      queue(s, async () => {
+        let began = false;
+        try {
+          // Its bypassPermissions was withdrawn, but its process couldn't be ended: it takes nothing meanwhile, as for an instruction.
+          const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
+          if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
+          await beginTurn(s, newId(), text);
+          began = s.turn !== null;
+        } finally {
+          resolve(began ? "woken" : "not-now");
+        }
+      }),
+    );
+  }
+
   async function instruct(s: Session, id: string, text: string): Promise<void> {
     const server = s.record.driven.office;
     if (!current(s)) return refuse(server, id, "not-found");
@@ -1151,7 +1248,7 @@ export function createDriver(o: DriverOptions): Driver {
     }
     if (!s.child) {
       const cap = capOf(await o.settings());
-      if (heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
+      if (!s.record.driven.task && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
       const why = s.fromBefore ? "restored" : "reopened";
       const problem = await open(s);
       if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });
@@ -1480,6 +1577,10 @@ export function createDriver(o: DriverOptions): Driver {
         sayPromptsOn(s);
         await beginTurn(s, uuid, t.prompt);
       });
+    },
+    async wake(session, text, gone) {
+      const s = sessions.get(session);
+      return s ? wake(s, text, gone) : "not-driven";
     },
     close() {
       closed = true;

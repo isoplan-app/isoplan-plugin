@@ -38,7 +38,11 @@
 // failed proofs live as well (runner/expert-record-link.ts); and, sharing what instances learn
 // (protocol 0.18.0, isoplan-app#366), the answers to what it sent, what other instances learned and
 // refused asks, as it sends what its own learned and its asks (runner/what-was-learned-link.ts).
-// A session's link passes the experts it may ask (`expert-rights`) on as a line, as `ask-rights`.
+// A session's link passes the experts it may ask (`expert-rights`) on as a line, as `ask-rights`, and
+// whether it may start sessions for its tasks (`lead-rights`, isoplan-app#253), and how a start that
+// waited went once it did (`task` or `task-refused`), and the attempt it works on (`attempt-rights`)
+// and its sessions' reports (`task-report`, isoplan-app#360), and their questions (`lead-question`, isoplan-app#361), and its lead's messages to it (`lead-message`, isoplan-app#362),
+// and its sessions' escalations (`task-escalation`), and how its decision gates ended (`gate`, isoplan-app#363).
 // A runner that can create experts from suggestions (protocol 0.15.0) is given the server's `expert-creation-suggestion-dismissals`,
 // `draft-office-wide-expert-creation-suggestion`, `create-expert-from-suggestion` and `expert-creation-suggestion-ended` (`onExpertCreationSuggestionMessages`), and sends its `expert-creation-suggestion`,
 // `expert-creation-suggestion-ended` and `expert-creation-progress` live as well (runner/expert-creation-suggestions.ts).
@@ -425,7 +429,7 @@ export function createLink({
     } else if (message.type === "error" && message.code === "forged-hello") {
       isTaken = true;
       emit(message);
-    } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights") {
+    } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
       emit(message);
       if (message.type === "error" && message.code === "not-wanted") {
         isUnwanted = true;

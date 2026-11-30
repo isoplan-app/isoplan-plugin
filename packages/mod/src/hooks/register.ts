@@ -25,6 +25,20 @@
 // (dist/ask.js --ack), so the server sends it again until it has been shown, and one shown already
 // is only acked again. Answers are labelled as another person's session and quoted (ask/text.ts).
 //
+// An agent that has ended its turn has no next tool result, so it is woken instead (#359, ADR 0014):
+// once the main loop's turn has ended (`turn.complete`), and whenever a message comes while it stays
+// ended, the oldest message waiting for the lead goes in as a turn of its own, one per turn, in the
+// order they came: an end of a question it asked, or that an agent that has stopped asked, a conflict
+// note, or word of a ready expert. The runner starts that turn when it drives the session
+// (dist/ask.js --wake, its pipe's `wake`). Only when the runner says it doesn't (the script exits 2)
+// does $.prompt.submit, as a message from the plugin; one the runner drives but couldn't take now
+// (exit 3, or a script that didn't answer) waits for the next turn's end, so a driven session never
+// gets the same message twice or a turn its runner didn't start. An end counts as shown, and is acked,
+// once it went in; one that couldn't waits in its place for the next tool result or the next turn's
+// end. While a turn runs, messages stay notes on tool results. Nothing is woken before this module has
+// seen a turn of the main loop start or end, so a Claude Code build without those events keeps the
+// notes alone.
+//
 // It gives the agent ask_expert too (protocol 0.13.0), once an office server says which experts this
 // session may ask (an `expert-rights` line, the whole list each time). The tool's description lists
 // them and its schema's enum names them, from every office's rights at once: it is registered
@@ -51,6 +65,56 @@
 // end that starts, or a runner that comes back, clears them. Once an expert created from the suggestion is
 // ready (an `expert-ready` line), the lead is told on its next tool result, as a conflict note is,
 // to ask it before searching that folder again (expert-creation-suggestion/text.ts has the words).
+//
+// Once an office offers to let this session start sessions for its tasks (a `lead-rights` line with
+// `offer`, isoplan-app#253, ADR 0013: its lead's plan has 3 or more open items), the status line says so,
+// with the link to the floor, where only its person can allow it, and the transcript says so once.
+// Allowed, the agent gets start_session, whose description is the lead's brief (delegate by default,
+// and the protocol's rules: lead/text.ts), and the brief comes once on its next tool result too. A
+// call starts a session for a new task, or another attempt at one, through dist/start-session.js,
+// which asks through the runner; the office decides, and the agent is told how it went. A start that
+// waited is told once it went or didn't (a `task` with its session, or `task-refused`, on the
+// session's own link), as a note that wakes a lead that has ended its turn, and so is a step its
+// person took on one of its tasks from the floor (a `task` with `steered`, isoplan-app#364).
+//
+// A session started for a task is told by its office which attempt it works on (an `attempt-rights`
+// line, isoplan-app#360), and gets the report tool: one report of that attempt, with its outcome
+// (succeeded or failed), three sentences, and the files it changed and its pull request, through
+// dist/report.js, which reports through the runner; the office takes one report from an attempt and
+// refuses another. A report from a session this one started (a `task-report` line) is a note that
+// wakes this lead once it has ended its turn, quoted as that session wrote it (task/text.ts). Once it
+// went in, on a tool result or as a turn, it is acked (dist/ask.js --ack-report), so the server
+// stops sending it again; one sent again while it waits is dropped, and one shown already is only
+// acked again.
+//
+// Such a session gets ask_lead too (isoplan-app#361): a question for its lead, through dist/ask.js
+// --lead, which asks through the runner; it is told to end its turn, and the answer, an `asked` line
+// with `lead`, takes ask_earlier_session's path, so it wakes the session. A question from a session
+// this one started (a `lead-question` line) is a note that wakes this lead, quoted, with the reply
+// tool, registered with the first one: the lead answers from its live session, through dist/ask.js
+// --reply, or asks its person first. Once it went in, it is acked (dist/ask.js --ack-question), as a
+// report is.
+//
+// A lead its office lets start sessions gets the message tool too (isoplan-app#362): a message to a
+// session it started, by attempt, through dist/ask.js --message, which sends it through the runner;
+// it is told whether the session gets it once its turn ends, or it started a follow-up attempt. A
+// message from this session's lead, or the lead's person on the floor (a `lead-message` line), waits
+// for the main loop's turn to end, and never goes on a tool result while a turn runs, so a working
+// session takes it as its next turn; in a build without turn events it is a note, as answers are. A
+// follow-up names a new attempt, which is the one the session reports from then on. Once it went in,
+// it is acked (dist/ask.js --ack-message), as a question is.
+//
+// Such a session gets escalate and gate too (isoplan-app#363), through dist/report.js --escalate and
+// --gate: an escalation tells its lead it is blocked and the lead must act; a decision gate holds its
+// task until its person picks one of its options on the floor. A lead its office lets start sessions
+// gets gate as well, to ask its person for more sessions at once than its cap, registered again when
+// the cap changes. An escalation from a session this one started (a `task-escalation` line) is a note
+// that wakes this lead, quoted, with what it can do; how a gate ended (a `gate` line) is a note that
+// wakes the session that put it up. Once either went in, it is acked (dist/ask.js --ack-escalation,
+// --ack-gate), as a report is.
+//
+// In a session working on an attempt, AskUserQuestion is refused, saying to use ask_lead: nobody
+// sees its terminal, and its lead can't see the prompt (ADR 0014).
 //
 // An agent's question to its owner (AskUserQuestion) is in the terminal and on the floor at once,
 // and the first answer wins (#50): the call goes ahead at once, so its dialog shows, while the hook
@@ -96,11 +160,14 @@
 // went in, or waits its turn (it hasn't gone in after SUBMIT_WAIT_MS), or why not, goes back through
 // the file the line names. One for a session id the process has left (a /clear) is not submitted.
 
-import type { AskedMessage, ConflictMessage, ExpertRight } from "@isoplan/protocol";
+import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
-import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
+import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
+import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -128,6 +195,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const SUBMIT_SINCE = [2, 1, 312];
 // A message not in after this long waits for the running turn, or an earlier message, to end.
 const SUBMIT_WAIT_MS = 2000;
+// A start waits for the office, which waits for this machine's Isoplan app to start the session: this only ends a script that hangs.
+const START_TIMEOUT_MS = 3 * 60 * 1000;
 // ask_expert is registered this long after the first rights, so another office's that come moments later are in it.
 const EXPERT_TOOL_SETTLE_MS = 2000;
 // A registration of ask_expert that failed is tried again this long after, this many times in a row at most.
@@ -138,12 +207,36 @@ let running: string | null = null; // the session id the pipe's end runs for
 let lead: string | null = null; // that session's lead, as the facts name it
 let stop: (() => void) | null = null; // ends the current run, for a new session id
 let started = false;
-// Notes waiting for their agent's next tool result, by agent id.
-const notes = new Map<string, string[]>();
+// Notes waiting for their agent's next tool result, by agent id, each with when it came among the
+// late replies (`at`), so the lead is woken by them in the order they came.
+// A report's note names its attempt and the office it came through, to ack it once shown, and a question's note its id.
+// A message from the lead (isoplan-app#362) names its id, and waits for the turn to end (`turnEnd`).
+// An escalation's note names its id, and a gate's end its gate (isoplan-app#363).
+type Note = {
+  text: string;
+  at: number;
+  report?: { attempt: string; server?: string };
+  question?: { id: string; server?: string };
+  message?: { id: string; server?: string };
+  escalation?: { id: string; server?: string };
+  gate?: { id: string; server?: string };
+  turnEnd?: true;
+};
+const notes = new Map<string, Note[]>();
+// The reports of the lead's sessions it holds as notes, or was shown, by attempt.
+const reports = new Map<string, "held" | "shown">();
+// The questions of the lead's sessions it holds as notes, or was shown, by id, with the office each came through (isoplan-app#361).
+const leadQuestions = new Map<string, { state: "held" | "shown"; server?: string }>();
+// The messages from this session's lead it holds as notes, or was shown, by id (isoplan-app#362).
+const leadMessages = new Map<string, "held" | "shown">();
+// The escalations of the lead's sessions, and the ends of this session's gates, it holds as notes, or was shown, by id (isoplan-app#363).
+const escalations = new Map<string, "held" | "shown">();
+const gateEnds = new Map<string, "held" | "shown">();
+let arrivals = 0;
 // Late replies from the room waiting for a tool result, by question id, each for the agent that
 // asked (null for the lead) and the office it came through; those shown; and which agent made each
 // ask, by its key (the call's id).
-type Reply = { agent: string | null; text: string; server?: string };
+type Reply = { agent: string | null; text: string; server?: string; at: number };
 const replies = new Map<string, Reply>();
 const shown = new Set<string>();
 const askedBy = new Map<string, string | null>();
@@ -160,6 +253,26 @@ let expertListed: string | null = null;
 let expertFailures = 0; // registrations of ask_expert that failed in a row
 let expertTried: string | null = null; // the description the last registration tried
 let expertSettling: { cancel(): void } | null = null; // the registration waiting for the rights to settle
+// What each office server last said of this session starting sessions for its tasks (isoplan-app#253), by its address ("" from a line that names none).
+const leadRights = new Map<string, LeadRightsLine>();
+let startToolName: string | null = null; // the start_session tool's full name, as registering it answered
+let startToolCap: number | null = null; // the cap start_session's description was registered with, or is being
+const offersSaid = new Set<string>(); // the offices whose offer was put in the transcript, since this module started
+let leadBriefed = false; // the lead was given its brief on a tool result, for this session id
+// The attempt at a task this session works on, as its office last said (isoplan-app#360), with the office's address.
+let attemptRights: FromOffice<AttemptRightsMessage> | null = null;
+let reportToolName: string | null = null; // the report tool's full name, as registering it answered
+let reportToolAdding = false; // registered, or being registered
+let askLeadToolName: string | null = null; // the ask_lead tool's full name, as registering it answered
+let askLeadToolAdding = false;
+let replyToolName: string | null = null; // the reply tool's full name, as registering it answered
+let replyToolAdding = false;
+let messageToolName: string | null = null; // the message tool's full name, as registering it answered
+let messageToolAdding = false;
+let escalateToolName: string | null = null; // the escalate tool's full name, as registering it answered
+let escalateToolAdding = false;
+let gateToolName: string | null = null; // the gate tool's full name, as registering it answered
+let gateToolDescribed: string | null = null; // the description gate was registered with, or is being: a task's, or a lead's with its cap
 let asking = false; // one title call at a time
 let lastError: string | null = null;
 const pairings = new Map<string, PairLine>(); // each office's link waiting to be clicked, last shown
@@ -185,6 +298,8 @@ let marking: Promise<unknown> = Promise.resolve(); // the marks, written in orde
 let windowFile: string | null = null; // where the context window goes, as the data layer said
 let windowSent: number | null = null; // the size last written there
 let submitting: Promise<unknown> = Promise.resolve(); // the floor's messages, submitted in order
+let mainTurn: "running" | "ended" | null = null; // the main loop's turn, once a turn event has said
+let waking = false; // one end goes in as a turn at a time
 
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
@@ -203,6 +318,25 @@ export function register(on: On): void {
     return result;
   });
 
+  // The main loop's turns, so an agent that has ended its turn is woken by the next end for it. A
+  // build without these events refuses them; the module goes on without waking.
+  try {
+    on("turn.start", async (_$, e, next) => {
+      if (e.agentId === undefined) mainTurn = "running";
+      return next(e);
+    });
+    on("turn.complete", async ($, e, next) => {
+      const result = await next(e);
+      if (e.agentId === undefined) {
+        mainTurn = "ended";
+        void wake($);
+      }
+      return result;
+    });
+  } catch {
+    // Notes on tool results only.
+  }
+
   // The note goes after the tool's own result, for the model alone. A refused or failed call gets
   // none: the note waits for the next one that ran. Nothing after `next` can throw, so the catch
   // handler answers only when `next` itself rejected; there `next(e)` replays what that call
@@ -210,14 +344,28 @@ export function register(on: On): void {
   on("tool.call", async ($, e, next) => {
     if (toolName !== null && e.tool === toolName) return askRoom($, e);
     if (expertToolName !== null && e.tool === expertToolName) return askExpert($, e);
+    if (startToolName !== null && e.tool === startToolName) return startSession($, e);
+    if (reportToolName !== null && e.tool === reportToolName) return report($, e);
+    if (askLeadToolName !== null && e.tool === askLeadToolName) return askLead($, e);
+    if (replyToolName !== null && e.tool === replyToolName) return reply($, e);
+    if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
+    if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
+    if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
+    // A session working on an attempt never asks with a local prompt: its lead can't see it (ADR 0014).
+    if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
     try {
       void checkSession($);
       void sendWindow($);
       if (!lead || r.deny || r.isError) return r;
       const agent = e.agentId ? "claude-code:" + e.agentId : lead;
-      const waiting = notes.get(agent) ?? [];
-      notes.delete(agent);
+      // A message from the lead waits for the turn to end, once turn events say when that is.
+      const all = notes.get(agent) ?? [];
+      const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
+      const forTurnEnd = all.filter((n) => !waiting.includes(n));
+      if (forTurnEnd.length) notes.set(agent, forTurnEnd);
+      else notes.delete(agent);
+      for (const note of waiting) noteShown($, note);
       const ready = await lateFor($, e.agentId ?? null);
       const late: [string, Reply][] = [];
       let chars = 0;
@@ -234,7 +382,7 @@ export function register(on: On): void {
       if (!waiting.length && !late.length) return r;
       const held = ready.length - late.length;
       const more = held ? [held === 1 ? "Isoplan: 1 more answer to your questions is waiting; it comes with your next tool results." : `Isoplan: ${held} more answers to your questions are waiting; they come with your next tool results.`] : [];
-      return { ...r, context: [...(r.context ?? []), ...waiting, ...late.map(([, reply]) => reply.text), ...more] };
+      return { ...r, context: [...(r.context ?? []), ...waiting.map((n) => n.text), ...late.map(([, reply]) => reply.text), ...more] };
     } catch {
       return r;
     }
@@ -467,6 +615,11 @@ async function run($: Host): Promise<void> {
     const cwd = await $.session.cwd();
     if (session !== running) {
       notes.clear();
+      reports.clear();
+      leadQuestions.clear();
+      leadMessages.clear();
+      escalations.clear();
+      gateEnds.clear();
       replies.clear();
       askedBy.clear();
       // The new session has rights only once the server says so.
@@ -477,6 +630,11 @@ async function run($: Host): Promise<void> {
       expertRights.clear();
       if (expertListed !== null) expertListed = "";
       expertFailures = 0;
+      // start_session stays registered, and refuses until an office lets the new session id start sessions.
+      leadRights.clear();
+      leadBriefed = false;
+      // The report tool stays registered too, and refuses until an office says the new session id works on an attempt.
+      attemptRights = null;
     }
     // A pipe's end that starts has its offices named again, and the session's open expert creation suggestions and set-up offers.
     offices.clear();
@@ -597,7 +755,7 @@ function handle($: Host, text: string): void {
       show($, statusText());
       break;
     case "conflict":
-      addNote(line);
+      addNote($, line);
       break;
     case "expert-creation-suggestion":
       addExpertCreationSuggestion($, line);
@@ -608,6 +766,11 @@ function handle($: Host, text: string): void {
       break;
     case "expert-ready":
       expertReady($, line);
+      break;
+    case "held-ended":
+      if (!lead) break;
+      notes.set(lead, [...(notes.get(lead) ?? []), { text: line.text, at: arrivals++ }]);
+      void wake($);
       break;
     case "expert-set-up-offer":
       openExpertSetUpOffers.set(`${line.server}\n${line.key}`, line);
@@ -627,6 +790,35 @@ function handle($: Host, text: string): void {
     case "expert-rights":
       expertRights.set(line.server ?? "", line.experts);
       settleExpertTool($);
+      break;
+    case "lead-rights":
+      leadRightsCame($, line);
+      break;
+    case "task":
+      if (line.steered) waitedStart($, steeredText({ steered: line.steered, task: line.task.id, attempt: line.task.attempt, session: line.start?.state === "started" ? line.start.session : null }));
+      else if (line.start?.state === "started") waitedStart($, waitedStartedText({ session: line.start.session, task: line.task.id, attempt: line.task.attempt }));
+      break;
+    case "task-refused":
+      waitedStart($, waitedRefusedText(line.instead));
+      break;
+    case "attempt-rights":
+      attemptRights = line;
+      addTaskTools($);
+      break;
+    case "task-escalation":
+      taskEscalation($, line);
+      break;
+    case "gate":
+      gateEnded($, line);
+      break;
+    case "task-report":
+      taskReport($, line);
+      break;
+    case "lead-question":
+      leadQuestion($, line);
+      break;
+    case "lead-message":
+      leadMessage($, line);
       break;
     case "owner-answer":
       ownerAnswer($, line);
@@ -681,6 +873,8 @@ function statusText(): string | undefined {
   for (const [server, part] of offices) {
     if (!part) continue;
     parts.push(part);
+    const offer = leadRights.get(server);
+    if (offer?.offer) parts.push(leadOfferStatusText({ ...offer, offer: offer.offer }));
     for (const offer of openExpertSetUpOffers.values()) if (offer.server === server) parts.push(`The ${offer.name} isn't set up on this computer · set up: ${offer.url}`);
     const suggestion = [...(openExpertCreationSuggestionsByOffice.get(server)?.values() ?? [])].reverse().find((o) => !linked.has(o.id));
     if (!suggestion) continue;
@@ -706,7 +900,444 @@ function expertReady($: Host, line: ExpertReadyLine): void {
   show($, statusText());
   if (!lead || readyTold.has(line.id)) return;
   readyTold.add(line.id);
-  notes.set(lead, [...(notes.get(lead) ?? []), readyNoteText(line)]);
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: readyNoteText(line), at: arrivals++ }]);
+  void wake($);
+}
+
+// An office's word on this session starting sessions (isoplan-app#253): its offer in the status line
+// while it stands, and in the transcript once; once allowed, start_session, and the lead's brief on its
+// next tool result, once. The brief doesn't wake a lead that has ended its turn: it is for when it plans.
+function leadRightsCame($: Host, line: LeadRightsLine): void {
+  leadRights.set(line.server ?? "", line);
+  const server = line.server ?? "";
+  if (line.offer && !offersSaid.has(server)) {
+    offersSaid.add(server);
+    $.ui.log(leadOfferTranscriptText({ ...line, offer: line.offer }));
+  }
+  show($, statusText());
+  if (!line.allowed) return;
+  addStartTool($, line.cap);
+  if (!lead || leadBriefed) return;
+  leadBriefed = true;
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: `Isoplan: ${leadBriefText(line.cap)}`, at: arrivals++ }]);
+}
+
+// How a start that waited went, or its person's step on a task: for the lead's next tool result, or a turn of its own once it has ended its turn.
+function waitedStart($: Host, text: string): void {
+  if (!lead) return;
+  notes.set(lead, [...(notes.get(lead) ?? []), { text, at: arrivals++ }]);
+  void wake($);
+}
+
+// A report from a session this one started, sent again until it is acked: a note that wakes the lead.
+function taskReport($: Host, line: FromOffice<TaskReportMessage>): void {
+  const attempt = line.attempt.id;
+  if (reports.get(attempt) === "shown") return ackReport($, attempt, line.server);
+  if (!lead || reports.has(attempt)) return;
+  reports.set(attempt, "held");
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadReportText(line), at: arrivals++, report: { attempt, server: line.server } }]);
+  void wake($);
+}
+
+// A question from a session this one started, sent again until it is acked, and on every new link
+// until it is answered, as this module may have started again since: a note that wakes the
+// lead, with the reply tool to answer it.
+function leadQuestion($: Host, line: FromOffice<LeadQuestionMessage>): void {
+  const held = leadQuestions.get(line.question);
+  if (held?.state === "shown") return ackQuestion($, line.question, line.server);
+  if (!lead || held) return;
+  leadQuestions.set(line.question, { state: "held", server: line.server });
+  addReplyTool($);
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadQuestionText(line), at: arrivals++, question: { id: line.question, server: line.server } }]);
+  void wake($);
+}
+
+// A message from this session's lead, or its person, sent again until it is acked: a note for the
+// turn's end. A follow-up's attempt is the one this session works on and reports from now.
+function leadMessage($: Host, line: FromOffice<LeadMessage>): void {
+  const held = leadMessages.get(line.message);
+  if (held === "shown") return ackMessage($, line.message, line.server);
+  if (!lead || held) return;
+  leadMessages.set(line.message, "held");
+  if (line.followUp) {
+    attemptRights = { type: "attempt-rights", v: line.v, task: line.task, attempt: line.attempt, lead: line.lead, server: line.server };
+    addTaskTools($);
+  }
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadMessageText(line), at: arrivals++, message: { id: line.message, server: line.server }, turnEnd: true }]);
+  void wake($);
+}
+
+// Tells the server the session was shown its lead's message, so it isn't sent again.
+function ackMessage($: Host, id: string, server: string | undefined): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), "--ack-message", id], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log("isoplan: couldn't ack a message from the lead: " + message(err), { to: "debug" }));
+}
+
+// An escalation from a session this one started, sent again until it is acked: a note that wakes the lead.
+function taskEscalation($: Host, line: FromOffice<TaskEscalationMessage>): void {
+  const held = escalations.get(line.escalation);
+  if (held === "shown") return ackLine($, "--ack-escalation", line.escalation, line.server, "an escalation");
+  if (!lead || held) return;
+  escalations.set(line.escalation, "held");
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: leadEscalationText(line), at: arrivals++, escalation: { id: line.escalation, server: line.server } }]);
+  void wake($);
+}
+
+// How a gate this session put up ended, sent again until it is acked: a note that wakes it.
+function gateEnded($: Host, line: FromOffice<GateMessage>): void {
+  if (line.state === "open") return;
+  const held = gateEnds.get(line.gate);
+  if (held === "shown") return ackLine($, "--ack-gate", line.gate, line.server, "a decision gate's end");
+  if (!lead || held) return;
+  gateEnds.set(line.gate, "held");
+  notes.set(lead, [...(notes.get(lead) ?? []), { text: gateEndText(line), at: arrivals++, gate: { id: line.gate, server: line.server } }]);
+  void wake($);
+}
+
+// Tells the server the agent was shown an escalation or a gate's end, so it isn't sent again.
+function ackLine($: Host, flag: "--ack-escalation" | "--ack-gate", id: string, server: string | undefined, what: string): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), flag, id], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log(`isoplan: couldn't ack ${what}: ` + message(err), { to: "debug" }));
+}
+
+// A note went in, on a tool result or as a turn: a report, a question, a message, an escalation or a gate's end in it is acked.
+function noteShown($: Host, note: Note): void {
+  if (note.escalation) {
+    escalations.set(note.escalation.id, "shown");
+    ackLine($, "--ack-escalation", note.escalation.id, note.escalation.server, "an escalation");
+  }
+  if (note.gate) {
+    gateEnds.set(note.gate.id, "shown");
+    ackLine($, "--ack-gate", note.gate.id, note.gate.server, "a decision gate's end");
+  }
+  if (note.message) {
+    leadMessages.set(note.message.id, "shown");
+    ackMessage($, note.message.id, note.message.server);
+  }
+  if (note.report) reportShown($, note.report);
+  if (note.question) {
+    leadQuestions.set(note.question.id, { state: "shown", server: note.question.server });
+    ackQuestion($, note.question.id, note.question.server);
+  }
+}
+
+// Tells the server the lead was shown the question, so it isn't sent again.
+function ackQuestion($: Host, question: string, server: string | undefined): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), "--ack-question", question], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log("isoplan: couldn't ack a session's question: " + message(err), { to: "debug" }));
+}
+
+function reportShown($: Host, report: { attempt: string; server?: string }): void {
+  reports.set(report.attempt, "shown");
+  ackReport($, report.attempt, report.server);
+}
+
+// Tells the server the lead was shown the attempt's report, so it isn't sent again.
+function ackReport($: Host, attempt: string, server: string | undefined): void {
+  void (async () => {
+    const cwd = await $.session.cwd();
+    await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...serverArgs(server), "--ack-report", attempt], { cwd, timeoutMs: 60000 });
+  })().catch((err) => $.ui.log("isoplan: couldn't ack a session's report: " + message(err), { to: "debug" }));
+}
+
+// start_session, once an office lets this session start sessions, registered again when its cap
+// changes; and the message tool with it, registered once.
+function addStartTool($: Host, cap: number): void {
+  if (startToolCap === cap) return;
+  startToolCap = cap;
+  void $.tool
+    .register({
+      name: "start_session",
+      description: startToolDescription(cap),
+      inputSchema: {
+        type: "object",
+        properties: {
+          task: { type: "string", description: "The task for the new session, on its own: what to do and how to know it is done. It hasn't seen this conversation." },
+          task_id: { type: "string", description: "Instead of task: the id of one of this session's tasks, to start another attempt at it, such as after one failed." },
+          deps: { type: "array", items: { type: "string" }, description: "The ids of this session's tasks that must be done before this one starts." },
+        },
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (startToolName = tool))
+    .catch((err) => {
+      startToolCap = null;
+      $.ui.log("isoplan: the start_session tool couldn't be added: " + message(err), { to: "debug" });
+    });
+  addMessageTool($);
+  addGateTool($, leadGateToolDescription(cap));
+}
+
+// start_session: the script starts it as this session, in an office that lets it, under the tool call's id.
+async function startSession($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+  if (server === undefined) return { result: NOT_ALLOWED, isError: true };
+  try {
+    const session = await $.session.id();
+    const cwd = await $.session.cwd();
+    const input = { task: e.task, task_id: e.task_id, deps: e.deps };
+    const r = await $.process.run(["node", startScript($), "--session", session, "--cwd", cwd, "--key", e.tool_use_id, ...serverArgs(server || undefined)], { cwd, stdin: JSON.stringify(input), timeoutMs: START_TIMEOUT_MS });
+    // The script exits 2 when no session was started (lead/main.ts): the agent is told why, as an error.
+    if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : { result: r.stdout.trim(), isError: true };
+    $.ui.log("isoplan: start_session: " + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+  } catch (err) {
+    $.ui.log("isoplan: start_session couldn't run: " + message(err), { to: "debug" });
+  }
+  return { result: "No session was started: Isoplan's script couldn't run here (Node.js is needed on PATH). Carry on with the work yourself.", isError: true };
+}
+
+function addMessageTool($: Host): void {
+  if (messageToolAdding) return;
+  messageToolAdding = true;
+  void $.tool
+    .register({
+      name: "message",
+      description: MESSAGE_TOOL_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          attempt_id: { type: "string", description: "The attempt of the session to message, as its start or its report gave it." },
+          message: { type: "string", description: "The message, on its own: the session hasn't seen this conversation." },
+        },
+        required: ["attempt_id", "message"],
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (messageToolName = tool))
+    .catch((err) => {
+      messageToolAdding = false;
+      $.ui.log("isoplan: the message tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// message: the script sends it as this session, through an office that lets it start sessions, under the tool call's id.
+async function messageSession($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+  if (server === undefined) return { result: NOT_ALLOWED, isError: true };
+  const attempt = typeof e.attempt_id === "string" ? e.attempt_id.trim() : "";
+  const text = typeof e.message === "string" ? e.message.trim() : "";
+  if (!attempt || !text) return { result: "Give the session's attempt as `attempt_id` and your message as `message`.", isError: true };
+  return runAsk($, "message", ["--key", e.tool_use_id, "--message", attempt, ...serverArgs(server || undefined)], text, "Your message couldn't be sent from here");
+}
+
+const startScript = ($: Host) => $.plugin.root.replace(/\\/g, "/") + "/dist/start-session.js";
+
+// What a session working on an attempt at a task may send its lead, and its person: report, ask_lead, escalate and gate.
+function addTaskTools($: Host): void {
+  addReportTool($);
+  addAskLeadTool($);
+  addEscalateTool($);
+  addGateTool($, GATE_TOOL_DESCRIPTION);
+}
+
+function addEscalateTool($: Host): void {
+  if (escalateToolAdding) return;
+  escalateToolAdding = true;
+  void $.tool
+    .register({
+      name: "escalate",
+      description: ESCALATE_TOOL_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          reason: { type: "string", description: "One sentence: what blocks you." },
+          details: { type: "string", description: "What you tried and what you need, if it helps." },
+        },
+        required: ["reason"],
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (escalateToolName = tool))
+    .catch((err) => {
+      escalateToolAdding = false;
+      $.ui.log("isoplan: the escalate tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// gate: a task's session's, with options, or a lead's, for more sessions at once; registered again when its description changes.
+function addGateTool($: Host, description: string): void {
+  if (gateToolDescribed === description) return;
+  gateToolDescribed = description;
+  const forTask = description === GATE_TOOL_DESCRIPTION;
+  const properties = forTask
+    ? {
+        question: { type: "string", description: "What is to be decided and why, on its own." },
+        options: {
+          type: "array",
+          minItems: 2,
+          maxItems: 4,
+          items: { type: "object", properties: { label: { type: "string" }, description: { type: "string" } }, required: ["label"] },
+          description: "2 to 4 choices, each a short label and, if it helps, what it means.",
+        },
+      }
+    : {
+        sessions: { type: "integer", description: "How many of this session's sessions you want running at once." },
+        question: { type: "string", description: "Why, on its own: your person hasn't seen this conversation." },
+      };
+  void $.tool
+    .register({ name: "gate", description, inputSchema: { type: "object", properties, required: forTask ? ["question", "options"] : ["sessions", "question"] }, isDeferred: false })
+    .then(({ tool }) => void (gateToolName = tool))
+    .catch((err) => {
+      gateToolDescribed = null;
+      $.ui.log("isoplan: the gate tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// escalate: the script sends it as this session, for the attempt its office named, under the tool call's id.
+async function escalate($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const rights = attemptRights;
+  if (!rights) return { result: NO_ATTEMPT_TO_ESCALATE, isError: true };
+  return runTaskScript($, "escalate", ["--escalate", "--task", rights.task, "--attempt", rights.attempt, ...serverArgs(rights.server)], e, { reason: e.reason, details: e.details });
+}
+
+// gate: on the attempt its office named, or, for a lead its office lets start sessions, for more sessions at once.
+async function gate($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const rights = attemptRights;
+  if (rights) return runTaskScript($, "gate", ["--gate", "--task", rights.task, "--attempt", rights.attempt, ...serverArgs(rights.server)], e, { question: e.question, options: e.options });
+  const server = [...leadRights].find(([, r]) => r.allowed)?.[0];
+  if (server === undefined) return { result: NOT_ALLOWED, isError: true };
+  return runTaskScript($, "gate", ["--gate", ...serverArgs(server || undefined)], e, { question: e.question, sessions: e.sessions });
+}
+
+// Runs dist/report.js as this session under the tool call's id, with `input` on stdin: the agent is told what it printed, an error when it exits 2 (task/main.ts).
+async function runTaskScript($: Host, tool: string, args: string[], e: ToolCallInput, input: Record<string, unknown>): Promise<ToolCallResult> {
+  try {
+    const cwd = await $.session.cwd();
+    const script = $.plugin.root.replace(/\\/g, "/") + "/dist/report.js";
+    const r = await $.process.run(["node", script, "--session", await $.session.id(), "--cwd", cwd, "--key", e.tool_use_id, ...args], { cwd, stdin: JSON.stringify(input) });
+    if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : { result: r.stdout.trim(), isError: true };
+    $.ui.log(`isoplan: ${tool}: ` + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+  } catch (err) {
+    $.ui.log(`isoplan: ${tool} couldn't run: ` + message(err), { to: "debug" });
+  }
+  return { result: `Isoplan's script couldn't run here (Node.js is needed on PATH), so nothing was sent. Say in your reply what you would have sent with ${tool}.`, isError: true };
+}
+
+// The report tool, once an office says this session works on an attempt at a task: registered once, as its description doesn't change.
+function addReportTool($: Host): void {
+  if (reportToolAdding) return;
+  reportToolAdding = true;
+  void $.tool
+    .register({
+      name: "report",
+      description: REPORT_TOOL_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          outcome: { type: "string", enum: ["succeeded", "failed"], description: "succeeded only when the task is done; failed otherwise." },
+          report: { type: "string", description: "Three sentences: what you did, what you found, what is left." },
+          files: { type: "array", items: { type: "string" }, description: "The files you changed, if any." },
+          pr: { type: "string", description: "The pull request's link, if you opened one." },
+        },
+        required: ["outcome", "report"],
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (reportToolName = tool))
+    .catch((err) => {
+      reportToolAdding = false;
+      $.ui.log("isoplan: the report tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// report: the script sends it as this session, for the attempt its office named, under the tool call's id.
+async function report($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const rights = attemptRights;
+  if (!rights) return { result: NO_ATTEMPT, isError: true };
+  try {
+    const session = await $.session.id();
+    const cwd = await $.session.cwd();
+    const input = { outcome: e.outcome, report: e.report, files: e.files, pr: e.pr };
+    const script = $.plugin.root.replace(/\\/g, "/") + "/dist/report.js";
+    const r = await $.process.run(["node", script, "--session", session, "--cwd", cwd, "--key", e.tool_use_id, "--task", rights.task, "--attempt", rights.attempt, ...serverArgs(rights.server)], { cwd, stdin: JSON.stringify(input) });
+    // The script exits 2 when the report wasn't taken (task/main.ts): the agent is told why, as an error.
+    if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : { result: r.stdout.trim(), isError: true };
+    $.ui.log("isoplan: report: " + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+  } catch (err) {
+    $.ui.log("isoplan: report couldn't run: " + message(err), { to: "debug" });
+  }
+  return { result: "The report wasn't sent: Isoplan's script couldn't run here (Node.js is needed on PATH). Say in your reply what you would have reported.", isError: true };
+}
+
+// ask_lead, once an office says this session works on an attempt at a task, and reply, once a session
+// this one started asks it: each registered once, as its description doesn't change.
+function addAskLeadTool($: Host): void {
+  if (askLeadToolAdding) return;
+  askLeadToolAdding = true;
+  void $.tool
+    .register({
+      name: "ask_lead",
+      description: ASK_LEAD_TOOL_DESCRIPTION,
+      inputSchema: { type: "object", properties: { question: { type: "string", description: "The question, on its own, with what you need it for." } }, required: ["question"] },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (askLeadToolName = tool))
+    .catch((err) => {
+      askLeadToolAdding = false;
+      $.ui.log("isoplan: the ask_lead tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+function addReplyTool($: Host): void {
+  if (replyToolAdding) return;
+  replyToolAdding = true;
+  void $.tool
+    .register({
+      name: "reply",
+      description: REPLY_TOOL_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          question_id: { type: "string", description: "The question's id, as Isoplan gave it with the question." },
+          answer: { type: "string", description: "Your answer, on its own: the session hasn't seen this conversation." },
+        },
+        required: ["question_id", "answer"],
+      },
+      isDeferred: false,
+    })
+    .then(({ tool }) => void (replyToolName = tool))
+    .catch((err) => {
+      replyToolAdding = false;
+      $.ui.log("isoplan: the reply tool couldn't be added: " + message(err), { to: "debug" });
+    });
+}
+
+// ask_lead: the script asks as this session, for the attempt its office named, under the tool call's id.
+async function askLead($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const rights = attemptRights;
+  if (!rights) return { result: NO_LEAD, isError: true };
+  const question = typeof e.question === "string" ? e.question.trim() : "";
+  if (!question) return { result: "Give the question to ask your lead as `question`.", isError: true };
+  askedBy.set(e.tool_use_id, e.agentId ?? null);
+  return runAsk($, "ask_lead", ["--key", e.tool_use_id, "--lead", "--task", rights.task, "--attempt", rights.attempt, ...serverArgs(rights.server)], question, "Your lead couldn't be asked here");
+}
+
+// reply: the script answers as this session, through the office the question came through.
+async function reply($: Host, e: ToolCallInput): Promise<ToolCallResult> {
+  const id = typeof e.question_id === "string" ? e.question_id.trim() : "";
+  const answer = typeof e.answer === "string" ? e.answer.trim() : "";
+  if (!id || !answer) return { result: "Give the question's id as `question_id` and your answer as `answer`.", isError: true };
+  return runAsk($, "reply", ["--key", e.tool_use_id, "--reply", id, ...serverArgs(leadQuestions.get(id)?.server)], answer, "Your answer couldn't be sent from here");
+}
+
+// Runs dist/ask.js with `text` on stdin, and gives the agent what it printed: an error when it exits non-zero (ask/main.ts).
+async function runAsk($: Host, tool: string, args: string[], text: string, failed: string): Promise<ToolCallResult> {
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, ...args], { cwd, stdin: text, timeoutMs: ASK_TIMEOUT_MS });
+    if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : { result: r.stdout.trim(), isError: true };
+    $.ui.log(`isoplan: ${tool}: ` + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+    return { result: `${failed}. Try again in a minute.`, isError: true };
+  } catch (err) {
+    $.ui.log(`isoplan: ${tool} couldn't run: ` + message(err), { to: "debug" });
+    return { result: `${failed} (Node.js is needed on PATH).`, isError: true };
+  }
 }
 
 // One office's part of the status line, by its label.
@@ -741,10 +1372,11 @@ function officeText(line: StatusLine): string | undefined {
 
 const pairText = (line: PairLine) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
 
-function addNote(line: ConflictMessage): void {
+function addNote($: Host, line: ConflictMessage): void {
   const waiting = notes.get(line.agent) ?? [];
-  waiting.push(line.text.length > NOTE_MAX ? line.text.slice(0, NOTE_MAX - 1) + "…" : line.text);
+  waiting.push({ text: line.text.length > NOTE_MAX ? line.text.slice(0, NOTE_MAX - 1) + "…" : line.text, at: arrivals++ });
   notes.set(line.agent, waiting);
+  void wake($);
 }
 
 // The end of a question the agent asked, sent after it carried on: kept for a later tool result,
@@ -753,7 +1385,77 @@ function addReply($: Host, line: FromOffice<AskedMessage>): void {
   const agent = (line.key && askedBy.get(line.key)) ?? null;
   if (line.state !== "answered" && line.state !== "dropped") return;
   if (shown.has(line.question)) return ack($, line.question, line.server);
-  replies.set(line.question, { agent, text: line.expert ? lateExpertText({ ...line, expert: line.expert }) : endText(line, true), server: line.server });
+  replies.set(line.question, { agent, text: line.expert ? lateExpertText({ ...line, expert: line.expert }) : line.lead ? leadEndText(line) : endText(line, true), server: line.server, at: arrivals++ });
+  void wake($);
+}
+
+// Once the main loop has ended its turn, the oldest message waiting for the lead, an end or a note,
+// goes in as a turn of its own; it is out of `replies` or `notes` meanwhile, so no tool result shows
+// it too. Gone in, an end is shown and acked; either is put back where it was otherwise.
+async function wake($: Host): Promise<void> {
+  if (waking || mainTurn !== "ended" || !lead) return;
+  waking = true;
+  const forLead = lead;
+  try {
+    const [first] = await lateFor($, null);
+    const note = notes.get(forLead)?.[0];
+    if ((!first && !note) || mainTurn !== "ended") return;
+    if (note && (!first || note.at < first[1].at)) {
+      notes.get(forLead)!.shift();
+      if (await wakeWith($, note.text)) {
+        mainTurn = "running";
+        noteShown($, note);
+      } else if (lead === forLead) notes.set(forLead, [note, ...(notes.get(forLead) ?? [])]);
+      return;
+    }
+    const [question, reply] = first!;
+    replies.delete(question);
+    if (await wakeWith($, reply.text)) {
+      // Its turn.start may come after this.
+      mainTurn = "running";
+      shown.add(question);
+      ack($, question, reply.server);
+    } else if (lead === forLead && !shown.has(question)) {
+      const rest = [...replies];
+      replies.clear();
+      for (const [q, r] of [[question, reply] as const, ...rest]) replies.set(q, r);
+    }
+  } catch (err) {
+    $.ui.log("isoplan: couldn't wake the agent with an answer: " + message(err), { to: "debug" });
+  } finally {
+    waking = false;
+  }
+}
+
+// Starts a turn with `text`: through the runner when it drives the session, else, once the runner has
+// said it doesn't (or can't be reached, so drives nothing), with $.prompt.submit. True once it went in.
+async function wakeWith($: Host, text: string): Promise<boolean> {
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--wake"], { cwd, stdin: text, timeoutMs: 60000 });
+    if (r.exitCode === 0) return true;
+    if (r.exitCode !== 2) return false;
+  } catch (err) {
+    $.ui.log("isoplan: couldn't ask the runner to wake the agent: " + message(err), { to: "debug" });
+    return false;
+  }
+  let submitted: Promise<{ drop?: string }>;
+  try {
+    submitted = $.prompt!.submit!({ text }); // throws when the host has no submit
+  } catch {
+    return false;
+  }
+  try {
+    const r = await submitted;
+    if (r && typeof r.drop === "string") {
+      $.ui.log("isoplan: Claude Code didn't let an answer in as a turn: " + r.drop, { to: "debug" });
+      return false;
+    }
+    return true;
+  } catch (err) {
+    $.ui.log("isoplan: an answer couldn't be submitted as a turn: " + message(err), { to: "debug" });
+    return false;
+  }
 }
 
 // The late replies waiting for a tool result of `agent` (null for the lead), in the order they

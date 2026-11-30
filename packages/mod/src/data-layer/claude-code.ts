@@ -80,6 +80,8 @@ const DOING: Record<string, NonNullable<AgentFact["doing"]>["kind"]> = {
 
 // The tool an agent asks its owner with. Each call with no result yet is an open question.
 const ASK_TOOL = "AskUserQuestion";
+// The tool a lead writes its todo list with; each call gives the whole list.
+const TODO_TOOL = "TodoWrite";
 
 // The tools whose file path counts as a read. A shell tool (`shellTools`) counts the files its
 // command reads.
@@ -453,6 +455,7 @@ export function createClaudeCode(io: SourceIo) {
         lastActive: iso(c.lastActive),
         status: now - c.lastActive <= config.activeMinutes * 60000 ? "active" : "idle",
         lights: c.lights,
+        ...(main.todos ? { openTodos: main.todos } : {}),
       },
       agents: [],
       edits: [],
@@ -752,6 +755,7 @@ interface TranscriptState {
   compacted: boolean; // the session was compacted at least once
   asks: Map<string, { at: number; input: unknown }>; // id of each AskUserQuestion tool_use since the last prompt → its time and input
   workflows: Map<string, WorkflowLaunch & { at: number }>; // run id of each workflow this file launched → its launch
+  todos: number | null; // the items of its newest todo list (TodoWrite) not completed, null before it wrote one (isoplan-app#253)
   area: AreaState; // what its calls did in each folder, its turns' corrections and the prompts to check (areasOf)
 }
 
@@ -912,6 +916,7 @@ function newTranscriptState(): TranscriptState {
     compacted: false,
     asks: new Map(),
     workflows: new Map(),
+    todos: null,
     area: { tallies: new Map(), calls: new Map(), readings: new Map(), edited: new Set(), searched: new Set(), names: new Map(), turn: newTurn(null, 0), turns: [], rejected: false, asks: [] },
   };
 }
@@ -971,6 +976,7 @@ function foldLine(st: TranscriptState, line: string, home: string | null, isDir?
         if (names.length) st.spawnNames.set(c.id, names.map((x) => x.trim()));
       }
       if (c.name === ASK_TOOL && typeof c.id === "string") st.asks.set(c.id, { at, input: c.input });
+      if (c.name === TODO_TOOL && Array.isArray(c.input?.todos)) st.todos = c.input.todos.filter((t: Line) => t?.status !== "completed").length;
       const input = c.input || {};
       // The line's cwd is the folder the shell is in when the call runs: a lead's shell keeps a cd
       // between calls and its next lines carry the new folder; a subagent's shell starts each call

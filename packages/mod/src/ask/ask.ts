@@ -1,12 +1,13 @@
 // Asking the room (#49), as the receiver's agent does it through the plugin's ask_earlier_session tool: the
 // question goes to the office server on the session's short link, and the answer comes back from
 // the fork of the room's lead on its owner's machine. It never blocks the session for long (#45):
-// it polls askPolls times, askPollSeconds apart (runner.json, with the caps), and the server's own
-// news of the question cuts a wait short. However runner.json is set, the whole wait, the ask and
-// every check included, fits in MAX_WAIT_MS, well under the ten minutes Claude Code gives a
+// it waits askPolls times askPollSeconds (runner.json, with the caps) for the server's news of the
+// question, which the server sends on each change; nothing polls (#359). However runner.json is set,
+// the whole wait, the ask included, fits in MAX_WAIT_MS, well under the ten minutes Claude Code gives a
 // command the hooks module runs. With no answer by then, the agent is told to carry on: the question stays queued on
-// the server, and its end reaches the agent later as a note on one of its next tool results
-// (hooks/register.ts). An end shown here is acked (asked-ack), so the server doesn't send it again.
+// the server, and its end reaches the agent later, as a note on one of its next tool results or, once
+// it has ended its turn, as a turn of its own (hooks/register.ts). An end shown here is acked
+// (asked-ack), so the server doesn't send it again.
 //
 // `key` is the tool call's own id: sent again, the ask is the same question, so a retry after a
 // lost reply never asks twice.
@@ -24,7 +25,7 @@ export interface AskSettings {
   askPollSeconds: number;
 }
 
-// How long the server has to answer the ask and each check.
+// How long the server has to answer the ask.
 const ANSWER_MS = 20000;
 
 const isAsked = (id: string | null) => (m: OfficeServerMessage): m is AskedMessage => m.type === "asked" && (id === null || m.question === id);
@@ -60,26 +61,16 @@ export async function askRoom(link: SideLink, question: string, s: AskSettings, 
   }
   let latest: AskedMessage = first;
   const id = latest.question;
-  const pollMs = s.askPollSeconds * 1000;
+  const until = Math.min(deadline, now() + s.askPolls * s.askPollSeconds * 1000);
   try {
-    for (let poll = 1; poll <= s.askPolls && !over(latest) && left() > 0; poll++) {
-      // A change the server sends ends the wait early; otherwise the poll asks where it stands.
-      const pushed = await link.next(isAsked(id), Math.min(pollMs, left())).catch(() => null);
-      if (pushed?.type === "error") break;
-      if (pushed) {
-        latest = pushed;
-        continue;
-      }
-      if (left() <= 0) break;
-      link.send({ type: "ask-check", v: PROTOCOL_VERSION, question: id });
-      const checked = await link.next(isAsked(id), Math.min(ANSWER_MS, left()));
-      if (checked.type === "error") break;
-      latest = checked;
+    while (!over(latest) && until - now() > 0) {
+      const pushed = await link.next(isAsked(id), until - now()).catch(() => null);
+      if (!pushed || pushed.type === "error") break;
+      latest = pushed;
     }
     if (over(latest)) link.send({ type: "asked-ack", v: PROTOCOL_VERSION, question: id });
   } catch {
-    // The link went, or the last check ran out of time: what the server knows stands, and the end
-    // still arrives as a note.
+    // The link went: what the server knows stands, and the end still arrives later.
   }
   if (!over(latest)) return { text: waitText(latest) };
   const text = endText(latest, false, me);

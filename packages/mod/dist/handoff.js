@@ -5687,6 +5687,7 @@ const SessionFactSchema = object({
 	takesMessages: literal(true).optional(),
 	hooks: literal(true).optional(),
 	asksExperts: literal(true).optional(),
+	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
 });
 const TokenCount = number().int().nonnegative();
@@ -5855,7 +5856,8 @@ const ReportFactSchema = object({
 * submits the answers as the owner's own message. It never comes with `answerable` or `withheld`.
 * With neither, the floor shows the question read-only, and it is answered in the terminal.
 * `withheld`: the secret scan matched its text, or the patterns couldn't be read, so `questions` is
-* only a placeholder; it is answered in the terminal.
+* only a placeholder; it is answered in the terminal. `gate` (isoplan-app#363): a decision gate the
+* office server shows as a question, answered only by picking one of its options; a data layer never sends it.
 */
 const QuestionFactSchema = object({
 	id: string().min(1),
@@ -5874,7 +5876,69 @@ const QuestionFactSchema = object({
 	answerable: literal(true).optional(),
 	asMessage: literal(true).optional(),
 	withheld: literal(true).optional(),
+	gate: literal(true).optional(),
 	extra: Extra
+});
+/** The longest spec a task carries: MAX_TASK_LENGTH, so a task's spec fits a spin-off's task. */
+const MAX_TASK_SPEC_LENGTH = 4e3;
+/** A task's or an attempt's id, as the server gives it. */
+const TaskIdSchema = string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, `_` and `-`, at most 100");
+/**
+* Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
+* attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
+* person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled: its lead cancelled it. Done,
+* failed and cancelled are its end.
+*/
+const TaskStateSchema = _enum([
+	"ready",
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; failed once its session stopped without reporting and it was replaced or its task failed; cancelled when it stopped owning it otherwise. */
+const AttemptStateSchema = _enum([
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
+const OutcomeSchema = _enum(["succeeded", "failed"]);
+/**
+* A task, by its `id`. `spec`: what is to be done; null once the retention period after its last
+* change has deleted it, which for a settled task is when it settled. `deps`: the tasks it depends on, which must be done before an attempt starts.
+* `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
+* account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
+*/
+const TaskFactSchema = object({
+	id: TaskIdSchema,
+	spec: string().min(1).max(MAX_TASK_SPEC_LENGTH).nullable(),
+	deps: array(TaskIdSchema).max(50),
+	lead: string().min(1),
+	createdBy: object({
+		id: string().min(1),
+		name: string()
+	}),
+	state: TaskStateSchema,
+	attempt: TaskIdSchema.nullable(),
+	failures: number().int().min(0).max(3),
+	createdAt: Time,
+	settledAt: Time.optional()
+});
+/** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
+const AttemptFactSchema = object({
+	id: TaskIdSchema,
+	task: TaskIdSchema,
+	session: string().min(1),
+	state: AttemptStateSchema,
+	outcome: OutcomeSchema.nullable(),
+	startedAt: Time,
+	endedAt: Time.optional()
 });
 const FactsSchema = object({
 	session: SessionFactSchema,
@@ -6102,6 +6166,10 @@ const HelloMessageSchema = object({
 * `sharesWhatExpertInstancesLearn` (protocol 0.18.0, isoplan-app#366): this runner sends what its
 * instances' forks learn to their expert records, and takes what other instances learned, in the
 * messages of "What instances learn". The server sends none of them to a runner that didn't say it.
+* `taskStarts` (protocol 0.19.0, isoplan-app#253): this runner starts a session for a lead's task (a
+* start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
+* server sends `task` only to a runner that says it: one from before would drop the field and start
+* a session with no task.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6117,7 +6185,8 @@ const RunnerHelloMessageSchema = object({
 	hiddenStarts: literal(true).optional(),
 	canCreateExpertsFromSuggestions: literal(true).optional(),
 	expertInstances: literal(true).optional(),
-	sharesWhatExpertInstancesLearn: literal(true).optional()
+	sharesWhatExpertInstancesLearn: literal(true).optional(),
+	taskStarts: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6370,6 +6439,223 @@ const AskExpertMessageSchema = object({
 	question: string().trim().min(1).max(MAX_QUESTION_LENGTH),
 	blocking: boolean(),
 	key: string().min(1).max(100)
+});
+/** The longest text a task message carries: a report's three sentences, or an escalation's reason. */
+const MAX_TASK_MESSAGE_LENGTH = 4e3;
+const TaskKey = string().min(1).max(100);
+/** The sending session, as a lead, creates a task: `spec`, and `deps`, the tasks of its own that must be done first. */
+const TaskCreateMessageSchema = object({
+	type: literal("task-create"),
+	v: Version,
+	key: TaskKey,
+	spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+	deps: array(TaskIdSchema).max(50)
+});
+/**
+* The task's lead starts an attempt at `task`, by `session`, which then owns the task. Refused while
+* another attempt owns it and hasn't ended, once the task is settled, and until its deps are done.
+*/
+const AttemptStartMessageSchema = object({
+	type: literal("attempt-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
+* task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
+* counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
+* attempt before that. Either ends the attempt, so a second report from it is refused
+* `attempt-ended`. A report may name the `files` it changed and its pull request (`pr`, an http
+* link) (isoplan-app#360). `escalation`, with no outcome, files or pull request: the attempt is
+* blocked and its lead must act, so the task waits; `text` is its reason, and it may carry
+* `details` (isoplan-app#363). The lead is sent it (`task-escalation`).
+*/
+const TaskMessageSchema = object({
+	type: literal("task-message"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	kind: _enum(["report", "escalation"]),
+	outcome: OutcomeSchema.optional(),
+	text: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	files: array(string().trim().min(1).max(500)).max(100).optional(),
+	pr: url({ protocol: /^https?$/ }).max(500).optional(),
+	details: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional()
+}).superRefine((message, context) => {
+	if (message.kind === "report" !== (message.outcome !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["outcome"],
+		message: "a report has an outcome, and an escalation none"
+	});
+	if (message.kind === "escalation" && (message.files !== void 0 || message.pr !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["files"],
+		message: "only a report names files and a pull request"
+	});
+	if (message.kind === "report" && message.details !== void 0) context.addIssue({
+		code: "custom",
+		path: ["details"],
+		message: "only an escalation has details"
+	});
+});
+/**
+* The task's lead asks for a session to be started for `task` (isoplan-app#253, ADR 0014): a new
+* attempt, worked on by a headless session the lead's own Isoplan app runs as a driven session, in
+* a worktree of its own beside the lead's folder, whose first instruction is a brief with the task,
+* its attempt and the protocol's rules. Only a lead its person allowed to start sessions, or whose
+* person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
+* person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
+* them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
+* `no-machine` or `start-failed`. A start answered `waiting` is answered again under its key once it
+* went or didn't, down the lead's data layer link: `task` with `start` `started`, or `task-refused`.
+*/
+const TaskStartMessageSchema = object({
+	type: literal("task-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema
+});
+/**
+* The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
+* as when its session went off course: the attempt is cancelled and the task is ready for another, and
+* a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. One whose session stopped without
+* reporting comes failed instead, as the stop counted (isoplan-app#363). Without it, the task:
+* it is cancelled, and so is its attempt if that hasn't ended.
+*/
+const TaskCancelMessageSchema = object({
+	type: literal("task-cancel"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema.optional()
+});
+/**
+* The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+* own: the server stops sending its `task-report` again.
+*/
+const TaskReportAckMessageSchema = object({
+	type: literal("task-report-ack"),
+	v: Version,
+	attempt: TaskIdSchema
+});
+/** The longest answer a lead gives a question from one of its sessions (isoplan-app#361). */
+const MAX_LEAD_ANSWER_LENGTH = 8e3;
+/**
+* A session started for a task asks its lead a question (isoplan-app#361, ADR 0014), from the
+* session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
+* call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
+* while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
+* a task-message is. Its answer comes down the session's own link as an `asked`, again until it is
+* acked (`asked-ack`), as for a room question. A question whose attempt ended before an answer is
+* dropped and not sent: the session has ended its attempt, so it waits for nothing.
+*/
+const AskLeadMessageSchema = object({
+	type: literal("ask-lead"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH)
+});
+/** The lead's agent was shown the `lead-question` `question` (isoplan-app#361): the server stops sending it again. */
+const LeadQuestionAckMessageSchema = object({
+	type: literal("lead-question-ack"),
+	v: Version,
+	question: RequestId
+});
+/**
+* The lead answers `question`, asked of it by one of its sessions (isoplan-app#361), from its live
+* session. `key` is the tool call's id. Answered `asked`, the question as it stands: `answered`, with
+* the first answer it was given; or refused `unknown-question`, when no question of that id was asked
+* of this session, or `attempt-ended`, when the asker's attempt ended first.
+*/
+const LeadReplyMessageSchema = object({
+	type: literal("lead-reply"),
+	v: Version,
+	key: TaskKey,
+	question: RequestId,
+	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
+});
+/** The longest message a lead, or its person from the floor, sends a session it started (isoplan-app#362). */
+const MAX_LEAD_MESSAGE_LENGTH = 8e3;
+/**
+* The lead messages the session of `attempt`, one of its own (isoplan-app#362, ADR 0014), to steer it
+* or give it follow-up work. `key` is the tool call's id: sent again under it, it is the same message.
+* While the attempt owns its task and hasn't ended, the message waits for the session's turn to end
+* (`turn-end`). Once it has ended, reported or cancelled, and the task is done or ready, the message
+* starts a follow-up: a new attempt at the task, in the same session (`follow-up`). Answered `task`,
+* with `message`, saying which; or refused `not-lead`, when another session leads the task,
+* `not-owner`, when a later attempt owns it, `settled`, when it failed or was cancelled, or
+* `session-gone`, when the office no longer holds the session for a follow-up.
+*/
+const MessageSessionMessageSchema = object({
+	type: literal("message-session"),
+	v: Version,
+	key: TaskKey,
+	attempt: TaskIdSchema,
+	text: string().trim().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/** The session's agent was shown the `lead-message` `message` (isoplan-app#362): the server stops sending it again. */
+const LeadMessageAckMessageSchema = object({
+	type: literal("lead-message-ack"),
+	v: Version,
+	message: RequestId
+});
+/** The lead's agent was shown the `task-escalation` `escalation` (isoplan-app#363): the server stops sending it again. */
+const TaskEscalationAckMessageSchema = object({
+	type: literal("task-escalation-ack"),
+	v: Version,
+	escalation: RequestId
+});
+/**
+* A decision gate (isoplan-app#363, ADR 0014): a hold only a person opens, from the floor, by
+* picking one of its options, under the needs-you beacon on the asking agent. `key` is the tool
+* call's id: sent again under it, it is the same gate. Either from the session of `attempt`, which
+* owns `task` and hasn't ended, with its `options` (2 to MAX_GATE_OPTIONS, each label its own): the
+* task and the attempt are held, `needs-you`, until a person picks one; or from a lead its person
+* allowed to start sessions, asking to run `sessions` at once, more than its cap, with no task,
+* attempt or options: its person is offered to allow that many, which raises this lead's cap, or to
+* keep the cap. `question` says what is to be decided and why. Answered `gate`, `open`; or refused
+* as a task-message is, `gate-open` while a gate of the same attempt, or the lead's for sessions, is
+* open, `not-allowed` for a lead not allowed to start sessions, and `within-cap` when its cap allows
+* that many already. Once a person picks, or the gate's words were deleted before one did, `gate`
+* comes down the asker's own link, again until it acks it (`gate-ack`); a gate whose attempt ended
+* first is dropped, and not sent, as the session has ended its attempt.
+*/
+const TaskGateMessageSchema = object({
+	type: literal("task-gate"),
+	v: Version,
+	key: TaskKey,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH),
+	task: TaskIdSchema.optional(),
+	attempt: TaskIdSchema.optional(),
+	options: array(object({
+		label: string().trim().min(1).max(100),
+		description: string().trim().min(1).max(500).optional()
+	})).min(2).max(4).optional(),
+	sessions: number().int().min(2).max(20).optional()
+}).superRefine((m, context) => {
+	const forTask = m.task !== void 0 && m.attempt !== void 0 && m.options !== void 0 && m.sessions === void 0;
+	const forSessions = m.sessions !== void 0 && m.task === void 0 && m.attempt === void 0 && m.options === void 0;
+	if (!forTask && !forSessions) context.addIssue({
+		code: "custom",
+		path: ["sessions"],
+		message: "a gate names its task, attempt and options, or only how many sessions"
+	});
+	if (m.options && new Set(m.options.map((o) => o.label)).size !== m.options.length) context.addIssue({
+		code: "custom",
+		path: ["options"],
+		message: "each option's label is its own"
+	});
+});
+/** The asking session's agent was shown how the gate `gate` ended (isoplan-app#363): the server stops sending it again. */
+const GateAckMessageSchema = object({
+	type: literal("gate-ack"),
+	v: Version,
+	gate: RequestId
 });
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
@@ -6994,7 +7280,21 @@ discriminatedUnion("type", [
 	ExpertSetUpOfferedMessageSchema,
 	ExpertProofFailedMessageSchema,
 	ExpertInstanceLearnedMessageSchema,
-	ExpertLearnedWantedAfterMessageSchema
+	ExpertLearnedWantedAfterMessageSchema,
+	TaskCreateMessageSchema,
+	AttemptStartMessageSchema,
+	TaskMessageSchema,
+	TaskCancelMessageSchema,
+	TaskReportAckMessageSchema,
+	TaskStartMessageSchema,
+	AskLeadMessageSchema,
+	LeadQuestionAckMessageSchema,
+	LeadReplyMessageSchema,
+	MessageSessionMessageSchema,
+	LeadMessageAckMessageSchema,
+	TaskEscalationAckMessageSchema,
+	TaskGateMessageSchema,
+	GateAckMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7170,6 +7470,8 @@ const HandedOverMessageSchema = object({
 * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
 * answer describes. From 0.17.0 no office sends one for an expert's question, which the asker's own
 * runner answers, though an office from before 0.17.0 may still send a late end.
+* A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
+* session, and `owner` is the lead's person.
 */
 const AskedMessageSchema = object({
 	type: literal("asked"),
@@ -7191,7 +7493,8 @@ const AskedMessageSchema = object({
 	expert: ExpertNameSchema.optional(),
 	code: ExpertCodeSchema.optional(),
 	commit: Commit.optional(),
-	branch: BranchName.optional()
+	branch: BranchName.optional(),
+	lead: string().min(1).optional()
 });
 /**
 * Whether this session may ask `room` now (#49), sent down its own link when it connects in a room
@@ -7246,8 +7549,31 @@ const DriveMessageSchema = discriminatedUnion("kind", [
 			"desktop",
 			"driven"
 		]).optional(),
-		hidden: boolean().optional()
+		hidden: boolean().optional(),
+		task: object({
+			id: TaskIdSchema,
+			attempt: TaskIdSchema,
+			spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+			lead: DrivenSessionId,
+			session: uuid()
+		}).optional()
 	}).superRefine((message, context) => {
+		if (message.task !== void 0) {
+			for (const key of [
+				"room",
+				"folder",
+				"branch",
+				"roomSessions",
+				"mode",
+				"hidden",
+				"instruction"
+			]) if (message[key] !== void 0) context.addIssue({
+				code: "custom",
+				path: [key],
+				message: "a start for a task opens beside its lead's folder, with the runner's brief"
+			});
+			return;
+		}
 		if (message.hidden && message.mode === "orca") context.addIssue({
 			code: "custom",
 			path: ["hidden"],
@@ -7604,6 +7930,266 @@ const expertInstanceLearnedReceived = {
 	expertRecordId: ExpertRecordIdSchema,
 	id: WhatWasLearnedIdSchema
 };
+/**
+* The answer to `expert-instance-learned`, by its `id` (protocol 0.18.0): `kept`, at `arrivalNumber`
+* in the record; `removed`, it was kept and removed on the card since; or `refused`, for its `reason`
+* (`not-an-instance-here`: the runner sends it again after its next listing, and on its timer). A
+* repeat of the same id gets the same answer. Only `kept` carries an arrival number.
+*/
+const ExpertInstanceLearnedReceivedMessageSchema = discriminatedUnion("outcome", [
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal("kept"),
+		arrivalNumber: ArrivalNumber
+	}),
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal("removed"),
+		arrivalNumber: NoArrivalNumber
+	}),
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal("refused"),
+		reason: WhatWasLearnedRefusal,
+		arrivalNumber: NoArrivalNumber
+	})
+]);
+/**
+* Entries of the record `expertRecordId` after `afterArrivalNumber`, in arrival order (protocol
+* 0.18.0): in answer to `expert-learned-wanted-after`, in as many messages as it takes, each at most
+* MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE entries, each continuing from the one before, `more` on
+* all but the last; then pushed on that connection as entries arrive, each continuing from the last
+* sent. `chain` is the chain at its last entry, or at `afterArrivalNumber` when it carries none.
+* `lastArrivalNumber` is the server's last for the record, at or above every entry's. `startedAgain`,
+* on the first message of an answer only, which then starts from 0: the number asked after is beyond
+* the server's last, or the chain asked with isn't the server's at that number (a restored server).
+*/
+const ExpertLearnedSinceMessageSchema = object({
+	type: literal("expert-learned-since"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	afterArrivalNumber: ArrivalNumberOrNone,
+	entries: array(WhatWasLearnedEntrySchema).max(100),
+	chain: ArrivalChain,
+	lastArrivalNumber: ArrivalNumberOrNone,
+	startedAgain: literal(true).optional(),
+	more: literal(true).optional()
+}).superRefine((message, context) => {
+	let before = message.afterArrivalNumber;
+	message.entries.forEach((entry, i) => {
+		if (entry.arrivalNumber <= before) context.addIssue({
+			code: "custom",
+			path: [
+				"entries",
+				i,
+				"arrivalNumber"
+			],
+			message: `above ${before}: each entry's arrival number is above the one before it, the first above afterArrivalNumber`
+		});
+		if (entry.arrivalNumber > message.lastArrivalNumber) context.addIssue({
+			code: "custom",
+			path: [
+				"entries",
+				i,
+				"arrivalNumber"
+			],
+			message: `at most lastArrivalNumber, ${message.lastArrivalNumber}`
+		});
+		before = Math.max(before, entry.arrivalNumber);
+	});
+	if (message.startedAgain && message.afterArrivalNumber !== 0) context.addIssue({
+		code: "custom",
+		path: ["startedAgain"],
+		message: "only on an answer from 0: afterArrivalNumber 0"
+	});
+});
+/**
+* The answer to an `expert-learned-wanted-after` the server can't take (protocol 0.18.0), so the
+* runner is never left waiting: `record-gone`, and the runner deletes what it has of that record;
+* `not-an-instance-here`, and it asks again after its next listing, and on its timer.
+*/
+const ExpertLearnedWantedAfterRefusedMessageSchema = object({
+	type: literal("expert-learned-wanted-after-refused"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	reason: WhatWasLearnedRefusal
+});
+/**
+* How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
+* session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
+* already, its person's `cap`: the start goes once one of them settles.
+*/
+const TaskStartSchema = discriminatedUnion("state", [object({
+	state: literal("started"),
+	session: DrivenSessionId
+}), object({
+	state: literal("waiting"),
+	running: number().int().nonnegative(),
+	cap: number().int().positive().max(20)
+})]);
+/**
+* How a `message-session` went (isoplan-app#362): the message `id`, for `session`, on `attempt`.
+* `turn-end`: the attempt is working, so the session is given the message once its turn ends.
+* `follow-up`: the attempt had ended, so `attempt` is a new one at the task, in the same session,
+* which it reports once; the session is woken with the message.
+*/
+const SessionMessageSentSchema = object({
+	id: RequestId,
+	delivery: _enum(["turn-end", "follow-up"]),
+	attempt: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.19.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
+* `steered` (isoplan-app#364): sent on the lead's own link, under a key of the server's, when the lead's person took a step on its
+* task from the floor, so the lead is woken with it: `stopped` the attempt that owned it and its session, leaving it ready;
+* `cancelled` it, stopping the session of its open attempt; or `retried` it, with `start` saying the new session started.
+*/
+const TaskAnswerMessageSchema = object({
+	type: literal("task"),
+	v: Version,
+	key: TaskKey,
+	task: TaskFactSchema,
+	attempts: array(AttemptFactSchema),
+	start: TaskStartSchema.optional(),
+	message: SessionMessageSentSchema.optional(),
+	steered: _enum([
+		"stopped",
+		"cancelled",
+		"retried"
+	]).optional()
+});
+/**
+* Why a task message was refused (protocol 0.19.0), by a stable code. unknown-session: the server
+* doesn't hold the sending session for its person yet. unknown-task: no task of this
+* session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
+* task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
+* deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
+* failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
+* the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
+* For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
+* sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
+* start-failed: it couldn't start one, and the attempt was cancelled.
+* For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
+* For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up;
+* at-cap: a follow-up would take the lead past the sessions its person lets it have running at once. Its attempt-open also
+* means a session waits to start for the task, and its settled a done task that a task started since depends on.
+* For a task-gate (isoplan-app#363): gate-open: a gate of the same attempt, or the lead's for sessions, is open;
+* within-cap: the lead's cap allows that many sessions already.
+*/
+const TaskRefusalSchema = _enum([
+	"unknown-session",
+	"unknown-task",
+	"not-lead",
+	"settled",
+	"attempt-open",
+	"deps-not-done",
+	"dep-ended",
+	"not-owner",
+	"attempt-ended",
+	"not-allowed",
+	"no-machine",
+	"start-failed",
+	"unknown-question",
+	"session-gone",
+	"at-cap",
+	"gate-open",
+	"within-cap"
+]);
+/** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
+const TaskRefusedMessageSchema = object({
+	type: literal("task-refused"),
+	v: Version,
+	key: TaskKey,
+	code: TaskRefusalSchema,
+	instead: Detail
+});
+/**
+* Whether a session may start sessions for its tasks (isoplan-app#253, ADR 0013, ADR 0014), sent on
+* its own link whenever that changes, to a session that was offered it or may: `allowed`, its person
+* allowed it, or always allows their leads; `offer`, while it isn't allowed, that Isoplan offers it
+* on the floor, as the lead's todo list has `open` items not done, until its person allows or
+* dismisses it; `cap`, how many sessions it may have running at once. A session from before reads
+* no such message and drops it.
+*/
+const LeadRightsMessageSchema = object({
+	type: literal("lead-rights"),
+	v: Version,
+	allowed: boolean(),
+	offer: object({ open: number().int().positive() }).nullable(),
+	cap: number().int().positive().max(20)
+});
+/**
+* The session works on `attempt` of `task`, for the lead session `lead` (isoplan-app#360), sent on
+* its own link once while that attempt owns the task and hasn't ended: it may report, once.
+*/
+const AttemptRightsMessageSchema = object({
+	type: literal("attempt-rights"),
+	v: Version,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	lead: string().min(1)
+});
+/**
+* A report from the session of one of the lead's attempts (isoplan-app#360), sent on the lead's own
+* link once the server took it, so a lead that has ended its turn is woken with it: the task as it
+* stands after it, the attempt that reported, and the report's `text`, `files` and `pr`. It is sent
+* again when the lead next links, and every few minutes, until the lead acks it (`task-report-ack`)
+* or its text is deleted, so the same report may come more than once.
+*/
+const TaskReportMessageSchema = object({
+	type: literal("task-report"),
+	v: Version,
+	task: TaskFactSchema,
+	attempt: AttemptFactSchema.extend({ outcome: OutcomeSchema }),
+	text: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	files: array(string().min(1).max(500)).max(100).optional(),
+	pr: url({ protocol: /^https?$/ }).max(500).optional()
+});
+/**
+* A question from `session`, which works on `attempt` of `task`, one of the lead's (isoplan-app#361),
+* sent on the lead's own link so a lead that has ended its turn is woken with it. The lead answers it
+* by its id with `lead-reply`. It is sent again every few minutes until the lead acks it
+* (`lead-question-ack`), and whenever the lead links again until it answers it, acked or not, so a
+* lead whose hooks module started again can still reply; the same question may come more than once.
+*/
+const LeadQuestionMessageSchema = object({
+	type: literal("lead-question"),
+	v: Version,
+	question: RequestId,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	session: string().min(1),
+	text: string().min(1).max(MAX_QUESTION_LENGTH)
+});
+/**
+* A message to this session from its lead, or from the lead's person on the floor (`from`), on
+* `attempt` of `task` (isoplan-app#362), sent on the session's own link. With `followUp`, `attempt`
+* is a new attempt at the task, started by the message, which the session reports once; without, it
+* steers the attempt the session works on, and is given to its agent once its turn ends. It is sent
+* again when the session links, and every few minutes, until it acks it (`lead-message-ack`), so the
+* same message may come more than once.
+*/
+const LeadMessageSchema = object({
+	type: literal("lead-message"),
+	v: Version,
+	message: RequestId,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	lead: string().min(1),
+	from: _enum(["lead", "person"]),
+	followUp: boolean(),
+	text: string().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/**
+* Why a session started for a task stopped without reporting (isoplan-app#363): `exited`, its
+* Isoplan app said its process ended (it crashed, or was stopped or removed); `lost`, its Isoplan app
+* no longer lists it, so it can't be opened again. Silence alone is never taken for either.
+*/
+const TaskStopSchema = _enum(["exited", "lost"]);
 const OfficeServerMessageSchema = discriminatedUnion("type", [
 	RepairMessageSchema,
 	WelcomeMessageSchema,
@@ -7631,70 +8217,43 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	SetUpExpertInstanceMessageSchema,
 	ExpertSetUpOfferEndedMessageSchema,
 	ExpertQuestionsAskedOnYourOtherComputersMessageSchema,
-	discriminatedUnion("outcome", [
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal("kept"),
-			arrivalNumber: ArrivalNumber
-		}),
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal("removed"),
-			arrivalNumber: NoArrivalNumber
-		}),
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal("refused"),
-			reason: WhatWasLearnedRefusal,
-			arrivalNumber: NoArrivalNumber
-		})
-	]),
+	ExpertInstanceLearnedReceivedMessageSchema,
+	ExpertLearnedSinceMessageSchema,
+	ExpertLearnedWantedAfterRefusedMessageSchema,
+	TaskAnswerMessageSchema,
+	TaskRefusedMessageSchema,
+	LeadRightsMessageSchema,
+	AttemptRightsMessageSchema,
+	TaskReportMessageSchema,
+	LeadQuestionMessageSchema,
+	LeadMessageSchema,
 	object({
-		type: literal("expert-learned-since"),
+		type: literal("task-escalation"),
 		v: Version,
-		key: ExpertNameSchema,
-		expertRecordId: ExpertRecordIdSchema,
-		afterArrivalNumber: ArrivalNumberOrNone,
-		entries: array(WhatWasLearnedEntrySchema).max(100),
-		chain: ArrivalChain,
-		lastArrivalNumber: ArrivalNumberOrNone,
-		startedAgain: literal(true).optional(),
-		more: literal(true).optional()
-	}).superRefine((message, context) => {
-		let before = message.afterArrivalNumber;
-		message.entries.forEach((entry, i) => {
-			if (entry.arrivalNumber <= before) context.addIssue({
-				code: "custom",
-				path: [
-					"entries",
-					i,
-					"arrivalNumber"
-				],
-				message: `above ${before}: each entry's arrival number is above the one before it, the first above afterArrivalNumber`
-			});
-			if (entry.arrivalNumber > message.lastArrivalNumber) context.addIssue({
-				code: "custom",
-				path: [
-					"entries",
-					i,
-					"arrivalNumber"
-				],
-				message: `at most lastArrivalNumber, ${message.lastArrivalNumber}`
-			});
-			before = Math.max(before, entry.arrivalNumber);
-		});
-		if (message.startedAgain && message.afterArrivalNumber !== 0) context.addIssue({
-			code: "custom",
-			path: ["startedAgain"],
-			message: "only on an answer from 0: afterArrivalNumber 0"
-		});
+		escalation: RequestId,
+		task: TaskFactSchema,
+		attempt: AttemptFactSchema,
+		reason: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+		details: string().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
+		stop: TaskStopSchema.optional()
 	}),
 	object({
-		type: literal("expert-learned-wanted-after-refused"),
+		type: literal("gate"),
 		v: Version,
-		key: ExpertNameSchema,
-		expertRecordId: ExpertRecordIdSchema,
-		reason: WhatWasLearnedRefusal
+		key: TaskKey,
+		gate: RequestId,
+		state: _enum([
+			"open",
+			"opened",
+			"dropped"
+		]),
+		task: TaskIdSchema.optional(),
+		attempt: TaskIdSchema.optional(),
+		sessions: number().int().min(2).max(20).optional(),
+		choice: string().min(1).max(100).optional(),
+		by: string().min(1).optional(),
+		cap: number().int().positive().max(20).optional(),
+		note: Detail.optional()
 	})
 ]);
 /** Validates a message a data layer received from an office server. */

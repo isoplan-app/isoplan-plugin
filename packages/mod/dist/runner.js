@@ -5720,6 +5720,7 @@ const SessionFactSchema = object({
 	takesMessages: literal$1(true).optional(),
 	hooks: literal$1(true).optional(),
 	asksExperts: literal$1(true).optional(),
+	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
 });
 const TokenCount = number().int().nonnegative();
@@ -5888,7 +5889,8 @@ const ReportFactSchema = object({
 * submits the answers as the owner's own message. It never comes with `answerable` or `withheld`.
 * With neither, the floor shows the question read-only, and it is answered in the terminal.
 * `withheld`: the secret scan matched its text, or the patterns couldn't be read, so `questions` is
-* only a placeholder; it is answered in the terminal.
+* only a placeholder; it is answered in the terminal. `gate` (isoplan-app#363): a decision gate the
+* office server shows as a question, answered only by picking one of its options; a data layer never sends it.
 */
 const QuestionFactSchema = object({
 	id: string().min(1),
@@ -5907,7 +5909,69 @@ const QuestionFactSchema = object({
 	answerable: literal$1(true).optional(),
 	asMessage: literal$1(true).optional(),
 	withheld: literal$1(true).optional(),
+	gate: literal$1(true).optional(),
 	extra: Extra
+});
+/** The longest spec a task carries: MAX_TASK_LENGTH, so a task's spec fits a spin-off's task. */
+const MAX_TASK_SPEC_LENGTH = 4e3;
+/** A task's or an attempt's id, as the server gives it. */
+const TaskIdSchema = string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, `_` and `-`, at most 100");
+/**
+* Where a task stands. ready: it can be attempted (again, after a failed attempt). working: its
+* attempt is at it. waiting: its attempt escalated, and its lead must act. needs-you: it is held for a
+* person. done: an attempt succeeded. failed: MAX_FAILED_ATTEMPTS attempts failed. cancelled: its lead cancelled it. Done,
+* failed and cancelled are its end.
+*/
+const TaskStateSchema = _enum([
+	"ready",
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** Where an attempt stands: as its task, while it owns it; done or failed once it reported; failed once its session stopped without reporting and it was replaced or its task failed; cancelled when it stopped owning it otherwise. */
+const AttemptStateSchema = _enum([
+	"working",
+	"waiting",
+	"needs-you",
+	"done",
+	"failed",
+	"cancelled"
+]);
+/** What a report says of its task (isoplan-app CONTEXT.md, Outcome). */
+const OutcomeSchema = _enum(["succeeded", "failed"]);
+/**
+* A task, by its `id`. `spec`: what is to be done; null once the retention period after its last
+* change has deleted it, which for a settled task is when it settled. `deps`: the tasks it depends on, which must be done before an attempt starts.
+* `lead`: the session that created it, which alone starts its attempts; `createdBy`: that session's
+* account. `attempt`: its latest attempt, which owns it; `failures`: how many of its attempts failed.
+*/
+const TaskFactSchema = object({
+	id: TaskIdSchema,
+	spec: string().min(1).max(MAX_TASK_SPEC_LENGTH).nullable(),
+	deps: array(TaskIdSchema).max(50),
+	lead: string().min(1),
+	createdBy: object({
+		id: string().min(1),
+		name: string()
+	}),
+	state: TaskStateSchema,
+	attempt: TaskIdSchema.nullable(),
+	failures: number().int().min(0).max(3),
+	createdAt: Time,
+	settledAt: Time.optional()
+});
+/** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
+const AttemptFactSchema = object({
+	id: TaskIdSchema,
+	task: TaskIdSchema,
+	session: string().min(1),
+	state: AttemptStateSchema,
+	outcome: OutcomeSchema.nullable(),
+	startedAt: Time,
+	endedAt: Time.optional()
 });
 const FactsSchema = object({
 	session: SessionFactSchema,
@@ -6133,6 +6197,10 @@ const HelloMessageSchema = object({
 * `sharesWhatExpertInstancesLearn` (protocol 0.18.0, isoplan-app#366): this runner sends what its
 * instances' forks learn to their expert records, and takes what other instances learned, in the
 * messages of "What instances learn". The server sends none of them to a runner that didn't say it.
+* `taskStarts` (protocol 0.19.0, isoplan-app#253): this runner starts a session for a lead's task (a
+* start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
+* server sends `task` only to a runner that says it: one from before would drop the field and start
+* a session with no task.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal$1("runner"),
@@ -6148,7 +6216,8 @@ const RunnerHelloMessageSchema = object({
 	hiddenStarts: literal$1(true).optional(),
 	canCreateExpertsFromSuggestions: literal$1(true).optional(),
 	expertInstances: literal$1(true).optional(),
-	sharesWhatExpertInstancesLearn: literal$1(true).optional()
+	sharesWhatExpertInstancesLearn: literal$1(true).optional(),
+	taskStarts: literal$1(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6406,6 +6475,223 @@ const AskExpertMessageSchema = object({
 	question: string().trim().min(1).max(MAX_QUESTION_LENGTH),
 	blocking: boolean(),
 	key: string().min(1).max(100)
+});
+/** The longest text a task message carries: a report's three sentences, or an escalation's reason. */
+const MAX_TASK_MESSAGE_LENGTH = 4e3;
+const TaskKey = string().min(1).max(100);
+/** The sending session, as a lead, creates a task: `spec`, and `deps`, the tasks of its own that must be done first. */
+const TaskCreateMessageSchema = object({
+	type: literal$1("task-create"),
+	v: Version,
+	key: TaskKey,
+	spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+	deps: array(TaskIdSchema).max(50)
+});
+/**
+* The task's lead starts an attempt at `task`, by `session`, which then owns the task. Refused while
+* another attempt owns it and hasn't ended, once the task is settled, and until its deps are done.
+*/
+const AttemptStartMessageSchema = object({
+	type: literal$1("attempt-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* A message that moves `task`, from the session of `attempt`, refused unless that attempt owns the
+* task and hasn't ended. `report`, with an `outcome`: `succeeded` settles the task done; `failed`
+* counts toward MAX_FAILED_ATTEMPTS, after which the task fails, and leaves it ready for another
+* attempt before that. Either ends the attempt, so a second report from it is refused
+* `attempt-ended`. A report may name the `files` it changed and its pull request (`pr`, an http
+* link) (isoplan-app#360). `escalation`, with no outcome, files or pull request: the attempt is
+* blocked and its lead must act, so the task waits; `text` is its reason, and it may carry
+* `details` (isoplan-app#363). The lead is sent it (`task-escalation`).
+*/
+const TaskMessageSchema = object({
+	type: literal$1("task-message"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	kind: _enum(["report", "escalation"]),
+	outcome: OutcomeSchema.optional(),
+	text: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	files: array(string().trim().min(1).max(500)).max(100).optional(),
+	pr: url({ protocol: /^https?$/ }).max(500).optional(),
+	details: string().trim().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional()
+}).superRefine((message, context) => {
+	if (message.kind === "report" !== (message.outcome !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["outcome"],
+		message: "a report has an outcome, and an escalation none"
+	});
+	if (message.kind === "escalation" && (message.files !== void 0 || message.pr !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["files"],
+		message: "only a report names files and a pull request"
+	});
+	if (message.kind === "report" && message.details !== void 0) context.addIssue({
+		code: "custom",
+		path: ["details"],
+		message: "only an escalation has details"
+	});
+});
+/**
+* The task's lead asks for a session to be started for `task` (isoplan-app#253, ADR 0014): a new
+* attempt, worked on by a headless session the lead's own Isoplan app runs as a driven session, in
+* a worktree of its own beside the lead's folder, whose first instruction is a brief with the task,
+* its attempt and the protocol's rules. Only a lead its person allowed to start sessions, or whose
+* person always allows it, may: otherwise it is refused `not-allowed`. While the lead has its
+* person's cap of sessions running (its tasks' open attempts), the start waits, and goes once one of
+* them settles. Answered `task`, with `start`; refused as an attempt-start is, and `not-allowed`,
+* `no-machine` or `start-failed`. A start answered `waiting` is answered again under its key once it
+* went or didn't, down the lead's data layer link: `task` with `start` `started`, or `task-refused`.
+*/
+const TaskStartMessageSchema = object({
+	type: literal$1("task-start"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema
+});
+/**
+* The task's lead cancels. With `attempt`, only that attempt, which owns the task and hasn't ended,
+* as when its session went off course: the attempt is cancelled and the task is ready for another, and
+* a cancelled attempt doesn't count toward MAX_FAILED_ATTEMPTS. One whose session stopped without
+* reporting comes failed instead, as the stop counted (isoplan-app#363). Without it, the task:
+* it is cancelled, and so is its attempt if that hasn't ended.
+*/
+const TaskCancelMessageSchema = object({
+	type: literal$1("task-cancel"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema.optional()
+});
+/**
+* The lead's agent was shown the report of `attempt` (isoplan-app#360), as a note or a turn of its
+* own: the server stops sending its `task-report` again.
+*/
+const TaskReportAckMessageSchema = object({
+	type: literal$1("task-report-ack"),
+	v: Version,
+	attempt: TaskIdSchema
+});
+/** The longest answer a lead gives a question from one of its sessions (isoplan-app#361). */
+const MAX_LEAD_ANSWER_LENGTH = 8e3;
+/**
+* A session started for a task asks its lead a question (isoplan-app#361, ADR 0014), from the
+* session of `attempt`, which owns `task` and hasn't ended, then ends its turn. `key` is the tool
+* call's id: asked again under it, it is the same question. Answered `asked` with `lead`: `queued`
+* while the lead's link is down, `asking` once the lead was sent it (`lead-question`); or refused as
+* a task-message is. Its answer comes down the session's own link as an `asked`, again until it is
+* acked (`asked-ack`), as for a room question. A question whose attempt ended before an answer is
+* dropped and not sent: the session has ended its attempt, so it waits for nothing.
+*/
+const AskLeadMessageSchema = object({
+	type: literal$1("ask-lead"),
+	v: Version,
+	key: TaskKey,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH)
+});
+/** The lead's agent was shown the `lead-question` `question` (isoplan-app#361): the server stops sending it again. */
+const LeadQuestionAckMessageSchema = object({
+	type: literal$1("lead-question-ack"),
+	v: Version,
+	question: RequestId
+});
+/**
+* The lead answers `question`, asked of it by one of its sessions (isoplan-app#361), from its live
+* session. `key` is the tool call's id. Answered `asked`, the question as it stands: `answered`, with
+* the first answer it was given; or refused `unknown-question`, when no question of that id was asked
+* of this session, or `attempt-ended`, when the asker's attempt ended first.
+*/
+const LeadReplyMessageSchema = object({
+	type: literal$1("lead-reply"),
+	v: Version,
+	key: TaskKey,
+	question: RequestId,
+	answer: string().trim().min(1).max(MAX_LEAD_ANSWER_LENGTH)
+});
+/** The longest message a lead, or its person from the floor, sends a session it started (isoplan-app#362). */
+const MAX_LEAD_MESSAGE_LENGTH = 8e3;
+/**
+* The lead messages the session of `attempt`, one of its own (isoplan-app#362, ADR 0014), to steer it
+* or give it follow-up work. `key` is the tool call's id: sent again under it, it is the same message.
+* While the attempt owns its task and hasn't ended, the message waits for the session's turn to end
+* (`turn-end`). Once it has ended, reported or cancelled, and the task is done or ready, the message
+* starts a follow-up: a new attempt at the task, in the same session (`follow-up`). Answered `task`,
+* with `message`, saying which; or refused `not-lead`, when another session leads the task,
+* `not-owner`, when a later attempt owns it, `settled`, when it failed or was cancelled, or
+* `session-gone`, when the office no longer holds the session for a follow-up.
+*/
+const MessageSessionMessageSchema = object({
+	type: literal$1("message-session"),
+	v: Version,
+	key: TaskKey,
+	attempt: TaskIdSchema,
+	text: string().trim().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/** The session's agent was shown the `lead-message` `message` (isoplan-app#362): the server stops sending it again. */
+const LeadMessageAckMessageSchema = object({
+	type: literal$1("lead-message-ack"),
+	v: Version,
+	message: RequestId
+});
+/** The lead's agent was shown the `task-escalation` `escalation` (isoplan-app#363): the server stops sending it again. */
+const TaskEscalationAckMessageSchema = object({
+	type: literal$1("task-escalation-ack"),
+	v: Version,
+	escalation: RequestId
+});
+/**
+* A decision gate (isoplan-app#363, ADR 0014): a hold only a person opens, from the floor, by
+* picking one of its options, under the needs-you beacon on the asking agent. `key` is the tool
+* call's id: sent again under it, it is the same gate. Either from the session of `attempt`, which
+* owns `task` and hasn't ended, with its `options` (2 to MAX_GATE_OPTIONS, each label its own): the
+* task and the attempt are held, `needs-you`, until a person picks one; or from a lead its person
+* allowed to start sessions, asking to run `sessions` at once, more than its cap, with no task,
+* attempt or options: its person is offered to allow that many, which raises this lead's cap, or to
+* keep the cap. `question` says what is to be decided and why. Answered `gate`, `open`; or refused
+* as a task-message is, `gate-open` while a gate of the same attempt, or the lead's for sessions, is
+* open, `not-allowed` for a lead not allowed to start sessions, and `within-cap` when its cap allows
+* that many already. Once a person picks, or the gate's words were deleted before one did, `gate`
+* comes down the asker's own link, again until it acks it (`gate-ack`); a gate whose attempt ended
+* first is dropped, and not sent, as the session has ended its attempt.
+*/
+const TaskGateMessageSchema = object({
+	type: literal$1("task-gate"),
+	v: Version,
+	key: TaskKey,
+	question: string().trim().min(1).max(MAX_QUESTION_LENGTH),
+	task: TaskIdSchema.optional(),
+	attempt: TaskIdSchema.optional(),
+	options: array(object({
+		label: string().trim().min(1).max(100),
+		description: string().trim().min(1).max(500).optional()
+	})).min(2).max(4).optional(),
+	sessions: number().int().min(2).max(20).optional()
+}).superRefine((m, context) => {
+	const forTask = m.task !== void 0 && m.attempt !== void 0 && m.options !== void 0 && m.sessions === void 0;
+	const forSessions = m.sessions !== void 0 && m.task === void 0 && m.attempt === void 0 && m.options === void 0;
+	if (!forTask && !forSessions) context.addIssue({
+		code: "custom",
+		path: ["sessions"],
+		message: "a gate names its task, attempt and options, or only how many sessions"
+	});
+	if (m.options && new Set(m.options.map((o) => o.label)).size !== m.options.length) context.addIssue({
+		code: "custom",
+		path: ["options"],
+		message: "each option's label is its own"
+	});
+});
+/** The asking session's agent was shown how the gate `gate` ended (isoplan-app#363): the server stops sending it again. */
+const GateAckMessageSchema = object({
+	type: literal$1("gate-ack"),
+	v: Version,
+	gate: RequestId
 });
 /** The most dismissed areas an `expert-creation-suggestion-dismissals` lists. */
 const MAX_EXPERT_CREATION_SUGGESTION_DISMISSALS = 1e3;
@@ -7061,7 +7347,21 @@ discriminatedUnion("type", [
 	ExpertSetUpOfferedMessageSchema,
 	ExpertProofFailedMessageSchema,
 	ExpertInstanceLearnedMessageSchema,
-	ExpertLearnedWantedAfterMessageSchema
+	ExpertLearnedWantedAfterMessageSchema,
+	TaskCreateMessageSchema,
+	AttemptStartMessageSchema,
+	TaskMessageSchema,
+	TaskCancelMessageSchema,
+	TaskReportAckMessageSchema,
+	TaskStartMessageSchema,
+	AskLeadMessageSchema,
+	LeadQuestionAckMessageSchema,
+	LeadReplyMessageSchema,
+	MessageSessionMessageSchema,
+	LeadMessageAckMessageSchema,
+	TaskEscalationAckMessageSchema,
+	TaskGateMessageSchema,
+	GateAckMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -7237,6 +7537,8 @@ const HandedOverMessageSchema = object({
 * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
 * answer describes. From 0.17.0 no office sends one for an expert's question, which the asker's own
 * runner answers, though an office from before 0.17.0 may still send a late end.
+* A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
+* session, and `owner` is the lead's person.
 */
 const AskedMessageSchema = object({
 	type: literal$1("asked"),
@@ -7258,7 +7560,8 @@ const AskedMessageSchema = object({
 	expert: ExpertNameSchema.optional(),
 	code: ExpertCodeSchema.optional(),
 	commit: Commit.optional(),
-	branch: BranchName.optional()
+	branch: BranchName.optional(),
+	lead: string().min(1).optional()
 });
 /**
 * Whether this session may ask `room` now (#49), sent down its own link when it connects in a room
@@ -7313,8 +7616,31 @@ const DriveMessageSchema = discriminatedUnion("kind", [
 			"desktop",
 			"driven"
 		]).optional(),
-		hidden: boolean().optional()
+		hidden: boolean().optional(),
+		task: object({
+			id: TaskIdSchema,
+			attempt: TaskIdSchema,
+			spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
+			lead: DrivenSessionId,
+			session: uuid()
+		}).optional()
 	}).superRefine((message, context) => {
+		if (message.task !== void 0) {
+			for (const key of [
+				"room",
+				"folder",
+				"branch",
+				"roomSessions",
+				"mode",
+				"hidden",
+				"instruction"
+			]) if (message[key] !== void 0) context.addIssue({
+				code: "custom",
+				path: [key],
+				message: "a start for a task opens beside its lead's folder, with the runner's brief"
+			});
+			return;
+		}
 		if (message.hidden && message.mode === "orca") context.addIssue({
 			code: "custom",
 			path: ["hidden"],
@@ -7671,6 +7997,266 @@ const expertInstanceLearnedReceived = {
 	expertRecordId: ExpertRecordIdSchema,
 	id: WhatWasLearnedIdSchema
 };
+/**
+* The answer to `expert-instance-learned`, by its `id` (protocol 0.18.0): `kept`, at `arrivalNumber`
+* in the record; `removed`, it was kept and removed on the card since; or `refused`, for its `reason`
+* (`not-an-instance-here`: the runner sends it again after its next listing, and on its timer). A
+* repeat of the same id gets the same answer. Only `kept` carries an arrival number.
+*/
+const ExpertInstanceLearnedReceivedMessageSchema = discriminatedUnion("outcome", [
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal$1("kept"),
+		arrivalNumber: ArrivalNumber
+	}),
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal$1("removed"),
+		arrivalNumber: NoArrivalNumber
+	}),
+	object({
+		...expertInstanceLearnedReceived,
+		outcome: literal$1("refused"),
+		reason: WhatWasLearnedRefusal,
+		arrivalNumber: NoArrivalNumber
+	})
+]);
+/**
+* Entries of the record `expertRecordId` after `afterArrivalNumber`, in arrival order (protocol
+* 0.18.0): in answer to `expert-learned-wanted-after`, in as many messages as it takes, each at most
+* MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE entries, each continuing from the one before, `more` on
+* all but the last; then pushed on that connection as entries arrive, each continuing from the last
+* sent. `chain` is the chain at its last entry, or at `afterArrivalNumber` when it carries none.
+* `lastArrivalNumber` is the server's last for the record, at or above every entry's. `startedAgain`,
+* on the first message of an answer only, which then starts from 0: the number asked after is beyond
+* the server's last, or the chain asked with isn't the server's at that number (a restored server).
+*/
+const ExpertLearnedSinceMessageSchema = object({
+	type: literal$1("expert-learned-since"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	afterArrivalNumber: ArrivalNumberOrNone,
+	entries: array(WhatWasLearnedEntrySchema).max(100),
+	chain: ArrivalChain,
+	lastArrivalNumber: ArrivalNumberOrNone,
+	startedAgain: literal$1(true).optional(),
+	more: literal$1(true).optional()
+}).superRefine((message, context) => {
+	let before = message.afterArrivalNumber;
+	message.entries.forEach((entry, i) => {
+		if (entry.arrivalNumber <= before) context.addIssue({
+			code: "custom",
+			path: [
+				"entries",
+				i,
+				"arrivalNumber"
+			],
+			message: `above ${before}: each entry's arrival number is above the one before it, the first above afterArrivalNumber`
+		});
+		if (entry.arrivalNumber > message.lastArrivalNumber) context.addIssue({
+			code: "custom",
+			path: [
+				"entries",
+				i,
+				"arrivalNumber"
+			],
+			message: `at most lastArrivalNumber, ${message.lastArrivalNumber}`
+		});
+		before = Math.max(before, entry.arrivalNumber);
+	});
+	if (message.startedAgain && message.afterArrivalNumber !== 0) context.addIssue({
+		code: "custom",
+		path: ["startedAgain"],
+		message: "only on an answer from 0: afterArrivalNumber 0"
+	});
+});
+/**
+* The answer to an `expert-learned-wanted-after` the server can't take (protocol 0.18.0), so the
+* runner is never left waiting: `record-gone`, and the runner deletes what it has of that record;
+* `not-an-instance-here`, and it asks again after its next listing, and on its timer.
+*/
+const ExpertLearnedWantedAfterRefusedMessageSchema = object({
+	type: literal$1("expert-learned-wanted-after-refused"),
+	v: Version,
+	key: ExpertNameSchema,
+	expertRecordId: ExpertRecordIdSchema,
+	reason: WhatWasLearnedRefusal
+});
+/**
+* How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
+* session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
+* already, its person's `cap`: the start goes once one of them settles.
+*/
+const TaskStartSchema = discriminatedUnion("state", [object({
+	state: literal$1("started"),
+	session: DrivenSessionId
+}), object({
+	state: literal$1("waiting"),
+	running: number().int().nonnegative(),
+	cap: number().int().positive().max(20)
+})]);
+/**
+* How a `message-session` went (isoplan-app#362): the message `id`, for `session`, on `attempt`.
+* `turn-end`: the attempt is working, so the session is given the message once its turn ends.
+* `follow-up`: the attempt had ended, so `attempt` is a new one at the task, in the same session,
+* which it reports once; the session is woken with the message.
+*/
+const SessionMessageSentSchema = object({
+	id: RequestId,
+	delivery: _enum(["turn-end", "follow-up"]),
+	attempt: TaskIdSchema,
+	session: string().min(1)
+});
+/**
+* The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.19.0):
+* the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
+* `steered` (isoplan-app#364): sent on the lead's own link, under a key of the server's, when the lead's person took a step on its
+* task from the floor, so the lead is woken with it: `stopped` the attempt that owned it and its session, leaving it ready;
+* `cancelled` it, stopping the session of its open attempt; or `retried` it, with `start` saying the new session started.
+*/
+const TaskAnswerMessageSchema = object({
+	type: literal$1("task"),
+	v: Version,
+	key: TaskKey,
+	task: TaskFactSchema,
+	attempts: array(AttemptFactSchema),
+	start: TaskStartSchema.optional(),
+	message: SessionMessageSentSchema.optional(),
+	steered: _enum([
+		"stopped",
+		"cancelled",
+		"retried"
+	]).optional()
+});
+/**
+* Why a task message was refused (protocol 0.19.0), by a stable code. unknown-session: the server
+* doesn't hold the sending session for its person yet. unknown-task: no task of this
+* session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
+* task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
+* deps-not-done: a task it depends on isn't done yet. dep-ended: a task it depends on, or would,
+* failed or was cancelled, so it can never be done. not-owner: the attempt isn't the one that owns
+* the task, or isn't the sending session's. attempt-ended: the attempt already reported or was cancelled.
+* For a task-start (isoplan-app#253): not-allowed: the session's person hasn't allowed it to start
+* sessions; no-machine: the lead's Isoplan app isn't connected, or can't start a session for a task;
+* start-failed: it couldn't start one, and the attempt was cancelled.
+* For a lead-reply (isoplan-app#361): unknown-question: no question of that id was asked of the sending session.
+* For a message-session (isoplan-app#362): session-gone: the office no longer holds the session, so it can't take a follow-up;
+* at-cap: a follow-up would take the lead past the sessions its person lets it have running at once. Its attempt-open also
+* means a session waits to start for the task, and its settled a done task that a task started since depends on.
+* For a task-gate (isoplan-app#363): gate-open: a gate of the same attempt, or the lead's for sessions, is open;
+* within-cap: the lead's cap allows that many sessions already.
+*/
+const TaskRefusalSchema = _enum([
+	"unknown-session",
+	"unknown-task",
+	"not-lead",
+	"settled",
+	"attempt-open",
+	"deps-not-done",
+	"dep-ended",
+	"not-owner",
+	"attempt-ended",
+	"not-allowed",
+	"no-machine",
+	"start-failed",
+	"unknown-question",
+	"session-gone",
+	"at-cap",
+	"gate-open",
+	"within-cap"
+]);
+/** A `task-create`, `attempt-start`, `task-message`, `task-cancel` or `task-start` under `key` was refused: `instead` says, in one sentence, what to do instead. */
+const TaskRefusedMessageSchema = object({
+	type: literal$1("task-refused"),
+	v: Version,
+	key: TaskKey,
+	code: TaskRefusalSchema,
+	instead: Detail
+});
+/**
+* Whether a session may start sessions for its tasks (isoplan-app#253, ADR 0013, ADR 0014), sent on
+* its own link whenever that changes, to a session that was offered it or may: `allowed`, its person
+* allowed it, or always allows their leads; `offer`, while it isn't allowed, that Isoplan offers it
+* on the floor, as the lead's todo list has `open` items not done, until its person allows or
+* dismisses it; `cap`, how many sessions it may have running at once. A session from before reads
+* no such message and drops it.
+*/
+const LeadRightsMessageSchema = object({
+	type: literal$1("lead-rights"),
+	v: Version,
+	allowed: boolean(),
+	offer: object({ open: number().int().positive() }).nullable(),
+	cap: number().int().positive().max(20)
+});
+/**
+* The session works on `attempt` of `task`, for the lead session `lead` (isoplan-app#360), sent on
+* its own link once while that attempt owns the task and hasn't ended: it may report, once.
+*/
+const AttemptRightsMessageSchema = object({
+	type: literal$1("attempt-rights"),
+	v: Version,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	lead: string().min(1)
+});
+/**
+* A report from the session of one of the lead's attempts (isoplan-app#360), sent on the lead's own
+* link once the server took it, so a lead that has ended its turn is woken with it: the task as it
+* stands after it, the attempt that reported, and the report's `text`, `files` and `pr`. It is sent
+* again when the lead next links, and every few minutes, until the lead acks it (`task-report-ack`)
+* or its text is deleted, so the same report may come more than once.
+*/
+const TaskReportMessageSchema = object({
+	type: literal$1("task-report"),
+	v: Version,
+	task: TaskFactSchema,
+	attempt: AttemptFactSchema.extend({ outcome: OutcomeSchema }),
+	text: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+	files: array(string().min(1).max(500)).max(100).optional(),
+	pr: url({ protocol: /^https?$/ }).max(500).optional()
+});
+/**
+* A question from `session`, which works on `attempt` of `task`, one of the lead's (isoplan-app#361),
+* sent on the lead's own link so a lead that has ended its turn is woken with it. The lead answers it
+* by its id with `lead-reply`. It is sent again every few minutes until the lead acks it
+* (`lead-question-ack`), and whenever the lead links again until it answers it, acked or not, so a
+* lead whose hooks module started again can still reply; the same question may come more than once.
+*/
+const LeadQuestionMessageSchema = object({
+	type: literal$1("lead-question"),
+	v: Version,
+	question: RequestId,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	session: string().min(1),
+	text: string().min(1).max(MAX_QUESTION_LENGTH)
+});
+/**
+* A message to this session from its lead, or from the lead's person on the floor (`from`), on
+* `attempt` of `task` (isoplan-app#362), sent on the session's own link. With `followUp`, `attempt`
+* is a new attempt at the task, started by the message, which the session reports once; without, it
+* steers the attempt the session works on, and is given to its agent once its turn ends. It is sent
+* again when the session links, and every few minutes, until it acks it (`lead-message-ack`), so the
+* same message may come more than once.
+*/
+const LeadMessageSchema = object({
+	type: literal$1("lead-message"),
+	v: Version,
+	message: RequestId,
+	task: TaskIdSchema,
+	attempt: TaskIdSchema,
+	lead: string().min(1),
+	from: _enum(["lead", "person"]),
+	followUp: boolean(),
+	text: string().min(1).max(MAX_LEAD_MESSAGE_LENGTH)
+});
+/**
+* Why a session started for a task stopped without reporting (isoplan-app#363): `exited`, its
+* Isoplan app said its process ended (it crashed, or was stopped or removed); `lost`, its Isoplan app
+* no longer lists it, so it can't be opened again. Silence alone is never taken for either.
+*/
+const TaskStopSchema = _enum(["exited", "lost"]);
 const OfficeServerMessageSchema = discriminatedUnion("type", [
 	RepairMessageSchema,
 	WelcomeMessageSchema,
@@ -7698,70 +8284,43 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	SetUpExpertInstanceMessageSchema,
 	ExpertSetUpOfferEndedMessageSchema,
 	ExpertQuestionsAskedOnYourOtherComputersMessageSchema,
-	discriminatedUnion("outcome", [
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal$1("kept"),
-			arrivalNumber: ArrivalNumber
-		}),
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal$1("removed"),
-			arrivalNumber: NoArrivalNumber
-		}),
-		object({
-			...expertInstanceLearnedReceived,
-			outcome: literal$1("refused"),
-			reason: WhatWasLearnedRefusal,
-			arrivalNumber: NoArrivalNumber
-		})
-	]),
+	ExpertInstanceLearnedReceivedMessageSchema,
+	ExpertLearnedSinceMessageSchema,
+	ExpertLearnedWantedAfterRefusedMessageSchema,
+	TaskAnswerMessageSchema,
+	TaskRefusedMessageSchema,
+	LeadRightsMessageSchema,
+	AttemptRightsMessageSchema,
+	TaskReportMessageSchema,
+	LeadQuestionMessageSchema,
+	LeadMessageSchema,
 	object({
-		type: literal$1("expert-learned-since"),
+		type: literal$1("task-escalation"),
 		v: Version,
-		key: ExpertNameSchema,
-		expertRecordId: ExpertRecordIdSchema,
-		afterArrivalNumber: ArrivalNumberOrNone,
-		entries: array(WhatWasLearnedEntrySchema).max(100),
-		chain: ArrivalChain,
-		lastArrivalNumber: ArrivalNumberOrNone,
-		startedAgain: literal$1(true).optional(),
-		more: literal$1(true).optional()
-	}).superRefine((message, context) => {
-		let before = message.afterArrivalNumber;
-		message.entries.forEach((entry, i) => {
-			if (entry.arrivalNumber <= before) context.addIssue({
-				code: "custom",
-				path: [
-					"entries",
-					i,
-					"arrivalNumber"
-				],
-				message: `above ${before}: each entry's arrival number is above the one before it, the first above afterArrivalNumber`
-			});
-			if (entry.arrivalNumber > message.lastArrivalNumber) context.addIssue({
-				code: "custom",
-				path: [
-					"entries",
-					i,
-					"arrivalNumber"
-				],
-				message: `at most lastArrivalNumber, ${message.lastArrivalNumber}`
-			});
-			before = Math.max(before, entry.arrivalNumber);
-		});
-		if (message.startedAgain && message.afterArrivalNumber !== 0) context.addIssue({
-			code: "custom",
-			path: ["startedAgain"],
-			message: "only on an answer from 0: afterArrivalNumber 0"
-		});
+		escalation: RequestId,
+		task: TaskFactSchema,
+		attempt: AttemptFactSchema,
+		reason: string().min(1).max(MAX_TASK_MESSAGE_LENGTH),
+		details: string().min(1).max(MAX_TASK_MESSAGE_LENGTH).optional(),
+		stop: TaskStopSchema.optional()
 	}),
 	object({
-		type: literal$1("expert-learned-wanted-after-refused"),
+		type: literal$1("gate"),
 		v: Version,
-		key: ExpertNameSchema,
-		expertRecordId: ExpertRecordIdSchema,
-		reason: WhatWasLearnedRefusal
+		key: TaskKey,
+		gate: RequestId,
+		state: _enum([
+			"open",
+			"opened",
+			"dropped"
+		]),
+		task: TaskIdSchema.optional(),
+		attempt: TaskIdSchema.optional(),
+		sessions: number().int().min(2).max(20).optional(),
+		choice: string().min(1).max(100).optional(),
+		by: string().min(1).optional(),
+		cap: number().int().positive().max(20).optional(),
+		note: Detail.optional()
 	})
 ]);
 /** Validates a message a data layer received from an office server. */
@@ -8689,7 +9248,7 @@ const getJson = async (url, headers) => {
 };
 /** While the machine waits to be paired the list is asked for again this soon, and after a failure this soon. */
 const PAIR_POLL_MS = 5e3;
-const RETRY_MS$2 = 3e4;
+const RETRY_MS$3 = 3e4;
 /** A rename the file system refuses for a moment (a scanner holding the file, on Windows) is tried this often. */
 const RENAME_TRIES = 5;
 const isList = (value) => {
@@ -8761,7 +9320,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
 			problem = "unreachable";
 			failedAt = now();
-			nextAt = failedAt + RETRY_MS$2;
+			nextAt = failedAt + RETRY_MS$3;
 			return "unreachable";
 		}
 		if (token === null) {
@@ -8820,7 +9379,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 		}
 		tell(`couldn't read which repos the office takes from ${server}: ${answer.status ? `it answered ${answer.status}` : String(answer.body)}`);
 		problem = "unreachable";
-		nextAt = at + RETRY_MS$2;
+		nextAt = at + RETRY_MS$3;
 		return "unreachable";
 	}
 	function run(force, ask = false) {
@@ -9157,8 +9716,8 @@ async function commandHome(folder, io, list) {
 //#region src/data-layer/remote-names.ts
 /** Where the answers are kept. */
 const remoteNamesPath = (claudeDir) => path.join(claudeDir, "isoplan", "remote-names.json");
-const ANSWER_MS$1 = 864e5;
-const RETRY_MS$1 = 3e5;
+const ANSWER_MS$3 = 864e5;
+const RETRY_MS$2 = 3e5;
 const ASK_TIMEOUT_MS = 1e4;
 /**
 * The repos' current names. With `ask`, for a long-lived process, GitHub is asked as above; without
@@ -9168,7 +9727,7 @@ function remoteNames({ file, ask = null, now = Date.now }) {
 	let entries = null;
 	const asking = /* @__PURE__ */ new Map();
 	const load = () => entries ??= readEntries(file);
-	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$1, RETRY_MS$1 * 2 ** (e.failures - 1)) : ANSWER_MS$1);
+	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$3, RETRY_MS$2 * 2 ** (e.failures - 1)) : ANSWER_MS$3);
 	const refresh = (id, owner, repo) => {
 		const running = asking.get(id);
 		if (running) return running;
@@ -9667,7 +10226,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		} else if (message.type === "error" && message.code === "forged-hello") {
 			isTaken = true;
 			emit(message);
-		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights") {
+		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
 			emit(message);
 			if (message.type === "error" && message.code === "not-wanted") {
 				isUnwanted = true;
@@ -9957,7 +10516,7 @@ function scan(text, patterns) {
 	return patterns.find((p) => p.regex.test(text))?.name ?? null;
 }
 /** An error's stack (or its text) to log; in its place, a note when it matches a secret pattern, or the patterns can't be read. */
-function errorText(err, patterns) {
+function errorText$1(err, patterns) {
 	const text = String(err?.stack ?? err);
 	const hit = scan(text, patterns);
 	return hit === null ? text : hit === "unreadable patterns: everything is held" ? "(its text is left out: the secret patterns can't be read)" : `(its text is left out: it matches the secret pattern ${hit})`;
@@ -11153,6 +11712,7 @@ const DOING = {
 	SendMessage: "talk"
 };
 const ASK_TOOL = "AskUserQuestion";
+const TODO_TOOL = "TodoWrite";
 const READ_TOOLS$1 = ["Read"];
 const encoder = new TextEncoder();
 /**
@@ -11460,7 +12020,8 @@ function createClaudeCode(io) {
 				checkout: where.toplevel,
 				lastActive: iso$1(c.lastActive),
 				status: now - c.lastActive <= config.activeMinutes * 6e4 ? "active" : "idle",
-				lights: c.lights
+				lights: c.lights,
+				...main.todos ? { openTodos: main.todos } : {}
 			},
 			agents: [],
 			edits: [],
@@ -11745,6 +12306,7 @@ function newTranscriptState() {
 		compacted: false,
 		asks: /* @__PURE__ */ new Map(),
 		workflows: /* @__PURE__ */ new Map(),
+		todos: null,
 		area: {
 			tallies: /* @__PURE__ */ new Map(),
 			calls: /* @__PURE__ */ new Map(),
@@ -11818,6 +12380,7 @@ function foldLine(st, line, home, isDir) {
 				at,
 				input: c.input
 			});
+			if (c.name === TODO_TOOL && Array.isArray(c.input?.todos)) st.todos = c.input.todos.filter((t) => t?.status !== "completed").length;
 			const input = c.input || {};
 			const cwd = ev.cwd || st.cwd;
 			areaCall(st.area, c, cwd, at);
@@ -16468,6 +17031,35 @@ async function branchFolder(run, checkout, branch, timeoutMs) {
 	return { error: `${base} and the next eight names beside it are taken by other folders` };
 }
 /**
+* The folder a session started for a lead's task opens in (isoplan-app#253): a new worktree beside
+* `checkout`, the lead's folder, on a new branch `branch` made from where the lead's HEAD is, so the
+* session starts from the lead's committed work and the lead's own branch never moves. The error
+* says why there is none, such as a branch of that name being there already.
+*/
+async function taskFolder(run, checkout, branch, timeoutMs) {
+	const git = (args) => run(args, {
+		cwd: checkout,
+		timeoutMs
+	});
+	const hooksOff = await noHooks();
+	const base = `${normalize(checkout)}-task-${asName(branch.slice(branch.lastIndexOf("/") + 1))}`;
+	for (let n = 1; n < 10; n++) {
+		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
+		if (await fs.stat(dir).then(() => true, () => false)) continue;
+		const made = await git([
+			...hooksOff,
+			"worktree",
+			"add",
+			"-b",
+			branch,
+			dir,
+			"HEAD"
+		]);
+		return made.code === 0 ? dir : { error: `git worktree add -b ${branch} ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
+	}
+	return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+/**
 * The folder a start from the floor into Orca opens in (#85), as branchFolder's, but in Orca: the
 * checkout when there is no `branch` or the checkout is on it; else a worktree Orca makes in the
 * repo's Orca workspace, `branch-<branch>`, from origin's branch, fetched now, when the repo has no
@@ -17826,7 +18418,7 @@ const EXCERPT_CHARS = 3e3;
 /** How long creating an expert may take before it is said to have failed. */
 const EXPERT_CREATION_LIMIT_MS = 36e5;
 /** How long a folder whose draft couldn't be made waits, for that session, before it is tried again. */
-const RETRY_MS = 36e5;
+const RETRY_MS$1 = 36e5;
 const MAX_CHECKS_WAITING = 50;
 const MAX_VERDICTS = 1e3;
 const MAX_SESSIONS = 200;
@@ -18263,7 +18855,7 @@ function createExpertCreationSuggestions(o) {
 				session: s.session,
 				project: id,
 				folder: p,
-				until: now() + RETRY_MS
+				until: now() + RETRY_MS$1
 			});
 			save();
 			return;
@@ -18845,11 +19437,15 @@ const TURNS_KEPT = 10;
 const STARTS_KEPT = 200;
 const TAKES_KEPT = 20;
 const KILL_WAIT_MS = 1e4;
+const WAKE_WAIT_MS = 3e4;
 const NO_CLAUDE = "Claude Code for the terminal isn't installed on this computer, so no session can run here.";
 const NO_FOLDER = "This computer has no folder for this session: open Claude Code once in the session's repo here, then try again.";
 const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
 const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
 const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
+const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
+const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
+const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
@@ -19073,7 +19669,8 @@ function createDriver(o) {
 			starting: null,
 			prompts: /* @__PURE__ */ new Map(),
 			work: Promise.resolve(),
-			out: Promise.resolve()
+			out: Promise.resolve(),
+			turnOver: []
 		};
 	}
 	const bypassAllowed = (server, project) => policies.get(server)?.has(project) === true;
@@ -19126,7 +19723,7 @@ function createDriver(o) {
 	}
 	function heldIn(project) {
 		let n = 0;
-		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project) n++;
+		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task) n++;
 		for (const t of takes.values()) if (t.project === project) n++;
 		return n;
 	}
@@ -19428,8 +20025,12 @@ function createDriver(o) {
 		if (!w) return refuse(s.record.driven.office, id, "no-prompt", { detail: NO_PROMPT });
 		endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
 	}
+	const turnOver = (s) => {
+		for (const go of s.turnOver.splice(0)) go();
+	};
 	function endTurn(s, turn, e) {
 		s.turn = null;
+		turnOver(s);
 		keepTurn(s, turn);
 		const failed = e.is_error === true || e.subtype !== "success";
 		const interrupted = s.interrupting === turn && failed;
@@ -19518,6 +20119,7 @@ function createDriver(o) {
 		endPrompts(s);
 		const turn = s.turn;
 		s.turn = null;
+		turnOver(s);
 		s.interrupting = null;
 		if (turn) keepTurn(s, turn);
 		const session = s.record.session;
@@ -19627,7 +20229,28 @@ function createDriver(o) {
 		if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
 		const office = offices.get(server);
 		let folder;
-		if (m.folder !== void 0) {
+		let instruction = m.instruction;
+		let uuid = null;
+		if (m.task !== void 0) {
+			if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
+			const lead = await office.folder([m.task.lead]);
+			if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
+			const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
+			const made = await office.taskFolder(lead, branch).catch((err) => ({ error: err?.stack ?? String(err) }));
+			if (typeof made !== "string") {
+				o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
+				return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
+			}
+			folder = made;
+			uuid = m.task.session;
+			instruction = await o.taskBrief({
+				task: m.task.id,
+				attempt: m.task.attempt,
+				spec: m.task.spec,
+				lead: m.task.lead,
+				branch
+			});
+		} else if (m.folder !== void 0) {
 			const repo = listed.get(server)?.repos.get(project);
 			const own = repo?.folders.get(pathKey(m.folder));
 			folder = own !== void 0 && await office.home(own).catch(() => null) === project ? own : null;
@@ -19660,12 +20283,12 @@ function createDriver(o) {
 		}
 		const st = await o.settings();
 		const cap = capOf(st);
-		if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
+		if (m.task === void 0 && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
 			limit: cap,
 			detail: capReached(cap)
 		});
 		const at = iso(now());
-		const session = `claude-code:${newId()}`;
+		const session = `claude-code:${uuid ?? newId()}`;
 		const room = m.room ?? `room:${session}`;
 		const s = newSession({
 			kind: "driven",
@@ -19683,7 +20306,8 @@ function createDriver(o) {
 				owner: m.by.id,
 				permissions: DRIVEN_PERMISSIONS,
 				asked: m.permissions,
-				transcript: false
+				transcript: false,
+				...m.task !== void 0 && { task: m.task.id }
 			}
 		}, false);
 		s.opening = true;
@@ -19713,9 +20337,9 @@ function createDriver(o) {
 				permissions
 			}));
 			sayPromptsOn(s);
-			if (m.instruction) {
-				await beginTurn(s, m.id, m.instruction);
-				nameLater(s, m.instruction);
+			if (instruction) {
+				await beginTurn(s, m.id, instruction);
+				nameLater(s, m.task?.spec ?? instruction);
 			}
 		});
 	}
@@ -19744,6 +20368,33 @@ function createDriver(o) {
 			...said ? { note: said } : {}
 		});
 	}
+	async function wake(s, text, gone) {
+		if (!s.child) return "not-driven";
+		const until = Date.now() + WAKE_WAIT_MS;
+		while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until) await new Promise((go) => {
+			const done = () => {
+				clearTimeout(timer);
+				gone?.removeEventListener("abort", done);
+				const i = s.turnOver.indexOf(done);
+				if (i >= 0) s.turnOver.splice(i, 1);
+				go();
+			};
+			const timer = setTimeout(done, until - Date.now());
+			gone?.addEventListener("abort", done, { once: true });
+			s.turnOver.push(done);
+		});
+		return new Promise((resolve) => queue(s, async () => {
+			let began = false;
+			try {
+				const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
+				if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
+				await beginTurn(s, newId(), text);
+				began = s.turn !== null;
+			} finally {
+				resolve(began ? "woken" : "not-now");
+			}
+		}));
+	}
 	async function instruct(s, id, text) {
 		const server = s.record.driven.office;
 		if (!current(s)) return refuse(server, id, "not-found");
@@ -19754,7 +20405,7 @@ function createDriver(o) {
 		}
 		if (!s.child) {
 			const cap = capOf(await o.settings());
-			if (heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
+			if (!s.record.driven.task && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
 				limit: cap,
 				detail: capReached(cap)
 			});
@@ -20190,6 +20841,10 @@ function createDriver(o) {
 				sayPromptsOn(s);
 				await beginTurn(s, uuid, t.prompt);
 			});
+		},
+		async wake(session, text, gone) {
+			const s = sessions.get(session);
+			return s ? wake(s, text, gone) : "not-driven";
 		},
 		close() {
 			closed = true;
@@ -21089,10 +21744,10 @@ function contained(patterns) {
 		why: () => why,
 		fail(err) {
 			if (why) return;
-			why = patterns().catch(() => null).then((p) => `something went wrong in reporting it: ${errorText(err, p)}`);
+			why = patterns().catch(() => null).then((p) => `something went wrong in reporting it: ${errorText$1(err, p)}`);
 			failed();
 		},
-		message: (err) => patterns().catch(() => null).then((p) => errorText(String(err?.message ?? err), p)),
+		message: (err) => patterns().catch(() => null).then((p) => errorText$1(String(err?.message ?? err), p)),
 		guard: (fn, fallback) => (...args) => {
 			try {
 				return fn(...args);
@@ -21126,7 +21781,7 @@ async function reportSession(o) {
 			});
 			if (earlier) o.emit({
 				type: "log",
-				text: `then, as it stopped, something else went wrong: ${errorText(err, await patterns().catch(() => null))}`
+				text: `then, as it stopped, something else went wrong: ${errorText$1(err, await patterns().catch(() => null))}`
 			});
 		} catch {
 			throw new Error(why);
@@ -21450,7 +22105,11 @@ async function reporting(o, c) {
 			emit(line.type === "status" || line.type === "pair" ? {
 				...line,
 				label
-			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" ? {
+			} : line.type === "lead-rights" ? {
+				...line,
+				server,
+				label
+			} : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" || line.type === "lead-question" || line.type === "lead-message" || line.type === "task-escalation" || line.type === "gate" ? {
 				...line,
 				server
 			} : line);
@@ -21994,7 +22653,7 @@ function watchSessions(o) {
 				s.holdOff = ended.holdOff;
 				s.notWanted = ended.holdOff.notWanted;
 			}
-		}, async (err) => o.log(`couldn't report session ${id}: ${errorText(err, await o.patterns().catch(() => null))}`)).finally(async () => {
+		}, async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).finally(async () => {
 			if (hooks) {
 				const lock = await readLock(lockPath(claudeDir, id)).catch(() => null);
 				if (lock?.pid && lock.pid !== pid && isAlive(lock.pid)) s.tookBack = lock.pid;
@@ -22332,7 +22991,7 @@ function waitText(m) {
 }
 //#endregion
 //#region src/ask/ask.ts
-const ANSWER_MS = 2e4;
+const ANSWER_MS$2 = 2e4;
 const isAsked = (id) => (m) => m.type === "asked" && (id === null || m.question === id);
 /** The server refused the hello as `token-expired`: the caller renews the token and asks again, under the same key. */
 var TokenExpired = class extends Error {};
@@ -22357,7 +23016,7 @@ async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAI
 		question,
 		...key ? { key } : {}
 	});
-	const first = left() > 0 ? await link.next(isAsked(null), Math.min(ANSWER_MS, left())).catch(() => null) : null;
+	const first = left() > 0 ? await link.next(isAsked(null), Math.min(ANSWER_MS$2, left())).catch(() => null) : null;
 	if (!first) return { text: UNCONFIRMED };
 	if (first.type === "error") {
 		if (first.code === "token-expired") throw new TokenExpired(first.message);
@@ -22369,24 +23028,12 @@ async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAI
 	}
 	let latest = first;
 	const id = latest.question;
-	const pollMs = s.askPollSeconds * 1e3;
+	const until = Math.min(deadline, now() + s.askPolls * s.askPollSeconds * 1e3);
 	try {
-		for (let poll = 1; poll <= s.askPolls && !over(latest) && left() > 0; poll++) {
-			const pushed = await link.next(isAsked(id), Math.min(pollMs, left())).catch(() => null);
-			if (pushed?.type === "error") break;
-			if (pushed) {
-				latest = pushed;
-				continue;
-			}
-			if (left() <= 0) break;
-			link.send({
-				type: "ask-check",
-				v: 1,
-				question: id
-			});
-			const checked = await link.next(isAsked(id), Math.min(ANSWER_MS, left()));
-			if (checked.type === "error") break;
-			latest = checked;
+		while (!over(latest) && until - now() > 0) {
+			const pushed = await link.next(isAsked(id), until - now()).catch(() => null);
+			if (!pushed || pushed.type === "error") break;
+			latest = pushed;
 		}
 		if (over(latest)) link.send({
 			type: "asked-ack",
@@ -22421,10 +23068,11 @@ async function askFromMachine(a) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 	const isoplanDir = path.join(claudeDir, "isoplan");
 	const io = nodeIo();
-	const { session, cwd, ack } = a;
+	const { session, cwd, ack, ackReport, ackQuestion, ackMessage, ackEscalation, ackGate } = a;
 	const key = a.key || void 0;
-	const question = ack ? "" : (a.question ?? "").trim();
-	if (!ack && !question) return {
+	const acking = ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate;
+	const question = acking ? "" : (a.question ?? "").trim();
+	if (!acking && !question) return {
 		text: "Give the question to ask the earlier session.",
 		failed: true
 	};
@@ -22465,6 +23113,46 @@ async function askFromMachine(a) {
 						question: ack
 					});
 					return { text: `acked ${ack}` };
+				}
+				if (ackReport) {
+					link.send({
+						type: "task-report-ack",
+						v: 1,
+						attempt: ackReport
+					});
+					return { text: `acked ${ackReport}` };
+				}
+				if (ackQuestion) {
+					link.send({
+						type: "lead-question-ack",
+						v: 1,
+						question: ackQuestion
+					});
+					return { text: `acked ${ackQuestion}` };
+				}
+				if (ackMessage) {
+					link.send({
+						type: "lead-message-ack",
+						v: 1,
+						message: ackMessage
+					});
+					return { text: `acked ${ackMessage}` };
+				}
+				if (ackEscalation) {
+					link.send({
+						type: "task-escalation-ack",
+						v: 1,
+						escalation: ackEscalation
+					});
+					return { text: `acked ${ackEscalation}` };
+				}
+				if (ackGate) {
+					link.send({
+						type: "gate-ack",
+						v: 1,
+						gate: ackGate
+					});
+					return { text: `acked ${ackGate}` };
 				}
 				return await askRoom(link, question, settings, {
 					key,
@@ -22547,6 +23235,634 @@ async function machinePairing(office, allowPlainWs, claudeDir, claudeJson, io) {
 		},
 		expired: (sent) => pairing.refused("token-expired", sent).catch(() => {}),
 		close: () => pairing.close().catch(() => {})
+	};
+}
+[
+	"Ask your lead, the session that started this one for its task, a question when you need to know something to go on. It answers from its own live session, which planned the work.",
+	"Never ask with a local question prompt (AskUserQuestion): nobody sees this session's terminal.",
+	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with the answer as your next turn."
+].join("\n");
+["Answer a question that a session you started for a task asked you, by the question_id Isoplan gave with it. The session is woken with your answer.", "Answer from the task and your person's instructions. If they don't answer it, ask your person first (AskUserQuestion), then reply with what they said."].join("\n");
+/** A question the office took: the asker ends its turn. */
+const askedLeadText = (m) => `Asked your lead (question ${m.question}). End your turn now, and don't poll or wait for the answer: Isoplan wakes you with it as your next turn.`;
+const notAskedText = (instead) => `Your lead wasn't asked. ${instead}`;
+const unreachableLeadText = (words) => `Your lead wasn't asked: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same question.`;
+/** What the lead is told of its reply: sent, or the question had an answer already, which stands. */
+const repliedText = (m) => `Your answer to question ${m.question} is sent: the session that asked is woken with it.`;
+const answeredAlreadyText = (m) => `Question ${m.question} was answered already, and that first answer stands:\n${quote(m.answer ?? "")}`;
+const notRepliedText = (instead) => `Your answer wasn't sent. ${instead}`;
+const unreachableReplyText = (words) => `Your answer wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same answer.`;
+[
+	"Message a session you started for a task, by the attempt_id its start or its report gave, to steer it or give it more work on that task.",
+	"If it is working, it gets your message once its current turn ends. If it has reported, your message starts a follow-up: a new attempt at the same task, in the same session, which reports once again.",
+	"Write the message on its own: the session hasn't seen this conversation. Then end your turn when you have nothing else to do; never poll or wait in a loop for its report."
+].join("\n");
+/** What the lead is told of its message: which of the two happened. */
+function messageSentText(m, task) {
+	const end = "When you have nothing else to do, end your turn: its report reaches you through Isoplan.";
+	if (m.delivery === "follow-up") return `Session ${m.session} had finished, so your message started a follow-up on task ${task}: attempt ${m.attempt}, in the same session, which is woken with your message and reports once. ${end}`;
+	return `Session ${m.session} is working on attempt ${m.attempt}, so it gets your message once its current turn ends. ${end}`;
+}
+const notMessagedText = (instead) => `Your message wasn't sent. ${instead}`;
+const unreachableMessageText = (words) => `Your message wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same message.`;
+//#endregion
+//#region src/ask/lead.ts
+const ANSWER_MS$1 = 2e4;
+/** What the asker is told of its question: asked, so end your turn, or why not (`failed`). */
+async function askLead(link, a) {
+	link.send({
+		type: "ask-lead",
+		v: 1,
+		key: a.key,
+		task: a.task,
+		attempt: a.attempt,
+		question: a.question.trim()
+	});
+	const answer = await link.next((m) => (m.type === "asked" || m.type === "task-refused") && m.key === a.key, ANSWER_MS$1);
+	if (answer.type === "error") {
+		if (answer.code === "token-expired") throw new TokenExpired(answer.message);
+		return {
+			text: unreachableLeadText(answer.message || answer.code),
+			failed: true
+		};
+	}
+	if (answer.type === "task-refused") return {
+		text: notAskedText(answer.instead),
+		failed: true
+	};
+	return { text: askedLeadText(answer) };
+}
+/** What the lead is told of its answer: sent, or the question's first answer, or why not (`failed`). */
+async function replyToLead(link, r) {
+	const answer = r.answer.trim();
+	link.send({
+		type: "lead-reply",
+		v: 1,
+		key: r.key,
+		question: r.question,
+		answer
+	});
+	const got = await link.next((m) => m.type === "asked" && m.question === r.question || m.type === "task-refused" && m.key === r.key, ANSWER_MS$1);
+	if (got.type === "error") {
+		if (got.code === "token-expired") throw new TokenExpired(got.message);
+		return {
+			text: unreachableReplyText(got.message || got.code),
+			failed: true
+		};
+	}
+	if (got.type === "task-refused") return {
+		text: notRepliedText(got.instead),
+		failed: true
+	};
+	return got.answer === answer ? { text: repliedText(got) } : { text: answeredAlreadyText(got) };
+}
+/** What the lead is told of its message: whether the session gets it once its turn ends or it started a follow-up, or why not (`failed`). */
+async function messageSession(link, m) {
+	link.send({
+		type: "message-session",
+		v: 1,
+		key: m.key,
+		attempt: m.attempt,
+		text: m.text.trim()
+	});
+	const got = await link.next((x) => (x.type === "task" || x.type === "task-refused") && x.key === m.key, ANSWER_MS$1);
+	if (got.type === "error") {
+		if (got.code === "token-expired") throw new TokenExpired(got.message);
+		return {
+			text: unreachableMessageText(got.message || got.code),
+			failed: true
+		};
+	}
+	if (got.type === "task-refused") return {
+		text: notMessagedText(got.instead),
+		failed: true
+	};
+	if (!got.message) return {
+		text: unreachableMessageText("the office answered without saying how the message went"),
+		failed: true
+	};
+	return { text: messageSentText(got.message, got.task.id) };
+}
+const KINDS = {
+	ask: {
+		unreachable: unreachableLeadText,
+		what: "question",
+		give: "Give the question to ask your lead as `question`.",
+		max: MAX_QUESTION_LENGTH
+	},
+	reply: {
+		unreachable: unreachableReplyText,
+		what: "answer",
+		give: "Give your answer as `answer`.",
+		max: MAX_LEAD_ANSWER_LENGTH
+	},
+	message: {
+		unreachable: unreachableMessageText,
+		what: "message",
+		give: "Give the message as `message`.",
+		max: MAX_LEAD_MESSAGE_LENGTH
+	}
+};
+/** Asks the lead, replies as it, or messages a session it started, from this machine: what the agent is told. */
+async function leadFromMachine(a) {
+	const kind = a.message ? "message" : a.reply === void 0 ? "ask" : "reply";
+	const { unreachable, what, give, max } = KINDS[kind];
+	const text = ((kind === "message" ? a.message.text : kind === "ask" ? a.question : a.answer) ?? "").trim();
+	if (!a.key) return {
+		text: "The tool call has no id to send it under.",
+		failed: true
+	};
+	if (!text) return {
+		text: give,
+		failed: true
+	};
+	if (text.length > max) return {
+		text: `That ${what} is too long: keep it under ${max} characters.`,
+		failed: true
+	};
+	if (kind === "ask" && !a.lead) return {
+		text: "The tool call names no attempt to ask for.",
+		failed: true
+	};
+	const hit = await a.scan(text);
+	if (hit) return {
+		text: `The ${what} wasn't sent: it looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		failed: true
+	};
+	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+	const io = nodeIo();
+	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const found = await askIn(config, a.servers, a.session, a.cwd, claudeDir);
+	if (!found) return {
+		text: unreachable(`${a.servers.join(", ")} isn't one of the office servers in config.json`),
+		failed: true
+	};
+	if ("refused" in found) return {
+		text: unreachable(found.refused),
+		failed: true
+	};
+	const { office, home } = found;
+	const pairing = await machinePairing(office, config.allowPlainWs, claudeDir, claudeJson, io);
+	try {
+		for (let tries = 0;; tries++) {
+			const token = await pairing.token();
+			const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
+			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
+			if (link instanceof Error) return {
+				text: unreachable(link.message),
+				failed: true,
+				offline: true
+			};
+			try {
+				if (kind === "message") return await messageSession(link, {
+					key: a.key,
+					attempt: a.message.attempt,
+					text
+				});
+				return kind === "ask" ? await askLead(link, {
+					key: a.key,
+					...a.lead,
+					question: text
+				}) : await replyToLead(link, {
+					key: a.key,
+					question: a.reply,
+					answer: text
+				});
+			} catch (err) {
+				if (!(err instanceof TokenExpired) || tries > 0) return {
+					text: unreachable(String(err?.message ?? err)),
+					failed: true,
+					...!(err instanceof TokenExpired) && { offline: true }
+				};
+				await pairing.expired(token);
+			} finally {
+				await link.close();
+			}
+		}
+	} finally {
+		await pairing.close();
+	}
+}
+//#endregion
+//#region src/lead/text.ts
+const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
+const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
+const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
+const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
+//#endregion
+//#region src/lead/start.ts
+const CREATE_MS = 2e4;
+const START_MS = 9e4;
+/** Why a call can't be sent as it is, or null. */
+function checkStart(a) {
+	if (!a.task && !a.spec?.trim()) return "Give the task as `task`, written so it stands on its own, or an existing task's id as `task_id`.";
+	if ((a.spec?.trim().length ?? 0) > 4e3) return `That task is too long: keep it under ${MAX_TASK_SPEC_LENGTH} characters, and put the detail in the repo where the session can read it.`;
+	if (a.deps.length > 50) return `A task can depend on at most 50 others.`;
+	return null;
+}
+const answerTo$1 = (key) => (m) => (m.type === "task" || m.type === "task-refused") && m.key === key;
+/** What the agent is told of a start: the session started, the start waits, or why not (`failed`). */
+async function startSession(link, a) {
+	let task = a.task ?? null;
+	if (!task) {
+		const key = `${a.key.slice(0, 90)}:create`;
+		link.send({
+			type: "task-create",
+			v: 1,
+			key,
+			spec: a.spec.trim(),
+			deps: a.deps
+		});
+		const created = await link.next(answerTo$1(key), CREATE_MS);
+		if (created.type === "error") return errorText(created);
+		if (created.type === "task-refused") return {
+			text: refusedText({
+				task: null,
+				instead: created.instead
+			}),
+			failed: true
+		};
+		task = created.task.id;
+	}
+	link.send({
+		type: "task-start",
+		v: 1,
+		key: a.key,
+		task
+	});
+	const started = await link.next(answerTo$1(a.key), START_MS);
+	if (started.type === "error") return errorText(started);
+	if (started.type === "task-refused") return {
+		text: refusedText({
+			task,
+			instead: started.instead
+		}),
+		failed: true
+	};
+	if (started.start?.state === "waiting") return { text: waitingText({
+		task,
+		running: started.start.running,
+		cap: started.start.cap
+	}) };
+	if (started.start?.state === "started") return { text: startedText({
+		session: started.start.session,
+		task,
+		attempt: started.task.attempt
+	}) };
+	return {
+		text: unreachableText("the office server answered from before sessions for tasks"),
+		failed: true
+	};
+}
+function errorText(m) {
+	if (m.code === "token-expired") throw new TokenExpired(m.message);
+	return {
+		text: unreachableText(m.message || m.code),
+		failed: true
+	};
+}
+//#endregion
+//#region src/lead/machine.ts
+async function startSessionFromMachine(a) {
+	const problem = checkStart(a);
+	if (problem) return {
+		text: problem,
+		failed: true
+	};
+	const hit = a.spec ? await a.scan(a.spec) : null;
+	if (hit) return {
+		text: `No session was started: the task looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		failed: true
+	};
+	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+	const io = nodeIo();
+	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const found = await askIn(config, a.servers, a.session, a.cwd, claudeDir);
+	if (!found) return {
+		text: unreachableText(`${a.servers.join(", ")} isn't one of the office servers in config.json`),
+		failed: true
+	};
+	if ("refused" in found) return {
+		text: unreachableText(found.refused),
+		failed: true
+	};
+	const { office, home } = found;
+	const pairing = await machinePairing(office, config.allowPlainWs, claudeDir, claudeJson, io);
+	try {
+		for (let tries = 0;; tries++) {
+			const token = await pairing.token();
+			const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
+			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
+			if (link instanceof Error) return {
+				text: unreachableText(link.message),
+				failed: true
+			};
+			try {
+				return await startSession(link, a);
+			} catch (err) {
+				if (!(err instanceof TokenExpired) || tries > 0) return {
+					text: unreachableText(String(err?.message ?? err)),
+					failed: true
+				};
+				await pairing.expired(token);
+			} finally {
+				await link.close();
+			}
+		}
+	} finally {
+		await pairing.close();
+	}
+}
+[
+	"Report your task to your lead, once, when you are done or can't go on. It ends your attempt at the task: you can send nothing more for it.",
+	"- outcome: succeeded only when the task is done; failed otherwise. Never hide a failure in the prose.",
+	"- report: three sentences: what you did, what you found, what is left.",
+	"- files: the files you changed, if any; pr: the pull request's link, if you opened one.",
+	"Then end your turn. Never poll or wait in a loop: Isoplan wakes you with your lead's next message, if one comes."
+].join("\n");
+/** A report the office took. */
+const reportedText = (a) => `Reported task ${a.task}: ${a.outcome}. Your lead is told. End your turn now, and don't poll or wait for an answer: Isoplan wakes you if your lead messages you.`;
+const notReportedText = (instead) => `The report wasn't sent. ${instead}`;
+const unreachableTaskText = (what, words) => `The ${what} wasn't sent: Isoplan couldn't reach the office (${words}). Try again in a minute, with the same ${what}.`;
+const unreachableReportText = (words) => unreachableTaskText("report", words);
+[
+	"Escalate to your lead when you are blocked and it must act: something only it can change or decide, not a question words can answer (use ask_lead for that).",
+	"- reason: one sentence saying what blocks you; details: what you tried and what you need, if it helps.",
+	"Your task waits until your lead acts. Then end your turn. Never poll or wait in a loop: Isoplan wakes you with your lead's next message."
+].join("\n");
+[
+	"Put up a decision gate on your task: a choice only your person may make, such as one with risk or cost they should own. They pick one of your options on the floor; nobody can answer it with words of their own.",
+	"- question: what is to be decided and why, on its own: they haven't seen this conversation.",
+	"- options: 2 to 4, each a short label and, if it helps, a description of what it means.",
+	"Your task is held until they pick. Then end your turn: their choice wakes you as your next turn. Never poll or wait in a loop."
+].join("\n");
+const escalatedText = (task) => `Escalated task ${task} to your lead: the task waits until it acts. End your turn now, and don't poll or wait: Isoplan wakes you with your lead's next message.`;
+const gatedText = (task) => `Task ${task} is held at a decision gate until your person picks an option on the floor. End your turn now, and don't poll or wait: their choice wakes you as your next turn.`;
+const leadGatedText = (sessions) => `Your person is asked on the floor whether this session may run ${sessions} sessions at once. Until they decide, starts past your cap wait. End your turn when you have nothing else to do: their choice wakes you.`;
+const notSentText = (what, instead) => `The ${what} wasn't sent. ${instead}`;
+const HELD_THEN = {
+	report: "End your turn now: if the office refuses it, Isoplan wakes you with why.",
+	escalation: "End your turn now: Isoplan wakes you with your lead's next message, or with why if the office refuses it.",
+	gate: "End your turn now: your person's choice wakes you once they made it, or Isoplan wakes you with why if the office refuses it.",
+	question: "End your turn now: Isoplan wakes you with the answer, or with why if the office refuses it.",
+	answer: "Carry on: if the office refuses it, Isoplan tells you why.",
+	message: "Carry on, and end your turn when you have nothing else to do: if the office refuses it, Isoplan tells you why."
+};
+/** What the agent is told of a message the Isoplan app holds: it goes once the office can be reached, so don't send it again. */
+const heldText = (what) => `The office can't be reached just now, so the Isoplan app on this computer holds your ${what} and sends it once it can, as this same call. Don't send it again. ${HELD_THEN[what]}`;
+/** The note the agent is woken with when the office refused a message the Isoplan app held. */
+const heldRefusedText = (what, said) => `Isoplan: the office refused your ${what} that the Isoplan app held while the office couldn't be reached. It said:\n> ${said.split("\n").join("\n> ")}`;
+//#endregion
+//#region src/task/report.ts
+const ANSWER_MS = 2e4;
+/** Why a report can't be sent as it is, or null. */
+function checkReport(r) {
+	if (r.outcome !== "succeeded" && r.outcome !== "failed") return "Give the outcome as succeeded, when the task is done, or failed.";
+	if (typeof r.text !== "string" || !r.text.trim()) return "Give the report in three sentences: what you did, what you found, what is left.";
+	if (r.text.trim().length > 4e3) return `That report is too long: keep it to three sentences, under ${MAX_TASK_MESSAGE_LENGTH} characters.`;
+	if (r.files !== void 0 && (!Array.isArray(r.files) || r.files.length > 100 || r.files.some((f) => typeof f !== "string" || !f.trim() || f.length > 500))) return `Give files as a list of at most 100 paths, or leave it out.`;
+	if (r.pr !== void 0 && (typeof r.pr !== "string" || !/^https?:\/\/\S+$/.test(r.pr) || r.pr.length > 500)) return "Give pr as the pull request's http link, or leave it out.";
+	return null;
+}
+const answerTo = (key) => (m) => (m.type === "task" || m.type === "task-refused") && m.key === key;
+/** What the agent is told of its report: taken, or why not (`failed`). */
+async function sendReport(link, r) {
+	link.send({
+		type: "task-message",
+		v: 1,
+		key: r.key,
+		task: r.task,
+		attempt: r.attempt,
+		kind: "report",
+		outcome: r.outcome,
+		text: r.text.trim(),
+		...r.files?.length && { files: r.files.map((f) => f.trim()) },
+		...r.pr !== void 0 && { pr: r.pr }
+	});
+	const answer = await link.next(answerTo(r.key), ANSWER_MS);
+	if (answer.type === "error") {
+		if (answer.code === "token-expired") throw new TokenExpired(answer.message);
+		return {
+			text: unreachableReportText(answer.message || answer.code),
+			failed: true
+		};
+	}
+	if (answer.type === "task-refused") return {
+		text: notReportedText(answer.instead),
+		failed: true
+	};
+	return { text: reportedText({
+		task: r.task,
+		outcome: r.outcome
+	}) };
+}
+/** Why an escalation can't be sent as it is, or null. */
+function checkEscalation(e) {
+	if (typeof e.text !== "string" || !e.text.trim()) return "Give what blocks you as `reason`, in one sentence.";
+	if (e.text.trim().length > 4e3) return `That reason is too long: keep it to one sentence, under ${MAX_TASK_MESSAGE_LENGTH} characters.`;
+	if (e.details !== void 0 && (typeof e.details !== "string" || e.details.trim().length > 4e3)) return `Give details as text under ${MAX_TASK_MESSAGE_LENGTH} characters, or leave them out.`;
+	return null;
+}
+/** Why a gate can't be sent as it is, or null: a task's gate needs its options, a lead's how many sessions. */
+function checkGate(g, forSessions) {
+	if (typeof g.text !== "string" || !g.text.trim()) return "Give what is to be decided, and why, as `question`.";
+	if (g.text.trim().length > 4e3) return `That question is too long: keep it under ${MAX_QUESTION_LENGTH} characters.`;
+	if (forSessions) {
+		if (typeof g.sessions !== "number" || !Number.isInteger(g.sessions) || g.sessions < 2 || g.sessions > 20) return `Give how many sessions you want running at once as \`sessions\`, a whole number from 2 to 20.`;
+		return null;
+	}
+	const options = g.options;
+	if (!Array.isArray(options) || options.length < 2 || options.length > 4) return `Give 2 to 4 options, each with a \`label\`.`;
+	const labels = options.map((o) => typeof o?.label === "string" ? o.label.trim() : "");
+	if (labels.some((l) => !l || l.length > 100)) return `Give each option a short \`label\`, under 100 characters.`;
+	if (new Set(labels).size !== labels.length) return "Give each option a label of its own.";
+	if (options.some((o) => o.description !== void 0 && (typeof o.description !== "string" || o.description.trim().length > 500))) return `Keep each option's description under 500 characters, or leave it out.`;
+	return null;
+}
+/** What the agent is told of its escalation: taken, or why not (`failed`). */
+async function sendEscalation(link, e) {
+	const details = e.details?.trim();
+	link.send({
+		type: "task-message",
+		v: 1,
+		key: e.key,
+		task: e.task,
+		attempt: e.attempt,
+		kind: "escalation",
+		text: e.text.trim(),
+		...details && { details }
+	});
+	const answer = await link.next(answerTo(e.key), ANSWER_MS);
+	if (answer.type === "error") {
+		if (answer.code === "token-expired") throw new TokenExpired(answer.message);
+		return {
+			text: unreachableTaskText("escalation", answer.message || answer.code),
+			failed: true
+		};
+	}
+	if (answer.type === "task-refused") return {
+		text: notSentText("escalation", answer.instead),
+		failed: true
+	};
+	return { text: escalatedText(e.task) };
+}
+/** What the agent is told of its gate: put up, so end your turn, or why not (`failed`). */
+async function sendGate(link, g) {
+	const options = g.options?.map((o) => ({
+		label: o.label.trim(),
+		...o.description?.trim() && { description: o.description.trim() }
+	}));
+	link.send({
+		type: "task-gate",
+		v: 1,
+		key: g.key,
+		question: g.text.trim(),
+		...g.sessions !== void 0 ? { sessions: g.sessions } : {
+			task: g.task,
+			attempt: g.attempt,
+			options
+		}
+	});
+	const answer = await link.next((m) => (m.type === "gate" || m.type === "task-refused") && m.key === g.key, ANSWER_MS);
+	if (answer.type === "error") {
+		if (answer.code === "token-expired") throw new TokenExpired(answer.message);
+		return {
+			text: unreachableTaskText("gate", answer.message || answer.code),
+			failed: true
+		};
+	}
+	if (answer.type === "task-refused") return {
+		text: notSentText("gate", answer.instead),
+		failed: true
+	};
+	return { text: g.sessions !== void 0 ? leadGatedText(g.sessions) : gatedText(g.task) };
+}
+//#endregion
+//#region src/task/machine.ts
+async function reportFromMachine(a) {
+	const what = a.kind ?? "report";
+	const unreachableReportText = (words) => unreachableTaskText(what, words);
+	const problem = a.kind === "escalation" ? checkEscalation(a) : a.kind === "gate" ? checkGate(a, a.sessions !== void 0) : checkReport(a);
+	if (problem) return {
+		text: problem,
+		failed: true
+	};
+	const hit = await a.scan([
+		a.text,
+		a.details ?? "",
+		...(a.options ?? []).flatMap((o) => [o.label, o.description ?? ""]),
+		...a.files ?? [],
+		a.pr ?? ""
+	].join("\n"));
+	if (hit) return {
+		text: `The ${what} wasn't sent: it looks like it holds a secret (it matches the secret pattern ${hit}). Write it again without that.`,
+		failed: true
+	};
+	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+	const io = nodeIo();
+	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const found = await askIn(config, a.servers, a.session, a.cwd, claudeDir);
+	if (!found) return {
+		text: unreachableReportText(`${a.servers.join(", ")} isn't one of the office servers in config.json`),
+		failed: true
+	};
+	if ("refused" in found) return {
+		text: unreachableReportText(found.refused),
+		failed: true
+	};
+	const { office, home } = found;
+	const pairing = await machinePairing(office, config.allowPlainWs, claudeDir, claudeJson, io);
+	try {
+		for (let tries = 0;; tries++) {
+			const token = await pairing.token();
+			const said = await hello(a.session, a.cwd, token, home, claudeJson, io);
+			const link = await openSideLink(office.server, said, CONNECT_MS).catch((err) => err);
+			if (link instanceof Error) return {
+				text: unreachableReportText(link.message),
+				failed: true,
+				offline: true
+			};
+			try {
+				if (a.kind === "escalation") return await sendEscalation(link, {
+					key: a.key,
+					task: a.task,
+					attempt: a.attempt,
+					text: a.text,
+					...a.details !== void 0 && { details: a.details }
+				});
+				if (a.kind === "gate") return await sendGate(link, a);
+				return await sendReport(link, a);
+			} catch (err) {
+				if (!(err instanceof TokenExpired) || tries > 0) return {
+					text: unreachableReportText(String(err?.message ?? err)),
+					failed: true,
+					...!(err instanceof TokenExpired) && { offline: true }
+				};
+				await pairing.expired(token);
+			} finally {
+				await link.close();
+			}
+		}
+	} finally {
+		await pairing.close();
+	}
+}
+function createOutbox(o) {
+	const retryMs = o.retryMs ?? 3e4;
+	const held = [];
+	const untold = [];
+	let timer = null;
+	let stopped = false;
+	const tell = () => {
+		for (const t of [...untold]) {
+			const hooks = o.hooked(t.session);
+			if (!hooks) continue;
+			hooks.send({
+				type: "held-ended",
+				text: t.text
+			});
+			untold.splice(untold.indexOf(t), 1);
+		}
+	};
+	const later = () => {
+		if (!timer && !stopped && (held.length || untold.length)) timer = setTimeout(() => void again(), retryMs);
+	};
+	async function again() {
+		timer = null;
+		for (const h of [...held]) {
+			const r = await h.attempt().catch((err) => ({
+				text: err.message,
+				offline: true
+			}));
+			if (r.offline) continue;
+			held.splice(held.indexOf(h), 1);
+			o.log(`session ${h.session}: the ${h.what} held while the office couldn't be reached went: ${r.failed ? "refused" : "taken"}`);
+			if (r.failed) untold.push({
+				session: h.session,
+				text: heldRefusedText(h.what, r.text)
+			});
+		}
+		tell();
+		later();
+	}
+	return {
+		async send(what, session, attempt) {
+			const { offline, ...r } = await attempt();
+			if (!offline) return r;
+			held.push({
+				what,
+				session,
+				attempt
+			});
+			o.log(`session ${session}: the office couldn't be reached, so its ${what} is held and sent again every ${retryMs / 1e3}s: ${r.text}`);
+			later();
+			return { text: heldText(what) };
+		},
+		held: () => held.length + untold.length,
+		stop() {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+		}
 	};
 }
 //#endregion
@@ -27033,6 +28349,9 @@ function compareVersions(a, b) {
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
+const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
+const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
 async function createPipeServer(o) {
 	const platform = o.platform ?? process.platform;
@@ -27126,6 +28445,47 @@ async function createPipeServer(o) {
 		socket.end();
 		await shown?.(written);
 	};
+	const runFor = async (socket, request, run, unreachable) => {
+		const hooked = registered.get(request.session);
+		const told = hooked ? await run({
+			...request,
+			cwd: hooked.cwd
+		}).catch((err) => ({
+			text: unreachable(String(err?.message ?? err)),
+			failed: true
+		})) : {
+			text: unreachable("this session isn't connected to Isoplan's runner"),
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
+	const wake = async (socket, request) => {
+		const gone = new AbortController();
+		socket.once("close", () => gone.abort());
+		const woken = registered.has(request.session) && o.wake ? await o.wake(request.session, request.text, gone.signal).catch((err) => (o.log(`couldn't wake ${request.session}: ${String(err?.message ?? err)}`), "not-now")) : "not-driven";
+		writeLine(socket, {
+			woken: {
+				type: "answer",
+				text: "woken"
+			},
+			"not-driven": {
+				type: "answer",
+				text: "This runner doesn't drive the session.",
+				failed: true
+			},
+			"not-now": {
+				type: "answer",
+				text: "The runner drives the session but couldn't start a turn with the message now.",
+				failed: true,
+				driven: true
+			}
+		}[woken]);
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -27154,7 +28514,10 @@ async function createPipeServer(o) {
 			if (isHello(m)) return register(socket, m);
 			if (isAsk(m)) return void answer(socket, m);
 			if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
+			if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
+			if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
 			if (isClose(m)) return void close(socket, m);
+			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
 		});
 	});
@@ -27569,7 +28932,7 @@ async function worker() {
 	const errorPatterns = () => loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
 	onEscapes({
 		on: (event, handler) => void process.on(event, handler),
-		said: async (err) => errorText(err, await errorPatterns()),
+		said: async (err) => errorText$1(err, await errorPatterns()),
 		log,
 		exit: () => void logging.then(() => process.exit(1))
 	});
@@ -27637,16 +29000,25 @@ async function worker() {
 	const scanText = async (text) => scan(text, await loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log));
 	let rehook = (_session) => {};
 	let closeFor = async (_close, _remove) => false;
+	let wakeFor = async (_session, _text, _gone) => "not-driven";
 	let expertCreationSuggestionsOnceStarted = null;
 	let expertQuestionsOnceStarted = null;
 	let expertRightsOnceStarted = null;
 	let rehookOffers = (_session) => {};
 	const rightsBeforeStart = [];
+	const outbox = createOutbox({
+		hooked: (session) => pipe?.hooked(session) ?? null,
+		log
+	});
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
 		onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session)),
-		ask: (request) => request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : askFromMachine({
+		ask: (request) => request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
+			...request,
+			appDir,
+			scan: scanText
+		})) : askFromMachine({
 			...request,
 			appDir,
 			scan: scanText
@@ -27660,7 +29032,18 @@ async function worker() {
 			failed: true,
 			code: "EXPERT_RUNNER_UNREACHABLE"
 		},
-		close: (close, remove) => closeFor(close, remove)
+		startSession: (request) => startSessionFromMachine({
+			...request,
+			appDir,
+			scan: scanText
+		}),
+		report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({
+			...request,
+			appDir,
+			scan: scanText
+		})),
+		close: (close, remove) => closeFor(close, remove),
+		wake: (session, text, gone) => wakeFor(session, text, gone)
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
 	const expertsDir = path.join(isoplanDir, "experts");
@@ -27735,7 +29118,7 @@ async function worker() {
 					...expertCreationSuggestionSignals
 				});
 			} catch (err) {
-				said.say(`stopping: something went wrong: ${errorText(err, await errorPatterns().catch(() => null))}`);
+				said.say(`stopping: something went wrong: ${errorText$1(err, await errorPatterns().catch(() => null))}`);
 				throw err;
 			} finally {
 				await said.flushed();
@@ -27898,7 +29281,8 @@ async function worker() {
 			},
 			repoFolders: () => listRepos(true),
 			home,
-			branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs())
+			branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs()),
+			taskFolder: async (folder, branch) => taskFolder(git, folder, branch, await gitMs())
 		};
 		return {
 			pairing,
@@ -28115,6 +29499,7 @@ async function worker() {
 	const drive = createDriver({
 		claudeDir,
 		account,
+		taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
 		offices: drives,
 		registry,
 		binary,
@@ -28148,6 +29533,7 @@ async function worker() {
 		}
 	});
 	driver = drive;
+	wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
 	closeFor = async (close, remove) => {
 		if (close.startsWith("pid:")) {
 			const record = await closeProcess(close, registry.list(), {
@@ -28239,13 +29625,14 @@ async function worker() {
 					starts: startPlaces(process.platform, hasOrca, hasDesktop),
 					hiddenStarts: true,
 					canCreateExpertsFromSuggestions: true,
+					taskStarts: true,
 					expertInstances: true,
 					sharesWhatExpertInstancesLearn: true
 				}
 			});
 		},
 		paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
-		idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertQuestions.idle() && expertCreationSuggestions.idle(),
+		idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
 		lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
 		keep: async () => drive.held() > 0 || (await settings()).startAtLogin,
 		gone: new Promise((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume()),
@@ -28259,6 +29646,7 @@ async function worker() {
 	for (const link of recordLinks.values()) link.stop();
 	for (const link of learnedLinks.values()) link.stop();
 	expertQuestions.close();
+	outbox.stop();
 	await expertRecordsPerOffice.written();
 	await reporting.stop();
 	await pipe?.close();

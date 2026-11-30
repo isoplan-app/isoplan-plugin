@@ -59,24 +59,27 @@ test("ask: a session that may not ask is told why, and nothing else is sent", as
   expect(s.sent).toHaveLength(1);
 });
 
-test("ask: an offline machine is polled askPolls times, then the agent is told to carry on, with why", async () => {
+test("ask: an offline machine is waited on askPolls times askPollSeconds, with no check sent, then the agent is told to carry on, with why", async () => {
   const note = "Queued: Adam's machine isn't reachable now (its runner isn't linked). It is asked again when it is.";
   const s = fakeServer(() => asked("queued", { note }));
+  const began = Date.now();
   const said = await askRoom(s.link, "Which branch?", SETTINGS);
-  expect(s.sent.map((m) => m.type)).toEqual(["ask-room", "ask-check", "ask-check", "ask-check"]);
-  expect(s.sent[1]).toEqual({ type: "ask-check", v: PROTOCOL_VERSION, question: "q-1" });
+  expect(Date.now() - began).toBeGreaterThanOrEqual(50);
+  expect(s.sent.map((m) => m.type)).toEqual(["ask-room"]);
   expect(said).toEqual({ text: `The earlier session hasn't answered yet. Isoplan's reason, as data:\n> ${note}\n\nCarry on without the answer, and don't ask again or wait for it. The question (q-1) stays queued, and if an answer comes later it reaches you as a note on one of your next tool results.` });
 });
 
 test("ask: a question dropped while it waited says so; a link that goes leaves the agent to carry on", async () => {
-  const dropped = fakeServer((m) => (m.type === "ask-room" ? asked("queued") : asked("dropped", { note: "Dropped: Adam turned asking off, so it won't be answered." })));
-  expect(await askRoom(dropped.link, "Which branch?", SETTINGS)).toEqual({ text: "Your question q-1 won't be answered. Isoplan's reason, as data:\n> Dropped: Adam turned asking off, so it won't be answered.\n\nCarry on without it.", failed: true });
+  const dropped = fakeServer((m) => (m.type === "ask-room" ? asked("queued") : null));
+  setTimeout(() => dropped.push(asked("dropped", { note: "Dropped: Adam turned asking off, so it won't be answered." })), 5);
+  expect(await askRoom(dropped.link, "Which branch?", { askPolls: 3, askPollSeconds: 5 })).toEqual({ text: "Your question q-1 won't be answered. Isoplan's reason, as data:\n> Dropped: Adam turned asking off, so it won't be answered.\n\nCarry on without it.", failed: true });
   expect(dropped.sent.at(-1)).toEqual({ type: "asked-ack", v: PROTOCOL_VERSION, question: "q-1" });
 
   const gone = fakeServer((m) => (m.type === "ask-room" ? asked("asking") : null));
+  let waits = 0;
   gone.link.next = ((original) =>
     async function (wanted, ms) {
-      if (gone.sent.length > 1) throw new Error("the office server closed the link");
+      if (++waits > 1) throw new Error("the office server closed the link");
       return original(wanted, ms);
     })(gone.link.next) as SideLink["next"];
   const left = await askRoom(gone.link, "Which branch?", SETTINGS);
@@ -101,15 +104,15 @@ test("ask: a server that doesn't confirm the ask in time leaves the agent told i
   expect(await askRoom(silent.link, "Which branch?", { askPolls: 3, askPollSeconds: 0.01 }, { key: "toolu_01" })).toEqual({ text: UNCONFIRMED });
 });
 
-test("ask: the whole wait, each check included, fits in MAX_WAIT_MS whatever runner.json says", async () => {
+test("ask: the whole wait, the ask included, fits in MAX_WAIT_MS whatever runner.json says", async () => {
   const s = fakeServer(() => asked("queued"));
-  // A clock the waits move on: a minute's poll passes as a minute, and each check takes 20 s.
+  // A clock the waits move on: the ask's answer takes 20 s, and a wait with no news passes in full.
   let clock = 0;
   const waits: number[] = [];
   s.link.next = (async (_wanted: unknown, ms: number) => {
     waits.push(ms);
-    if (s.sent.at(-1)?.type === "ask-check" || s.sent.length === 1) {
-      clock += Math.min(ms, 20000);
+    if (waits.length === 1) {
+      clock += 20000;
       return asked("queued");
     }
     clock += ms;
@@ -118,9 +121,9 @@ test("ask: the whole wait, each check included, fits in MAX_WAIT_MS whatever run
   const said = await askRoom(s.link, "Which branch?", { askPolls: 60, askPollSeconds: 60 }, { deadline: MAX_WAIT_MS, now: () => clock });
   expect(said.text).toContain("Carry on without the answer");
   expect(clock).toBeLessThanOrEqual(MAX_WAIT_MS);
-  // An hour of polls a minute apart is cut to what fits: four rounds of a minute's wait and a 20 s check, then what is left.
-  expect(s.sent.filter((m) => m.type === "ask-check").length).toBeLessThan(6);
-  expect(Math.max(...waits)).toBeLessThanOrEqual(60000);
+  // An hour's wait is cut to what is left, in one wait for the server's news, with nothing sent meanwhile.
+  expect(waits).toEqual([20000, MAX_WAIT_MS - 20000]);
+  expect(s.sent.map((m) => m.type)).toEqual(["ask-room"]);
 });
 
 test("ask: with rights from several offices, it asks in the one the session took its handoff through, else in config order; with none named, in every office (#105)", () => {

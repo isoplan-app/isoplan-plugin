@@ -4,7 +4,7 @@
 // anything it sends back goes through a file the line names, which the runner reads. "The data
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
-import type { AskedMessage, AskRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage } from "@isoplan/protocol";
+import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -241,6 +241,16 @@ export interface ExpertReadyLine {
 }
 
 /**
+ * What became of a message the runner held while the office couldn't be reached (isoplan-app#356,
+ * runner/outbox.ts), when the office refused it: a note for the agent, which wakes it once its turn
+ * has ended, as an answer does.
+ */
+export interface HeldEndedLine {
+  type: "held-ended";
+  text: string;
+}
+
+/**
  * This computer has no instance of the expert `key` of the office `server`, which this session's
  * agent asked, so its set-up is offered (isoplan-app#340, runner/expert-instance-set-up-offer.ts):
  * `name` is how people read it, and `url` opens its card on that office's floor, with its set-up.
@@ -283,8 +293,18 @@ export interface TitleReply {
  * question the agent asked an expert, sent by this computer's runner, which answers it from this
  * computer's instance of the expert (isoplan-app#340): `text` the question, `note` the end's
  * words; and `expert-rights` the experts the session may ask through that office (protocol 0.13.0).
+ * `lead-rights` says whether the session may start sessions for its tasks, or is offered it
+ * (isoplan-app#253), with the office's label as the status line names it; a `task` or
+ * `task-refused` on the session's own link is how a start that waited went, once it did.
+ * `attempt-rights` says the session works on an attempt at a task, through that office, so it may
+ * report it once; `task-report` is a report from a session this one started (isoplan-app#360), and
+ * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
+ * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+
+/** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
+export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };
 
 /** A server's message, with the data-layer address of the office server that sent it; none from a data layer before #105. */
 export type FromOffice<M> = M & { server?: string };

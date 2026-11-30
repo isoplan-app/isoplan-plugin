@@ -89,7 +89,7 @@ import { endStrays } from "./strays.js";
 import { claudeBinary } from "./claude-binary.js";
 import { createClaudeSetup } from "./claude-setup.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
-import { loadPrompts } from "./prompts.js";
+import { fill, loadPrompts } from "./prompts.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, prepare, pushHandoff, type Prepared } from "../handoff/git.js";
 import { focusHandoff } from "../handoff/focus.js";
 import { findOrca, orcaRunner } from "../handoff/orca.js";
@@ -99,7 +99,7 @@ import { answerOffices } from "./offices.js";
 import { createForkSlots, createRunner, PushFailed, type RunnerSettings } from "./runner.js";
 import { errorText, loadPatterns, scan } from "./scan.js";
 import { createRegistry, registryPath } from "./registry.js";
-import { branchFolder, createCheckouts, createRemoteBranches, orcaBranchFolder } from "./checkouts.js";
+import { branchFolder, createCheckouts, createRemoteBranches, orcaBranchFolder, taskFolder } from "./checkouts.js";
 import { createIsoplanClones } from "./isoplan-clone.js";
 import { readClonesFolders, repoFolders, useClonesFolder } from "./repo-folders.js";
 import { createNamer, type NamingSettings } from "./naming.js";
@@ -111,6 +111,11 @@ import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
 import { reportSession, sessionLog } from "../data-layer/report-session.js";
 import { askFromMachine } from "../ask/machine.js";
+import { leadFromMachine } from "../ask/lead.js";
+import { startSessionFromMachine } from "../lead/machine.js";
+import { reportFromMachine } from "../task/machine.js";
+import { createOutbox } from "./outbox.js";
+import type { Woken } from "../pipe/pipe.js";
 import { expertText } from "../ask/expert-text.js";
 import { createExpertInstances } from "./expert-instance.js";
 import { createExpertInstanceSetUpOffers } from "./expert-instance-set-up-offer.js";
@@ -264,6 +269,8 @@ async function worker(): Promise<number> {
   // serve the pipe still reports every session, without their hooks modules.
   let rehook = (_session: string) => {};
   let closeFor = async (_close: string, _remove: boolean) => false;
+  // A message for a driven session's agent that has ended its turn (#359), once the driver is made.
+  let wakeFor = async (_session: string, _text: string, _gone: AbortSignal): Promise<Woken> => "not-driven";
   // The expert creation suggestions (expert-creation-suggestions.ts), made once the offices' links and the experts are; a session's
   // report and its hooks module reach them from the start, so they are looked up when used.
   let expertCreationSuggestionsOnceStarted: ExpertCreationSuggestions | null = null;
@@ -275,14 +282,28 @@ async function worker(): Promise<number> {
   let rehookOffers = (_session: string) => {};
   // Rights a session's office sent before those were made, given to them once they are.
   const rightsBeforeStart: Parameters<ExpertRightsOnThisComputer["tap"]>[] = [];
-  const pipe = await createPipeServer({
+  // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
+  const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
     onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session)),
-    // An ack of an expert question's end is the asking module's; every other ask goes to the office.
-    ask: (request) => (request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : askFromMachine({ ...request, appDir, scan: scanText })),
+    // An ack of an expert question's end is the asking module's. A question for a session's lead and
+    // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
+    // go through the outbox; every other ask goes to the office.
+    ask: (request) =>
+      request.ack && expertQuestionsOnceStarted?.holds(request.ack)
+        ? expertQuestionsOnceStarted.ack(request.session, request.ack)
+        : request.lead || request.reply !== undefined || request.message
+          ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({ ...request, appDir, scan: scanText }))
+          : askFromMachine({ ...request, appDir, scan: scanText }),
     askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? { text: expertText("EXPERT_RUNNER_UNREACHABLE", { expert: request.expert, id: request.key, words: "Isoplan's runner is still starting; try again in a minute" }), failed: true, code: "EXPERT_RUNNER_UNREACHABLE" },
+    // A lead's session for a task (isoplan-app#253): the office decides whether it may.
+    startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
+    // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
+    report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
     close: (close, remove) => closeFor(close, remove),
+    wake: (session, text, gone) => wakeFor(session, text, gone),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
@@ -516,6 +537,7 @@ async function worker(): Promise<number> {
       repoFolders: () => listRepos(true),
       home,
       branchFolder: async (folder, branch) => branchFolder(git, folder, branch, await gitMs()),
+      taskFolder: async (folder, branch) => taskFolder(git, folder, branch, await gitMs()),
     };
     const runner = createRunner({
       answerer,
@@ -711,6 +733,8 @@ async function worker(): Promise<number> {
   const drive: Driver = createDriver({
     claudeDir,
     account,
+    // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
+    taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
     offices: drives,
     registry,
     binary,
@@ -749,6 +773,7 @@ async function worker(): Promise<number> {
     },
   });
   driver = drive;
+  wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
 
   // The desktop app's Close of a headless session (status.ts sessionsSeen names it): a driven one by
   // its session, a fork or a take's first turn by its process, only while the registry records it.
@@ -849,6 +874,7 @@ async function worker(): Promise<number> {
           starts: startPlaces(process.platform, hasOrca, hasDesktop),
           hiddenStarts: true,
           canCreateExpertsFromSuggestions: true,
+          taskStarts: true,
           expertInstances: true,
           sharesWhatExpertInstancesLearn: true,
         },
@@ -856,7 +882,7 @@ async function worker(): Promise<number> {
     },
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
     // Nor while it reports sessions: their links, and the pairing they share, would end with it.
-    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertQuestions.idle() && expertCreationSuggestions.idle(),
+    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
     lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
     keep: async () => drive.held() > 0 || (await settings()).startAtLogin,
     gone,
@@ -870,6 +896,7 @@ async function worker(): Promise<number> {
   for (const link of recordLinks.values()) link.stop();
   for (const link of learnedLinks.values()) link.stop();
   expertQuestions.close();
+  outbox.stop();
   await expertRecordsPerOffice.written();
   // Each session's link closes, and its log says so, before the worker exits; one stuck in a pass is left after STOP_WAIT_MS (reporting.ts).
   await reporting.stop();

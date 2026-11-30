@@ -91,6 +91,18 @@ export interface SessionEndInput {
   sessionId: string;
 }
 
+/** A model turn starting: the main loop's, or a subagent's run (`agentId`). Not in every Claude Code build. */
+export interface TurnStartInput {
+  turnId: string;
+  agentId?: string;
+}
+
+/** A model turn ending, however it ended: the main loop's, or a subagent's run (`agentId`). Not in every Claude Code build. */
+export interface TurnCompleteInput {
+  turnId: string;
+  agentId?: string;
+}
+
 type Hook<E, R> = ($: Host, e: E, next: (e: E) => Promise<R>) => R | Promise<R>;
 
 interface Registration<E, R> {
@@ -102,4 +114,6 @@ export interface On {
   (event: "session.start", hook: Hook<SessionStartInput, unknown>): Registration<SessionStartInput, unknown>;
   (event: "session.end", hook: Hook<SessionEndInput, unknown>): Registration<SessionEndInput, unknown>;
   (event: "tool.call", hook: Hook<ToolCallInput, ToolCallResult>): Registration<ToolCallInput, ToolCallResult>;
+  (event: "turn.start", hook: Hook<TurnStartInput, unknown>): Registration<TurnStartInput, unknown>;
+  (event: "turn.complete", hook: Hook<TurnCompleteInput, unknown>): Registration<TurnCompleteInput, unknown>;
 }

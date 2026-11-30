@@ -12,7 +12,7 @@ import type { DataLayerLine } from "../lines.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { runAskExpert } from "../ask/expert-main.js";
 import { relay } from "./client.js";
-import { closeSession, openPipe, pipeAddress, pipeInfoPath, preparePipe, proofOf, readLines, readPipeInfo, writeLine, writePipeInfo } from "./pipe.js";
+import { closeSession, openPipe, pipeAddress, pipeInfoPath, preparePipe, proofOf, readLines, readPipeInfo, writeLine, writePipeInfo, type Woken } from "./pipe.js";
 import { createPipeServer, keeps, type PipeServer } from "./server.js";
 
 vi.setConfig({ testTimeout: 20000 });
@@ -358,6 +358,48 @@ test("pipe: the desktop app's close, and its end and remove, reach the runner on
   expect(wrong.got).toEqual([]);
   expect(asked).toEqual(["claude-code:1", "remove claude-code:1", "pid:9"]);
   expect(await closeSession(path.join(tempRoot(), "none"), "claude-code:1", 5000)).toBeNull();
+});
+
+test("pipe: a wake reaches the runner only for a session whose hooks module is connected; the script exits 0 when the runner started the turn, 3 when it drives the session but couldn't now, 2 when it doesn't drive it; a script that has gone is let go (#359)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const woken: [string, string][] = [];
+  let hanging: AbortSignal | null = null;
+  const server = await createPipeServer({
+    claudeDir,
+    log: () => {},
+    onChange: () => {},
+    ask: async () => ({ text: "" }),
+    wake: async (session, text, gone) => {
+      woken.push([session, text]);
+      if (text !== "hang") return text === "not driven" ? "not-driven" : text === "busy" ? "not-now" : "woken";
+      hanging = gone;
+      return new Promise<Woken>((resolve) => gone.addEventListener("abort", () => resolve("not-now")));
+    },
+  });
+  closing.push(() => server.close());
+  const run = (text: string) => {
+    let child!: ReturnType<typeof execFile>;
+    const exited = new Promise<number>((resolve) => {
+      child = execFile(process.execPath, [path.join(modDir, "dist", "ask.js"), "--session", "s1", "--cwd", "C:/w/repo", "--wake"], { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir }, windowsHide: true }, (err) => resolve(err ? Number((err as { code?: number }).code) : 0));
+      child.stdin!.end(text);
+    });
+    return { child, exited };
+  };
+  const wake = (text: string) => run(text).exited;
+  expect(await wake("Isoplan: a late answer")).toBe(2);
+  expect(woken).toEqual([]);
+  hooksEnd(claudeDir);
+  await until(() => !!server.hooked("s1"));
+  expect(await wake("Isoplan: a late answer")).toBe(0);
+  expect(await wake("not driven")).toBe(2);
+  expect(await wake("busy")).toBe(3);
+  // The hooks module gave up on its script (its timeout): the runner is told, so it starts nothing.
+  const killed = run("hang");
+  await until(() => hanging !== null);
+  killed.child.kill();
+  await killed.exited;
+  await until(() => hanging!.aborted);
+  expect(woken.map(([, text]) => text)).toEqual(["Isoplan: a late answer", "not driven", "busy", "hang"]);
 });
 
 test("pipe: a close the runner takes but never answers ends after the wait, as no answer", async () => {

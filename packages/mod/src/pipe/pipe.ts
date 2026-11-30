@@ -18,7 +18,8 @@
 // (src/ask/main.ts) asks once and is sent the answer, and so does the ask_expert script
 // (src/ask/expert-main.ts, protocol 0.13.0), whose connection a runner from before experts closes,
 // as it does on any message it doesn't know, and which the runner answers from this computer's
-// instance of the expert (isoplan-app#340); the desktop app (packages/app) asks the runner
+// instance of the expert (isoplan-app#340), and so does the start_session script (src/lead/main.ts,
+// isoplan-app#253); the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
 
@@ -26,6 +27,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
+import type { Outcome } from "@isoplan/protocol";
 import type { ExpertTextCode } from "../ask/expert-text.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
@@ -51,7 +53,13 @@ export interface PipeHello {
   env?: Record<string, string>;
 }
 
-/** What the ask_earlier_session script sends: a question for the room, or that the agent was shown one's end (`ack`). */
+/**
+ * What the ask_earlier_session script sends: a question for the room, or that the agent was shown one's end (`ack`), or a report (`ackReport`, isoplan-app#360).
+ * For ask_lead (isoplan-app#361): a question for the session's lead, with `lead`, the attempt it works on; for reply, the lead's
+ * `answer` to the question `reply`; or that the lead was shown a question (`ackQuestion`).
+ * For the lead's message tool (isoplan-app#362): a `message` to the session of an attempt it started;
+ * or that the session was shown a message from its lead (`ackMessage`).
+ */
 export interface PipeAsk {
   type: "ask";
   v: 1;
@@ -63,6 +71,16 @@ export interface PipeAsk {
   key?: string;
   question?: string;
   ack?: string;
+  ackReport?: string;
+  /** The lead was shown an escalation (isoplan-app#363), or the session how its decision gate ended. */
+  ackEscalation?: string;
+  ackGate?: string;
+  lead?: { task: string; attempt: string };
+  reply?: string;
+  answer?: string;
+  ackQuestion?: string;
+  message?: { attempt: string; text: string };
+  ackMessage?: string;
 }
 
 /** What the ask_expert script sends: a question for one of the office's experts. */
@@ -81,6 +99,67 @@ export interface PipeAskExpert {
   /** The tool call's id: asked again under it, it is the same question. */
   key: string;
 }
+
+/** What the start_session script sends (isoplan-app#253): start a session for a new task (`spec`) or another attempt at one of the session's (`task`). */
+export interface PipeStartSession {
+  type: "start-session";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+  /** The office servers that let the session start sessions. */
+  servers: string[];
+  /** The tool call's id: sent again under it, it is the same start. */
+  key: string;
+  spec?: string;
+  task?: string;
+  deps: string[];
+}
+
+/**
+ * What the report tool's script sends (isoplan-app#360): the session's one report of the attempt it
+ * works on, with its `outcome`. With `kind` (isoplan-app#363): an `escalation`, whose `text` is its
+ * reason, with `details`; or a `gate`, whose `text` is its question, with `options`, or, from a lead,
+ * `sessions` and no task or attempt.
+ */
+export interface PipeReport {
+  type: "report";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+  /** The office servers that said the session works on the attempt. */
+  servers: string[];
+  /** The tool call's id: sent again under it, it is the same report. */
+  key: string;
+  kind?: "escalation" | "gate";
+  task?: string;
+  attempt?: string;
+  outcome?: Outcome;
+  text: string;
+  files?: string[];
+  pr?: string;
+  details?: string;
+  options?: { label: string; description?: string }[];
+  sessions?: number;
+}
+
+/**
+ * What the hooks module sends, through the ask_earlier_session script, once the session's agent has
+ * ended its turn with a message waiting for it: the runner, when it drives the session, starts a turn
+ * with `text` as soon as no turn runs. Answered "woken"; or failed, with `driven` when the runner
+ * drives the session but couldn't start the turn now, so the hooks module keeps the message.
+ */
+export interface PipeWake {
+  type: "wake";
+  v: 1;
+  token: string;
+  session: string;
+  text: string;
+}
+
+/** How a wake went: the turn started, the runner doesn't drive the session, or it does but couldn't start the turn now. */
+export type Woken = "woken" | "not-driven" | "not-now";
 
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
 export interface PipeClose {
@@ -117,6 +196,8 @@ export interface PipeAnswer {
   text: string;
   failed?: true;
   code?: ExpertTextCode;
+  /** A wake that failed in a session the runner drives. */
+  driven?: true;
 }
 
 /** What the agent is told by an ask, as the runner works it out. */

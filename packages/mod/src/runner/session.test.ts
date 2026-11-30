@@ -11,6 +11,7 @@ import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { git, remoteAndClone } from "../handoff/fixture.js";
 import { createRunGit } from "../handoff/git.js";
 import { createLink, type Link, type ServerAsk } from "../data-layer/link.js";
+import type { Woken } from "../pipe/pipe.js";
 import { alive } from "../wake/lock.js";
 import { branchFolder } from "./checkouts.js";
 import type { Spawn } from "./claude.js";
@@ -206,7 +207,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
   // What the office's repoFolders lists, and the folders its home says are no longer in their repo;
   // how long each listing takes, and when each began and ended.
   // The folder each branch opens in, by "<folder> <branch>", or why there is none; and each asked for.
-  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[] };
+  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[], taskFolders: new Map<string, string>(), briefBranches: [] as string[] };
   // What the driver sent while the office's link was down, which the link drops.
   const dropped: DrivenMessage[] = [];
   const link = { up: true };
@@ -232,8 +233,11 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
         },
         home: async (f) => (listing.gone.has(f) ? null : (listing.repos.find((r) => r.folders.includes(f))?.project ?? null)),
         branchFolder: async (f, branch) => (listing.branchAsked.push(`${f} ${branch}`), hiddenClones ? branchFolder(createRunGit(), f, branch, 30000) : (listing.branchFolders.get(`${f} ${branch}`) ?? { error: "no worktree" })),
+        taskFolder: async (f, branch) => listing.taskFolders.get(`${f} ${branch}`) ?? { error: "no worktree" },
       },
     ],
+    // No "ask" in it, which the fake reads as a permission prompt: the branch, isoplan/task/..., is kept apart.
+    taskBrief: async ({ task, attempt, spec, lead, branch }) => (listing.briefBranches.push(branch), `Brief ${task} ${attempt} from ${lead}: ${spec}`),
     registry,
     binary: async () => bin,
     settings: async () => current,
@@ -334,6 +338,26 @@ test("start on a branch: a listed one opens in the folder the office gives for i
   expect(t.listing.branchAsked).toEqual([`${t.folder} feat/dark`, `${t.folder} feat/broken`]);
   expect(t.logs.some((l) => l.includes("git worktree add failed"))).toBe(true);
   expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
+});
+
+test("start for a task: a new worktree beside the lead's folder, under the uuid its attempt was given, with the runner's brief as its first turn; a lead this machine has no record of is no-folder (isoplan-app#253)", async () => {
+  const t = await setUp();
+  const worktree = path.join(t.root, "app-task-t-1-a-1");
+  fs.mkdirSync(worktree);
+  t.listing.taskFolders.set(`${t.folder} isoplan/task/t-1-a-1`, worktree);
+  const session = "6f1c2b9e-8d4a-4c3b-9a7e-2f5d1c0b3a49";
+  t.drive({ id: "d1", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-1", attempt: "a-1", spec: "Build part 1.", lead: "claude-code:room-1", session } });
+  await t.until(() => t.of("turn-ended").length === 1);
+  expect(t.of("started")[0]).toMatchObject({ id: "d1", session: `claude-code:${session}`, room: `room:claude-code:${session}` });
+  const ran = t.fakeLog().find((l) => l.argv)!;
+  expect(fs.realpathSync(ran.cwd)).toBe(fs.realpathSync(worktree));
+  expect(ran.argv[ran.argv.indexOf("--session-id") + 1]).toBe(session);
+  expect(t.fakeLog().find((l) => l.turn)!.turn).toBe("Brief t-1 a-1 from claude-code:room-1: Build part 1.");
+  expect(t.listing.briefBranches).toEqual(["isoplan/task/t-1-a-1"]);
+
+  t.drive({ id: "d2", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-2", attempt: "a-2", spec: "Build part 2.", lead: "claude-code:elsewhere", session: UUIDS[1] } });
+  await t.until(() => t.of("refused").length === 1);
+  expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "no-folder" });
 });
 
 // The person's clone of a repo with a branch on its remote, listed for new sessions, for a hidden start.
@@ -603,6 +627,34 @@ test("instruct: the next instruction goes to the same process; one while a turn 
   expect([alive(pid), alive(grandchild)]).toEqual([false, false]);
   await t.registry.flushed();
   expect(t.saved().processes).toMatchObject([{ session: S1, pid: null, spawned: null, state: "closed" }]);
+});
+
+test("wake: a message for the agent waits for its running turn to end, then goes in as a turn of its own in the same process; one whose waker has gone starts nothing; with no process, or no such session, it is not-driven (#359)", async () => {
+  const t = await setUp();
+  t.drive(start("d1", { instruction: "now hang" }));
+  await t.until(() => t.fakeLog().some((l) => l.turn === "now hang"));
+  let woken: Woken | null = null;
+  const waking = t.driver.wake(S1, "Isoplan: a late answer").then((w) => (woken = w));
+  // The hooks module's script for this one is killed while it waits: it never goes in.
+  const gone = new AbortController();
+  const left = t.driver.wake(S1, "Isoplan: given up on", gone.signal);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(woken).toBeNull();
+  gone.abort();
+  expect(await left).toBe("not-now");
+  expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang"]);
+  t.drive({ id: "d2", kind: "interrupt", session: S1 });
+  await waking;
+  expect(woken).toBe("woken");
+  await t.until(() => t.of("turn-ended").length === 2);
+  expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual(["now hang", "Isoplan: a late answer"]);
+  expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
+  expect(t.of("turn-started").map((m) => m.turn)).toEqual(["d1", UUIDS[1]]);
+  expect(t.of("turn-ended").at(-1)).toMatchObject({ turn: UUIDS[1], outcome: "done" });
+  expect(await t.driver.wake("claude-code:someone-else", "hi")).toBe("not-driven");
+  t.drive({ id: "d3", kind: "stop", session: S1 });
+  await t.until(() => t.of("released").length === 1);
+  expect(await t.driver.wake(S1, "hi")).toBe("not-driven");
 });
 
 test("output: a turn's full output from memory, and the whole session's from its transcript, as plain text", async () => {
@@ -916,6 +968,23 @@ test("cap: a start or a reopen past drivenPerProject held sessions in the projec
   await t.until(() => t.of("refused").length === 2);
   expect(t.of("refused")[1]).toMatchObject({ id: "d4", reason: "cap-reached", limit: 1 });
   expect(t.driver.held()).toBe(1);
+});
+
+test("cap: sessions for a lead's tasks aren't under drivenPerProject, and don't count toward it: the office caps them by lead (isoplan-app#253)", async () => {
+  const t = await setUp({ settings: { drivenPerProject: 1 } });
+  t.drive(start("d1"));
+  await t.until(() => t.of("held").length === 1);
+  for (const [n, uuid] of [UUIDS[1], UUIDS[2]].entries()) {
+    const worktree = path.join(t.root, `app-task-t-${n}`);
+    fs.mkdirSync(worktree);
+    t.listing.taskFolders.set(`${t.folder} isoplan/task/t-${n}-a-${n}`, worktree);
+    t.drive({ id: `task-${n}`, kind: "start", project: PROJECT, permissions: "auto", task: { id: `t-${n}`, attempt: `a-${n}`, spec: `Build part ${n}.`, lead: "claude-code:room-1", session: uuid! } });
+  }
+  await t.until(() => t.of("started").length === 3);
+  expect(t.of("refused")).toEqual([]);
+  t.drive(start("d2"));
+  await t.until(() => t.of("refused").length === 1);
+  expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "cap-reached", limit: 1 });
 });
 
 test("cap: a drivenPerProject that isn't a whole number counts as the whole number below it, at least one, so the refusal fits the protocol", async () => {

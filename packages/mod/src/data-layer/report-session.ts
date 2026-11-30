@@ -588,7 +588,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
           // A link that drops has the list of repos the office takes read again, in case that is why.
           if (line.state === "disconnected") c.watch(run.approved.refresh(true));
         }
-        emit(line.type === "status" || line.type === "pair" ? { ...line, label } : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" ? { ...line, server } : line);
+        emit(line.type === "status" || line.type === "pair" ? { ...line, label } : line.type === "lead-rights" ? { ...line, server, label } : line.type === "asked" || line.type === "ask-rights" || line.type === "expert-rights" || line.type === "attempt-rights" || line.type === "lead-question" || line.type === "lead-message" || line.type === "task-escalation" || line.type === "gate" ? { ...line, server } : line);
       });
       // The runner's own, shared by every session it reports: one pairing for the office, which a session's link closing leaves answering.
       const shared = o.shared?.(office, config);
