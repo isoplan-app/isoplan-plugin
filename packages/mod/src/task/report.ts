@@ -1,4 +1,4 @@
-// Reporting a task (isoplan-app#360, protocol 0.16.0), as a session started for one does with its
+// Reporting a task (isoplan-app#360, protocol 0.19.0), as a session started for one does with its
 // report tool, on the session's short link (handoff/connection.ts): one `task-message` report, under
 // the tool call's id, so one sent again for the same call is answered as it stands and never taken
 // twice. The office refuses a second report from the same attempt, as the first ended it.

@@ -41,10 +41,16 @@
   "branchRefreshMinutes": 5,
   "expertJudgeModel": "haiku",
   "expertWaitSeconds": 10,
+  "expertInstances": {
+    "setUpWithoutAsking": false,
+    "questionsKeptHours": 144
+  },
   "clonesFolder": "",
   "expertCreationSuggestions": {
+    "readAgain": 3,
+    "searches": 5,
     "contextShare": 0.15,
-    "tokens": 30000,
+    "groundingBudgetTokens": 30000,
     "minutes": 10,
     "corrections": 2,
     "rememberDays": 30,

@@ -1,4 +1,4 @@
-// Starting a session for a task (isoplan-app#253, protocol 0.16.0), as the lead's start_session tool
+// Starting a session for a task (isoplan-app#253, protocol 0.19.0), as the lead's start_session tool
 // does it, on the session's short link (handoff/connection.ts): a new task is created first
 // (`task-create`), then `task-start` asks the office to have this machine's Isoplan app start a
 // session for it. Each goes under the tool call's id, so the server answers a message sent again for

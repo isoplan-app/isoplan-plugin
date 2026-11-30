@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  arrivalEntryId,
   expertDisplayName,
   MAX_AREA_PATH_LENGTH,
   MAX_AREA_PATHS,
@@ -7,8 +8,10 @@ import {
   MAX_DETAIL_LENGTH,
   MAX_DRIVE_ID_LENGTH,
   MAX_EXPERT_ANSWER_LENGTH,
+  MAX_EXPERT_RECORDS,
   MAX_EXPERT_SUBJECT_LENGTH,
   MAX_EXPERTS,
+  MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON,
   MAX_FOLDER_LENGTH,
   MAX_FOLDER_REPOS,
   MAX_HOLDING,
@@ -27,6 +30,8 @@ import {
   MAX_SUMMARY_LENGTH,
   MAX_TASK_LENGTH,
   MAX_TOOL_NAME_LENGTH,
+  MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE,
+  MAX_WHAT_WAS_LEARNED_LENGTH,
   MAX_WORKFLOW_DESCRIPTION_LENGTH,
   MAX_WORKFLOW_LABEL_LENGTH,
   MAX_WORKFLOW_NAME_LENGTH,
@@ -43,6 +48,7 @@ import {
   type Handoff,
   type ParseResult,
   type TaskFact,
+  type WhatWasLearnedEntry,
   type WorkflowFact,
 } from "./index.js";
 
@@ -139,7 +145,34 @@ const room = "room:claude-code:s1";
 const driving = "claude-code:0b5c4d3e-0000-4000-8000-000000000001";
 const isoplan = { id: "github.com/isoplan-app/isoplan", name: "isoplan" };
 const commit = "0123456789abcdef0123456789abcdef01234567";
-const expertListing = { name: "adr-0004", project: isoplan, subject: "What session text may leave a machine (ADR 0004). Ask before you send data off one.", state: "ready" };
+const expertRecordId = "3f1c9a2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+const pairingRecordId = "9b8e7d6c-1a2b-4c3d-8e9f-0a1b2c3d4e5f";
+const expertDefinition = {
+  key: "adr-0004",
+  project: isoplan,
+  subject: "What session text may leave a machine (ADR 0004). Ask before you send data off one.",
+  model: "sonnet",
+  promoteAtTokens: 150000,
+  areas: ["docs/adr", "CONTEXT.md"],
+  proof: { question: "May a session's title leave the machine?", answer: "Yes: the title is a fact." },
+};
+const expertInstance = { key: "adr-0004", expertRecordId, state: "ready", senior: true, groundingTokens: 42000 };
+const expertDirectoryEntry = { key: "adr-0004", expertRecordId, project: isoplan, owner: adam, yours: true, revision: 2, groundingTokens: 42000 };
+const asking = { openPerPersonPerExpert: 3, perPersonPerDay: 30, maxAgeHours: 72 };
+const learnedId = "6a1f0c2e-8b3d-4f5a-9c7e-2d4b6f8a0c1e";
+const removedId = "b2c4d6e8-0a1b-4c3d-9e5f-7a8b9c0d1e2f";
+const chain = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+const thingLearned = {
+  id: learnedId,
+  text: "A session's title is a fact, so it may leave the computer; its messages never do.",
+  files: [{ path: "docs/adr/0004-what-leaves-a-machine.md", commit }, { path: "CONTEXT.md" }],
+  learnedAt: at,
+};
+const learnedEntries: WhatWasLearnedEntry[] = [
+  { kind: "learned", arrivalNumber: 4, ...thingLearned },
+  { kind: "learned-then-removed", arrivalNumber: 5, id: removedId },
+  { kind: "removed", arrivalNumber: 6, id: removedId, at },
+];
 const expertCreationSuggestion = {
   type: "expert-creation-suggestion",
   v,
@@ -289,21 +322,46 @@ const valid = {
   "driven claude installing": { type: "driven", v, kind: "claude", claude: "missing", doing: "installing", progress: "Downloading Claude Code...", id: "c1" },
   "driven claude signing in": { type: "driven", v, kind: "claude", claude: "signed-out", doing: "signing-in", url: "https://claude.ai/oauth/authorize?code=true", id: "c2" },
   "driven claude failed": { type: "driven", v, kind: "claude", claude: "missing", failed: "The installer stopped with code 1.", id: "c1" },
-  "runner that hosts experts": { type: "runner", v, account: adam, machine: { name: "sevengill" }, experts: true },
-  experts: { type: "experts", v, experts: [expertListing] },
-  hosting: { type: "hosting", v, listed: ["adr-0004"] },
-  "expert-rights": { type: "expert-rights", v, experts: [{ name: "adr-0004", subject: expertListing.subject, repo: "isoplan", host: "Adam" }] },
+  "runner that keeps expert instances": { type: "runner", v, account: adam, machine: { name: "sevengill" }, expertInstances: true },
+  "expert-rights": { type: "expert-rights", v, experts: [{ name: "adr-0004", subject: expertDefinition.subject, repo: "isoplan", host: "Adam" }] },
   "ask-expert": { type: "ask-expert", v, expert: "adr-0004", question: "May a session's title leave the machine?", blocking: true, key: "toolu_02" },
-  "request answer-expert": { type: "request", v, id: "expert-x-0123456789-a1b2c3", kind: "answer-expert", expert: "adr-0004", questionId: "x-0123456789", question: "May a session's title leave the machine?", blocking: false, from: sam, asker: "claude-code:s2" },
-  "reply answer-expert": { type: "reply", v, id: "expert-x-0123456789-a1b2c3", kind: "answer-expert", answer: "Yes: the title is a fact.\n\nCited, on main at 0123456:\n- docs/adr/0004-what-leaves-a-machine.md", commit, branch: "main" },
-  "refusal of an answer-expert": { type: "refusal", v, id: "expert-x-0123456789-a1b2c3", reason: "unavailable", detail: "Over this expert's cap.", expert: { code: "EXPERT_CAP", cap: "asker-day", limit: 30, frees: "2026-11-18T09:00:00.000Z" } },
   "asked of an expert": { type: "asked", v, question: "x-0123456789", text: "May a session's title leave the machine?", state: "answered", answer: "Yes.", owner: "Adam", key: "toolu_02", expert: "adr-0004", commit, branch: "main" },
-  "experts with a senior": { type: "experts", v, experts: [{ ...expertListing, senior: true }] },
-  "hosting that reads expert-senior": { type: "hosting", v, listed: ["adr-0004"], expertSenior: true },
-  "expert-senior": { type: "expert-senior", v, id: "expert-x-0123456789-a1b2c3" },
+  "expert-definition": { type: "expert-definition", v, definition: expertDefinition },
+  "expert-definition based on a revision": { type: "expert-definition", v, definition: expertDefinition, basedOn: { expertRecordId, revision: 2 } },
+  "expert-record-wanted": { type: "expert-record-wanted", v, key: "adr-0004", expertRecordId },
+  "expert-instance-states": { type: "expert-instance-states", v, instances: [expertInstance, { key: "pairing", expertRecordId: pairingRecordId, state: "setting-up", step: "grounding" }] },
+  "expert-instance-states failed": { type: "expert-instance-states", v, instances: [{ key: "adr-0004", expertRecordId, state: "failed", failure: { why: "clone", detail: "fatal: could not read Username for 'https://github.com': terminal prompts disabled" } }] },
+  "expert-question": { type: "expert-question", v, id: "toolu_02", key: "adr-0004", expertRecordId, session: "claude-code:s2", blocking: true, state: "asking", askedAt: at },
+  "expert-question answered": { type: "expert-question", v, id: "toolu_02", key: "adr-0004", expertRecordId, session: "claude-code:s2", blocking: true, state: "answered", senior: true, askedAt: at, endedAt: "2026-10-20T09:00:12.000Z" },
+  "expert-question not set up": { type: "expert-question", v, id: "toolu_03", key: "adr-0004", expertRecordId, session: "claude-code:s2", blocking: false, state: "dropped", code: "EXPERT_NOT_SET_UP", askedAt: at, endedAt: at },
+  "expert-set-up-offered": { type: "expert-set-up-offered", v, key: "adr-0004", expertRecordId },
+  "expert-proof-failed": { type: "expert-proof-failed", v, key: "adr-0004", expertRecordId, revision: 2, answer: "No: a title is session text." },
+  "expert-proof-failed held": { type: "expert-proof-failed", v, key: "adr-0004", expertRecordId, revision: 2, answerHeld: true },
+  "expert-directory": { type: "expert-directory", v, experts: [expertDirectoryEntry, { key: "pairing", expertRecordId: pairingRecordId, project: isoplan, owner: sam, revision: 1 }], asking },
+  "expert-record": { type: "expert-record", v, expertRecordId, revision: 2, owner: adam, yours: true, definition: expertDefinition },
+  "expert-definition-result published": { type: "expert-definition-result", v, key: "adr-0004", outcome: "published", expertRecordId, revision: 2 },
+  "expert-definition-result edited-elsewhere": { type: "expert-definition-result", v, key: "adr-0004", outcome: "refused", reason: "edited-elsewhere", expertRecordId, revision: 3, definition: { ...expertDefinition, model: "opus" } },
+  "expert-definition-result key-taken": { type: "expert-definition-result", v, key: "adr-0004", outcome: "refused", reason: "key-taken" },
+  "expert-deleted": { type: "expert-deleted", v, key: "adr-0004", expertRecordId, by: sam },
+  "set-up-expert-instance": { type: "set-up-expert-instance", v, request: "set-up-x-0123456789", key: "adr-0004", expertRecordId, by: sam },
+  "set-up-expert-instance again": { type: "set-up-expert-instance", v, request: "set-up-x-0123456790", key: "adr-0004", expertRecordId, by: sam, again: true },
+  "expert-set-up-offer-ended": { type: "expert-set-up-offer-ended", v, key: "adr-0004", expertRecordId, why: "dismissed" },
+  "expert-questions-asked-on-your-other-computers": { type: "expert-questions-asked-on-your-other-computers", v, open: [{ key: "adr-0004", count: 2 }], askedAtInTheLastDay: [at, "2026-10-20T08:00:00.000Z"] },
+  "runner that shares what expert instances learn": { type: "runner", v, account: adam, machine: { name: "sevengill" }, expertInstances: true, sharesWhatExpertInstancesLearn: true },
+  "expert-directory that shares what expert instances learn": { type: "expert-directory", v, experts: [expertDirectoryEntry], asking, sharesWhatExpertInstancesLearn: true },
+  "expert-definition with how much learned elsewhere a question carries": { type: "expert-definition", v, definition: { ...expertDefinition, learnedElsewhereTokensPerQuestion: 300 } },
+  "expert-instance-learned": { type: "expert-instance-learned", v, key: "adr-0004", expertRecordId, ...thingLearned },
+  "expert-learned-wanted-after": { type: "expert-learned-wanted-after", v, key: "adr-0004", expertRecordId, afterArrivalNumber: 3, chain },
+  "expert-learned-wanted-after with none yet": { type: "expert-learned-wanted-after", v, key: "adr-0004", expertRecordId, afterArrivalNumber: 0, chain: "" },
+  "expert-instance-learned-received kept": { type: "expert-instance-learned-received", v, key: "adr-0004", expertRecordId, id: learnedId, outcome: "kept", arrivalNumber: 4 },
+  "expert-instance-learned-received removed": { type: "expert-instance-learned-received", v, key: "adr-0004", expertRecordId, id: removedId, outcome: "removed" },
+  "expert-instance-learned-received refused": { type: "expert-instance-learned-received", v, key: "adr-0004", expertRecordId, id: learnedId, outcome: "refused", reason: "not-an-instance-here" },
+  "expert-learned-since": { type: "expert-learned-since", v, key: "adr-0004", expertRecordId, afterArrivalNumber: 3, entries: learnedEntries, chain, lastArrivalNumber: 6 },
+  "expert-learned-since started again": { type: "expert-learned-since", v, key: "adr-0004", expertRecordId, afterArrivalNumber: 0, entries: [{ ...thingLearned, kind: "learned", arrivalNumber: 1 }], chain, lastArrivalNumber: 2, startedAgain: true, more: true },
+  "expert-learned-wanted-after-refused": { type: "expert-learned-wanted-after-refused", v, key: "adr-0004", expertRecordId, reason: "record-gone" },
   "runner that starts hidden sessions": { type: "runner", v, account: adam, machine: { name: "sevengill" }, drive: true, hiddenStarts: true },
   "drive start hidden": { type: "drive", v, kind: "start", id: "d13", by: adam, folder: "/Users/sam/code/isoplan", branch: "feat/dark-mode", project: isoplan, instruction: "Add a dark mode.", permissions: "auto", hidden: true },
-  "runner that can create experts from suggestions": { type: "runner", v, account: adam, machine: { name: "sevengill" }, experts: true, canCreateExpertsFromSuggestions: true },
+  "runner that can create experts from suggestions": { type: "runner", v, account: adam, machine: { name: "sevengill" }, canCreateExpertsFromSuggestions: true, expertInstances: true },
   "expert-creation-suggestion": expertCreationSuggestion,
   "expert-creation-suggestion office-wide": { ...expertCreationSuggestion, id: "draft-x-0123456789", scope: "office" },
   "expert-creation-suggestion-ended from the runner": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "withdrawn" },
@@ -315,7 +373,6 @@ const valid = {
   "expert-creation-suggestion-ended made": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "made", key: "pairing-tokens" },
   "expert-creation-suggestion-ended expired": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "expired" },
   "expert-creation-suggestion-ended refused": { type: "expert-creation-suggestion-ended", v, id: "o-4f9c2a", why: "refused" },
-  "experts with areas": { type: "experts", v, experts: [{ ...expertListing, areas: ["docs/adr", "CONTEXT.md"] }] },
   "task-create": { type: "task-create", v, key: "toolu_10", spec: "Add the task store.", deps: ["t-1"] },
   "attempt-start": { type: "attempt-start", v, key: "toolu_11", task: "t-2", session: "claude-code:s2" },
   "task-message report": { type: "task-message", v, key: "toolu_12", task: "t-2", attempt: "a-1", kind: "report", outcome: "failed", text: "I added the store. Its tests fail on Windows. The paths are left." },
@@ -445,18 +502,43 @@ const parsers = {
   "driven claude installing": parseDataLayerMessage,
   "driven claude signing in": parseDataLayerMessage,
   "driven claude failed": parseDataLayerMessage,
-  "runner that hosts experts": parseDataLayerMessage,
-  experts: parseDataLayerMessage,
-  hosting: parseOfficeServerMessage,
+  "runner that keeps expert instances": parseDataLayerMessage,
   "expert-rights": parseOfficeServerMessage,
   "ask-expert": parseDataLayerMessage,
-  "request answer-expert": parseOfficeServerMessage,
-  "reply answer-expert": parseDataLayerMessage,
-  "refusal of an answer-expert": parseDataLayerMessage,
   "asked of an expert": parseOfficeServerMessage,
-  "experts with a senior": parseDataLayerMessage,
-  "hosting that reads expert-senior": parseOfficeServerMessage,
-  "expert-senior": parseDataLayerMessage,
+  "expert-definition": parseDataLayerMessage,
+  "expert-definition based on a revision": parseDataLayerMessage,
+  "expert-record-wanted": parseDataLayerMessage,
+  "expert-instance-states": parseDataLayerMessage,
+  "expert-instance-states failed": parseDataLayerMessage,
+  "expert-question": parseDataLayerMessage,
+  "expert-question answered": parseDataLayerMessage,
+  "expert-question not set up": parseDataLayerMessage,
+  "expert-set-up-offered": parseDataLayerMessage,
+  "expert-proof-failed": parseDataLayerMessage,
+  "expert-proof-failed held": parseDataLayerMessage,
+  "expert-directory": parseOfficeServerMessage,
+  "expert-record": parseOfficeServerMessage,
+  "expert-definition-result published": parseOfficeServerMessage,
+  "expert-definition-result edited-elsewhere": parseOfficeServerMessage,
+  "expert-definition-result key-taken": parseOfficeServerMessage,
+  "expert-deleted": parseOfficeServerMessage,
+  "set-up-expert-instance": parseOfficeServerMessage,
+  "set-up-expert-instance again": parseOfficeServerMessage,
+  "expert-set-up-offer-ended": parseOfficeServerMessage,
+  "expert-questions-asked-on-your-other-computers": parseOfficeServerMessage,
+  "runner that shares what expert instances learn": parseDataLayerMessage,
+  "expert-directory that shares what expert instances learn": parseOfficeServerMessage,
+  "expert-definition with how much learned elsewhere a question carries": parseDataLayerMessage,
+  "expert-instance-learned": parseDataLayerMessage,
+  "expert-learned-wanted-after": parseDataLayerMessage,
+  "expert-learned-wanted-after with none yet": parseDataLayerMessage,
+  "expert-instance-learned-received kept": parseOfficeServerMessage,
+  "expert-instance-learned-received removed": parseOfficeServerMessage,
+  "expert-instance-learned-received refused": parseOfficeServerMessage,
+  "expert-learned-since": parseOfficeServerMessage,
+  "expert-learned-since started again": parseOfficeServerMessage,
+  "expert-learned-wanted-after-refused": parseOfficeServerMessage,
   "runner that starts hidden sessions": parseDataLayerMessage,
   "drive start hidden": parseOfficeServerMessage,
   "runner that can create experts from suggestions": parseDataLayerMessage,
@@ -471,7 +553,6 @@ const parsers = {
   "expert-creation-suggestion-ended made": parseOfficeServerMessage,
   "expert-creation-suggestion-ended expired": parseOfficeServerMessage,
   "expert-creation-suggestion-ended refused": parseOfficeServerMessage,
-  "experts with areas": parseDataLayerMessage,
   "task-create": parseDataLayerMessage,
   "attempt-start": parseDataLayerMessage,
   "task-message report": parseDataLayerMessage,
@@ -602,18 +683,43 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "driven claude installing": [{ ...valid["driven claude installing"], doing: "updating" }, "doing"],
   "driven claude signing in": [{ ...valid["driven claude signing in"], url: "http://claude.ai/oauth/authorize" }, "url"],
   "driven claude failed": [{ ...valid["driven claude failed"], claude: "gone" }, "claude"],
-  "runner that hosts experts": [{ ...valid["runner that hosts experts"], experts: false }, "experts"],
-  experts: [{ ...valid.experts, experts: [{ ...expertListing, state: "busy" }] }, "experts[0].state"],
-  hosting: [{ ...valid.hosting, listed: ["ADR 0004"] }, "listed[0]"],
+  "runner that keeps expert instances": [{ ...valid["runner that keeps expert instances"], expertInstances: false }, "expertInstances"],
   "expert-rights": [{ ...valid["expert-rights"], experts: [{ ...valid["expert-rights"].experts[0], repo: "" }] }, "experts[0].repo"],
   "ask-expert": [{ ...valid["ask-expert"], blocking: "yes" }, "blocking"],
-  "request answer-expert": [{ ...valid["request answer-expert"], questionId: "" }, "questionId"],
-  "reply answer-expert": [{ ...valid["reply answer-expert"], commit: "0123456" }, "commit"],
-  "refusal of an answer-expert": [{ ...valid["refusal of an answer-expert"], expert: { code: "EXPERT_CAP", cap: "asker-week", limit: 30 } }, "expert.cap"],
   "asked of an expert": [{ ...valid["asked of an expert"], code: "EXPERT_LOST" }, "code"],
-  "experts with a senior": [{ ...valid["experts with a senior"], experts: [{ ...expertListing, senior: "yes" }] }, "experts[0].senior"],
-  "hosting that reads expert-senior": [{ ...valid["hosting that reads expert-senior"], expertSenior: false }, "expertSenior"],
-  "expert-senior": [{ ...valid["expert-senior"], id: "" }, "id"],
+  "expert-definition": [{ ...valid["expert-definition"], definition: { ...expertDefinition, promoteAtTokens: 0 } }, "definition.promoteAtTokens"],
+  "expert-definition based on a revision": [{ ...valid["expert-definition based on a revision"], basedOn: { expertRecordId, revision: 0 } }, "basedOn.revision"],
+  "expert-record-wanted": [{ ...valid["expert-record-wanted"], expertRecordId: "adr-0004" }, "expertRecordId"],
+  "expert-instance-states": [{ ...valid["expert-instance-states"], instances: [{ ...expertInstance, state: "starting" }] }, "instances[0].state"],
+  "expert-instance-states failed": [{ ...valid["expert-instance-states failed"], instances: [{ ...valid["expert-instance-states failed"].instances[0], failure: { why: "network" } }] }, "instances[0].failure.why"],
+  "expert-question": [{ ...valid["expert-question"], state: "queued" }, "state"],
+  "expert-question answered": [{ ...valid["expert-question answered"], endedAt: "in a minute" }, "endedAt"],
+  "expert-question not set up": [{ ...valid["expert-question not set up"], code: "EXPERT_QUESTION_HELD" }, "code"],
+  "expert-set-up-offered": [{ ...valid["expert-set-up-offered"], key: "ADR 0004" }, "key"],
+  "expert-proof-failed": [{ ...valid["expert-proof-failed"], revision: 1.5 }, "revision"],
+  "expert-proof-failed held": [{ ...valid["expert-proof-failed held"], answerHeld: false }, "answerHeld"],
+  "expert-directory": [{ ...valid["expert-directory"], asking: { ...asking, maxAgeHours: 0 } }, "asking.maxAgeHours"],
+  "expert-record": [{ ...valid["expert-record"], owner: { name: "Adam" } }, "owner.id"],
+  "expert-definition-result published": [{ ...valid["expert-definition-result published"], revision: 0 }, "revision"],
+  "expert-definition-result edited-elsewhere": [{ ...valid["expert-definition-result edited-elsewhere"], expertRecordId: "x" }, "expertRecordId"],
+  "expert-definition-result key-taken": [{ ...valid["expert-definition-result key-taken"], reason: "taken" }, "reason"],
+  "expert-deleted": [{ ...valid["expert-deleted"], by: { name: "Sam" } }, "by.id"],
+  "set-up-expert-instance": [{ ...valid["set-up-expert-instance"], request: "" }, "request"],
+  "set-up-expert-instance again": [{ ...valid["set-up-expert-instance again"], again: false }, "again"],
+  "expert-set-up-offer-ended": [{ ...valid["expert-set-up-offer-ended"], why: "ignored" }, "why"],
+  "expert-questions-asked-on-your-other-computers": [{ ...valid["expert-questions-asked-on-your-other-computers"], open: [{ key: "adr-0004", count: 0 }] }, "open[0].count"],
+  "runner that shares what expert instances learn": [{ ...valid["runner that shares what expert instances learn"], sharesWhatExpertInstancesLearn: false }, "sharesWhatExpertInstancesLearn"],
+  "expert-directory that shares what expert instances learn": [{ ...valid["expert-directory that shares what expert instances learn"], sharesWhatExpertInstancesLearn: false }, "sharesWhatExpertInstancesLearn"],
+  "expert-definition with how much learned elsewhere a question carries": [{ ...valid["expert-definition"], definition: { ...expertDefinition, learnedElsewhereTokensPerQuestion: 0 } }, "definition.learnedElsewhereTokensPerQuestion"],
+  "expert-instance-learned": [{ ...valid["expert-instance-learned"], id: "learned-1" }, "id"],
+  "expert-learned-wanted-after": [{ ...valid["expert-learned-wanted-after"], chain: chain.toUpperCase() }, "chain"],
+  "expert-learned-wanted-after with none yet": [{ ...valid["expert-learned-wanted-after with none yet"], afterArrivalNumber: -1 }, "afterArrivalNumber"],
+  "expert-instance-learned-received kept": [{ ...valid["expert-instance-learned-received kept"], arrivalNumber: 0 }, "arrivalNumber"],
+  "expert-instance-learned-received removed": [{ ...valid["expert-instance-learned-received removed"], outcome: "deleted" }, "outcome"],
+  "expert-instance-learned-received refused": [{ ...valid["expert-instance-learned-received refused"], reason: "gone" }, "reason"],
+  "expert-learned-since": [{ ...valid["expert-learned-since"], entries: [{ ...learnedEntries[0], kind: "forgotten" }] }, "entries[0].kind"],
+  "expert-learned-since started again": [{ ...valid["expert-learned-since started again"], lastArrivalNumber: 1.5 }, "lastArrivalNumber"],
+  "expert-learned-wanted-after-refused": [{ ...valid["expert-learned-wanted-after-refused"], reason: "removed" }, "reason"],
   "runner that starts hidden sessions": [{ ...valid["runner that starts hidden sessions"], hiddenStarts: false }, "hiddenStarts"],
   "drive start hidden": [{ ...valid["drive start hidden"], hidden: "yes" }, "hidden"],
   "runner that can create experts from suggestions": [{ ...valid["runner that can create experts from suggestions"], canCreateExpertsFromSuggestions: false }, "canCreateExpertsFromSuggestions"],
@@ -628,7 +734,6 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "expert-creation-suggestion-ended made": [{ ...valid["expert-creation-suggestion-ended made"], key: undefined }, "key"],
   "expert-creation-suggestion-ended expired": [{ ...valid["expert-creation-suggestion-ended expired"], why: "withdrawn" }, "why"],
   "expert-creation-suggestion-ended refused": [{ ...valid["expert-creation-suggestion-ended refused"], why: "no-draft" }, "why"],
-  "experts with areas": [{ ...valid["experts with areas"], experts: [{ ...expertListing, areas: ["../x"] }] }, "experts[0].areas[0]"],
   "task-create": [{ ...valid["task-create"], deps: ["t 1"] }, "deps[0]"],
   "attempt-start": [{ ...valid["attempt-start"], key: "" }, "key"],
   "task-message report": [{ ...valid["task-message report"], outcome: undefined }, "outcome"],
@@ -1109,76 +1214,49 @@ describe("driven sessions", () => {
 });
 
 describe("experts", () => {
-  const listing = (experts: unknown[]) => parseDataLayerMessage({ ...valid.experts, experts });
   const rights = (experts: unknown[]) => parseOfficeServerMessage({ ...valid["expert-rights"], experts });
+  const definition = (changed: object) => parseDataLayerMessage({ ...valid["expert-definition"], definition: { ...expertDefinition, ...changed } });
 
-  test("an expert's name is lowercase letters, digits and dashes, starting with a letter or digit, at most 63", () => {
-    for (const name of ["a", "adr-0004", "0-day", "a".repeat(63)]) expect(listing([{ ...expertListing, name }])).toMatchObject({ ok: true });
-    for (const name of ["", "-adr", "ADR", "adr_0004", "adr 0004", "a".repeat(64)]) expect(listing([{ ...expertListing, name }])).toMatchObject({ ok: false, kind: "invalid" });
+  test("an expert's key is lowercase letters, digits and dashes, starting with a letter or digit, at most 63", () => {
+    for (const key of ["a", "adr-0004", "0-day", "a".repeat(63)]) expect(definition({ key })).toMatchObject({ ok: true });
+    for (const key of ["", "-adr", "ADR", "adr_0004", "adr 0004", "a".repeat(64)]) expect(definition({ key })).toMatchObject({ ok: false, kind: "invalid" });
     expect(parseDataLayerMessage({ ...valid["ask-expert"], expert: "Adr" })).toMatchObject({ ok: false, kind: "invalid" });
-    expect(parseOfficeServerMessage({ ...valid.hosting, listed: ["a".repeat(64)] })).toMatchObject({ ok: false, kind: "invalid" });
+    expect(parseOfficeServerMessage({ ...valid["expert-deleted"], key: "a".repeat(64) })).toMatchObject({ ok: false, kind: "invalid" });
   });
 
-  test("a subject is 1 to MAX_EXPERT_SUBJECT_LENGTH characters once trimmed, in a listing and in rights", () => {
+  test("a subject is 1 to MAX_EXPERT_SUBJECT_LENGTH characters once trimmed, in a definition and in rights", () => {
     const right = valid["expert-rights"].experts[0]!;
-    expect(listing([{ ...expertListing, subject: "x".repeat(MAX_EXPERT_SUBJECT_LENGTH) }])).toMatchObject({ ok: true });
+    expect(definition({ subject: "x".repeat(MAX_EXPERT_SUBJECT_LENGTH) })).toMatchObject({ ok: true });
     expect(rights([{ ...right, subject: "x".repeat(MAX_EXPERT_SUBJECT_LENGTH) }])).toMatchObject({ ok: true });
     for (const subject of ["   ", "x".repeat(MAX_EXPERT_SUBJECT_LENGTH + 1)]) {
-      expect(listing([{ ...expertListing, subject }])).toMatchObject({ ok: false, kind: "invalid" });
+      expect(definition({ subject })).toMatchObject({ ok: false, kind: "invalid" });
       expect(rights([{ ...right, subject }])).toMatchObject({ ok: false, kind: "invalid" });
     }
   });
 
-  test("a listing names each expert once, and lists at most MAX_EXPERTS", () => {
-    const result = listing([expertListing, { ...expertListing, state: "starting" }]);
-    expect(result).toMatchObject({ ok: false, kind: "invalid" });
-    expect(!result.ok && result.error).toContain("experts[1].name");
-    const many = Array.from({ length: MAX_EXPERTS + 1 }, (_, i) => ({ ...expertListing, name: `expert-${i}` }));
-    expect(listing(many.slice(0, MAX_EXPERTS))).toMatchObject({ ok: true });
-    expect(listing(many)).toMatchObject({ ok: false, kind: "invalid" });
-    expect(rights(many.map(({ name }) => ({ ...valid["expert-rights"].experts[0], name })))).toMatchObject({ ok: false, kind: "invalid" });
+  test("a session is told of at most MAX_EXPERTS experts", () => {
+    const many = Array.from({ length: MAX_EXPERTS + 1 }, (_, i) => ({ ...valid["expert-rights"].experts[0], name: `expert-${i}` }));
+    expect(rights(many.slice(0, MAX_EXPERTS))).toMatchObject({ ok: true });
+    expect(rights(many)).toMatchObject({ ok: false, kind: "invalid" });
   });
 
-  test("a runner with no experts, and a session that may ask none, say so with empty lists", () => {
+  test("a session that may ask no expert, an office with no expert records and a computer with no instances say so with empty lists", () => {
     for (const [message, parse] of [
-      [{ ...valid.experts, experts: [] }, parseDataLayerMessage],
       [{ ...valid["expert-rights"], experts: [] }, parseOfficeServerMessage],
-      [{ ...valid.hosting, listed: [] }, parseOfficeServerMessage],
+      [{ ...valid["expert-directory"], experts: [] }, parseOfficeServerMessage],
+      [{ ...valid["expert-instance-states"], instances: [] }, parseDataLayerMessage],
     ] as const)
       expect(parse(message)).toEqual({ ok: true, message });
   });
 
-  test("an expert's answer is 1 to MAX_EXPERT_ANSWER_LENGTH characters, with a full commit hash and a branch", () => {
-    const reply = valid["reply answer-expert"];
-    expect(parseDataLayerMessage({ ...reply, answer: "x".repeat(MAX_EXPERT_ANSWER_LENGTH) })).toMatchObject({ ok: true });
-    for (const wrong of [{ answer: "" }, { answer: "x".repeat(MAX_EXPERT_ANSWER_LENGTH + 1) }, { commit: undefined }, { branch: "" }]) {
-      expect(parseDataLayerMessage({ ...reply, ...wrong })).toMatchObject({ ok: false, kind: "invalid" });
-    }
-  });
-
   test("an expert question is 1 to MAX_QUESTION_LENGTH characters once trimmed, always with a key and whether it blocks", () => {
     const ask = valid["ask-expert"];
-    const request = valid["request answer-expert"];
     expect(parseDataLayerMessage({ ...ask, question: "x".repeat(MAX_QUESTION_LENGTH) })).toMatchObject({ ok: true });
     for (const question of ["   ", "x".repeat(MAX_QUESTION_LENGTH + 1)]) {
       expect(parseDataLayerMessage({ ...ask, question })).toMatchObject({ ok: false, kind: "invalid" });
-      expect(parseOfficeServerMessage({ ...request, question })).toMatchObject({ ok: false, kind: "invalid" });
     }
     for (const wrong of [{ key: undefined }, { key: "" }, { key: "x".repeat(101) }, { blocking: undefined }]) {
       expect(parseDataLayerMessage({ ...ask, ...wrong })).toMatchObject({ ok: false, kind: "invalid" });
-    }
-    for (const wrong of [{ asker: "" }, { blocking: undefined }, { from: { name: "Sam" } }]) {
-      expect(parseOfficeServerMessage({ ...request, ...wrong })).toMatchObject({ ok: false, kind: "invalid" });
-    }
-  });
-
-  test("an answer-expert refusal names why the host won't answer, and a cap's limit is above 0", () => {
-    const refusal = valid["refusal of an answer-expert"];
-    for (const expert of [{ code: "EXPERT_FORK_FAILED" }, { code: "EXPERT_UNKNOWN" }, { code: "EXPERT_CAP", cap: "asker-open", limit: 3 }, { code: "EXPERT_CAP", cap: "expert-tokens", limit: 2000000, frees: "2026-11-18T10:00:00+01:00" }]) {
-      expect(parseDataLayerMessage({ ...refusal, expert })).toEqual({ ok: true, message: { ...refusal, expert } });
-    }
-    for (const expert of [{ code: "EXPERT_DROPPED" }, { code: "EXPERT_CAP", cap: "asker-day" }, { code: "EXPERT_CAP", cap: "asker-day", limit: 0 }, { code: "EXPERT_CAP", cap: "asker-day", limit: 3, frees: "tomorrow" }]) {
-      expect(parseDataLayerMessage({ ...refusal, expert })).toMatchObject({ ok: false, kind: "invalid" });
     }
   });
 
@@ -1200,6 +1278,147 @@ describe("experts", () => {
   test("a session that asks experts says so with true, and never with false", () => {
     expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, session: { ...facts.session, asksExperts: true } } })).toMatchObject({ ok: true });
     expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, session: { ...facts.session, asksExperts: false } } })).toMatchObject({ ok: false, kind: "invalid" });
+  });
+});
+
+describe("expert records and instances", () => {
+  test("a directory, and a computer's instance states, name each key once, and at most MAX_EXPERT_RECORDS", () => {
+    const directory = (experts: unknown[]) => parseOfficeServerMessage({ ...valid["expert-directory"], experts });
+    const states = (instances: unknown[]) => parseDataLayerMessage({ ...valid["expert-instance-states"], instances });
+    for (const [result, path] of [
+      [directory([expertDirectoryEntry, { ...expertDirectoryEntry, expertRecordId: pairingRecordId }]), "experts[1].key"],
+      [states([expertInstance, { ...expertInstance, expertRecordId: pairingRecordId, state: "failed", failure: { why: "key-used-here" } }]), "instances[1].key"],
+    ] as const) {
+      expect(result).toMatchObject({ ok: false, kind: "invalid" });
+      expect(!result.ok && result.error).toContain(path);
+    }
+    const keys = Array.from({ length: MAX_EXPERT_RECORDS + 1 }, (_, i) => `expert-${i}`);
+    expect(directory(keys.slice(0, MAX_EXPERT_RECORDS).map((key) => ({ ...expertDirectoryEntry, key })))).toMatchObject({ ok: true });
+    expect(directory(keys.map((key) => ({ ...expertDirectoryEntry, key })))).toMatchObject({ ok: false, kind: "invalid" });
+    expect(states(keys.slice(0, MAX_EXPERT_RECORDS).map((key) => ({ ...expertInstance, key })))).toMatchObject({ ok: true });
+    expect(states(keys.map((key) => ({ ...expertInstance, key })))).toMatchObject({ ok: false, kind: "invalid" });
+  });
+
+  test("a definition never names a folder on one computer: its project has a remote, whatever the case of local:", () => {
+    const local = { id: "local:sevengill/C:/w/isoplan", name: "isoplan" };
+    for (const project of [local, { ...local, id: "LOCAL:sevengill/C:/w/isoplan" }]) {
+      for (const result of [
+        parseDataLayerMessage({ ...valid["expert-definition"], definition: { ...expertDefinition, project } }),
+        parseOfficeServerMessage({ ...valid["expert-record"], definition: { ...expertDefinition, project } }),
+      ]) {
+        expect(result).toMatchObject({ ok: false, kind: "invalid" });
+        expect(!result.ok && result.error).toContain("definition.project");
+      }
+    }
+  });
+
+  test("the relay's messages no longer parse (0.17.0): experts, hosting, expert-senior and answer-expert; an older runner's hello still parses, its experts dropped", () => {
+    const question = "May a session's title leave the machine?";
+    for (const result of [
+      parseDataLayerMessage({ type: "experts", v, experts: [{ name: "adr-0004", project: isoplan, subject: expertDefinition.subject, state: "ready" }] }),
+      parseDataLayerMessage({ type: "expert-senior", v, id: "expert-x-0123456789-a1b2c3" }),
+      parseDataLayerMessage({ type: "reply", v, id: "expert-x-0123456789-a1b2c3", kind: "answer-expert", answer: "Yes.", commit, branch: "main" }),
+      parseOfficeServerMessage({ type: "hosting", v, listed: ["adr-0004"] }),
+      parseOfficeServerMessage({ type: "request", v, id: "expert-x-0123456789-a1b2c3", kind: "answer-expert", expert: "adr-0004", questionId: "x-0123456789", question, blocking: false, from: sam, asker: "claude-code:s2" }),
+    ]) {
+      expect(result).toMatchObject({ ok: false, kind: "invalid" });
+    }
+    const { expertInstances: _, ...older } = valid["runner that keeps expert instances"];
+    expect(parseDataLayerMessage({ ...older, experts: true })).toEqual({ ok: true, message: older });
+  });
+
+  test("an asked may end EXPERT_NOT_SET_UP, or EXPERT_QUEUED from an office before 0.17.0, and never EXPERT_QUESTION_HELD", () => {
+    const { answer: _, commit: __, branch: ___, ...asked } = valid["asked of an expert"];
+    const dropped = { ...asked, state: "dropped", note: "The Adr 0004 Expert isn't set up on this computer yet." };
+    for (const code of ["EXPERT_NOT_SET_UP", "EXPERT_QUEUED"]) expect(parseOfficeServerMessage({ ...dropped, code })).toEqual({ ok: true, message: { ...dropped, code } });
+    const result = parseOfficeServerMessage({ ...dropped, code: "EXPERT_QUESTION_HELD" });
+    expect(result).toMatchObject({ ok: false, kind: "invalid" });
+    expect(!result.ok && result.error).toContain("code");
+  });
+
+  test("a failed proof sends the fork's answer, 1 to MAX_EXPERT_ANSWER_LENGTH characters, or that it was held: exactly one of the two", () => {
+    const failed = valid["expert-proof-failed"];
+    expect(parseDataLayerMessage({ ...failed, answer: "x".repeat(MAX_EXPERT_ANSWER_LENGTH) })).toMatchObject({ ok: true });
+    for (const wrong of [{ answerHeld: true }, { answer: undefined }, { answer: "" }, { answer: "x".repeat(MAX_EXPERT_ANSWER_LENGTH + 1) }]) {
+      expect(parseDataLayerMessage({ ...failed, ...wrong })).toMatchObject({ ok: false, kind: "invalid" });
+    }
+  });
+
+  test("a publish refused as edited-elsewhere carries the record's definition, for the runner to write; the other refusals need none", () => {
+    const { definition: _, ...withoutDefinition } = valid["expert-definition-result edited-elsewhere"];
+    const result = parseOfficeServerMessage(withoutDefinition);
+    expect(result).toMatchObject({ ok: false, kind: "invalid" });
+    expect(!result.ok && result.error).toContain("definition");
+    for (const reason of ["key-taken", "not-owner", "project-not-in-an-office", "deleted"]) {
+      const refused = { ...valid["expert-definition-result key-taken"], reason };
+      expect(parseOfficeServerMessage(refused)).toEqual({ ok: true, message: refused });
+    }
+  });
+});
+
+describe("what instances learn", () => {
+  const learned = (changed: object) => parseDataLayerMessage({ ...valid["expert-instance-learned"], ...changed });
+  const since = (changed: object) => parseOfficeServerMessage({ ...valid["expert-learned-since"], ...changed });
+  const numbered = (arrivalNumber: number): WhatWasLearnedEntry => ({ ...learnedEntries[0]!, arrivalNumber });
+
+  test("a thing learned is 1 to MAX_WHAT_WAS_LEARNED_LENGTH characters and rests on 1 to MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON files of its repo, as a runner sends it and as it is sent back", () => {
+    const files = (count: number) => Array.from({ length: count }, (_, i) => ({ path: `src/file-${i}.ts`, commit }));
+    const longest = { text: "x".repeat(MAX_WHAT_WAS_LEARNED_LENGTH), files: files(MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON) };
+    expect(learned(longest)).toMatchObject({ ok: true });
+    expect(since({ entries: [{ ...numbered(4), ...longest }] })).toMatchObject({ ok: true });
+    for (const [changed, path] of [
+      [{ text: "" }, "text"],
+      [{ text: "x".repeat(MAX_WHAT_WAS_LEARNED_LENGTH + 1) }, "text"],
+      [{ files: [] }, "files"],
+      [{ files: files(MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON + 1) }, "files"],
+      [{ files: [{ path: "../secrets.txt" }] }, "files[0].path"],
+      [{ files: [{ path: "src\\a.ts" }] }, "files[0].path"],
+      [{ files: [{ path: "C:/w/isoplan/src/a.ts" }] }, "files[0].path"],
+      [{ files: [{ path: "src/a.ts", commit: "0123abc" }] }, "files[0].commit"],
+    ] as const) {
+      for (const [result, where] of [
+        [learned(changed), path],
+        [since({ entries: [{ ...numbered(4), ...changed }] }), `entries[0].${path}`],
+      ] as const) {
+        expect(result).toMatchObject({ ok: false, kind: "invalid" });
+        expect(!result.ok && result.error).toContain(where);
+      }
+    }
+  });
+
+  test("an expert-learned-since carries at most MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE entries, in increasing arrival numbers above afterArrivalNumber and at most lastArrivalNumber, and says startedAgain only from 0", () => {
+    const many = (count: number) => Array.from({ length: count }, (_, i) => numbered(i + 1));
+    expect(since({ afterArrivalNumber: 0, entries: many(MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE), lastArrivalNumber: 500, more: true })).toMatchObject({ ok: true });
+    expect(since({ afterArrivalNumber: 3, entries: [], lastArrivalNumber: 3 })).toMatchObject({ ok: true });
+    for (const [changed, path] of [
+      [{ afterArrivalNumber: 0, entries: many(MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE + 1), lastArrivalNumber: 500 }, "entries"],
+      [{ entries: [numbered(5), numbered(4)] }, "entries[1].arrivalNumber"],
+      [{ entries: [numbered(4), numbered(4)] }, "entries[1].arrivalNumber"],
+      [{ afterArrivalNumber: 4, entries: [numbered(4)] }, "entries[0].arrivalNumber"],
+      [{ entries: [numbered(4)], lastArrivalNumber: 3 }, "entries[0].arrivalNumber"],
+      [{ startedAgain: true }, "startedAgain"],
+    ] as const) {
+      const result = since(changed);
+      expect(result).toMatchObject({ ok: false, kind: "invalid" });
+      expect(!result.ok && result.error).toContain(path);
+    }
+  });
+
+  test("only a thing learned the server kept carries its arrival number, and it must", () => {
+    const { arrivalNumber: _, ...keptWithoutItsNumber } = valid["expert-instance-learned-received kept"];
+    for (const message of [
+      keptWithoutItsNumber,
+      { ...valid["expert-instance-learned-received removed"], arrivalNumber: 4 },
+      { ...valid["expert-instance-learned-received refused"], arrivalNumber: 4 },
+    ]) {
+      const result = parseOfficeServerMessage(message);
+      expect(result).toMatchObject({ ok: false, kind: "invalid" });
+      expect(!result.ok && result.error).toContain("arrivalNumber");
+    }
+  });
+
+  test("an entry adds its thing learned's own id to the chain, removed since or not, and a removal `removal:<id>`", () => {
+    expect(learnedEntries.map(arrivalEntryId)).toEqual([learnedId, removedId, `removal:${removedId}`]);
   });
 });
 
@@ -1231,7 +1450,7 @@ describe("expert creation suggestions", () => {
     }
   });
 
-  test("an area names 1 to MAX_AREA_PATHS paths, in an expert creation suggestion and in create-expert-from-suggestion; a listing's at most MAX_AREA_PATHS", () => {
+  test("an area names 1 to MAX_AREA_PATHS paths, in an expert creation suggestion and in create-expert-from-suggestion; an expert's definition 0 to MAX_AREA_PATHS", () => {
     const paths = (n: number) => Array.from({ length: n }, (_, i) => `packages/p${i}`);
     for (const [parse, make] of [
       [parseDataLayerMessage, (area: string[]) => ({ ...expertCreationSuggestion, area })],
@@ -1240,9 +1459,9 @@ describe("expert creation suggestions", () => {
       expect(parse(make(paths(MAX_AREA_PATHS)))).toMatchObject({ ok: true });
       for (const n of [0, MAX_AREA_PATHS + 1]) expect(parse(make(paths(n)))).toMatchObject({ ok: false, kind: "invalid" });
     }
-    const listing = (areas: string[]) => parseDataLayerMessage({ ...valid.experts, experts: [{ ...expertListing, areas }] });
-    expect(listing([])).toMatchObject({ ok: true });
-    expect(listing(paths(MAX_AREA_PATHS + 1))).toMatchObject({ ok: false, kind: "invalid" });
+    const definition = (areas: string[]) => parseDataLayerMessage({ ...valid["expert-definition"], definition: { ...expertDefinition, areas } });
+    expect(definition([])).toMatchObject({ ok: true });
+    expect(definition(paths(MAX_AREA_PATHS + 1))).toMatchObject({ ok: false, kind: "invalid" });
   });
 
   test("an expert creation suggestion's id keeps to what a link can carry, wherever it is named", () => {
@@ -1279,6 +1498,17 @@ describe("expert creation suggestions", () => {
     for (const wrong of [{ share: -0.1 }, { tokens: 1.5 }, { corrections: 0.5 }, { minutes: -1 }, { tokens: undefined }]) {
       expect(parseDataLayerMessage({ ...expertCreationSuggestion, why: { ...expertCreationSuggestion.why, ...wrong } })).toMatchObject({ ok: false, kind: "invalid" });
     }
+  });
+
+  test("an expert creation suggestion may say what was done in its area again (0.16.0): a file read again in whole counts of readings, sessions and files, or a folder's searches; one without parses, as an older runner sends it", () => {
+    for (const repetition of [{ readings: 4, sessions: 3, files: 2 }, { searches: 6 }]) {
+      const message = { ...expertCreationSuggestion, repetition };
+      expect(parseDataLayerMessage(message)).toEqual({ ok: true, message });
+    }
+    for (const wrong of [{ readings: 1, sessions: 1, files: 1 }, { readings: 4, sessions: 0, files: 1 }, { readings: 4.5, sessions: 3, files: 1 }, { searches: 0 }, { readings: 4 }]) {
+      expect(parseDataLayerMessage({ ...expertCreationSuggestion, repetition: wrong })).toMatchObject({ ok: false, kind: "invalid" });
+    }
+    expect(parseDataLayerMessage(expertCreationSuggestion)).toMatchObject({ ok: true });
   });
 
   test("a dismissal lasts until a time, or forever, and exactly one of the two", () => {

@@ -54,7 +54,7 @@ export const SessionFactSchema = z.object({
   // `asksExperts` (protocol 0.13.0 on): the hooks module in this session gives its agent ask_expert
   // once the server says whom it may ask (`expert-rights`).
   asksExperts: z.literal(true).optional(),
-  // `openTodos` (protocol 0.16.0, isoplan-app#253): how many items of the lead's latest todo list
+  // `openTodos` (protocol 0.19.0, isoplan-app#253): how many items of the lead's latest todo list
   // (Claude Code's TodoWrite) aren't completed; a count only. Absent while the lead has none.
   openTodos: z.number().int().nonnegative().optional(),
   extra: Extra,
@@ -276,7 +276,7 @@ export const QuestionFactSchema = z.object({
   extra: Extra,
 });
 
-// Tasks and attempts (protocol 0.16.0, isoplan-app ADR 0014): durable records the office server
+// Tasks and attempts (protocol 0.19.0, isoplan-app ADR 0014): durable records the office server
 // keeps outside any model. A lead creates a task and starts attempts at it; an attempt is one session
 // working on it. Only the attempt that owns the task, its latest, can move it. A task fails after
 // MAX_FAILED_ATTEMPTS failed attempts. They are keyed on sessions, never rooms.

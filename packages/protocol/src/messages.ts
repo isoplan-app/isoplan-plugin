@@ -222,8 +222,8 @@ export const HelloMessageSchema = z.object({
  * runner can open them, and `orca` and `desktop` only where `orca` and `desktop` are said. The server
  * sends a start with a `mode` only to a runner that says `starts`, and only one of its places: a
  * runner from before 0.10.0 drops the field it doesn't know and would run the session from the floor.
- * `experts` (protocol 0.13.0): this runner hosts experts. It answers `hosting` with `experts`, and
- * takes `answer-expert` requests; the server sends neither to a runner that didn't say it.
+ * `experts` (protocol 0.13.0 to 0.16.0, the relay of experts' questions through the server) is gone:
+ * a 0.17.0 runner never says it, and an older runner's hello still parses, with it dropped.
  * `hiddenStarts` (protocol 0.14.0, isoplan-app#315): this runner can start a session from the floor
  * hidden (a start's `hidden`), in a clone Isoplan keeps for itself. The server sends `hidden` only to
  * a runner that says it: a runner from before 0.14.0 drops the field it doesn't know and would start
@@ -235,7 +235,14 @@ export const HelloMessageSchema = z.object({
  * `expert-creation-suggestion-dismissals`, `draft-office-wide-expert-creation-suggestion`,
  * `create-expert-from-suggestion` and `expert-creation-suggestion-ended`; the server sends none of
  * these to a runner that didn't say it.
- * `taskStarts` (protocol 0.16.0, isoplan-app#253): this runner starts a session for a lead's task (a
+ * `expertInstances` (protocol 0.17.0, isoplan-app#340): this runner keeps instances of experts set
+ * up from their expert records and answers its own sessions' questions from them; it sends and
+ * takes the messages of "Expert records and instances" (see `expert-directory`). The server sends
+ * none of them to a runner that didn't say it.
+ * `sharesWhatExpertInstancesLearn` (protocol 0.18.0, isoplan-app#366): this runner sends what its
+ * instances' forks learn to their expert records, and takes what other instances learned, in the
+ * messages of "What instances learn". The server sends none of them to a runner that didn't say it.
+ * `taskStarts` (protocol 0.19.0, isoplan-app#253): this runner starts a session for a lead's task (a
  * start's `task`), in a worktree of its own beside the lead's folder, with a brief it writes. The
  * server sends `task` only to a runner that says it: one from before would drop the field and start
  * a session with no task.
@@ -251,9 +258,10 @@ export const RunnerHelloMessageSchema = z.object({
   drive: z.boolean().optional(),
   claude: ClaudeCliSchema.optional(),
   starts: z.array(StartModeSchema).max(4).optional(),
-  experts: z.literal(true).optional(),
   hiddenStarts: z.literal(true).optional(),
   canCreateExpertsFromSuggestions: z.literal(true).optional(),
+  expertInstances: z.literal(true).optional(),
+  sharesWhatExpertInstancesLearn: z.literal(true).optional(),
   taskStarts: z.literal(true).optional(),
 });
 
@@ -287,12 +295,12 @@ export const MAX_OWNER_MESSAGE_LENGTH = 20000;
  */
 export const OwnerMessageRefusalSchema = z.enum(["not-owner", "detached", "no-submit", "ended", "dropped", "no-answer"]);
 
-// Experts (protocol 0.13.0): read-only agents a machine's runner hosts, each grounded in one repo,
-// which any session in an office that holds that repo may ask (ask_expert), from any machine,
-// through the office server. These shared pieces come before the reply, refusal and request schemas,
-// which use them.
+// Experts (protocol 0.13.0): read-only agents, each grounded in one repo, which any session in an
+// office that holds that repo may ask (ask_expert). From 0.17.0 each computer keeps its own instance
+// of an expert, set up from its expert record, and answers its own sessions' questions from it (see
+// "Expert records and instances"). These shared pieces come before the messages that use them.
 
-/** The most experts a runner lists, or a session is told it may ask (protocol 0.13.0). */
+/** The most experts a session is told it may ask (protocol 0.13.0). */
 export const MAX_EXPERTS = 20;
 /** The longest subject an expert lists: what to ask it about, and before which changes. */
 export const MAX_EXPERT_SUBJECT_LENGTH = 1000;
@@ -308,22 +316,23 @@ export const ExpertNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "l
 const Commit = z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/, "a full commit hash");
 const Subject = z.string().trim().min(1).max(MAX_EXPERT_SUBJECT_LENGTH);
 
-/** Every situation ask_expert tells its agent about, by a stable code. */
+/**
+ * Every situation ask_expert tells its agent about, by a stable code. `EXPERT_NOT_SET_UP` (protocol
+ * 0.17.0): this computer has no instance of the expert yet, so its set-up is offered. No 0.17.0 side
+ * sends `EXPERT_QUEUED` or `EXPERT_DROPPED`; an office from before 0.17.0 may still send them in a
+ * late end. `EXPERT_QUESTION_HELD` is gone (0.17.0): a runner made it, and no office ever sent it.
+ */
 export const ExpertCodeSchema = z.enum([
   "EXPERT_RUNNER_UNREACHABLE",
   "EXPERT_UNKNOWN",
   "EXPERT_CAP",
-  "EXPERT_QUESTION_HELD",
   "EXPERT_PLUGIN_OLD",
+  "EXPERT_NOT_SET_UP",
   "EXPERT_QUEUED",
   "EXPERT_STARTING",
   "EXPERT_FORK_FAILED",
   "EXPERT_DROPPED",
 ]);
-/** `starting`: no generation of it has passed its proof question yet; `ready`: its junior answers; `failed`: its last grounding failed and none answers. */
-export const ExpertStateSchema = z.enum(["starting", "ready", "failed"]);
-/** The host's caps, from the expert file: questions per asking session per day, open questions per asking session, the expert's daily token budget. */
-export const ExpertCapSchema = z.enum(["asker-day", "asker-open", "expert-tokens"]);
 
 /** The most folders or globs an expert's area names (protocol 0.15.0). */
 export const MAX_AREA_PATHS = 20;
@@ -336,33 +345,11 @@ export const expertDisplayName = (key: string) =>
   [...key.split("-").filter(Boolean).map((word) => word[0]!.toUpperCase() + word.slice(1)), "Expert"].join(" ");
 
 /**
- * One expert a runner hosts, as it lists it to an office server whose list takes its repo. `senior`
- * (protocol 0.14.0): it has a senior generation, which its junior can ask (see `expert-senior`);
- * absent from an older runner. `areas` (protocol 0.15.0): the folders and globs of its repo it
- * covers, from its file, so the office never suggests creating an expert on a folder one already covers;
- * absent from an older runner, or when its file names none. An older server ignores both.
+ * One expert a session may ask: `repo` is its project's short name, `host` a person's name: the
+ * hosting person's until 0.17.0, and from 0.17.0 the expert's owner's, kept so an older plugin still
+ * parses it.
  */
-export const ExpertListingSchema = z.object({
-  name: ExpertNameSchema,
-  project: ProjectSchema,
-  subject: Subject,
-  state: ExpertStateSchema,
-  senior: z.boolean().optional(),
-  areas: z.array(AreaPathSchema).max(MAX_AREA_PATHS).optional(),
-});
-/** One expert a session may ask: `repo` is its project's short name, `host` the hosting person's name. */
 export const ExpertRightSchema = z.object({ name: ExpertNameSchema, subject: Subject, repo: z.string().min(1), host: z.string() });
-
-/**
- * Why the host's runner won't answer an expert question, beside an `unavailable` refusal's `detail`:
- * one of the expert file's caps is reached (`frees`, when it frees), the fork couldn't answer, or this
- * machine hosts no expert by that name now.
- */
-export const ExpertRefusalSchema = z.discriminatedUnion("code", [
-  z.object({ code: z.literal("EXPERT_CAP"), cap: ExpertCapSchema, limit: z.number().int().positive(), frees: z.iso.datetime({ offset: true }).optional() }),
-  z.object({ code: z.literal("EXPERT_FORK_FAILED") }),
-  z.object({ code: z.literal("EXPERT_UNKNOWN") }),
-]);
 
 /** A cap on the answers a machine gives: a room's per hour, the owner's per day, or the owner's tokens per day. */
 export const CapSchema = z.enum(["room-hour", "owner-day", "owner-tokens"]);
@@ -385,9 +372,6 @@ export const ReplyMessageSchema = z.discriminatedUnion("kind", [
   z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("owner-message"), queued: z.literal(true).optional() }),
   // The handoff's session is in front in Orca now (protocol 0.3.8); one that couldn't be is refused `unavailable`.
   z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("focus") }),
-  // The expert's answer (protocol 0.13.0), its citation block and changed-since marks already in
-  // `answer`; `commit` and `branch` are what the answer describes: the expert's read checkout then.
-  z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("answer-expert"), answer: z.string().min(1).max(MAX_EXPERT_ANSWER_LENGTH), commit: Commit, branch: BranchName }),
 ]);
 
 /**
@@ -419,9 +403,7 @@ export const RefusalMessageSchema = z.discriminatedUnion("reason", [
     unchecked: z.array(z.string().min(1)).optional(),
   }),
   // `code` (protocol 0.8.0 on): on an owner-message's refusal, why, for the floor to tell apart.
-  // `expert` (protocol 0.13.0 on): on an answer-expert's refusal, why the host won't answer it, which
-  // ends the question; without it, the server asks again later.
-  z.object({ type: z.literal("refusal"), v: Version, id: RequestId, reason: z.literal("unavailable"), detail: z.string().min(1), code: OwnerMessageRefusalSchema.optional(), expert: ExpertRefusalSchema.optional() }),
+  z.object({ type: z.literal("refusal"), v: Version, id: RequestId, reason: z.literal("unavailable"), detail: z.string().min(1), code: OwnerMessageRefusalSchema.optional() }),
 ]);
 
 /**
@@ -510,42 +492,6 @@ export const AskedAckMessageSchema = z.object({
 });
 
 /**
- * The experts this runner hosts (protocol 0.13.0), as it lists them to this office server, each one
- * whose repo the server's approved list takes. Sent only by a runner that said `experts`, only while
- * its link is up (never through the reply outbox), and never on a connection before that
- * connection's first `hosting`. The runner works the listing out again on every `hosting`, on every
- * change to its experts and every few minutes, and sends it when it differs from the last one it
- * sent on the connection; the first on a connection is always sent, even an empty one. It sends none
- * while it has no approved list. Each one replaces the last. Names are unique.
- */
-export const ExpertsMessageSchema = z
-  .object({
-    type: z.literal("experts"),
-    v: Version,
-    experts: z.array(ExpertListingSchema).max(MAX_EXPERTS),
-  })
-  .superRefine((message, context) => {
-    const seen = new Set<string>();
-    message.experts.forEach((expert, i) => {
-      if (seen.has(expert.name)) context.addIssue({ code: "custom", path: ["experts", i, "name"], message: `the name ${expert.name} is listed once only` });
-      seen.add(expert.name);
-    });
-  });
-
-/**
- * The junior answering the `answer-expert` request `id` has asked its senior (protocol 0.14.0), so
- * the floor can show the senior joining the question's meeting. It carries no text: nothing of the
- * question or of what the junior asked. Sent once per request, when the junior first asks, only to a
- * server whose `hosting` says `expertSenior`, and only while the link is up (never through the reply
- * outbox): a server from before 0.14.0, which doesn't say it, is never sent one.
- */
-export const ExpertSeniorMessageSchema = z.object({
-  type: z.literal("expert-senior"),
-  v: Version,
-  id: RequestId,
-});
-
-/**
  * A session asks an expert a question (protocol 0.13.0), on its own short link with the session's
  * hello, as ask-room is. `key` is the tool call's id: asked again under it, it is the same question.
  * `blocking`: the agent waits a few seconds for the answer. The server answers `asked`, or an error
@@ -553,6 +499,8 @@ export const ExpertSeniorMessageSchema = z.object({
  * pairing codes, as for ask-room). It is a message of its own, not an ask-room with an expert, so a
  * server from before experts refuses it rather than asking a room. The session then polls it with
  * ask-check and acks its end with asked-ack, as for a room question.
+ * From 0.17.0 a server answers it only with an error `EXPERT_PLUGIN_OLD`, and a 0.17.0 plugin never
+ * sends it: it asks its own computer's instance of the expert (see `expert-question`).
  */
 export const AskExpertMessageSchema = z.object({
   type: z.literal("ask-expert"),
@@ -563,7 +511,7 @@ export const AskExpertMessageSchema = z.object({
   key: z.string().min(1).max(100),
 });
 
-// Tasks and attempts (protocol 0.16.0, isoplan-app ADR 0014; TaskFactSchema): a session sends these
+// Tasks and attempts (protocol 0.19.0, isoplan-app ADR 0014; TaskFactSchema): a session sends these
 // with its own hello, as it asks an expert. Each carries `key`, the sending side's own id for it: sent
 // again under the same key, from the same session, it is the same create, start or message, answered
 // as the first was and never applied twice. The server answers each with `task`, or `task-refused`.
@@ -859,10 +807,18 @@ const Area = z.array(AreaPathSchema).min(1).max(MAX_AREA_PATHS);
  * and `proof`, as the runner's local model wrote them and the secret check passed them. `why`, the
  * signals that passed their thresholds, each other one 0: `share`, the share of the session's context
  * spent reading and searching the folder (0 to 1), and `tokens`, those tokens, which are one signal;
- * `minutes`, the time spent there; `corrections`, the person's corrections there. `at`: when it was
- * suggested. Of its text, only these leave the machine, under ADR 0004's case for an expert creation
- * suggestion's draft.
+ * `minutes`, the time spent there; `corrections`, the person's corrections there. `repetition`
+ * (from 0.16.0, a session's suggestion only), what was done in its area again, which suggested it:
+ * its `folder`, the file read most, was read in `readings` turns over `sessions` sessions, the
+ * area's `files` read again with it; or its folder was searched `searches` times. An older runner
+ * sends none, and an older side ignores it. `at`: when it was suggested. Of its text, only these
+ * leave the machine, under ADR 0004's case for an expert creation suggestion's draft.
  */
+export const ExpertCreationSuggestionRepetitionSchema = z.union([
+  z.object({ readings: z.number().int().min(2), sessions: z.number().int().positive(), files: z.number().int().positive() }),
+  z.object({ searches: z.number().int().positive() }),
+]);
+
 export const ExpertCreationSuggestionMessageSchema = z.object({
   type: z.literal("expert-creation-suggestion"),
   v: Version,
@@ -881,6 +837,7 @@ export const ExpertCreationSuggestionMessageSchema = z.object({
     minutes: z.number().nonnegative(),
     corrections: z.number().int().nonnegative(),
   }),
+  repetition: ExpertCreationSuggestionRepetitionSchema.optional(),
   at: z.iso.datetime({ offset: true }),
 });
 
@@ -914,6 +871,316 @@ export const ExpertCreationProgressMessageSchema = z.object({
   expertCreationSuggestionId: ExpertCreationSuggestionId,
   state: ExpertCreationProgressStateSchema,
   detail: Detail.optional(),
+});
+
+// Expert records and instances (protocol 0.17.0, isoplan-app#340): an expert's definition is kept in
+// its expert record on the office server, which its owner's runner publishes from the expert file
+// (`expert-definition`). Every computer whose sessions ask the expert keeps its own instance of it,
+// set up from the record, and answers those questions itself: neither a question nor its answer
+// leaves the computer, and the server is told only a record of each with no words
+// (`expert-question`). A runner that can says `expertInstances` in its hello. The server sends such
+// a runner `expert-directory` once that hello is let in, even an empty one, and whenever it changes,
+// and sends none of the family to a runner that didn't say it. The runner sends nothing of the
+// family on a connection before that connection's first `expert-directory`, so a server from before
+// 0.17.0, which sends none, is never sent any. A runner sends the family only while its link is up,
+// and counts a message sent only once it went: one that didn't, and one it must send again on a new
+// connection, goes after that connection's first `expert-directory`. The server takes a repeat as
+// the same message, so sending one again is always safe.
+// Ownership is told, never worked out on the runner: the server marks what is this runner's
+// person's own with `yours`, and names a person to the runner as the account that runner said hello
+// as (`by`), since with sign-in on the server's id for a person isn't the Claude account the runner
+// knows itself by.
+
+/** The most expert records an `expert-directory` or an `expert-instance-states` names. */
+export const MAX_EXPERT_RECORDS = 1000;
+/** The most times an `expert-questions-asked-on-your-other-computers` lists for the last day. */
+export const MAX_EXPERT_QUESTION_TIMES_IN_THE_LAST_DAY = 1000;
+
+/** A definition's revision in its expert record: 1 when the record is made, one more at each change. */
+const Revision = z.number().int().positive();
+/**
+ * Which expert record: made by the server when the record is made, so a record made again under the
+ * key of a deleted one is told apart from the old one.
+ */
+export const ExpertRecordIdSchema = z.uuid();
+/** The record and revision a computer last had of the definition it publishes. */
+const BasedOn = z.object({ expertRecordId: ExpertRecordIdSchema, revision: Revision });
+
+/**
+ * What every computer's instance of an expert shares, as its owner's expert file says it: its key;
+ * its project, one with a remote, never a folder on one computer (`local:`); its subject; the model
+ * it grounds with; the context, in tokens, at which its junior is promoted (`promoteAtTokens`); the
+ * folders and globs of its repo it covers (`areas`); and its proof question with the answer expected.
+ * `learnedElsewhereTokensPerQuestion` (protocol 0.18.0, isoplan-app#366): the most tokens of what
+ * other instances learned that one fork's question carries, and that a new generation's grounding
+ * carries; absent is DEFAULT_LEARNED_ELSEWHERE_TOKENS_PER_QUESTION. A runner sends it only when the
+ * expert file sets it, so a definition that never set it is the same as before. An owner's computer
+ * from before 0.18.0 publishes the definition without it, which the server takes as a change, so
+ * every computer of a person is updated.
+ * The rest of an expert file is that computer's own, and never leaves it.
+ */
+export const ExpertDefinitionSchema = z.object({
+  key: ExpertNameSchema,
+  project: ProjectSchema.refine((project) => !project.id.toLowerCase().startsWith("local:"), "a project with a remote: an expert's definition never names a folder on one computer"),
+  subject: Subject,
+  model: Model,
+  promoteAtTokens: z.number().int().positive(),
+  areas: z.array(AreaPathSchema).max(MAX_AREA_PATHS),
+  proof: Proof,
+  learnedElsewhereTokensPerQuestion: z.number().int().positive().max(1_000_000).optional(),
+});
+
+/**
+ * Where this computer's instance of the expert `key` stands, set up from (or, on its owner's
+ * computer, published as) the record `expertRecordId`: `setting-up`, with its `step` (`cloning`,
+ * finding this computer's checkout of the project or cloning it; `grounding`; `proof`); `ready`, its
+ * junior answers; or `failed`, with its `failure`: `clone`, the project couldn't be cloned, with
+ * git's words in `detail`, secret-checked on this computer; `proof`, its proof question failed;
+ * `key-used-here`, this computer has its own expert with that key, whose publish was refused
+ * `key-taken`, so the record can't be set up here until that one is renamed; `other`, with why in
+ * `detail`. `senior`: it has a senior generation, which its junior can ask. `groundingTokens`: its
+ * junior's context after grounding. No definition field: the record has it.
+ */
+export const ExpertInstanceStateSchema = z.object({
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  state: z.enum(["setting-up", "ready", "failed"]),
+  step: z.enum(["cloning", "grounding", "proof"]).optional(),
+  senior: z.literal(true).optional(),
+  groundingTokens: z.number().int().positive().optional(),
+  failure: z.object({ why: z.enum(["clone", "proof", "key-used-here", "other"]), detail: Detail.optional() }).optional(),
+});
+
+/**
+ * One expert record in an `expert-directory`: one whose project an office holds. `owner` is the
+ * expert's owner, `yours` marks a record this runner's person owns, `revision` is its definition's
+ * revision now, and `groundingTokens` a junior's context after grounding, as an instance last said.
+ */
+export const ExpertDirectoryEntrySchema = z.object({
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  project: ProjectSchema,
+  owner: Account,
+  yours: z.literal(true).optional(),
+  revision: Revision,
+  groundingTokens: z.number().int().positive().optional(),
+});
+
+/** Adds an issue for each entry of the list `field` that names a key an earlier entry named. */
+const checkEachKeyOnce = (field: string, entries: { key: string }[], context: z.RefinementCtx) => {
+  const seen = new Set<string>();
+  entries.forEach((entry, i) => {
+    if (seen.has(entry.key)) context.addIssue({ code: "custom", path: [field, i, "key"], message: `the key ${entry.key} is named once only` });
+    seen.add(entry.key);
+  });
+};
+
+/**
+ * The owner's runner publishes the expert's definition from the expert file (protocol 0.17.0), after
+ * checking it for secrets on this computer (a match sends nothing). `basedOn`: the record and
+ * revision this computer last had of it from this server; absent for a file never published there.
+ * Sent on each new connection while the file differs from that revision, and on each change. The
+ * server answers `expert-definition-result`; the same definition and `basedOn` again get the same
+ * result.
+ */
+export const ExpertDefinitionMessageSchema = z.object({
+  type: z.literal("expert-definition"),
+  v: Version,
+  definition: ExpertDefinitionSchema,
+  basedOn: BasedOn.optional(),
+});
+
+/**
+ * Send this computer the record `expertRecordId` of the expert `key` (protocol 0.17.0), answered
+ * with `expert-record`. Sent only once this computer has a checkout or clone of the record's
+ * project, and again after each new connection's first `expert-directory` while it is still wanted.
+ */
+export const ExpertRecordWantedMessageSchema = z.object({
+  type: z.literal("expert-record-wanted"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+});
+
+/**
+ * Every instance on this computer of this server's expert records whose project this server takes
+ * (protocol 0.17.0), the whole list each time: the first on each connection always, even an empty
+ * one, then only when it differs. An instance set up from one office server is never named to
+ * another. Each key once.
+ */
+export const ExpertInstanceStatesMessageSchema = z
+  .object({
+    type: z.literal("expert-instance-states"),
+    v: Version,
+    instances: z.array(ExpertInstanceStateSchema).max(MAX_EXPERT_RECORDS),
+  })
+  .superRefine((message, context) => checkEachKeyOnce("instances", message.instances, context));
+
+/**
+ * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
+ * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
+ * session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+ * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
+ * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
+ * and again after each new connection's first `expert-directory` until its end has gone. The same
+ * `id` and `state` again is the same record.
+ */
+export const ExpertQuestionMessageSchema = z.object({
+  type: z.literal("expert-question"),
+  v: Version,
+  id: z.string().min(1).max(100),
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  session: z.string().min(1),
+  blocking: z.boolean(),
+  state: z.enum(["asking", "answered", "dropped"]),
+  code: ExpertCodeSchema.optional(),
+  senior: z.literal(true).optional(),
+  askedAt: z.iso.datetime({ offset: true }),
+  endedAt: z.iso.datetime({ offset: true }).optional(),
+});
+
+/**
+ * An agent on this computer asked the expert `key`, of which this computer has no instance, so its
+ * person is offered to set it up (protocol 0.17.0, ADR 0013). Sent once per computer per record,
+ * ever, and again after each new connection's first `expert-directory` until it has gone. A repeat
+ * for the same record, person and computer changes nothing. No text of the question.
+ */
+export const ExpertSetUpOfferedMessageSchema = z.object({
+  type: z.literal("expert-set-up-offered"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+});
+
+/**
+ * This computer's instance of the expert `key`, whose record isn't its person's own, failed its proof
+ * question at `revision` until its tries ran out (protocol 0.17.0), for the expert's owner to see:
+ * `answer`, what its fork answered, secret-checked on this computer, or `answerHeld`, that it matched
+ * a secret pattern and so isn't sent. Exactly one of the two. Sent once per revision, and again after
+ * each new connection's first `expert-directory` until it has gone. A repeat for the same record,
+ * computer and revision changes nothing.
+ */
+export const ExpertProofFailedMessageSchema = z
+  .object({
+    type: z.literal("expert-proof-failed"),
+    v: Version,
+    key: ExpertNameSchema,
+    expertRecordId: ExpertRecordIdSchema,
+    revision: Revision,
+    answer: z.string().min(1).max(MAX_EXPERT_ANSWER_LENGTH).optional(),
+    answerHeld: z.literal(true).optional(),
+  })
+  .superRefine((message, context) => {
+    if ((message.answer === undefined) === (message.answerHeld === undefined)) context.addIssue({ code: "custom", path: ["answer"], message: "the fork's answer, or answerHeld: one of the two" });
+  });
+
+// What instances learn (protocol 0.18.0, isoplan-app#366): what a fork of one computer's instance of
+// an expert learns while answering reaches every other instance of it, through the expert record.
+// The runner sends a thing learned to the record (`expert-instance-learned`): its text, the files it
+// rests on with the commit each was read at, when it was learned, and an id the runner made; never
+// the words of the question or of its answer. It checks it on its computer first, against the secret
+// patterns and its personal-data patterns, and a match is never sent. The server keeps one of each
+// id per record, so the same id again gets the same answer (`expert-instance-learned-received`), and
+// numbers each on arrival: 1, 2, 3, … per record. A removal on the expert's card is an entry of the
+// same sequence, numbered in turn, naming the thing removed and when, never who removed it. Over the
+// sequence each side keeps a chain: sha256, in lowercase hex, of the chain before, "\n" and the
+// entry's `arrivalEntryId`; "" before the first entry. Each side works it out itself, with sha256,
+// since the floor's bundle imports this package too.
+// A runner asks for a record's entries after its own last arrival number, with its own chain there
+// (`expert-learned-wanted-after`). The server answers `expert-learned-since`, from 0 and marked
+// `startedAgain` when that number is beyond its last or its chain there differs (a server restored
+// from an older copy), and then pushes each new entry of the record on that connection; or, when it
+// can't take the ask, `expert-learned-wanted-after-refused`, so the runner is never left waiting.
+// A runner that can says `sharesWhatExpertInstancesLearn` in its hello, and the server says it in
+// the `expert-directory` it sends such a runner. The server sends none of the family to a runner
+// whose hello didn't say it; a runner sends none on a connection whose first `expert-directory`
+// didn't, and only after a listing (`expert-instance-states`) on that connection, so the server
+// knows the instance first. As for "Expert records and instances", a runner sends the family only
+// while its link is up and counts a message sent only once it went.
+// An older side: a server from before 0.18.0 doesn't say the flag, so a 0.18.0 runner sends it
+// nothing of the family, keeps what its forks learn waiting, and carries nothing from elsewhere into
+// its forks, until that server is updated. A runner from before 0.18.0 doesn't say it, so it is sent
+// none: its instances learn only into their own trunks, as in 0.17.0, and it drops the directory's
+// flag and a definition's `learnedElsewhereTokensPerQuestion` as keys it doesn't know.
+
+/** The longest thing learned a runner sends: a fork's <learned> block is cut to this. */
+export const MAX_WHAT_WAS_LEARNED_LENGTH = 3000;
+/** The most files one thing learned names. */
+export const MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON = 50;
+/** The most entries one `expert-learned-since` carries: more go in the messages after it. */
+export const MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE = 100;
+/** How much of what other instances learned one fork's question carries, in tokens, when the definition says none (D17). */
+export const DEFAULT_LEARNED_ELSEWHERE_TOKENS_PER_QUESTION = 20_000;
+
+/** Made by the runner that wrote it: the server keeps one of each per expert record. */
+export const WhatWasLearnedIdSchema = z.uuid();
+/** Numbered by the server as each entry reaches an expert record: 1, 2, 3, … per record. */
+const ArrivalNumber = z.number().int().positive();
+/** An arrival number, or 0 for none yet. */
+const ArrivalNumberOrNone = z.number().int().nonnegative();
+/** The chain at an arrival number: sha256, in lowercase hex, of the chain before, "\n" and the entry's `arrivalEntryId`; "" before the first entry. */
+const ArrivalChain = z.union([z.literal(""), z.string().regex(/^[0-9a-f]{64}$/, "a sha256 in lowercase hex")]);
+/** A file a thing learned rests on, and the commit it was read at; absent when unknown. */
+export const FileWhatWasLearnedRestsOnSchema = z.object({ path: AreaPathSchema, commit: Commit.optional() });
+/** Why the server can't take a thing learned or an ask: `record-gone`, the office holds no record of that id under the key; `not-an-instance-here`, this computer lists no instance of it. */
+const WhatWasLearnedRefusal = z.enum(["record-gone", "not-an-instance-here"]);
+/** Only `kept` carries an arrival number. */
+const NoArrivalNumber = z.never().optional();
+
+const whatWasLearned = {
+  id: WhatWasLearnedIdSchema,
+  text: z.string().min(1).max(MAX_WHAT_WAS_LEARNED_LENGTH),
+  files: z.array(FileWhatWasLearnedRestsOnSchema).min(1).max(MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON),
+  learnedAt: z.iso.datetime({ offset: true }),
+};
+
+/**
+ * One entry of an expert record's sequence, in arrival order: `learned`, a thing an instance learned;
+ * `learned-then-removed`, one removed on the card since (its text and files gone); `removed`, the
+ * removal itself, of the thing `id`, at `at`. Who removed it stays on the server.
+ */
+export const WhatWasLearnedEntrySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("learned"), arrivalNumber: ArrivalNumber, ...whatWasLearned }),
+  z.object({ kind: z.literal("learned-then-removed"), arrivalNumber: ArrivalNumber, id: WhatWasLearnedIdSchema }),
+  z.object({ kind: z.literal("removed"), arrivalNumber: ArrivalNumber, id: WhatWasLearnedIdSchema, at: z.iso.datetime({ offset: true }) }),
+]);
+
+/** The id an entry adds to the chain: a thing learned's own id, or `removal:<id>` for its removal. */
+export const arrivalEntryId = (entry: Pick<WhatWasLearnedEntry, "kind" | "id">) => (entry.kind === "removed" ? `removal:${entry.id}` : entry.id);
+
+/**
+ * A fork of this computer's instance of the expert `key`, tied to the record `expertRecordId`, learned
+ * this (protocol 0.18.0): its `text`, cut to MAX_WHAT_WAS_LEARNED_LENGTH; the `files` it rests on,
+ * each with the commit it was read at where the runner knows it; `learnedAt`; and `id`, which the
+ * runner made. Never the question's or the answer's words. Sent once it passed both checks on this
+ * computer, after each listing this connection sends and again while unanswered or refused
+ * `not-an-instance-here`, until `expert-instance-learned-received` for its id comes `kept`,
+ * `removed` or refused `record-gone`. The same id again is the same thing learned.
+ */
+export const ExpertInstanceLearnedMessageSchema = z.object({
+  type: z.literal("expert-instance-learned"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  ...whatWasLearned,
+});
+
+/**
+ * Send this computer every entry of the record `expertRecordId` after `afterArrivalNumber`, and push
+ * it the new ones on this connection (protocol 0.18.0), answered `expert-learned-since` or
+ * `expert-learned-wanted-after-refused`. Always this computer's own last arrival number for the
+ * record and its `chain` there: 0 and "" when it has none. Sent after a listing on this connection
+ * for each record an instance here is tied to that hasn't been asked for on it, again after a
+ * refusal `not-an-instance-here`, and to start again; one unanswered at a time per record.
+ */
+export const ExpertLearnedWantedAfterMessageSchema = z.object({
+  type: z.literal("expert-learned-wanted-after"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  afterArrivalNumber: ArrivalNumberOrNone,
+  chain: ArrivalChain,
 });
 
 const driven = { type: z.literal("driven"), v: Version };
@@ -1086,12 +1353,18 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AskCheckMessageSchema,
   AskedAckMessageSchema,
   DrivenMessageSchema,
-  ExpertsMessageSchema,
   AskExpertMessageSchema,
-  ExpertSeniorMessageSchema,
   ExpertCreationSuggestionMessageSchema,
   RunnerExpertCreationSuggestionEndedMessageSchema,
   ExpertCreationProgressMessageSchema,
+  ExpertDefinitionMessageSchema,
+  ExpertRecordWantedMessageSchema,
+  ExpertInstanceStatesMessageSchema,
+  ExpertQuestionMessageSchema,
+  ExpertSetUpOfferedMessageSchema,
+  ExpertProofFailedMessageSchema,
+  ExpertInstanceLearnedMessageSchema,
+  ExpertLearnedWantedAfterMessageSchema,
   TaskCreateMessageSchema,
   AttemptStartMessageSchema,
   TaskMessageSchema,
@@ -1218,22 +1491,6 @@ export const RequestMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("focus"),
     handoff: HandoffId,
   }),
-  // A session asks one of this runner's experts (protocol 0.13.0), sent only to a runner that said
-  // `experts`. `questionId` is the server's id for the question: the same across every request sent
-  // for it, so the host answers it once, and the id its health log names. `asker` is the asking
-  // session's id, which the expert file's caps count by; `from` is the asking person.
-  z.object({
-    type: z.literal("request"),
-    v: Version,
-    id: RequestId,
-    kind: z.literal("answer-expert"),
-    expert: ExpertNameSchema,
-    questionId: RequestId,
-    question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH),
-    blocking: z.boolean(),
-    from: Account,
-    asker: z.string().min(1),
-  }),
 ]);
 
 /**
@@ -1316,7 +1573,8 @@ export const HandedOverMessageSchema = z.object({
  * An answered or dropped question is sent again down the session's own link until it is acked.
  * A question asked of an expert (protocol 0.13.0) has `expert`, and `owner` is the host's name; its
  * `code` says where it stands for ask_expert, and an answered one has the `commit` and `branch` its
- * answer describes.
+ * answer describes. From 0.17.0 no office sends one for an expert's question, which the asker's own
+ * runner answers, though an office from before 0.17.0 may still send a late end.
  * A question a session started for a task asked its lead (isoplan-app#361) has `lead`, the lead
  * session, and `owner` is the lead's person.
  */
@@ -1362,22 +1620,6 @@ export const ExpertRightsMessageSchema = z.object({
   experts: z.array(ExpertRightSchema).max(MAX_EXPERTS),
 });
 
-/**
- * Which of this runner's experts the server shows in at least one office (protocol 0.13.0), sent only
- * to a runner that said `experts`: once its hello is let in (as the server last kept them, or none),
- * after each `experts` message, and whenever the offices change. The runner sends no `experts` on a
- * connection before that connection's first `hosting`, so a server from before experts, which sends
- * none, is never sent one.
- * `expertSenior` (protocol 0.14.0): this server reads `expert-senior`, so the runner may send it. A
- * server that reads it says it on every `hosting`; the runner goes by the connection's last one.
- */
-export const HostingMessageSchema = z.object({
-  type: z.literal("hosting"),
-  v: Version,
-  listed: z.array(ExpertNameSchema).max(MAX_EXPERTS),
-  expertSenior: z.literal(true).optional(),
-});
-
 const drive = { type: z.literal("drive"), v: Version, id: DriveId, by: Account };
 
 /**
@@ -1412,7 +1654,7 @@ export const DriveMessageSchema = z.discriminatedUnion("kind", [
   // which would list it, and only to a runner whose hello says `hiddenStarts`): the session works in
   // a clone of the repo Isoplan keeps for itself, not in the folder named, so the person's other tools
   // (Orca, IDEs) don't list its folder; with `branch`, in a worktree of that clone on it.
-  // Or, with `task` and none of `room`, `folder`, `roomSessions`, `mode` or `hidden` (protocol 0.16.0,
+  // Or, with `task` and none of `room`, `folder`, `roomSessions`, `mode` or `hidden` (protocol 0.19.0,
   // isoplan-app#253, only to a runner whose hello says `taskStarts`): a session for a lead's task,
   // run from the floor, under the bare uuid `task.session`, which the server gave its attempt. It
   // opens in a new worktree, on a new branch from where the lead's folder is, beside the folder of
@@ -1600,6 +1842,194 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
 ]);
 
 /**
+ * Every expert record whose project an office on this server holds (protocol 0.17.0), the whole list
+ * each time, each marked `yours` for this runner's person, and the caps of asks.json that the
+ * asker's runner checks over its person's questions on all their computers (`asking`): open
+ * questions per person per expert, questions per person in the last day, and the hours after which
+ * a question still unanswered ends. Sent to a runner that said `expertInstances` once its hello is
+ * let in, even an empty one, and whenever it changes; the first on a connection opens the family on
+ * it (see "Expert records and instances"). Each key once. `sharesWhatExpertInstancesLearn` (protocol
+ * 0.18.0): this server takes and sends the messages of "What instances learn", said only to a runner
+ * whose hello said it; the first directory on a connection decides it for that connection.
+ */
+export const ExpertDirectoryMessageSchema = z
+  .object({
+    type: z.literal("expert-directory"),
+    v: Version,
+    experts: z.array(ExpertDirectoryEntrySchema).max(MAX_EXPERT_RECORDS),
+    asking: z.object({
+      openPerPersonPerExpert: z.number().int().positive(),
+      perPersonPerDay: z.number().int().positive(),
+      maxAgeHours: z.number().positive(),
+    }),
+    sharesWhatExpertInstancesLearn: z.literal(true).optional(),
+  })
+  .superRefine((message, context) => checkEachKeyOnce("experts", message.experts, context));
+
+/**
+ * The expert record `expertRecordId` at `revision`, with its definition (protocol 0.17.0): in answer
+ * to `expert-record-wanted`, and sent unasked when the revision changes to every linked runner whose
+ * `expert-instance-states` has that record at `grounding` or `proof`, `ready`, or failed for a reason
+ * other than `clone` or `key-used-here`; a runner still cloning asks once it has the project.
+ * `owner` is the expert's owner, and `yours` marks it as this runner's person's own.
+ */
+export const ExpertRecordMessageSchema = z.object({
+  type: z.literal("expert-record"),
+  v: Version,
+  expertRecordId: ExpertRecordIdSchema,
+  revision: Revision,
+  owner: Account,
+  yours: z.literal(true).optional(),
+  definition: ExpertDefinitionSchema,
+});
+
+const expertDefinitionResult = { type: z.literal("expert-definition-result"), v: Version, key: ExpertNameSchema };
+const expertDefinitionRefused = { ...expertDefinitionResult, outcome: z.literal("refused") };
+
+/**
+ * The answer to `expert-definition` for the expert `key` (protocol 0.17.0): `published`, as the record
+ * `expertRecordId` at `revision` (a definition unchanged keeps its revision); or `refused`, for its
+ * `reason`: `edited-elsewhere`, the record changed since the revision `basedOn` named, so the runner
+ * writes the record's `definition`, at `revision`, into the expert file; `key-taken`, another
+ * person's expert has the key; `not-owner`, the record `basedOn` named is now another person's, its
+ * owner changed; `project-not-in-an-office`, no office on this server holds its project; `deleted`,
+ * the record `basedOn` named was deleted on the floor.
+ */
+export const ExpertDefinitionResultMessageSchema = z.discriminatedUnion("outcome", [
+  z.object({ ...expertDefinitionResult, outcome: z.literal("published"), expertRecordId: ExpertRecordIdSchema, revision: Revision }),
+  z.discriminatedUnion("reason", [
+    z.object({ ...expertDefinitionRefused, reason: z.literal("edited-elsewhere"), expertRecordId: ExpertRecordIdSchema, revision: Revision, definition: ExpertDefinitionSchema }),
+    z.object({ ...expertDefinitionRefused, reason: z.enum(["key-taken", "not-owner", "project-not-in-an-office", "deleted"]) }),
+  ]),
+]);
+
+/**
+ * The expert record `expertRecordId` of the expert `key` was deleted on the floor, by `by` (protocol
+ * 0.17.0): sent to every linked runner then, and to each runner that links within the 30 days after.
+ * A runner acts on it only where its files are tied to that record, never another record of the key.
+ */
+export const ExpertDeletedMessageSchema = z.object({
+  type: z.literal("expert-deleted"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  by: Account,
+});
+
+/**
+ * Set up this computer's instance of the expert `key` from the record `expertRecordId` (protocol
+ * 0.17.0): its person's one click on the floor, or Try again after a failure (`again`, which grounds
+ * it again now). Sent to that person's own runner on the computer they chose; `by` is the account
+ * that runner said hello as, which the runner checks is its own, starting nothing otherwise. Nothing
+ * is queued: the server refuses at once when that runner isn't linked. How the set-up goes, the
+ * runner says in `expert-instance-states`.
+ */
+export const SetUpExpertInstanceMessageSchema = z.object({
+  type: z.literal("set-up-expert-instance"),
+  v: Version,
+  request: RequestId,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  by: Account,
+  again: z.literal(true).optional(),
+});
+
+/**
+ * The offer to set up the expert `key` on this computer, from the record `expertRecordId`, ended
+ * (protocol 0.17.0): `dismissed` on the floor; `expired`; `set-up`, an instance of it is listed; or
+ * `gone`, the record was deleted or its project left every office. Sent to that person's runner on
+ * that computer when it ends, and on each link for every offer of that computer that ended in the 30
+ * days after it was offered.
+ */
+export const ExpertSetUpOfferEndedMessageSchema = z.object({
+  type: z.literal("expert-set-up-offer-ended"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  why: z.enum(["dismissed", "expired", "set-up", "gone"]),
+});
+
+/**
+ * This runner's person's questions to experts on their other computers (protocol 0.17.0), from the
+ * records those computers' runners sent (`expert-question`): `open`, how many are open per expert,
+ * and `askedAtInTheLastDay`, when each of the last day's was asked. The runner adds its own and
+ * checks the directory's `asking` caps against the total. Sent after the directory on each link, and
+ * whenever those records change.
+ */
+export const ExpertQuestionsAskedOnYourOtherComputersMessageSchema = z.object({
+  type: z.literal("expert-questions-asked-on-your-other-computers"),
+  v: Version,
+  open: z.array(z.object({ key: ExpertNameSchema, count: z.number().int().positive() })).max(MAX_EXPERT_RECORDS),
+  askedAtInTheLastDay: z.array(z.iso.datetime({ offset: true })).max(MAX_EXPERT_QUESTION_TIMES_IN_THE_LAST_DAY),
+});
+
+const expertInstanceLearnedReceived = {
+  type: z.literal("expert-instance-learned-received"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  id: WhatWasLearnedIdSchema,
+};
+
+/**
+ * The answer to `expert-instance-learned`, by its `id` (protocol 0.18.0): `kept`, at `arrivalNumber`
+ * in the record; `removed`, it was kept and removed on the card since; or `refused`, for its `reason`
+ * (`not-an-instance-here`: the runner sends it again after its next listing, and on its timer). A
+ * repeat of the same id gets the same answer. Only `kept` carries an arrival number.
+ */
+export const ExpertInstanceLearnedReceivedMessageSchema = z.discriminatedUnion("outcome", [
+  z.object({ ...expertInstanceLearnedReceived, outcome: z.literal("kept"), arrivalNumber: ArrivalNumber }),
+  z.object({ ...expertInstanceLearnedReceived, outcome: z.literal("removed"), arrivalNumber: NoArrivalNumber }),
+  z.object({ ...expertInstanceLearnedReceived, outcome: z.literal("refused"), reason: WhatWasLearnedRefusal, arrivalNumber: NoArrivalNumber }),
+]);
+
+/**
+ * Entries of the record `expertRecordId` after `afterArrivalNumber`, in arrival order (protocol
+ * 0.18.0): in answer to `expert-learned-wanted-after`, in as many messages as it takes, each at most
+ * MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE entries, each continuing from the one before, `more` on
+ * all but the last; then pushed on that connection as entries arrive, each continuing from the last
+ * sent. `chain` is the chain at its last entry, or at `afterArrivalNumber` when it carries none.
+ * `lastArrivalNumber` is the server's last for the record, at or above every entry's. `startedAgain`,
+ * on the first message of an answer only, which then starts from 0: the number asked after is beyond
+ * the server's last, or the chain asked with isn't the server's at that number (a restored server).
+ */
+export const ExpertLearnedSinceMessageSchema = z
+  .object({
+    type: z.literal("expert-learned-since"),
+    v: Version,
+    key: ExpertNameSchema,
+    expertRecordId: ExpertRecordIdSchema,
+    afterArrivalNumber: ArrivalNumberOrNone,
+    entries: z.array(WhatWasLearnedEntrySchema).max(MAX_WHAT_WAS_LEARNED_ENTRIES_PER_MESSAGE),
+    chain: ArrivalChain,
+    lastArrivalNumber: ArrivalNumberOrNone,
+    startedAgain: z.literal(true).optional(),
+    more: z.literal(true).optional(),
+  })
+  .superRefine((message, context) => {
+    let before = message.afterArrivalNumber;
+    message.entries.forEach((entry, i) => {
+      if (entry.arrivalNumber <= before) context.addIssue({ code: "custom", path: ["entries", i, "arrivalNumber"], message: `above ${before}: each entry's arrival number is above the one before it, the first above afterArrivalNumber` });
+      if (entry.arrivalNumber > message.lastArrivalNumber) context.addIssue({ code: "custom", path: ["entries", i, "arrivalNumber"], message: `at most lastArrivalNumber, ${message.lastArrivalNumber}` });
+      before = Math.max(before, entry.arrivalNumber);
+    });
+    if (message.startedAgain && message.afterArrivalNumber !== 0) context.addIssue({ code: "custom", path: ["startedAgain"], message: "only on an answer from 0: afterArrivalNumber 0" });
+  });
+
+/**
+ * The answer to an `expert-learned-wanted-after` the server can't take (protocol 0.18.0), so the
+ * runner is never left waiting: `record-gone`, and the runner deletes what it has of that record;
+ * `not-an-instance-here`, and it asks again after its next listing, and on its timer.
+ */
+export const ExpertLearnedWantedAfterRefusedMessageSchema = z.object({
+  type: z.literal("expert-learned-wanted-after-refused"),
+  v: Version,
+  key: ExpertNameSchema,
+  expertRecordId: ExpertRecordIdSchema,
+  reason: WhatWasLearnedRefusal,
+});
+
+/**
  * How a `task-start` went (isoplan-app#253): `started`, the session its attempt runs in, a driven
  * session of the lead's own Isoplan app; or `waiting`, as the lead has `running` sessions running
  * already, its person's `cap`: the start goes once one of them settles.
@@ -1623,7 +2053,7 @@ export const SessionMessageSentSchema = z.object({
 });
 
 /**
- * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.16.0):
+ * The answer to a `task-create`, `attempt-start`, `task-message`, `task-cancel`, `task-start` or `message-session` under `key` (protocol 0.19.0):
  * the task as it stands now, with its attempts, oldest first; for a task-start, how it went (`start`); for a message-session, how it went (`message`).
  * `steered` (isoplan-app#364): sent on the lead's own link, under a key of the server's, when the lead's person took a step on its
  * task from the floor, so the lead is woken with it: `stopped` the attempt that owned it and its session, leaving it ready;
@@ -1641,7 +2071,7 @@ export const TaskAnswerMessageSchema = z.object({
 });
 
 /**
- * Why a task message was refused (protocol 0.16.0), by a stable code. unknown-session: the server
+ * Why a task message was refused (protocol 0.19.0), by a stable code. unknown-session: the server
  * doesn't hold the sending session for its person yet. unknown-task: no task of this
  * session's has that id (or a dep's). not-lead: only the task's lead starts its attempts. settled: the
  * task is done, failed or cancelled. attempt-open: another attempt owns the task and hasn't ended.
@@ -1817,11 +2247,20 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   DriveMessageSchema,
   DrivePolicyMessageSchema,
   ExpertRightsMessageSchema,
-  HostingMessageSchema,
   CreateExpertFromSuggestionMessageSchema,
   DraftOfficeWideExpertCreationSuggestionMessageSchema,
   ExpertCreationSuggestionDismissalsMessageSchema,
   ServerExpertCreationSuggestionEndedMessageSchema,
+  ExpertDirectoryMessageSchema,
+  ExpertRecordMessageSchema,
+  ExpertDefinitionResultMessageSchema,
+  ExpertDeletedMessageSchema,
+  SetUpExpertInstanceMessageSchema,
+  ExpertSetUpOfferEndedMessageSchema,
+  ExpertQuestionsAskedOnYourOtherComputersMessageSchema,
+  ExpertInstanceLearnedReceivedMessageSchema,
+  ExpertLearnedSinceMessageSchema,
+  ExpertLearnedWantedAfterRefusedMessageSchema,
   TaskAnswerMessageSchema,
   TaskRefusedMessageSchema,
   LeadRightsMessageSchema,
@@ -1901,18 +2340,35 @@ export type DrivenMessage = z.infer<typeof DrivenMessageSchema>;
 export type DrivenKind = DrivenMessage["kind"];
 export type DriveRefusal = Extract<DrivenMessage, { kind: "refused" }>;
 export type DriveRefusalReason = DriveRefusal["reason"];
-export type ExpertListing = z.infer<typeof ExpertListingSchema>;
 export type ExpertRight = z.infer<typeof ExpertRightSchema>;
 export type ExpertCode = z.infer<typeof ExpertCodeSchema>;
-export type ExpertState = z.infer<typeof ExpertStateSchema>;
-export type ExpertCap = z.infer<typeof ExpertCapSchema>;
-export type ExpertRefusal = z.infer<typeof ExpertRefusalSchema>;
-export type ExpertsMessage = z.infer<typeof ExpertsMessageSchema>;
 export type AskExpertMessage = z.infer<typeof AskExpertMessageSchema>;
 export type ExpertRightsMessage = z.infer<typeof ExpertRightsMessageSchema>;
-export type HostingMessage = z.infer<typeof HostingMessageSchema>;
-export type ExpertSeniorMessage = z.infer<typeof ExpertSeniorMessageSchema>;
+export type ExpertDefinition = z.infer<typeof ExpertDefinitionSchema>;
+export type ExpertInstanceState = z.infer<typeof ExpertInstanceStateSchema>;
+export type ExpertDirectoryEntry = z.infer<typeof ExpertDirectoryEntrySchema>;
+export type ExpertDefinitionMessage = z.infer<typeof ExpertDefinitionMessageSchema>;
+export type ExpertRecordWantedMessage = z.infer<typeof ExpertRecordWantedMessageSchema>;
+export type ExpertInstanceStatesMessage = z.infer<typeof ExpertInstanceStatesMessageSchema>;
+export type ExpertQuestionMessage = z.infer<typeof ExpertQuestionMessageSchema>;
+export type ExpertSetUpOfferedMessage = z.infer<typeof ExpertSetUpOfferedMessageSchema>;
+export type ExpertProofFailedMessage = z.infer<typeof ExpertProofFailedMessageSchema>;
+export type ExpertDirectoryMessage = z.infer<typeof ExpertDirectoryMessageSchema>;
+export type ExpertRecordMessage = z.infer<typeof ExpertRecordMessageSchema>;
+export type ExpertDefinitionResultMessage = z.infer<typeof ExpertDefinitionResultMessageSchema>;
+export type ExpertDeletedMessage = z.infer<typeof ExpertDeletedMessageSchema>;
+export type SetUpExpertInstanceMessage = z.infer<typeof SetUpExpertInstanceMessageSchema>;
+export type ExpertSetUpOfferEndedMessage = z.infer<typeof ExpertSetUpOfferEndedMessageSchema>;
+export type ExpertQuestionsAskedOnYourOtherComputersMessage = z.infer<typeof ExpertQuestionsAskedOnYourOtherComputersMessageSchema>;
+export type FileWhatWasLearnedRestsOn = z.infer<typeof FileWhatWasLearnedRestsOnSchema>;
+export type WhatWasLearnedEntry = z.infer<typeof WhatWasLearnedEntrySchema>;
+export type ExpertInstanceLearnedMessage = z.infer<typeof ExpertInstanceLearnedMessageSchema>;
+export type ExpertLearnedWantedAfterMessage = z.infer<typeof ExpertLearnedWantedAfterMessageSchema>;
+export type ExpertInstanceLearnedReceivedMessage = z.infer<typeof ExpertInstanceLearnedReceivedMessageSchema>;
+export type ExpertLearnedSinceMessage = z.infer<typeof ExpertLearnedSinceMessageSchema>;
+export type ExpertLearnedWantedAfterRefusedMessage = z.infer<typeof ExpertLearnedWantedAfterRefusedMessageSchema>;
 export type ExpertCreationSuggestionMessage = z.infer<typeof ExpertCreationSuggestionMessageSchema>;
+export type ExpertCreationSuggestionRepetition = z.infer<typeof ExpertCreationSuggestionRepetitionSchema>;
 export type RunnerExpertCreationSuggestionEndedMessage = z.infer<typeof RunnerExpertCreationSuggestionEndedMessageSchema>;
 export type ExpertCreationProgressState = z.infer<typeof ExpertCreationProgressStateSchema>;
 export type ExpertCreationProgressMessage = z.infer<typeof ExpertCreationProgressMessageSchema>;

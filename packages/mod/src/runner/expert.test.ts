@@ -1,139 +1,26 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { PROTOCOL_VERSION, RefusalMessageSchema, type RefusalMessage, type ReplyMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type FileWhatWasLearnedRestsOn, type WhatWasLearnedEntry } from "@isoplan/protocol";
 import { expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
-import type { GitResult, RunGit } from "../handoff/git.js";
+import { ANSWER, BASE, C0, C1, C2, FAKE_CLAUDE, fakeGit, makeRead, NOTHING_TIED, until, type Rule } from "./expert-fixture.js";
 import { parseExpertFile, type ExpertFile } from "./expert-file.js";
 import { createHealthLog } from "./expert-health.js";
-import { fingerprint, type SavedExpert, type SavedGeneration } from "./expert-state.js";
-import { createExpert, NO_SENIOR, type AnswerExpertRequest, type ExpertSettings } from "./expert.js";
+import { COUNT_BEFORE_VERSION_3, fingerprint, type SavedExpert, type SavedGeneration } from "./expert-state.js";
+import { createExpert, NO_SENIOR, type ExpertQuestionForInstance, type ExpertSettings, type InstanceOutcome } from "./expert.js";
+import { createWhatWasLearnedForOneExpert, type CatchUp } from "./what-was-learned-for-one-expert.js";
+import { chainOver } from "./what-was-learned-in-the-expert-record.js";
 
 // The empty folder git runs with as its hooks (handoff/take.ts noHooks) is made in the Claude folder: a temp one, never this machine's.
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
 
-const C0 = "0".repeat(40);
-const C1 = "1".repeat(40);
-const C2 = "2".repeat(40);
 const T1 = "11111111-1111-4111-8111-111111111111";
 const T2 = "22222222-2222-4222-8222-222222222222";
+const RECORD = "4f0c3a52-8a2b-4d6e-9f10-2b3c4d5e6f70";
+const SERVER = "ws://127.0.0.1:4799/data-layer";
 const settings = { ...JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")), expertJudgeModel: "haiku" } as ExpertSettings;
-
-// A stand-in for `claude`: it logs its argv and each turn, and answers each turn by the first rule
-// in FAKE_RULES (read again every turn) whose kind, text and trunk match: a reply with the context
-// its call had, Read calls of files in its folder, other tool calls, a compaction, a delay, a wait
-// for a file to be there, an exit, or none.
-const FAKE = `
-const fs = require("node:fs");
-const path = require("node:path");
-const argv = process.argv.slice(2);
-const kind = argv.includes("--session-id") ? "trunk" : argv.includes("--fork-session") ? "fork" : argv.includes("--resume") ? "append" : "judge";
-const trunk = kind === "judge" ? null : argv[argv.indexOf(kind === "trunk" ? "--session-id" : "--resume") + 1];
-const log = (x) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(x) + "\\n");
-const out = (x) => process.stdout.write(JSON.stringify(x) + "\\n");
-log({ kind, trunk, argv, background: process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ? "off" : "on", memory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ? "off" : "on" });
-let turn = 0, buf = "";
-function respond(text) {
-  const rules = JSON.parse(fs.readFileSync(process.env.FAKE_RULES, "utf8"));
-  const rule = rules.find((r) => (!r.kind || r.kind === kind) && (!r.text || text.includes(r.text)) && (!r.trunk || r.trunk === trunk)) || { reply: "no rule" };
-  if (turn === 1) out({ type: "system", subtype: "init", model: rule.model || "claude-sonnet-5-5", tools: ["Read", "Grep", "Glob", "Agent"] });
-  if (rule.exit) process.exit(1);
-  if (rule.hang) return;
-  if (rule.until && !fs.existsSync(rule.until)) {
-    const wait = setInterval(() => fs.existsSync(rule.until) && (clearInterval(wait), reply(rule)), 20);
-    return;
-  }
-  reply(rule);
-}
-function reply(rule) {
-  setTimeout(() => {
-    const ctx = rule.context || 1000;
-    const usage = { input_tokens: 0, cache_read_input_tokens: ctx - 10, cache_creation_input_tokens: 0, output_tokens: 10 };
-    const content = [
-      ...(rule.reads || []).map((f, i) => ({ type: "tool_use", id: "r" + i, name: "Read", input: { file_path: path.join(process.cwd(), f) } })),
-      ...(rule.tools || []).map((n, i) => ({ type: "tool_use", id: "t" + i, name: n, input: {} })),
-    ];
-    out({ type: "assistant", parent_tool_use_id: null, message: { id: "m" + turn, usage, content } });
-    if (rule.compact) out({ type: "system", subtype: "compact_boundary" });
-    out({ type: "result", subtype: "success", num_turns: 1, result: rule.reply || "", usage });
-  }, rule.delayMs || 0);
-}
-process.stdin.setEncoding("utf8").on("data", (d) => {
-  buf += d;
-  let i;
-  while ((i = buf.indexOf("\\n")) >= 0) {
-    const text = JSON.parse(buf.slice(0, i)).message.content[0].text;
-    buf = buf.slice(i + 1);
-    turn++;
-    log({ kind, trunk, turn, text });
-    respond(text);
-  }
-}).on("end", () => process.exit(0));
-setInterval(() => {}, 1000);
-`;
-
-interface Rule {
-  kind?: "trunk" | "fork" | "append" | "judge";
-  text?: string;
-  trunk?: string;
-  model?: string;
-  reply?: string;
-  context?: number;
-  reads?: string[];
-  tools?: string[];
-  compact?: boolean;
-  hang?: boolean;
-  /** Exits at once, as a crash. */
-  exit?: boolean;
-  delayMs?: number;
-  /** A file the reply waits for. */
-  until?: string;
-}
-
-const ANSWER = "<answer>The relay holds it while it is in flight.</answer>\n<cited>\nsrc/relay.ts:1-2\n</cited>";
-// The usual expert: it grounds reading two files, passes its proof, and answers.
-const BASE: Rule[] = [
-  { kind: "trunk", text: "Reply with only the word: ready", reply: "ready", context: 20000 },
-  { kind: "trunk", text: "Now read what your subject rests on", reply: "grounded", context: 50000, reads: ["CONTEXT.md", "src/relay.ts"] },
-  { kind: "fork", text: "Question proof-", reply: "<answer>Forty-two.</answer>" },
-  { kind: "judge", reply: "PASS: it says forty-two." },
-  { kind: "append", reply: "noted", context: 60000 },
-  { kind: "fork", text: "Question x-", reply: ANSWER },
-];
-
-/** A stand-in for git over one repo: a HEAD and an origin tip, the files changed, a dirty flag, and origin out of reach. */
-function fakeGit(readDir: string) {
-  const calls: { cwd: string; args: string[] }[] = [];
-  const repo = { head: C1, origin: C1, changed: [] as string[], dirty: false, offline: false };
-  const ok = (stdout = ""): GitResult => ({ code: 0, stdout, stderr: "", timedOut: false });
-  const git: RunGit = async (argv, { cwd }) => {
-    let args = argv;
-    while (args[0] === "-c") args = args.slice(2); // after the no-hooks prefix, and Windows' long paths for a clone
-    calls.push({ cwd, args });
-    const at = (word: string) => args.includes(word);
-    if (args[0] === "remote" && args[1] === "get-url") return ok("https://github.com/acme/app.git\n");
-    if (args[0] === "ls-remote") return repo.offline ? { ...ok(), code: 128, stderr: "could not read from remote" } : ok("ref: refs/heads/main\tHEAD\n");
-    if (args[0] === "clone") return (makeRead(args.at(-1)!), ok());
-    if (args[0] === "rev-parse" && args[1] === "--verify" && args[2]?.startsWith("refs/remotes/")) return ok(repo.origin);
-    if (at("rev-parse") && args.at(-1) === "HEAD") return ok(repo.head + "\n");
-    if (at("checkout")) return ((repo.head = args.at(-1)!.startsWith("refs/remotes/") ? repo.origin : args.at(-1)!), ok());
-    if (at("status")) return ok(repo.dirty ? " M src/relay.ts\n" : "");
-    if (at("reset")) return ((repo.dirty = false), ok());
-    if (at("diff")) return ok(args.at(-1) === `${repo.head}..HEAD` ? "" : repo.changed.join("\n"));
-    return ok();
-  };
-  return { git, calls, repo };
-}
-
-function makeRead(readDir: string) {
-  const write = (file: string, text: string) => (fs.mkdirSync(path.dirname(path.join(readDir, file)), { recursive: true }), fs.writeFileSync(path.join(readDir, file), text));
-  write("CONTEXT.md", "**Relay**: what carries questions.");
-  write("src/relay.ts", "export const relay = 1;\n");
-  write("src/other.ts", "export const other = 1;\n");
-  write("docs/adr/0004-x.md", "# What leaves a machine\n");
-  fs.mkdirSync(path.join(readDir, ".git"), { recursive: true });
-}
 
 const expertFile = (o: Record<string, unknown> = {}): ExpertFile => {
   const parsed = parseExpertFile(JSON.stringify({ version: 1, name: "adr", repo: path.resolve("/work/app"), subject: "What may leave a machine.", model: "sonnet", promoteAtTokens: 200000, proof: { question: "What is the answer?", answer: "Forty-two." }, ...o }), "adr.json");
@@ -141,20 +28,27 @@ const expertFile = (o: Record<string, unknown> = {}): ExpertFile => {
   return parsed.expert;
 };
 
-const gen = (n: number, trunk: string, state: SavedGeneration["state"], o: Partial<SavedGeneration> = {}): SavedGeneration => ({ n, trunk, model: "claude-sonnet-5-5", commit: C1, groundedAt: 0, meter: 50000, notes: 0, state, proof: { passed: true, at: 0 }, ...o });
+const gen = (n: number, trunk: string, state: SavedGeneration["state"], o: Partial<SavedGeneration> = {}): SavedGeneration => ({ n, trunk, model: "claude-sonnet-5-5", commit: C1, groundedAt: 0, meter: 50000, addedToItsTrunk: [], pickedUpTo: {}, state, proof: { passed: true, at: 0 }, ...o });
 
 interface SetUp {
   file?: ExpertFile;
   rules?: Rule[];
   minuteMs?: number;
-  /** A state from before a restart: written with its trunks' transcripts (empty, or these entries) and these indexes, for `repo` (the file's when not given). */
-  restored?: { generations: SavedGeneration[]; indexes?: Record<number, Record<string, string>>; repo?: string; transcripts?: Record<string, object[]> };
+  /** A state from before a restart: written with its trunks' transcripts (empty, or these entries) and these indexes, for `repo` (the file's when not given); `version` 1 is one from before #340. */
+  restored?: { generations: SavedGeneration[]; indexes?: Record<number, Record<string, string>>; repo?: string; transcripts?: Record<string, object[]>; version?: 1 | 2 };
   /** Origin is out of reach as it starts. */
   offline?: boolean;
+  /** Its file is tied to RECORD on SERVER, whose link's ask is `catchUp` (answered unless set). */
+  tied?: boolean;
+  /** The files git says changed since any commit but HEAD, as it starts. */
+  changed?: string[];
+  /** Files of what it learned, in its folder before it starts, as an earlier run left them: by name. */
+  learnedFiles?: Record<string, object>;
 }
 
 async function setUp(o: SetUp = {}) {
   const root = tempRoot();
+  const logs: string[] = [];
   const dir = path.join(root, "experts", "adr");
   const readDir = path.join(dir, "read");
   const projectsDir = path.join(root, "projects");
@@ -162,7 +56,7 @@ async function setUp(o: SetUp = {}) {
   const rulesFile = path.join(root, "rules.json");
   const claudeLog = path.join(root, "claude.jsonl");
   const healthFile = path.join(root, "logs", "expert-adr.log");
-  fs.writeFileSync(bin, FAKE);
+  fs.writeFileSync(bin, FAKE_CLAUDE);
   fs.writeFileSync(claudeLog, "");
   const rules = (r: Rule[]) => fs.writeFileSync(rulesFile, JSON.stringify(r));
   const transcript = (trunk: string) => path.join(projectsDir, "c--work-app", `${trunk}.jsonl`);
@@ -170,16 +64,20 @@ async function setUp(o: SetUp = {}) {
   let file = o.file ?? expertFile();
   if (o.restored) {
     makeRead(readDir);
-    const state: SavedExpert = { version: 1, fingerprint: fingerprint(file), repo: o.restored.repo ?? file.repo, branch: "main", generations: o.restored.generations };
+    const state: SavedExpert = { version: o.restored.version ?? 2, ...(o.restored.version !== 1 && { setUpFromExpertRecord: true as const }), fingerprint: fingerprint(file), repo: o.restored.repo ?? file.repo, branch: "main", generations: o.restored.generations };
     fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(state));
     for (const [n, files] of Object.entries(o.restored.indexes ?? {})) fs.writeFileSync(path.join(dir, `index-${n}.json`), JSON.stringify({ version: 1, files }));
     fs.mkdirSync(path.join(projectsDir, "c--work-app"), { recursive: true });
     for (const g of o.restored.generations) fs.writeFileSync(transcript(g.trunk), (o.restored.transcripts?.[g.trunk] ?? []).map((e) => JSON.stringify(e) + "\n").join(""));
   }
+  for (const [name, value] of Object.entries(o.learnedFiles ?? {})) (fs.mkdirSync(dir, { recursive: true }), fs.writeFileSync(path.join(dir, name), JSON.stringify(value)));
   const g = fakeGit(readDir);
   g.repo.offline = o.offline ?? false;
-  const sent: (ReplyMessage | RefusalMessage)[] = [];
-  const logs: string[] = [];
+  g.repo.changed = o.changed ?? [];
+  const catching = { state: "answered" as CatchUp };
+  const whatWasLearned = createWhatWasLearnedForOneExpert({ dir, log: (t) => void logs.push(`expert adr: ${t}`) });
+  whatWasLearned.bind(o.tied ? { tied: () => [{ server: SERVER, expertRecordId: RECORD }], held: (server) => (server === SERVER ? RECORD : undefined), servers: [SERVER], catchUp: () => catching.state, waiting: () => {} } : NOTHING_TIED);
+  const sent: { id: string; outcome: InstanceOutcome }[] = [];
   const trunks: string[] = [];
   const expert = createExpert({
     file,
@@ -196,35 +94,44 @@ async function setUp(o: SetUp = {}) {
     log: (t) => void logs.push(t),
     onChange: () => {},
     onTrunk: (t) => void trunks.push(t),
+    whatWasLearned,
     minuteMs: o.minuteMs ?? 4000,
   });
   const claude = () => fs.readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { kind: string; trunk: string | null; argv?: string[]; background?: string; memory?: string; turn?: number; text?: string });
   const health = () => (fs.existsSync(healthFile) ? fs.readFileSync(healthFile, "utf8") : "");
-  const ask = (qid: string, o: Partial<AnswerExpertRequest> = {}, senior?: (id: string) => void) =>
-    expert.answer({ type: "request", v: PROTOCOL_VERSION, id: `expert-${qid}-1`, kind: "answer-expert", expert: "adr", questionId: qid, question: `Where is it held? (${qid})`, blocking: true, from: { id: "claude:sam", name: "Sam" }, asker: "s-1", ...o }, (m) => void sent.push(m), senior);
-  const reply = async (id: string) => (await until(() => sent.some((m) => m.id === id)), sent.find((m) => m.id === id)!);
+  const ask = (qid: string, o: Partial<ExpertQuestionForInstance> = {}, onSenior?: () => void) =>
+    expert.answer({ id: qid, question: `Where is it held? (${qid})`, blocking: true, asker: "s-1", ...o }, (outcome) => void sent.push({ id: qid, outcome }), onSenior);
+  const reply = async (id: string) => (await until(() => sent.some((m) => m.id === id)), sent.find((m) => m.id === id)!.outcome);
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")) as SavedExpert;
   const update = (f: ExpertFile) => ((file = f), expert.update(f));
+  // What its record's office sends: the next entries after what this computer has, with their chain.
+  const since = (made: (n: number) => WhatWasLearnedEntry[], more = false) => {
+    const { afterArrivalNumber, chain } = whatWasLearned.askAfter(RECORD);
+    const entries = made(afterArrivalNumber);
+    return whatWasLearned.take(RECORD, SERVER, { type: "expert-learned-since", v: PROTOCOL_VERSION, key: "adr", expertRecordId: RECORD, afterArrivalNumber, entries, chain: chainOver(chain, entries), lastArrivalNumber: entries.at(-1)?.arrivalNumber ?? afterArrivalNumber, ...(more && { more: true as const }) });
+  };
+  /** Things other instances learned, numbered next: their ids. */
+  const elsewhere = (things: { text: string; files: FileWhatWasLearnedRestsOn[] }[], more = false) => {
+    const ids = things.map(() => randomUUID());
+    since((n) => things.map((x, i) => ({ kind: "learned", arrivalNumber: n + i + 1, id: ids[i]!, text: x.text, files: x.files, learnedAt: new Date(Date.now() - 60000 + i).toISOString() })), more);
+    return ids;
+  };
+  /** Removed on the card. */
+  const removed = (id: string) => since((n) => [{ kind: "removed", arrivalNumber: n + 1, id, at: new Date().toISOString() }]);
   await expert.start();
-  return { expert, ...g, sent, logs, trunks, claude, health, ask, reply, state, rules, update, dir, readDir, transcript, file: () => file };
-}
-
-async function until(check: () => boolean, ms = 20000) {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  return { expert, ...g, sent, logs, trunks, claude, health, ask, reply, state, rules, update, dir, readDir, transcript, file: () => file, whatWasLearned, catching, elsewhere, removed };
 }
 
 const turns = (t: Awaited<ReturnType<typeof setUp>>, kind: string, trunk?: string) => t.claude().filter((l) => l.kind === kind && l.turn && (!trunk || l.trunk === trunk));
 const starts = (t: Awaited<ReturnType<typeof setUp>>, kind: string) => t.claude().filter((l) => l.kind === kind && l.argv);
 const short = (c: string) => c.slice(0, 7);
-const forkFailed = (id: string, detail: string) => ({ type: "refusal", v: PROTOCOL_VERSION, id, reason: "unavailable", detail, expert: { code: "EXPERT_FORK_FAILED" } });
+const forkFailed = (detail: string): InstanceOutcome => ({ kind: "refused", code: "EXPERT_FORK_FAILED", detail });
+const notYet = (detail: string): InstanceOutcome => ({ kind: "not-yet", detail });
+type Answered = Extract<InstanceOutcome, { kind: "answered" }>;
 
 test("grounding: two trunk turns, recorded before the spawn, then the proof passes and it is ready, all in the health log", async () => {
   const t = await setUp();
-  expect(t.expert.hosted()).toEqual({ name: "adr", repo: t.file().repo, subject: "What may leave a machine.", state: "starting", senior: false });
+  expect(t.expert.hosted()).toEqual({ name: "adr", repo: t.file().repo, subject: "What may leave a machine.", state: "starting", senior: false, step: "grounding" });
   await until(() => t.expert.hosted().state === "ready");
   const [trunk] = starts(t, "trunk");
   expect(trunk!.trunk).toBe(t.trunks[0]);
@@ -250,14 +157,14 @@ test("proof: a failing first generation takes no questions; a failing later one 
   const t = await setUp({ rules: [{ kind: "judge", reply: "FAIL: it says forty-three." }, ...BASE] });
   await until(() => t.expert.hosted().state === "failed");
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the expert's grounding didn't pass its proof question"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the expert's grounding didn't pass its proof question"));
 
   const later = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "judge", reply: "FAIL: no." }, ...BASE] });
   later.update(expertFile({ subject: "What may leave a machine, and why." }));
   await until(() => /proof generation=2 result=fail/.test(later.health()));
   expect(later.expert.hosted().state).toBe("ready");
   later.ask("x-1");
-  expect(await later.reply("expert-x-1-1")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  expect(await later.reply("x-1")).toMatchObject({ kind: "answered" });
   expect(starts(later, "fork").at(-1)!.trunk).toBe(T1);
   expect(later.state().generations.map((g) => [g.n, g.state])).toEqual([
     [1, "junior"],
@@ -265,7 +172,7 @@ test("proof: a failing first generation takes no questions; a failing later one 
   ]);
 });
 
-test("a question: answered on a fork of the junior at the moved checkout, its citations stamped and marked changed since", async () => {
+test("a question: answered on a fork of the junior at the moved checkout, its citations given their commits and marked changed since", async () => {
   const t = await setUp({
     restored: { generations: [gen(1, T1, "junior")], indexes: { 1: { "src/relay.ts": C1, "CONTEXT.md": C1 } } },
     rules: [{ kind: "fork", text: "Question x-1", reads: ["docs/adr/0004-x.md"], reply: "<answer>It stays on the server.</answer>\n<cited>\nsrc/relay.ts:1-2\ndocs/adr/0004-x.md\nsrc/other.ts\nsrc/gone.ts\n/etc/passwd\n</cited>" }],
@@ -274,14 +181,14 @@ test("a question: answered on a fork of the junior at the moved checkout, its ci
   t.repo.origin = C2;
   t.repo.changed = ["src/relay.ts"];
   t.ask("x-1");
-  const r = (await t.reply("expert-x-1-1")) as Extract<ReplyMessage, { kind: "answer-expert" }>;
+  const r = (await t.reply("x-1")) as Answered;
   expect(t.repo.head).toBe(C2);
   expect(turns(t, "fork")[0]!.text).toContain("re-read any you rely on:\n- src/relay.ts");
   expect(r).toMatchObject({ commit: C2, branch: "main" });
   expect(r.answer).toBe(`It stays on the server.\n\nCited, on main at ${short(C2)}:\n- src/relay.ts:1-2 (read at ${short(C1)}, changed since)\n- docs/adr/0004-x.md (read at ${short(C2)})\n- src/other.ts (commit unknown)`);
   await until(() => /question id=x-1/.test(t.health()));
   expect(JSON.parse(fs.readFileSync(path.join(t.dir, "index-1.json"), "utf8")).files["docs/adr/0004-x.md"]).toBe(C2);
-  expect(t.health()).toMatch(/question id=x-1 blocking=true ms=\d+ cost=\d+ outcome=answered senior=no explored=yes note=none/);
+  expect(t.health()).toMatch(/question id=x-1 blocking=true ms=\d+ cost=\d+ outcome=answered senior=no explored=yes learned=none/);
 });
 
 // Generation 1 is the senior, at commit C0 for src/relay.ts; generation 2 the junior.
@@ -293,36 +200,36 @@ const JUNIOR_ASKS: Rule[] = [
   ...BASE,
 ];
 
-test("the junior asks its senior: a fork of the senior's trunk, whose answer is the junior's next turn, and the learned note is appended", async () => {
+test("the junior asks its senior: a fork of the senior's trunk, whose answer is the junior's next turn, and what it learned is added to its trunk", async () => {
   const t = await setUp(withSenior(JUNIOR_ASKS));
   t.ask("x-1");
-  const r = (await t.reply("expert-x-1-1")) as Extract<ReplyMessage, { kind: "answer-expert" }>;
+  const r = (await t.reply("x-1")) as Answered;
   expect(starts(t, "fork").map((s) => s.trunk)).toEqual([T2, T1]);
   const senior = turns(t, "fork", T1)[0]!.text!;
   expect(senior).toContain("You are this expert's senior");
   expect(senior).toContain("Where does a question wait?");
   expect(turns(t, "fork", T2)[1]!.text).toContain("Your senior answered:\n\nIn the relay.");
   expect(r.answer).toContain(`- src/relay.ts (read at ${short(C0)})`);
-  await until(() => /note=appended/.test(t.health()));
+  await until(() => /learned=added/.test(t.health()));
   expect(turns(t, "append", T2)[0]!.text).toContain("Rule or fact: questions wait on the server.");
-  expect(t.health()).toMatch(/question id=x-1 .* senior=yes explored=no note=appended/);
-  expect(t.state().generations.find((g) => g.n === 2)).toMatchObject({ notes: 1, meter: 60000 });
+  expect(t.health()).toMatch(/question id=x-1 .* senior=yes explored=no learned=added/);
+  expect(t.state().generations.find((g) => g.n === 2)).toMatchObject({ addedToItsTrunk: [expect.objectContaining({ firstLine: "Rule or fact: questions wait on the server. Why: ADR 0004. Files: src/relay.ts" })], meter: 60000 });
 });
 
-test("a junior that asks its senior twice for a request tells of it once, under the request's id", async () => {
+test("a junior that asks its senior twice for a question tells of it once", async () => {
   const t = await setUp(withSenior([{ kind: "fork", text: "You have asked your senior twice", reply: ANSWER }, { kind: "fork", text: "You are this expert's senior", reply: "<answer>In the relay.</answer>" }, { kind: "fork", text: "Your senior answered", reply: "<ask-senior>And after that?</ask-senior>" }, ...JUNIOR_ASKS]));
   const told: string[] = [];
-  t.ask("x-1", {}, (id) => void told.push(id));
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ type: "reply" });
+  t.ask("x-1", {}, () => void told.push("x-1"));
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
   expect(starts(t, "fork").filter((s) => s.trunk === T1)).toHaveLength(2);
-  expect(told).toEqual(["expert-x-1-1"]);
+  expect(told).toEqual(["x-1"]);
 });
 
 test("the senior's answer to the junior marks the files it cited that changed since", async () => {
   const t = await setUp(withSenior(JUNIOR_ASKS));
   t.repo.changed = ["src/relay.ts"];
   t.ask("x-1");
-  const r = (await t.reply("expert-x-1-1")) as Extract<ReplyMessage, { kind: "answer-expert" }>;
+  const r = (await t.reply("x-1")) as Answered;
   expect(turns(t, "fork", T2)[1]!.text).toContain(`- src/relay.ts (read at ${short(C0)}, changed since: re-read it before relying on it)`);
   expect(r.answer).toContain(`- src/relay.ts (read at ${short(C0)}, changed since)`);
 });
@@ -330,17 +237,17 @@ test("the senior's answer to the junior marks the files it cited that changed si
 test("an <ask-senior> isn't honoured in a senior's fork, nor in a first generation's", async () => {
   const t = await setUp(withSenior([{ kind: "fork", text: NO_SENIOR, reply: "<answer>In the relay.</answer>" }, { kind: "fork", text: "You are this expert's senior", reply: "<ask-senior>Who knows?</ask-senior>" }, ...JUNIOR_ASKS]));
   t.ask("x-1");
-  await t.reply("expert-x-1-1");
+  await t.reply("x-1");
   expect(turns(t, "fork", T1).map((l) => l.text)).toEqual([expect.stringContaining("Where does a question wait?"), NO_SENIOR]);
   expect(starts(t, "fork")).toHaveLength(2);
 
   const first = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", text: NO_SENIOR, reply: ANSWER }, { kind: "fork", text: "Question x-", reply: "<ask-senior>Who knows?</ask-senior>" }] });
   first.ask("x-1");
-  expect(await first.reply("expert-x-1-1")).toMatchObject({ type: "reply" });
+  expect(await first.reply("x-1")).toMatchObject({ kind: "answered" });
   expect(starts(first, "fork")).toHaveLength(1);
 });
 
-test("a learned note is appended only when the fork explored or asked its senior, and it names a file read for it", async () => {
+test("what a fork learned is added to its trunk only when the fork explored or asked its senior, and it names a file read for it", async () => {
   const learned = (file: string) => `<answer>Yes.</answer>\n<learned>Rule or fact: a. Why: b. Files: ${file}:1-2.</learned>`;
   const t = await setUp({
     restored: { generations: [gen(1, T1, "junior")] },
@@ -352,23 +259,23 @@ test("a learned note is appended only when the fork explored or asked its senior
   t.ask("x-2");
   await until(() => /question id=x-2/.test(t.health()));
   expect(starts(t, "append")).toHaveLength(1);
-  expect(t.logs).toContainEqual(expect.stringMatching(/^expert adr: appended the learned note from x-2 to generation 1: sha256 [0-9a-f]{12}, "Rule or fact: a\./));
-  // Explored, but the file it names wasn't read for it: the note isn't kept.
+  expect(t.logs).toContainEqual(expect.stringMatching(/^expert adr: added what x-2's fork learned to generation 1's trunk: [0-9a-f-]{36}, "Rule or fact: a\./));
+  // Explored, but the file it names wasn't read for it: what it learned isn't kept.
   t.ask("x-3");
   await until(() => /question id=x-3/.test(t.health()));
   expect(starts(t, "append")).toHaveLength(1);
-  expect(t.logs).toContainEqual(expect.stringMatching(/^expert adr: didn't append the learned note from x-3: none of the files it names was read for it/));
-  expect(t.health()).toMatch(/question id=x-1 .* note=none/);
-  expect(t.health()).toMatch(/question id=x-2 .* explored=yes note=appended/);
-  expect(t.health()).toMatch(/question id=x-3 .* explored=yes note=none/);
+  expect(t.logs).toContainEqual(expect.stringMatching(/^expert adr: didn't add what x-3's fork learned: none of the files it names was read for it/));
+  expect(t.health()).toMatch(/question id=x-1 .* learned=none/);
+  expect(t.health()).toMatch(/question id=x-2 .* explored=yes learned=added/);
+  expect(t.health()).toMatch(/question id=x-3 .* explored=yes learned="not added: no file it names was read for it"/);
 });
 
-test("promotion: not with no learned notes; at the threshold a new generation grounds, and the switch waits for a fork in flight", async () => {
+test("promotion: not with nothing learned added; at the threshold a new generation grounds, and the switch waits for a fork in flight", async () => {
   const release = path.join(tempRoot(), "release-x-2");
   const t = await setUp({
     file: expertFile({ promoteAtTokens: 150000 }),
     restored: { generations: [gen(1, T1, "junior", { meter: 160000 })] },
-    rules: [{ kind: "fork", text: "(x-1)", reply: "<answer>Yes.</answer>\n<learned>Rule or fact: a. Files: src/relay.ts</learned>", reads: ["src/relay.ts"] }, { kind: "fork", text: "(x-2)", reply: ANSWER, until: release }, { kind: "append", reply: "noted", context: 165000 }, ...BASE],
+    rules: [{ kind: "fork", text: "(x-1)", reply: "<answer>Yes.</answer>\n<learned>Rule or fact: a. Files: src/relay.ts</learned>", reads: ["src/relay.ts"] }, { kind: "fork", text: "(x-2)", reply: ANSWER, until: release }, { kind: "append", reply: "added", context: 165000 }, ...BASE],
   });
   await new Promise((r) => setTimeout(r, 300));
   expect(starts(t, "trunk")).toHaveLength(0);
@@ -393,7 +300,7 @@ test("promotion: not with no learned notes; at the threshold a new generation gr
 test("promotion deletes the retired generation's transcript, the folder beside it and its index, keeping its record", async () => {
   const t = await setUp({
     file: expertFile({ promoteAtTokens: 150000 }),
-    restored: { generations: [gen(1, T1, "senior"), gen(2, T2, "junior", { meter: 160000, notes: 1 })], indexes: { 1: { "src/relay.ts": C0 }, 2: { "src/relay.ts": C1 } } },
+    restored: { generations: [gen(1, T1, "senior"), gen(2, T2, "junior", { meter: 160000, addedToItsTrunk: [{ id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", firstLine: "Rule or fact: a." }] })], indexes: { 1: { "src/relay.ts": C0 }, 2: { "src/relay.ts": C1 } } },
   });
   const beside = path.join(path.dirname(t.transcript(T1)), T1);
   fs.mkdirSync(path.join(beside, "subagents"), { recursive: true });
@@ -414,7 +321,7 @@ test("promotion deletes the retired generation's transcript, the folder beside i
 test("a retired generation's folder held a moment by another process, as Windows does, is still deleted", async () => {
   const t = await setUp({
     file: expertFile({ promoteAtTokens: 150000 }),
-    restored: { generations: [gen(1, T1, "senior"), gen(2, T2, "junior", { meter: 160000, notes: 1 })], indexes: { 1: { "src/relay.ts": C0 }, 2: { "src/relay.ts": C1 } } },
+    restored: { generations: [gen(1, T1, "senior"), gen(2, T2, "junior", { meter: 160000, addedToItsTrunk: [{ id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", firstLine: "Rule or fact: a." }] })], indexes: { 1: { "src/relay.ts": C0 }, 2: { "src/relay.ts": C1 } } },
   });
   const beside = path.join(path.dirname(t.transcript(T1)), T1);
   const held = path.join(beside, "subagents");
@@ -432,7 +339,7 @@ test("a retired generation's folder held a moment by another process, as Windows
 }, 20000);
 
 test("the expert says it has a senior once a promotion makes one, and not before", async () => {
-  const t = await setUp({ file: expertFile({ promoteAtTokens: 150000 }), restored: { generations: [gen(1, T1, "junior", { meter: 160000, notes: 1 })] } });
+  const t = await setUp({ file: expertFile({ promoteAtTokens: 150000 }), restored: { generations: [gen(1, T1, "junior", { meter: 160000, addedToItsTrunk: [{ id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", firstLine: "Rule or fact: a." }] })] } });
   expect(t.expert.hosted()).toMatchObject({ state: "ready", senior: false });
   await until(() => /ready generation=2/.test(t.health()));
   expect(t.expert.hosted()).toMatchObject({ state: "ready", senior: true });
@@ -456,10 +363,10 @@ test("a promoteAtTokens within 100,000 of the compaction point fails the generat
   expect(starts(t, "trunk")).toHaveLength(1);
 });
 
-test("a grounding that leaves room for fewer than 20 learned notes fails, and isn't tried again", async () => {
+test("a grounding that leaves room for fewer than 20 things learned fails, and isn't tried again", async () => {
   const t = await setUp({ minuteMs: 50, file: expertFile({ promoteAtTokens: 55000 }) });
   await until(() => t.expert.hosted().state === "failed" && /generation generation=1/.test(t.health()));
-  expect(t.health()).toMatch(/generation generation=1 state=failed why="room for fewer than 20 learned notes/);
+  expect(t.health()).toMatch(/generation generation=1 state=failed why="room for fewer than 20 things learned/);
   await new Promise((r) => setTimeout(r, 800));
   expect(starts(t, "trunk")).toHaveLength(1);
 });
@@ -499,13 +406,13 @@ test("a judge that crashed fails the generation for that, not as a failed proof"
   expect(t.health()).toMatch(/generation generation=1 state=failed why="its proof's judge failed: claude exited/);
   expect(t.health()).not.toMatch(/proof generation=1/);
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the expert's last grounding failed; its host's health log for it says why"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the expert's last grounding failed; its host's health log for it says why"));
 });
 
 test("a fork that compacts fails its question and its generation, and a new junior grounds", async () => {
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", text: "Question x-1", compact: true, reply: ANSWER }, ...BASE] });
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the fork ran out of room"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the fork ran out of room"));
   expect(t.health()).toMatch(/generation generation=1 state=failed why="a fork of it compacted"/);
   await until(() => /ready generation=2/.test(t.health()));
   expect(t.state().generations.map((g) => [g.n, g.state])).toEqual([
@@ -519,7 +426,7 @@ test("a fork that compacts fails its question and its generation, and a new juni
 test("a fork past forkTimeLimitMinutes is ended and refused", async () => {
   const t = await setUp({ minuteMs: 600, file: expertFile({ forkTimeLimitMinutes: 1 }), restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", hang: true }] });
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the fork timed out after 1 minute"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the fork timed out after 1 minute"));
   await until(() => /error id=x-1 cause="no reply within/.test(t.health()));
 });
 
@@ -527,7 +434,7 @@ test("a fork that left its checkout changed is refused, and the checkout reset",
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] } });
   t.repo.dirty = true;
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the fork changed its checkout, which was reset"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the fork changed its checkout, which was reset"));
   await until(() => !t.repo.dirty);
   expect(t.calls.filter((c) => c.args.includes("reset") || c.args.includes("clean"))).toEqual([
     { cwd: t.readDir, args: ["reset", "-q", "--hard", "HEAD"] },
@@ -535,34 +442,26 @@ test("a fork that left its checkout changed is refused, and the checkout reset",
   ]);
 });
 
-test("an answer that matches a secret pattern is refused at once, logged with the pattern's name, and never held for release", async () => {
+test("an answer that matches a secret pattern is refused at once, logged with the pattern's name", async () => {
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", reply: "<answer>The key is SECRET.</answer>" }] });
   t.ask("x-1");
-  const refused = await t.reply("expert-x-1-1");
-  expect(refused).toMatchObject({ type: "refusal", reason: "unavailable", detail: "its answer looked like it held a secret, so it wasn't sent", expert: { code: "EXPERT_FORK_FAILED" } });
-  expect(JSON.stringify(refused)).not.toContain("SECRET");
+  const refused = await t.reply("x-1");
+  expect(refused).toEqual(forkFailed("its answer looked like it held a secret, so it wasn't sent"));
   expect(t.logs.some((l) => l.includes('refused its answer to x-1: it matches the secret pattern'))).toBe(true);
   expect(t.health()).toMatch(/outcome=secret/);
-  const released: (ReplyMessage | RefusalMessage)[] = [];
-  t.expert.release("expert-x-1-1", (m) => void released.push(m));
-  expect(released).toEqual([expect.objectContaining({ type: "refusal", reason: "unavailable", id: "expert-x-1-1" })]);
 });
 
-test("one question per questionId: a request sent again is attached to it, the newest gets the reply, and a finished one is answered from memory", async () => {
+test("one question per id: asked again while it runs, only the newest asking is told, and a finished one is answered from memory", async () => {
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", reply: ANSWER, delayMs: 500 }] });
-  t.ask("x-1");
-  t.ask("x-1");
-  t.ask("x-1", { id: "expert-x-1-2" });
-  const r = await t.reply("expert-x-1-2");
-  expect(t.sent.map((m) => m.id)).toEqual(["expert-x-1-2"]);
-  t.ask("x-1", { id: "expert-x-1-3" });
-  expect(t.sent.at(-1)).toEqual({ ...r, id: "expert-x-1-3" });
+  const told: string[] = [];
+  t.expert.answer({ id: "x-1", question: "Where is it held?", blocking: true, asker: "s-1" }, () => void told.push("first"));
+  t.expert.answer({ id: "x-1", question: "Where is it held?", blocking: true, asker: "s-1" }, () => void told.push("newest"));
+  await until(() => told.length === 1);
+  expect(told).toEqual(["newest"]);
+  const again: InstanceOutcome[] = [];
+  t.expert.answer({ id: "x-1", question: "Where is it held?", blocking: true, asker: "s-1" }, (o) => void again.push(o));
+  expect(again).toEqual([expect.objectContaining({ kind: "answered" })]);
   expect(starts(t, "fork")).toHaveLength(1);
-  // Dropped while it runs: it runs to its end, and nothing is sent.
-  t.ask("x-2", { id: "expert-x-2-1" });
-  t.expert.drop("expert-x-2-1");
-  await until(() => /question id=x-2/.test(t.health()));
-  expect(t.sent.some((m) => m.id === "expert-x-2-1")).toBe(false);
 });
 
 test("after a restart a recorded junior answers at once, with no grounding; one left grounding is failed", async () => {
@@ -570,10 +469,26 @@ test("after a restart a recorded junior answers at once, with no grounding; one 
   expect(t.expert.hosted().state).toBe("ready");
   expect(t.trunks).toEqual([T1, T2]);
   t.ask("x-1");
-  await t.reply("expert-x-1-1");
+  await t.reply("x-1");
   expect(starts(t, "trunk")).toHaveLength(0);
   expect(starts(t, "fork")[0]!.trunk).toBe(T1);
   expect(t.state().generations[1]).toMatchObject({ state: "failed", why: "the runner stopped during its grounding" });
+});
+
+test("a state from before each computer kept its own instance: a new generation grounds at once while the old junior answers, then every older generation retires and the state is version 3", async () => {
+  const t = await setUp({ restored: { version: 1, generations: [gen(1, T1, "senior"), gen(2, T2, "junior")] }, rules: [{ kind: "trunk", text: "Reply with only the word: ready", reply: "ready", context: 20000, delayMs: 1500 }, ...BASE] });
+  t.ask("x-1");
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
+  expect(t.state().version).toBe(1);
+  expect(starts(t, "fork")[0]!.trunk).toBe(T2);
+  await until(() => t.state().version === 3);
+  expect(t.state()).toMatchObject({ version: 3, setUpFromExpertRecord: true });
+  expect(t.state().generations.map((g) => [g.n, g.state])).toEqual([
+    [1, "retired"],
+    [2, "retired"],
+    [3, "junior"],
+  ]);
+  expect(t.expert.hosted()).toMatchObject({ state: "ready", senior: false });
 });
 
 test("while it is starting a question is held, and answered once its junior is ready", async () => {
@@ -581,7 +496,7 @@ test("while it is starting a question is held, and answered once its junior is r
   t.ask("x-1");
   await new Promise((r) => setTimeout(r, 300));
   expect(t.sent).toEqual([]);
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
 });
 
 test("a fetch that moved origin during a grounding doesn't move the checkout until the grounding ends", async () => {
@@ -590,10 +505,10 @@ test("a fetch that moved origin during a grounding doesn't move the checkout unt
   await until(() => turns(t, "trunk").length === 2);
   t.repo.origin = C2;
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ commit: C1 });
+  expect(await t.reply("x-1")).toMatchObject({ commit: C1 });
   await until(() => /grounding generation=2/.test(t.health()) && t.expert.idle());
   t.ask("x-2");
-  expect(await t.reply("expert-x-2-1")).toMatchObject({ commit: C2 });
+  expect(await t.reply("x-2")).toMatchObject({ commit: C2 });
 });
 
 test("a fork that leaves the checkout changed during a promotion grounding doesn't hold new questions behind the reset", async () => {
@@ -602,11 +517,11 @@ test("a fork that leaves the checkout changed during a promotion grounding doesn
   await until(() => turns(t, "trunk").length === 2);
   t.repo.dirty = true;
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the fork changed its checkout, which was reset"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the fork changed its checkout, which was reset"));
   await until(() => /question id=x-1/.test(t.health()));
   t.ask("x-2");
   // Not held: a plain refusal, which the server asks again after.
-  expect(await t.reply("expert-x-2-1")).toEqual({ type: "refusal", v: PROTOCOL_VERSION, id: "expert-x-2-1", reason: "unavailable", detail: "the expert's checkout is being reset" });
+  expect(await t.reply("x-2")).toEqual(notYet("the expert's checkout is being reset"));
   expect(t.expert.idle()).toBe(false);
   expect(t.repo.dirty).toBe(true);
   await until(() => /ready generation=2/.test(t.health()) && !t.repo.dirty);
@@ -643,18 +558,17 @@ test("a repo changed while the runner was off: the old clone is deleted and the 
 test("a question held while the expert starts gets its fork's whole time limit, counted from when the fork starts", async () => {
   const t = await setUp({ minuteMs: 2000, file: expertFile({ forkTimeLimitMinutes: 1 }), rules: [{ kind: "trunk", text: "Now read", reply: "grounded", context: 50000, delayMs: 3000 }, ...BASE] });
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
 }, 30000);
 
-test("a question refused while the expert is still grounding isn't remembered: asked again once its junior is ready, it is answered", async () => {
+test("a question not answered yet while the expert is still grounding isn't remembered: asked again once its junior is ready, it is answered", async () => {
   const t = await setUp({ minuteMs: 3000, file: expertFile({ groundingTimeLimitMinutes: 1 }), rules: [{ kind: "fork", text: "Question proof-", reply: "<answer>Forty-two.</answer>", delayMs: 4000 }, ...BASE] });
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual({ type: "refusal", v: PROTOCOL_VERSION, id: "expert-x-1-1", reason: "unavailable", detail: "the expert is still grounding its first junior" });
-  // Nothing remembered for it, so its request id isn't kept either.
-  await until(() => !t.expert.owns("expert-x-1-1"));
+  expect(await t.reply("x-1")).toEqual(notYet("the expert is still grounding its first junior"));
   await until(() => t.expert.hosted().state === "ready");
-  t.ask("x-1", { id: "expert-x-1-2" });
-  expect(await t.reply("expert-x-1-2")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  t.sent.length = 0;
+  t.ask("x-1");
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
   expect(turns(t, "fork").some((l) => l.text?.includes("Question x-1"))).toBe(true);
 }, 30000);
 
@@ -663,17 +577,16 @@ test("caps: open questions and questions a day, per asking session, refused EXPE
   t.ask("x-1");
   await until(() => starts(t, "fork").length === 1);
   t.ask("x-2");
-  expect(await t.reply("expert-x-2-1")).toMatchObject({ reason: "unavailable", expert: { code: "EXPERT_CAP", cap: "asker-open", limit: 1 } });
+  expect(await t.reply("x-2")).toMatchObject({ kind: "refused", code: "EXPERT_CAP", cap: "asker-open", limit: 1, detail: "open questions per asking session of 1 reached on this computer" });
   // Another asking session's open questions are its own.
   t.ask("x-3", { asker: "s-2" });
-  expect(await t.reply("expert-x-3-1")).toMatchObject({ type: "reply" });
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ reason: "unavailable", expert: { code: "EXPERT_FORK_FAILED" } });
+  expect(await t.reply("x-3")).toMatchObject({ kind: "answered" });
+  expect(await t.reply("x-1")).toMatchObject({ kind: "refused", code: "EXPERT_FORK_FAILED" });
   t.ask("x-4");
-  expect(await t.reply("expert-x-4-1")).toMatchObject({ type: "reply" });
+  expect(await t.reply("x-4")).toMatchObject({ kind: "answered" });
   t.ask("x-5");
-  const day = await t.reply("expert-x-5-1");
-  expect(day).toMatchObject({ reason: "unavailable", expert: { code: "EXPERT_CAP", cap: "asker-day", limit: 2, frees: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) } });
-  expect(RefusalMessageSchema.safeParse(day).success).toBe(true);
+  const day = await t.reply("x-5");
+  expect(day).toMatchObject({ kind: "refused", code: "EXPERT_CAP", cap: "asker-day", limit: 2, frees: expect.any(Number) });
 }, 30000);
 
 test("stop: a question waiting for a fork slot starts no fork", async () => {
@@ -683,8 +596,8 @@ test("stop: a question waiting for a fork slot starts no fork", async () => {
   t.ask("x-2");
   await new Promise((r) => setTimeout(r, 100));
   t.expert.stop();
-  expect(await t.reply("expert-x-1-1")).toMatchObject({ expert: { code: "EXPERT_UNKNOWN" } });
-  expect(await t.reply("expert-x-2-1")).toMatchObject({ expert: { code: "EXPERT_UNKNOWN" } });
+  expect(await t.reply("x-1")).toMatchObject({ kind: "refused", code: "EXPERT_UNKNOWN" });
+  expect(await t.reply("x-2")).toMatchObject({ kind: "refused", code: "EXPERT_UNKNOWN" });
   await new Promise((r) => setTimeout(r, 300));
   expect(starts(t, "fork")).toHaveLength(1);
 });
@@ -693,7 +606,7 @@ test("a fork that used a disallowed tool fails its junior even when it also left
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", text: "Question x-1", reply: ANSWER, tools: ["Write"] }, ...BASE] });
   t.repo.dirty = true;
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the fork changed its checkout, which was reset"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the fork changed its checkout, which was reset"));
   await until(() => /ready generation=2/.test(t.health()));
   expect(t.state().generations.map((g) => [g.n, g.state])).toEqual([
     [1, "failed"],
@@ -711,12 +624,12 @@ test("a junior whose trunk was resumed by hand is retired, and its question wait
   const t = await setUp({ restored: { generations: [gen(1, T1, "junior", { last: "u-2" })], transcripts: { [T1]: [turn("user", "u-1"), turn("assistant", "u-2")] } } });
   addLines(t.transcript(T1), meta, { type: "attachment", uuid: "a-1" });
   t.ask("x-1");
-  await t.reply("expert-x-1-1");
+  await t.reply("x-1");
   expect(starts(t, "fork").at(-1)!.trunk).toBe(T1);
 
   addLines(t.transcript(T1), turn("user", "u-3"), turn("assistant", "u-4"), meta);
   t.ask("x-2");
-  expect(await t.reply("expert-x-2-1")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  expect(await t.reply("x-2")).toMatchObject({ kind: "answered" });
   const second = t.state().generations.find((g) => g.n === 2)!;
   expect(starts(t, "fork").at(-1)!.trunk).toBe(second.trunk);
   expect(t.state().generations.map((g) => [g.n, g.state])).toEqual([
@@ -730,7 +643,7 @@ test("a senior whose trunk was resumed by hand is dropped, so the junior explore
   const t = await setUp({ ...withSenior(JUNIOR_ASKS), restored: { generations: [gen(1, T1, "senior", { last: "u-1" }), gen(2, T2, "junior")], transcripts: { [T1]: [turn("assistant", "u-1")] } } });
   addLines(t.transcript(T1), turn("user", "u-9"));
   t.ask("x-1");
-  await t.reply("expert-x-1-1");
+  await t.reply("x-1");
   expect(starts(t, "fork").map((s) => s.trunk)).toEqual([T2]);
   expect(turns(t, "fork", T2)[1]!.text).toContain("Your senior couldn't answer");
   expect(t.state().generations.map((g) => [g.n, g.state])).toEqual([
@@ -743,23 +656,23 @@ test("a senior whose trunk was resumed by hand is dropped, so the junior explore
   await until(() => /ready generation=2/.test(restarted.health()));
 }, 30000);
 
-test("a learned note's append keeps its own turns; a turn added by hand while one runs retires the junior", async () => {
+test("an addition to the trunk keeps its own turns; a turn added by hand while one runs retires the junior", async () => {
   const root = tempRoot();
   const release = (n: number) => path.join(root, `release-${n}`);
-  // Notes told apart by their text, so each append waits for its own release.
-  const note = (n: number) => `<answer>Yes.</answer>\n<learned>Rule or fact: a (${n}). Why: b. Files: src/relay.ts:1-2.</learned>`;
+  // Things learned told apart by their text, so each addition waits for its own release.
+  const learned = (n: number) => `<answer>Yes.</answer>\n<learned>Rule or fact: a (${n}). Why: b. Files: src/relay.ts:1-2.</learned>`;
   const t = await setUp({
     restored: { generations: [gen(1, T1, "junior", { last: "u-2" })], transcripts: { [T1]: [turn("user", "u-1"), turn("assistant", "u-2")] } },
-    rules: [{ kind: "fork", text: "(x-1)", reply: note(1), reads: ["src/relay.ts"] }, { kind: "fork", text: "(x-2)", reply: note(2), reads: ["src/relay.ts"] }, { kind: "append", text: "(1)", reply: "noted", context: 60000, until: release(1) }, { kind: "append", reply: "noted", context: 61000, until: release(2) }, ...BASE],
+    rules: [{ kind: "fork", text: "(x-1)", reply: learned(1), reads: ["src/relay.ts"] }, { kind: "fork", text: "(x-2)", reply: learned(2), reads: ["src/relay.ts"] }, { kind: "append", text: "(1)", reply: "added", context: 60000, until: release(1) }, { kind: "append", reply: "added", context: 61000, until: release(2) }, ...BASE],
   });
 
-  // Its own turns as Claude Code writes them: the note, a tool's result, an entry of its own, a reply.
+  // Its own turns as Claude Code writes them: what was learned, a tool's result, an entry of its own, a reply.
   t.ask("x-1");
   await until(() => turns(t, "append").length === 1);
   addLines(t.transcript(T1), { type: "user", uuid: "n-1", message: { role: "user", content: [{ type: "text", text: turns(t, "append")[0]!.text }] } }, { type: "user", uuid: "n-2", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "r0", content: "x" }] } }, { type: "user", uuid: "n-3", isMeta: true, message: { role: "user", content: "caveat" } }, turn("assistant", "n-4"));
   fs.writeFileSync(release(1), "");
-  await until(() => /question id=x-1 .* note=appended/.test(t.health()));
-  expect(t.state().generations[0]).toMatchObject({ state: "junior", notes: 1, last: "n-4" });
+  await until(() => /question id=x-1 .* learned=added/.test(t.health()));
+  expect(t.state().generations[0]).toMatchObject({ state: "junior", addedToItsTrunk: [expect.objectContaining({ firstLine: "Rule or fact: a (1). Why: b. Files: src/relay.ts:1-2." })], last: "n-4" });
 
   // A person's turn while the next one runs.
   t.ask("x-2");
@@ -768,9 +681,9 @@ test("a learned note's append keeps its own turns; a turn added by hand while on
   fs.writeFileSync(release(2), "");
   await until(() => /ready generation=2/.test(t.health()));
   expect(t.health()).toMatch(/generation generation=1 state=retired why="its trunk was changed outside Isoplan"/);
-  expect(t.health()).toMatch(/question id=x-2 .* note=none/);
+  expect(t.health()).toMatch(/question id=x-2 .* learned=none/);
   t.ask("x-3");
-  await t.reply("expert-x-3-1");
+  await t.reply("x-3");
   expect(starts(t, "fork").at(-1)!.trunk).toBe(t.state().generations.find((g) => g.n === 2)!.trunk);
 }, 30000);
 
@@ -781,7 +694,7 @@ test("a trunk changed by hand while its question waits for a fork slot isn't for
   t.ask("x-2");
   await new Promise((r) => setTimeout(r, 300));
   addLines(t.transcript(T1), turn("user", "u-3"), turn("assistant", "u-4"));
-  expect(await t.reply("expert-x-2-1")).toEqual({ type: "refusal", v: PROTOCOL_VERSION, id: "expert-x-2-1", reason: "unavailable", detail: "the expert's junior is being replaced" });
+  expect(await t.reply("x-2")).toEqual(notYet("the expert's junior is being replaced"));
   expect(starts(t, "fork").filter((s) => s.trunk === T1)).toHaveLength(1);
   expect(t.state().generations[0]).toMatchObject({ n: 1, state: "retired" });
   await until(() => /ready generation=2/.test(t.health()));
@@ -797,9 +710,200 @@ test("a checkout that couldn't be prepared is tried again for the next question,
   const t = await setUp({ offline: true });
   await until(() => t.expert.hosted().state === "failed");
   t.ask("x-1");
-  expect(await t.reply("expert-x-1-1")).toEqual(forkFailed("expert-x-1-1", "the expert's checkout of its repo couldn't be prepared"));
+  expect(await t.reply("x-1")).toEqual(forkFailed("the expert's checkout of its repo couldn't be prepared"));
   t.repo.offline = false;
   t.ask("x-2");
-  expect(await t.reply("expert-x-2-1")).toMatchObject({ type: "reply", kind: "answer-expert" });
+  expect(await t.reply("x-2")).toMatchObject({ kind: "answered" });
   expect(t.health()).toMatch(/ready generation=1/);
+}, 30000);
+
+// What other instances of the expert learned, carried in questions and grounding (isoplan-app#366).
+const relay = (text: string, commit = C1, file = "src/relay.ts") => ({ text: `Rule or fact: ${text}. Files: ${file}`, files: [{ path: file, commit }] });
+const block = (question: string, words: string) => question.split("\n\n").find((b) => b.includes(words)) ?? "";
+const forkOf = (t: Awaited<ReturnType<typeof setUp>>, id: string) => turns(t, "fork").find((l) => l.text?.includes(`(${id})`))?.text ?? "";
+const indexOf = (t: Awaited<ReturnType<typeof setUp>>, n: number) => (JSON.parse(fs.readFileSync(path.join(t.dir, `index-${n}.json`), "utf8")) as { files: Record<string, string> }).files;
+const THIRD_TURN: Rule = { kind: "trunk", text: "Before you, this expert's instances learned", reply: "ready", context: 52000 };
+// A thing learned of about 120 estimated tokens.
+const sized = (i: number, commit = C1, file = "src/relay.ts") => ({ text: `Rule or fact: thing ${i} ${"x".repeat(320)}. Files: ${file}`, files: [{ path: file, commit }] });
+const FILES_CHANGED_SINCE = "its files changed since; re-read them before relying on it";
+const HELD = "aaaaaaaa-1111-4111-8111-111111111111";
+const holding = { addedToItsTrunk: [{ id: HELD, firstLine: "Rule or fact: the relay holds it for a day." }] };
+
+test("D7: what other instances learned that the junior hasn't picked up is in its next fork's question with each file's commit, marked where git says a file changed; one addition after the answer adds it, and the next question carries none of it", async () => {
+  const t = await setUp({ tied: true, restored: { generations: [gen(1, T1, "junior")] }, changed: ["src/other.ts"] });
+  t.elsewhere([relay("the relay holds a question", C0), relay("other is one", C0, "src/other.ts")]);
+  t.ask("x-1");
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
+  const question = forkOf(t, "x-1");
+  expect(block(question, "the relay holds")).toContain(`Files: src/relay.ts (read at ${short(C0)})`);
+  expect(block(question, "the relay holds")).not.toContain(FILES_CHANGED_SINCE);
+  expect(block(question, "other is one")).toContain(FILES_CHANGED_SINCE);
+  await until(() => t.state().generations[0]!.addedToItsTrunk.length === 2);
+  expect(turns(t, "append")).toHaveLength(1);
+  expect(turns(t, "append")[0]!.text).toContain("the relay holds a question");
+  expect(t.state().generations[0]!.pickedUpTo).toEqual({ [RECORD]: 2 });
+  t.ask("x-2");
+  await t.reply("x-2");
+  expect(forkOf(t, "x-2")).not.toContain("learned this since you were grounded");
+});
+
+test("U10: a carried thing's files go in the generation's index, an unchanged one at the fork's commit, a changed one at the thing's, one already there kept; its answer citing one it didn't read cites the commit the thing gave", async () => {
+  const t = await setUp({ tied: true, restored: { generations: [gen(1, T1, "junior")], indexes: { 1: { "CONTEXT.md": C2 } } }, changed: ["docs/adr/0004-x.md"], rules: [{ kind: "fork", text: "(x-1)", reply: "<answer>It is in other.</answer>\n<cited>\nsrc/other.ts\n</cited>" }, ...BASE] });
+  t.elsewhere([relay("a", C0), relay("b", C0, "docs/adr/0004-x.md"), relay("c", C0, "CONTEXT.md"), relay("d", C0, "src/other.ts")]);
+  t.ask("x-1");
+  const r = (await t.reply("x-1")) as Answered;
+  expect(r.answer).toContain(`- src/other.ts (read at ${short(C0)})`);
+  await until(() => t.state().generations[0]!.addedToItsTrunk.length === 4 && Object.hasOwn(indexOf(t, 1), "src/relay.ts"));
+  expect(indexOf(t, 1)).toEqual({ "CONTEXT.md": C2, "src/relay.ts": C1, "docs/adr/0004-x.md": C0, "src/other.ts": C0 });
+});
+
+test("D17, offline a week within the limit: 30 things learned elsewhere, under 20,000 tokens, all go in one question, and no new generation grounds", async () => {
+  const t = await setUp({ tied: true, restored: { generations: [gen(1, T1, "junior")] } });
+  t.elsewhere(Array.from({ length: 30 }, (_, i) => relay(`thing ${i} of the relay holds`)));
+  t.expert.beforeQuestion();
+  expect(t.expert.catchingUp()).toBe(false);
+  t.ask("x-1");
+  await t.reply("x-1");
+  for (const i of [0, 29]) expect(forkOf(t, "x-1")).toContain(`thing ${i} of the relay holds`);
+  await until(() => t.state().generations[0]!.addedToItsTrunk.length === 30);
+  expect(starts(t, "trunk")).toHaveLength(0);
+});
+
+test("D17: a catch-up past the limit that comes in one message after a question came, while it waits for a fork slot, isn't cut to fit: the old junior isn't forked, the question is asked again later, and a new generation grounds", async () => {
+  const release = path.join(tempRoot(), "release-x-1");
+  const t = await setUp({ tied: true, file: expertFile({ maxForks: 1, learnedElsewhereTokensPerQuestion: 300 }), restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", text: "(x-1)", reply: ANSWER, until: release }, THIRD_TURN, ...BASE] });
+  t.ask("x-1");
+  await until(() => starts(t, "fork").length === 1);
+  t.ask("x-2");
+  await new Promise((r) => setTimeout(r, 300));
+  t.elsewhere([1, 2, 3, 4].map((i) => sized(i)));
+  fs.writeFileSync(release, "");
+  expect(await t.reply("x-2")).toEqual(notYet("the expert is catching up on what its other instances learned"));
+  expect(forkOf(t, "x-2")).toBe("");
+  expect(t.logs).toContainEqual(expect.stringContaining("are more than one question carries (300)"));
+  await until(() => /ready generation=2/.test(t.health()));
+});
+
+test("a first instance's grounding carries its record's newest things whose files haven't changed, within the limit, in its trunk list and index; a third turn that leaves less room than estimated doesn't fail it", async () => {
+  const entries = [relay("oldest"), relay("older"), relay("changed", C0, "src/other.ts"), relay("newest", C1, "docs/adr/0004-x.md")].map((x, i) => ({ kind: "learned" as const, arrivalNumber: i + 1, id: randomUUID(), ...x, learnedAt: new Date(Date.now() - 4000 + i * 1000).toISOString() }));
+  const received = { version: 1, records: { [RECORD]: { server: SERVER, lastArrivalNumberReceived: 4, chain: chainOver("", entries), serverLastArrivalNumber: 4, entries, removed: [], keptNotYetReceived: [] } } };
+  const t = await setUp({ tied: true, file: expertFile({ learnedElsewhereTokensPerQuestion: 60 }), changed: ["src/other.ts"], learnedFiles: { "what-was-learned-in-the-expert-record.json": received }, rules: [{ ...THIRD_TURN, context: 195000 }, ...BASE] });
+  // Said once its state is written.
+  await until(() => /ready generation=1/.test(t.health()));
+  const third = turns(t, "trunk").find((l) => l.text?.includes("Before you, this expert's instances learned"))!.text!;
+  expect(third).toContain("Rule or fact: older.");
+  expect(third).toContain("Rule or fact: newest.");
+  expect(third).not.toContain("Rule or fact: oldest.");
+  expect(third).not.toContain("Rule or fact: changed.");
+  const g = t.state().generations[0]!;
+  expect(g).toMatchObject({ state: "junior", meter: 195000, pickedUpTo: { [RECORD]: 4 } });
+  expect(g.addedToItsTrunk).toEqual([expect.objectContaining({ id: entries[1]!.id, expertRecordId: RECORD, arrivalNumber: 2 }), expect.objectContaining({ id: entries[3]!.id, expertRecordId: RECORD, arrivalNumber: 4 })]);
+  expect(indexOf(t, 1)).toEqual({ "CONTEXT.md": C1, "src/relay.ts": C1, "docs/adr/0004-x.md": C1 });
+  expect(t.health()).toMatch(/grounding generation=1 .* carried=2/);
+});
+
+test("removed on the card: a new generation grounds before the next fork while the old junior answers, its fork and its senior's told not to rely on it; the new generation's grounding doesn't carry it; a thing removed while a fork ran isn't added after its answer", async () => {
+  // This computer's own, kept by the office with its answer lost, so still waiting: a grounding would carry it but for its removal.
+  const text = "Rule or fact: the relay holds it for a day. Files: src/relay.ts";
+  const stillWaiting = { version: 1, things: [{ id: HELD, text, files: [{ path: "src/relay.ts", commit: C1 }], learnedAt: new Date().toISOString(), generation: 2, firstLine: text, parts: { [RECORD]: { server: SERVER } }, added: true }] };
+  const t = await setUp({ ...withSenior([{ kind: "trunk", text: "Now read", reply: "grounded", context: 50000, delayMs: 2000 }, THIRD_TURN, ...JUNIOR_ASKS]), tied: true, restored: { generations: [gen(1, T1, "senior", holding), gen(2, T2, "junior", holding)], indexes: { 1: { "src/relay.ts": C0 } } }, learnedFiles: { "what-was-learned-waiting-to-be-sent.json": stillWaiting } });
+  t.removed(HELD);
+  t.expert.beforeQuestion();
+  await until(() => starts(t, "trunk").length === 1);
+  t.ask("x-1");
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
+  for (const trunk of [T2, T1]) expect(turns(t, "fork", trunk)[0]!.text).toContain("removed these from what this expert learned. Don't rely on them, and don't repeat them in <learned>:\n\n- Rule or fact: the relay holds it for a day.");
+  await until(() => /ready generation=3/.test(t.health()));
+  expect(t.state().generations.find((g) => g.n === 3)!.addedToItsTrunk).not.toContainEqual(expect.objectContaining({ id: HELD }));
+
+  const release = path.join(tempRoot(), "release-x-2");
+  const s = await setUp({ tied: true, restored: { generations: [gen(1, T1, "junior")] }, rules: [{ kind: "fork", text: "(x-2)", reply: ANSWER, until: release }, ...BASE] });
+  const [carried] = s.elsewhere([relay("removed while the fork ran")]);
+  s.ask("x-2");
+  await until(() => turns(s, "fork").length === 1);
+  expect(forkOf(s, "x-2")).toContain("removed while the fork ran");
+  s.removed(carried!);
+  fs.writeFileSync(release, "");
+  await s.reply("x-2");
+  await until(() => /question id=x-2/.test(s.health()));
+  await new Promise((r) => setTimeout(r, 300));
+  expect(turns(s, "append")).toHaveLength(0);
+  expect(s.state().generations[0]!.addedToItsTrunk).toEqual([]);
+});
+
+test("a removal and a catch-up whose new generation fails its proof: the next question starts no grounding, the junior answers, told of the removal and carrying the newest within the limit, and the try again's grounding is the next", async () => {
+  const t = await setUp({ tied: true, minuteMs: 200, file: expertFile({ learnedElsewhereTokensPerQuestion: 300 }), restored: { generations: [gen(1, T1, "junior", holding)] }, rules: [{ kind: "judge", reply: "FAIL: no." }, THIRD_TURN, ...BASE] });
+  t.removed(HELD);
+  t.elsewhere([1, 2, 3, 4, 5].map((i) => sized(i)));
+  t.expert.beforeQuestion();
+  expect(t.expert.catchingUp()).toBe(true);
+  await until(() => /proof generation=2 result=fail/.test(t.health()) && !t.expert.catchingUp());
+  t.expert.beforeQuestion();
+  expect(t.expert.catchingUp()).toBe(false);
+  t.ask("x-1");
+  expect(await t.reply("x-1")).toMatchObject({ kind: "answered" });
+  expect(starts(t, "trunk")).toHaveLength(1);
+  const question = forkOf(t, "x-1");
+  expect(question).toContain("- Rule or fact: the relay holds it for a day.");
+  expect(question).toContain("thing 5");
+  expect(question).toContain("thing 4");
+  expect(question).not.toContain("thing 2");
+  t.rules([THIRD_TURN, ...BASE]);
+  await until(() => /ready generation=3/.test(t.health()));
+  expect(t.health()).toMatch(/retry attempt=1/);
+}, 30000);
+
+test("a state of version 2 reads, its count of what was added still counts for promotion, and it is written as version 3", async () => {
+  const before = { ...gen(1, T1, "junior", { meter: 160000 }), [COUNT_BEFORE_VERSION_3]: 1 } as Partial<SavedGeneration>;
+  delete before.addedToItsTrunk;
+  delete before.pickedUpTo;
+  const t = await setUp({ file: expertFile({ promoteAtTokens: 150000 }), restored: { version: 2, generations: [before as SavedGeneration] } });
+  await until(() => /ready generation=2/.test(t.health()));
+  expect(t.state().version).toBe(3);
+  expect(t.state().generations[0]).toMatchObject({ n: 1, addedBeforeEachHadAnId: 1, addedToItsTrunk: [], pickedUpTo: {} });
+  expect(t.state().generations[0]).not.toHaveProperty(COUNT_BEFORE_VERSION_3);
+});
+
+test("stopped between writing what a fork learned and adding it to the trunk: as it starts, it is added", async () => {
+  const thing = { id: randomUUID(), text: "Rule or fact: waited through a stop. Files: src/relay.ts", files: [{ path: "src/relay.ts", commit: C1 }], learnedAt: new Date().toISOString(), generation: 1, firstLine: "Rule or fact: waited through a stop. Files: src/relay.ts", parts: {}, waitingForARecord: true };
+  const t = await setUp({ restored: { generations: [gen(1, T1, "junior")] }, learnedFiles: { "what-was-learned-waiting-to-be-sent.json": { version: 1, things: [thing] } } });
+  await until(() => turns(t, "append").length === 1);
+  expect(turns(t, "append")[0]!.text).toContain("waited through a stop");
+  await until(() => t.state().generations[0]!.addedToItsTrunk.some((x) => x.id === thing.id));
+});
+
+test("D18: a fork that starts during an addition reads the trunk at the uuid before it and carries what is being added; with a Claude Code that refuses the flag, forks wait for the addition instead", async () => {
+  const learnsOne: Rule = { kind: "fork", text: "(x-1)", reads: ["src/relay.ts"], reply: `${ANSWER}\n<learned>Rule or fact: one being added. Files: src/relay.ts</learned>` };
+  const restored = { generations: [gen(1, T1, "junior", { last: "u-2" })], transcripts: { [T1]: [turn("user", "u-1"), turn("assistant", "u-2")] } };
+  const release = path.join(tempRoot(), "release-addition");
+  const t = await setUp({ tied: true, restored, rules: [learnsOne, { kind: "append", until: release, reply: "added", context: 60000 }, ...BASE] });
+  t.ask("x-1");
+  await t.reply("x-1");
+  await until(() => turns(t, "append").length === 1);
+  t.ask("x-2");
+  expect(await t.reply("x-2")).toMatchObject({ kind: "answered" });
+  expect(starts(t, "fork").at(-1)!.argv).toEqual(expect.arrayContaining(["--resume-session-at", "u-2"]));
+  expect(forkOf(t, "x-2")).toContain("one being added");
+  fs.writeFileSync(release, "");
+  // x-2's own addition, after x-1's, finds it in the trunk: it is added once.
+  await until(() => /question id=x-2/.test(t.health()));
+  expect(turns(t, "append")).toHaveLength(1);
+  expect(t.state().generations[0]!.addedToItsTrunk.filter((x) => x.firstLine.includes("one being added"))).toHaveLength(1);
+
+  const held = path.join(tempRoot(), "release-addition-2");
+  const f = await setUp({ tied: true, restored, rules: [{ refuseResumeAt: true }, learnsOne, { kind: "append", until: held, reply: "added", context: 60000 }, ...BASE] });
+  f.elsewhere([relay("learned on another computer")]);
+  f.ask("x-1");
+  await f.reply("x-1");
+  expect(forkOf(f, "x-1")).toContain("learned on another computer");
+  expect(f.logs).toContainEqual(expect.stringContaining("doesn't take --resume-session-at"));
+  await until(() => turns(f, "append").length === 1);
+  f.ask("x-2");
+  await new Promise((r) => setTimeout(r, 500));
+  expect(turns(f, "fork").filter((l) => l.text?.includes("(x-2)"))).toHaveLength(0);
+  fs.writeFileSync(held, "");
+  await f.reply("x-2");
+  expect(forkOf(f, "x-2")).not.toContain("learned on another computer");
+  expect(forkOf(f, "x-2")).not.toContain("one being added");
+  expect(starts(f, "fork").filter((s) => s.argv!.includes("--resume-session-at"))).toHaveLength(1);
 }, 30000);

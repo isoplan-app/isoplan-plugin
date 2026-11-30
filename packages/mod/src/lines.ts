@@ -4,7 +4,7 @@
 // anything it sends back goes through a file the line names, which the runner reads. "The data
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
-import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -198,7 +198,12 @@ export interface ExpertCreationSuggestionLine {
   why: ExpertCreationSuggestionMessage["why"];
   /** An office-wide suggestion's: why it is office-wide, which its transcript line says. */
   officeWideReason?: OfficeWideReason;
+  /** A session's: what was done in its area again, which its transcript line says. */
+  repetition?: ExpertCreationSuggestionRepetition;
 }
+
+/** What was done in an expert creation suggestion's area again, which suggested it (isoplan-app#338): the protocol's, its file read most being its folder. */
+export type { ExpertCreationSuggestionRepetition };
 
 /** Why an office-wide suggestion was made: how many sessions in the office, on any machine, searched its folder within the last `searchWindowDays` days. */
 export interface OfficeWideReason {
@@ -245,6 +250,29 @@ export interface HeldEndedLine {
   text: string;
 }
 
+/**
+ * This computer has no instance of the expert `key` of the office `server`, which this session's
+ * agent asked, so its set-up is offered (isoplan-app#340, runner/expert-instance-set-up-offer.ts):
+ * `name` is how people read it, and `url` opens its card on that office's floor, with its set-up.
+ * Sent by the runner itself to the session whose agent asked, and again when its pipe's end connects
+ * afresh, while the offer is open. The hooks module shows it in the status line until an
+ * ExpertSetUpOfferEndedLine for the same `server` and `key` comes.
+ */
+export interface ExpertSetUpOfferLine {
+  type: "expert-set-up-offer";
+  server: string;
+  key: string;
+  name: string;
+  url: string;
+}
+
+/** The offer to set up the expert `key` from `server` ended: set up, dismissed, expired, or gone. */
+export interface ExpertSetUpOfferEndedLine {
+  type: "expert-set-up-offer-ended";
+  server: string;
+  key: string;
+}
+
 /** A problem worth a line in the debug log. */
 export interface LogLine {
   type: "log";
@@ -262,16 +290,18 @@ export interface TitleReply {
  * `asked` is the end of a question the session's agent asked the room, arriving after it stopped
  * waiting, and `ask-rights` whether the session may ask its room (#49), each with the office server
  * it came from (#105), which the room is asked through. An `asked` with `expert` is the end of a
- * question the agent asked an expert, and `expert-rights` the experts the session may ask through
- * that office (protocol 0.13.0). `lead-rights` says whether the session may start sessions for its
- * tasks, or is offered it (isoplan-app#253), with the office's label as the status line names it; a
- * `task` or `task-refused` on the session's own link is how a start that waited went, once it did.
+ * question the agent asked an expert, sent by this computer's runner, which answers it from this
+ * computer's instance of the expert (isoplan-app#340): `text` the question, `note` the end's
+ * words; and `expert-rights` the experts the session may ask through that office (protocol 0.13.0).
+ * `lead-rights` says whether the session may start sessions for its tasks, or is offered it
+ * (isoplan-app#253), with the office's label as the status line names it; a `task` or
+ * `task-refused` on the session's own link is how a start that waited went, once it did.
  * `attempt-rights` says the session works on an attempt at a task, through that office, so it may
  * report it once; `task-report` is a report from a session this one started (isoplan-app#360), and
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };
