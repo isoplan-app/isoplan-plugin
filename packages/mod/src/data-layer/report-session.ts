@@ -376,14 +376,15 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   void closed.then((reason) => ((closedFor = reason || null), stop()));
   void c.failed.then(stop);
   const emit = o.emit;
-  // An office's list that changed since a pass began ends the wait after it at once, so a session
-  // waiting out DORMANT_MS in a repo an admin has just added connects in seconds (approved.ts onChange).
-  let listChanged = false;
+  // An office's list of another version than the pass's gating went by ends the wait at once, so a
+  // session waiting out DORMANT_MS in a repo an admin has just added connects in seconds (approved.ts onChange).
+  let lists = () => "";
+  let gatedOn = "";
   let passNow = () => {};
   const wait = (ms: number) =>
     new Promise<boolean>((resolve) => {
       if (stopped) return resolve(false);
-      if (listChanged) return resolve(true);
+      if (lists() !== gatedOn) return resolve(true);
       const timer = setTimeout(() => resolve(true), ms);
       wake = () => (clearTimeout(timer), resolve(false));
       passNow = () => (clearTimeout(timer), resolve(true));
@@ -627,7 +628,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
   c.links = links;
-  const unlisten = runs.map((run) => run.approved.onChange(() => ((listChanged = true), passNow())));
+  lists = () => runs.map((run) => run.approved.version()).join("\n");
+  const unlisten = runs.map((run) => run.approved.onChange(() => passNow()));
   const stopListening = () => unlisten.forEach((stop) => stop());
   void c.failed.then(stopListening);
   // Without a hooks module, and every office either doesn't want this project or doesn't take its repo, one at least not wanting it.
@@ -692,7 +694,6 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   };
 
   do {
-    listChanged = false;
     const now = Date.now();
     const isFirstPass = passes++ === 0;
     await refreshLock(lock, process.pid).catch(() => {});
@@ -724,6 +725,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     await Promise.race([Promise.allSettled(checks), new Promise((r) => (slow = setTimeout(r, config.streamSeconds * 1000)))]);
     clearTimeout(slow);
     for (const run of runs) apply(run);
+    gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
     const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
     pending = runs.some((r) => !r.known);
