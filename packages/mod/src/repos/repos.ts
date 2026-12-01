@@ -4,7 +4,9 @@
 // once; and says, in one fixed sentence from what the server answered, whether it takes this
 // folder's repo. A session's running data layer takes that copy at its next pass, at most 30 seconds
 // off while it sends nothing; one that isn't running (a session without the plugin, or one held off)
-// starts again at the session's next message, so the sentence says to send one.
+// starts again at the session's next message, so the sentence says to send one. An office that
+// doesn't take the repo is followed by a link to its floor with Repos open and the repo filled in
+// (`#add-repo=<project id>`, kept in the fragment so it reaches no server's logs), for an admin to save.
 //
 // The pairing is used as a session's data layer uses it, short of pairing: a kept token while it is
 // current, else one renewed with the credential and kept for every process (keepToken), since the
@@ -14,6 +16,7 @@
 import type { Project } from "@isoplan/protocol";
 import { createApproved, getJson, type Get } from "../data-layer/approved.js";
 import { httpUrl, keepToken, pairingEntry, postJson, readPairing, RENEW_EARLY_MS, type Pairing, type Post } from "../data-layer/pairing.js";
+import { floorUrl } from "../lead/text.js";
 
 /** What an office answered just now. */
 export type Answer = { kind: "listed"; repos: ReadonlySet<string> } | { kind: "not-paired" | "unreachable" | "too-old" | "plain" };
@@ -59,8 +62,8 @@ export async function checkOffice(options: { server: string; file: string; pairi
   return { kind: asked === "pairing" ? "not-paired" : asked };
 }
 
-/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's). */
-export function sentence(label: string, answer: Answer, projects: readonly Project[], workspace: boolean): string {
+/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. */
+export function sentence(label: string, answer: Answer, projects: readonly Project[], workspace: boolean, server?: string): string {
   switch (answer.kind) {
     case "plain":
       return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
@@ -78,7 +81,8 @@ export function sentence(label: string, answer: Answer, projects: readonly Proje
   if (home) return `${label} takes this repo (${home.id}): ${shows}`;
   const ids = projects.map((p) => p.id).join(", ");
   if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one under Repos on the floor.`;
-  return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+  if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+  return `${label} doesn't take this repo (${ids}). An admin can add it here: ${floorUrl(server)}#add-repo=${encodeURIComponent(projects[0]!.id)}`;
 }
 
 /** Said in place of every office's sentence when config.json names no office. */

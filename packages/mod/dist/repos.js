@@ -9329,6 +9329,17 @@ async function writeEntry(file, id, entry) {
 /** The resolver a one-shot command uses: it only reads the cache. */
 const cachedRemoteNames = (claudeDir) => remoteNames({ file: remoteNamesPath(claudeDir) });
 //#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+//#endregion
 //#region src/repos/repos.ts
 /**
 * This machine's pairing with `place.server`: undefined with none (an office that signs nobody in),
@@ -9364,8 +9375,8 @@ async function checkOffice(options) {
 	};
 	return { kind: asked === "pairing" ? "not-paired" : asked };
 }
-/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's). */
-function sentence(label, answer, projects, workspace) {
+/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. */
+function sentence(label, answer, projects, workspace, server) {
 	switch (answer.kind) {
 		case "plain": return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
 		case "not-paired": return `This computer isn't connected to ${label}, so nothing of this session is sent to it: press Connect Claude Code on its floor to connect.`;
@@ -9379,7 +9390,8 @@ function sentence(label, answer, projects, workspace) {
 	if (home) return `${label} takes this repo (${home.id}): ${shows}`;
 	const ids = projects.map((p) => p.id).join(", ");
 	if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one under Repos on the floor.`;
-	return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+	if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+	return `${label} doesn't take this repo (${ids}). An admin can add it here: ${floorUrl(server)}#add-repo=${encodeURIComponent(projects[0].id)}`;
 }
 //#endregion
 //#region src/repos/main.ts
@@ -9417,7 +9429,7 @@ else {
 			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
 			log
 		});
-		return sentence(office.label, answer, projects, workspace);
+		return sentence(office.label, answer, projects, workspace, office.server);
 	}));
 	process.stdout.write(lines.join("\n") + "\n");
 }
