@@ -10,6 +10,7 @@ import { projectId, type HelloMessage, type Project } from "@isoplan/protocol";
 import type { MaybePromise, Run, Where } from "./git.js";
 import { dirname, normalize } from "./git.js";
 import type { RemoteNames } from "./remote-names.js";
+import { realSshHost, type RealSshHost } from "./ssh-host-alias.js";
 
 export type Account = HelloMessage["account"];
 
@@ -46,14 +47,16 @@ export async function accountOf(io: IdentityIo, claudeJson: string, cwd: string)
  * an old name gives the repo's current id (remote-names.ts), so an old clone is the same project.
  * With `strict`, a git that can't say (it fails, or exits other than 0 or 2, git's "no such remote")
  * throws instead of reading as no remote, for callers that must not mistake a hiccup for a local repo.
+ * An SSH remote's host is read through ssh's configuration (`sshHost`, ssh-host-alias.ts), so a
+ * clone through a `Host` alias is the same project as one through the host it stands for.
  */
-export async function projectOf(run: Run | null, where: Where | null, cwd: string, machine: string, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false }: { caseless?: boolean; names?: RemoteNames | null; strict?: boolean } = {}): Promise<Project> {
+export async function projectOf(run: Run | null, where: Where | null, cwd: string, machine: string, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false, sshHost = realSshHost }: { caseless?: boolean; names?: RemoteNames | null; strict?: boolean; sshHost?: RealSshHost } = {}): Promise<Project> {
   let remote: string | null = null;
   if (run && where) {
     const ran = Promise.resolve(run(["git", "remote", "get-url", "origin"], { cwd: where.toplevel }));
     const r = strict ? await ran : await ran.catch(() => null);
     if (strict && r!.code !== 0 && r!.code !== 2) throw new Error(`git couldn't read the remote of ${where.toplevel} (exit ${r!.code})`);
-    if (r && r.code === 0 && r.stdout.trim()) remote = r.stdout.trim();
+    if (r && r.code === 0 && r.stdout.trim()) remote = await sshHost(r.stdout.trim());
   }
   const root = !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
   const project = projectId(remote, { machine, root });
