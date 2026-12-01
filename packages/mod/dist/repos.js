@@ -353,10 +353,13 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 	let busy = null;
 	let queued = null;
 	let said = "";
+	const listeners = /* @__PURE__ */ new Set();
 	const take = (value) => {
+		const changed = list?.version !== value.version;
 		list = value;
 		problem = null;
 		nextAt = value.checked + refreshMs;
+		if (changed) for (const listener of [...listeners]) listener();
 	};
 	const tell = (text) => {
 		if (text !== said) log(text);
@@ -467,7 +470,11 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 		version: () => list?.version ?? null,
 		problem: () => list && !freshRepos(list, maxAgeMs, now()) ? "unreachable" : list ? null : problem,
 		refresh: (force = false) => run(force).then(() => {}),
-		ask: () => run(true, true).then((asked) => asked ?? "unreachable")
+		ask: () => run(true, true).then((asked) => asked ?? "unreachable"),
+		onChange(listener) {
+			listeners.add(listener);
+			return () => void listeners.delete(listener);
+		}
 	};
 }
 //#endregion
@@ -8961,6 +8968,55 @@ function splitRemote(remote) {
 	} : null;
 }
 //#endregion
+//#region src/data-layer/ssh-host-alias.ts
+const LOOKUP_MS = 3e3;
+const OVER_443 = {
+	"ssh.github.com": "github.com",
+	"altssh.gitlab.com": "gitlab.com",
+	"altssh.bitbucket.org": "bitbucket.org"
+};
+const HOST = /^[a-z0-9][a-z0-9._-]*$/i;
+const sshConfigOf = (host) => new Promise((resolve) => {
+	execFile("ssh", [
+		"-G",
+		"--",
+		host
+	], {
+		encoding: "utf8",
+		timeout: LOOKUP_MS,
+		windowsHide: true
+	}, (err, stdout) => resolve(err ? null : stdout));
+});
+function createRealSshHost(configOf = sshConfigOf) {
+	const hosts = /* @__PURE__ */ new Map();
+	const hostOf = (host) => {
+		let real = hosts.get(host);
+		if (!real) {
+			real = configOf(host).then((config) => {
+				const named = config && /^hostname\s+(\S+)\s*$/im.exec(config)?.[1]?.toLowerCase();
+				return named && HOST.test(named) ? OVER_443[named] ?? named : host;
+			});
+			hosts.set(host, real);
+		}
+		return real;
+	};
+	return async (remote) => {
+		if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(remote)) {
+			if (!URL.canParse(remote)) return remote;
+			const url = new URL(remote);
+			if (!HOST.test(url.hostname)) return remote;
+			url.hostname = await hostOf(url.hostname.toLowerCase());
+			return url.toString();
+		}
+		if (remote.includes("://") || /^(?:[/.~\\]|[A-Za-z]:[\\/]|file:)/.test(remote)) return remote;
+		const scp = /^((?:[^@/]+@)?)([^:/]+):(.+)$/.exec(remote);
+		if (!scp || !HOST.test(scp[2])) return remote;
+		return `${scp[1]}${await hostOf(scp[2].toLowerCase())}:${scp[3]}`;
+	};
+}
+/** This process's own, which looks each host up once. */
+const realSshHost = createRealSshHost();
+//#endregion
 //#region src/data-layer/claude-paths.ts
 /**
 * Claude Code's config folder and its .claude.json: both in $CLAUDE_CONFIG_DIR when it is set,
@@ -9013,8 +9069,10 @@ async function accountOf(io, claudeJson, cwd) {
 * an old name gives the repo's current id (remote-names.ts), so an old clone is the same project.
 * With `strict`, a git that can't say (it fails, or exits other than 0 or 2, git's "no such remote")
 * throws instead of reading as no remote, for callers that must not mistake a hiccup for a local repo.
+* An SSH remote's host is read through ssh's configuration (`sshHost`, ssh-host-alias.ts), so a
+* clone through a `Host` alias is the same project as one through the host it stands for.
 */
-async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false } = {}) {
+async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false, sshHost = realSshHost } = {}) {
 	let remote = null;
 	if (run && where) {
 		const ran = Promise.resolve(run([
@@ -9025,7 +9083,7 @@ async function projectOf(run, where, cwd, machine, { caseless = process.platform
 		], { cwd: where.toplevel }));
 		const r = strict ? await ran : await ran.catch(() => null);
 		if (strict && r.code !== 0 && r.code !== 2) throw new Error(`git couldn't read the remote of ${where.toplevel} (exit ${r.code})`);
-		if (r && r.code === 0 && r.stdout.trim()) remote = r.stdout.trim();
+		if (r && r.code === 0 && r.stdout.trim()) remote = await sshHost(r.stdout.trim());
 	}
 	const root = !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
 	const project = projectId(remote, {

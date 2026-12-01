@@ -1,4 +1,5 @@
 import os from "node:os";
+import "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
