@@ -376,11 +376,17 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   void closed.then((reason) => ((closedFor = reason || null), stop()));
   void c.failed.then(stop);
   const emit = o.emit;
+  // An office's list that changed since a pass began ends the wait after it at once, so a session
+  // waiting out DORMANT_MS in a repo an admin has just added connects in seconds (approved.ts onChange).
+  let listChanged = false;
+  let passNow = () => {};
   const wait = (ms: number) =>
     new Promise<boolean>((resolve) => {
       if (stopped) return resolve(false);
+      if (listChanged) return resolve(true);
       const timer = setTimeout(() => resolve(true), ms);
       wake = () => (clearTimeout(timer), resolve(false));
+      passNow = () => (clearTimeout(timer), resolve(true));
     });
   let why = "it was stopped"; // why it ends, once it does
   const stopping = (reason: string) => {
@@ -621,6 +627,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
   c.links = links;
+  const unlisten = runs.map((run) => run.approved.onChange(() => ((listChanged = true), passNow())));
+  const stopListening = () => unlisten.forEach((stop) => stop());
+  void c.failed.then(stopListening);
   // Without a hooks module, and every office either doesn't want this project or doesn't take its repo, one at least not wanting it.
   const isUnwanted = () => runs.some((r) => r.unwanted) && runs.every((r) => r.unwanted || r.dormant === "not-approved");
   // Whether an office's list now takes the session's home, checked at once with the others'; a check
@@ -683,6 +692,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   };
 
   do {
+    listChanged = false;
     const now = Date.now();
     const isFirstPass = passes++ === 0;
     await refreshLock(lock, process.pid).catch(() => {});
@@ -838,6 +848,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     // A dormant session waits longer between passes: there is nothing to send, only the list to check.
   } while (await goOn());
 
+  stopListening();
   for (const link of links()) link.close();
   await releaseLock(lock, process.pid).catch(() => {});
   // An error that ended the session during a pass that then stopped for another reason is said too,

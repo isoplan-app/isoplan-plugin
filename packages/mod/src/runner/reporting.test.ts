@@ -858,6 +858,7 @@ test("a session whose report rejects in a promise nothing waits for ends alone, 
       if (force && broken) throw new Error("boom: the list broke");
     },
     ask: async () => "listed" as const,
+    onChange: () => () => {},
   };
   const pairing = { token: async () => undefined, refused: async () => {}, close: async () => {} };
   const { w } = runnerWith(m, { shared: () => ({ pairing, approved }) });
@@ -919,6 +920,7 @@ test("a session whose check of an office's list fails with a secret in the error
       if (!force) throw new Error(`boom: ${secret}`);
     },
     ask: async () => "listed" as const,
+    onChange: () => () => {},
   };
   const pairing = { token: async () => undefined, refused: async () => {}, close: async () => {} };
   const { w } = runnerWith(m, { shared: () => ({ pairing, approved }) });
