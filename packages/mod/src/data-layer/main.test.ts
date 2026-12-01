@@ -13,6 +13,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { approvedPath, createApproved } from "./approved.js";
 import { reportSession, sessionLog, startDetached, systemPlaces, type ReportSessionOptions, type SessionAreas } from "./report-session.js";
 import type { DataLayerLine } from "../lines.js";
 import { WebSocketServer } from "ws";
@@ -595,6 +596,25 @@ test("a session whose hooks module can submit says it takes messages; its owner'
   fs.writeFileSync(line.file, JSON.stringify({ taken: true, queued: true }));
   await until(() => sent().some((m) => m.id === "m2"));
   expect(sent().find((m) => m.id === "m2")).toEqual({ type: "reply", v: 1, id: "m2", kind: "owner-message", queued: true });
+});
+
+test("an open session in a repo the office doesn't take connects within seconds of the runner's list taking it, not at its next dormant pass", async () => {
+  const o = await office();
+  o.state.repos = ["github.com/team/other"];
+  const v = versions(o.url);
+  // The runner's own list, which every session it reports shares (shared-offices.ts).
+  const approved = createApproved({ server: o.url, file: approvedPath(v.claudeDir, o.url), refreshMs: 5 * 60000, maxAgeMs: 15 * 60000, log: () => {} });
+  const pairing = { token: async () => undefined, refused: async () => {}, close: async () => {} };
+  const r = v.hooked("0.3.0", { shared: () => ({ pairing, approved }) });
+  await until(() => r.lines().some((l) => l.type === "status" && (l as { state?: string }).state === "not-approved"));
+
+  // The admin adds the repo, and the office's cue has the runner ask (approved-list-cue.ts).
+  o.state.repos = ["github.com/team/app"];
+  o.state.version++;
+  const asked = Date.now();
+  expect(await approved.ask()).toBe("listed");
+  await until(() => o.state.connections[0]?.messages.some((m) => m.type === "hello") ?? false);
+  expect(Date.now() - asked).toBeLessThan(10000);
 });
 
 test("a session whose hooks module gives its agent ask_expert says asksExperts, so the server sends it the experts it may ask", async () => {

@@ -83,6 +83,14 @@ test("an office that doesn't take the repo, refuses this machine, can't be reach
   expect(await say(async () => ({ status: 404, body: null }))).toMatch(/^office is too old/);
 });
 
+test("an office that doesn't take the repo links to its floor with Repos open and the repo filled in; one that takes it adds no link", () => {
+  expect(sentence("office", { kind: "listed", repos: new Set() }, [project(APP)], false, SERVER)).toBe(
+    `office doesn't take this repo (${APP}). An admin can add it here: https://internal.isoplan.app/#add-repo=github.com%2Fisoplan-app%2Fisoplan`,
+  );
+  expect(sentence("office", { kind: "listed", repos: new Set() }, [project("local:mac/Users/ada/app")], false, SERVER)).toMatch(/#add-repo=local%3Amac%2FUsers%2Fada%2Fapp$/);
+  expect(sentence("office", { kind: "listed", repos: new Set([APP]) }, [project(APP)], false, SERVER)).toBe(`office takes this repo (${APP}): ${SHOWS}`);
+});
+
 test("a workspace is taken when one of its repos is, and named as that repo; one git can't read is said plainly", () => {
   const repos = [project("github.com/team/api"), project(APP)];
   expect(sentence("office", { kind: "listed", repos: new Set([APP]) }, repos, true)).toBe(`office takes ${APP}, a repo in this folder: ${SHOWS}`);

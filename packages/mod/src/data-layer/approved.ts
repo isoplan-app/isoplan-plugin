@@ -17,7 +17,9 @@
 // not confirmed within `maxAgeMs` approves nothing, so a list the machine can't check fails closed.
 // A copy confirmed before this process's last failed check is never taken, so a 404 or a refusal
 // isn't undone by the copy it replaced. Two processes writing it keep the newer version, whichever
-// confirmed its own last.
+// confirmed its own last. Whoever holds the list hears when its version changes (onChange): the
+// sessions the runner reports share its list, and pass again at once when the runner, cued by the
+// office (src/runner/approved-list-cue.ts), takes a new one.
 
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -80,6 +82,8 @@ export interface Approved {
   refresh(force?: boolean): Promise<void>;
   /** Asks the server now, whatever any copy says, after a check already running (/isoplan:repos); what it found. Never throws. */
   ask(): Promise<Asked>;
+  /** Calls `listener` each time it takes a list of another version than the one it had; the function it returns stops that. */
+  onChange(listener: () => void): () => void;
 }
 
 /** While the machine waits to be paired the list is asked for again this soon, and after a failure this soon. */
@@ -133,11 +137,14 @@ export function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log
   let busy: Promise<Asked | null> | null = null;
   let queued: Promise<Asked | null> | null = null;
   let said = ""; // the last problem logged, so a lasting one is logged once
+  const listeners = new Set<() => void>();
 
   const take = (value: ApprovedFile) => {
+    const changed = list?.version !== value.version;
     list = value;
     problem = null;
     nextAt = value.checked + refreshMs;
+    if (changed) for (const listener of [...listeners]) listener();
   };
   const tell = (text: string) => {
     if (text !== said) log(text);
@@ -247,6 +254,10 @@ export function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log
     problem: () => (list && !freshRepos(list, maxAgeMs, now()) ? "unreachable" : list ? null : problem),
     refresh: (force = false) => run(force).then(() => {}),
     ask: () => run(true, true).then((asked) => asked ?? "unreachable"),
+    onChange(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
   };
 }
 

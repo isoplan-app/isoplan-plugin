@@ -83,6 +83,7 @@ import { nodeIo } from "../data-layer/io.js";
 import { createLink, type RunnerExpertCreationSuggestionMessage, type RunnerExpertRecordMessage } from "../data-layer/link.js";
 import { pairingEntry, pairingPath, readPairing } from "../data-layer/pairing.js";
 import { HOLD_OFF_MS, alive, holdOff, refreshLock, releaseLock, takeLock } from "../wake/lock.js";
+import { askOnOfficeSave } from "./approved-list-cue.js";
 import { openLedger } from "./caps.js";
 import { createClaudeAnswerer, forkableId, forkEnv, killPid } from "./claude.js";
 import { endStrays } from "./strays.js";
@@ -840,8 +841,9 @@ async function worker(): Promise<number> {
         emit: emitFor(office),
         pairing,
         onMessage: (message) => runner.take(message),
-        onDrive: (message) => drive.take(office.server, message),
-        onExpertRecordMessages: (message) => records.take(message),
+        // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
+        onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+        onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
           // A first dismissals with no directory before it: a server from before 0.17.0 (expert-record-link.ts).
           if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();

@@ -150,6 +150,24 @@ test("ask asks the server past a fresh copy, and a session takes what it kept at
   expect(o.state.asked).toHaveLength(2);
 });
 
+test("its holders hear each new version of the list, not a check that confirms the one they have, until they stop listening", async () => {
+  const o = office([]);
+  const approved = createApproved({ ...LIST, server: SERVER, file: folder(), get: o.get });
+  let heard = 0;
+  const stop = approved.onChange(() => heard++);
+  await approved.ask();
+  expect(heard).toBe(1);
+  await approved.ask(); // a 304
+  expect(heard).toBe(1);
+  o.change([APP]);
+  await approved.ask();
+  expect(heard).toBe(2);
+  stop();
+  o.change([APP, API]);
+  await approved.ask();
+  expect(heard).toBe(2);
+});
+
 test("a forced check uses a copy another process confirmed within refreshMs, so links dropping together ask the server once", async () => {
   const file = folder();
   const o = office();

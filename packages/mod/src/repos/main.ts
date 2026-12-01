@@ -58,7 +58,7 @@ if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server 
             maxAgeMs: config.approvedMaxAgeMinutes * 60000,
             log,
           });
-      return sentence(office.label, answer, projects, workspace);
+      return sentence(office.label, answer, projects, workspace, office.server);
     }),
   );
   process.stdout.write(lines.join("\n") + "\n");

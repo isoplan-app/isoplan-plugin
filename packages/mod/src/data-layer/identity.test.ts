@@ -51,6 +51,12 @@ test("project: the remote names it; without one, the main checkout's folder on t
   expect(await projectOf(git({ "remote get-url origin": "git@github.com:Adam/Isoplan.git" }), where, "C:/w/repo-wt", "sevengill", { caseless: true })).toEqual({ id: "github.com/adam/isoplan", name: "Isoplan" });
 });
 
+test("project: a remote through an SSH host alias is the project of the host the alias stands for", async () => {
+  const where = { toplevel: "C:/w/app", commonDir: "C:/w/app/.git", branch: "x" };
+  const sshHost = async (remote: string) => remote.replace("@github-work:", "@github.com:");
+  expect(await projectOf(git({ "remote get-url origin": "git@github-work:Acme/App.git" }), where, "C:/w/app", "sevengill", { sshHost })).toEqual({ id: "github.com/acme/app", name: "App" });
+});
+
 test("project: strict, a remote git can't read rejects; exit 2 (no such remote) is still a local project", async () => {
   const where = { toplevel: "C:/w/repo", commonDir: "C:/w/repo/.git", branch: "x" };
   const exits = (code: number): Run => () => ({ code, stdout: "" });

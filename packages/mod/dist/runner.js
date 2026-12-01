@@ -9290,10 +9290,13 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 	let busy = null;
 	let queued = null;
 	let said = "";
+	const listeners = /* @__PURE__ */ new Set();
 	const take = (value) => {
+		const changed = list?.version !== value.version;
 		list = value;
 		problem = null;
 		nextAt = value.checked + refreshMs;
+		if (changed) for (const listener of [...listeners]) listener();
 	};
 	const tell = (text) => {
 		if (text !== said) log(text);
@@ -9404,7 +9407,11 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 		version: () => list?.version ?? null,
 		problem: () => list && !freshRepos(list, maxAgeMs, now()) ? "unreachable" : list ? null : problem,
 		refresh: (force = false) => run(force).then(() => {}),
-		ask: () => run(true, true).then((asked) => asked ?? "unreachable")
+		ask: () => run(true, true).then((asked) => asked ?? "unreachable"),
+		onChange(listener) {
+			listeners.add(listener);
+			return () => void listeners.delete(listener);
+		}
 	};
 }
 function createSessionGate({ approved, open }) {
@@ -9462,6 +9469,55 @@ function createSessionGate({ approved, open }) {
 	};
 }
 //#endregion
+//#region src/data-layer/ssh-host-alias.ts
+const LOOKUP_MS = 3e3;
+const OVER_443 = {
+	"ssh.github.com": "github.com",
+	"altssh.gitlab.com": "gitlab.com",
+	"altssh.bitbucket.org": "bitbucket.org"
+};
+const HOST = /^[a-z0-9][a-z0-9._-]*$/i;
+const sshConfigOf = (host) => new Promise((resolve) => {
+	execFile("ssh", [
+		"-G",
+		"--",
+		host
+	], {
+		encoding: "utf8",
+		timeout: LOOKUP_MS,
+		windowsHide: true
+	}, (err, stdout) => resolve(err ? null : stdout));
+});
+function createRealSshHost(configOf = sshConfigOf) {
+	const hosts = /* @__PURE__ */ new Map();
+	const hostOf = (host) => {
+		let real = hosts.get(host);
+		if (!real) {
+			real = configOf(host).then((config) => {
+				const named = config && /^hostname\s+(\S+)\s*$/im.exec(config)?.[1]?.toLowerCase();
+				return named && HOST.test(named) ? OVER_443[named] ?? named : host;
+			});
+			hosts.set(host, real);
+		}
+		return real;
+	};
+	return async (remote) => {
+		if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(remote)) {
+			if (!URL.canParse(remote)) return remote;
+			const url = new URL(remote);
+			if (!HOST.test(url.hostname)) return remote;
+			url.hostname = await hostOf(url.hostname.toLowerCase());
+			return url.toString();
+		}
+		if (remote.includes("://") || /^(?:[/.~\\]|[A-Za-z]:[\\/]|file:)/.test(remote)) return remote;
+		const scp = /^((?:[^@/]+@)?)([^:/]+):(.+)$/.exec(remote);
+		if (!scp || !HOST.test(scp[2])) return remote;
+		return `${scp[1]}${await hostOf(scp[2].toLowerCase())}:${scp[3]}`;
+	};
+}
+/** This process's own, which looks each host up once. */
+const realSshHost = createRealSshHost();
+//#endregion
 //#region src/data-layer/claude-paths.ts
 /**
 * Claude Code's config folder and its .claude.json: both in $CLAUDE_CONFIG_DIR when it is set,
@@ -9514,8 +9570,10 @@ async function accountOf(io, claudeJson, cwd) {
 * an old name gives the repo's current id (remote-names.ts), so an old clone is the same project.
 * With `strict`, a git that can't say (it fails, or exits other than 0 or 2, git's "no such remote")
 * throws instead of reading as no remote, for callers that must not mistake a hiccup for a local repo.
+* An SSH remote's host is read through ssh's configuration (`sshHost`, ssh-host-alias.ts), so a
+* clone through a `Host` alias is the same project as one through the host it stands for.
 */
-async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false } = {}) {
+async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false, sshHost = realSshHost } = {}) {
 	let remote = null;
 	if (run && where) {
 		const ran = Promise.resolve(run([
@@ -9526,7 +9584,7 @@ async function projectOf(run, where, cwd, machine, { caseless = process.platform
 		], { cwd: where.toplevel }));
 		const r = strict ? await ran : await ran.catch(() => null);
 		if (strict && r.code !== 0 && r.code !== 2) throw new Error(`git couldn't read the remote of ${where.toplevel} (exit ${r.code})`);
-		if (r && r.code === 0 && r.stdout.trim()) remote = r.stdout.trim();
+		if (r && r.code === 0 && r.stdout.trim()) remote = await sshHost(r.stdout.trim());
 	}
 	const root = !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
 	const project = projectId(remote, {
@@ -10273,6 +10331,12 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			socket?.close();
 		}
 	};
+}
+//#endregion
+//#region src/runner/approved-list-cue.ts
+/** Asks `approved`'s office for its list now when `message` may follow a save of its repos. */
+function askOnOfficeSave(message, approved) {
+	if (message.type === "drive-policy" || message.type === "expert-directory") approved.ask();
 }
 //#endregion
 //#region src/runner/caps.ts
@@ -21825,10 +21889,15 @@ async function reporting(o, c) {
 	closed.then((reason) => (closedFor = reason || null, stop()));
 	c.failed.then(stop);
 	const emit = o.emit;
+	let lists = () => "";
+	let gatedOn = "";
+	let passNow = () => {};
 	const wait = (ms) => new Promise((resolve) => {
 		if (stopped) return resolve(false);
+		if (lists() !== gatedOn) return resolve(true);
 		const timer = setTimeout(() => resolve(true), ms);
 		wake = () => (clearTimeout(timer), resolve(false));
+		passNow = () => (clearTimeout(timer), resolve(true));
 	});
 	let why = "it was stopped";
 	const stopping = (reason) => {
@@ -22153,6 +22222,10 @@ async function reporting(o, c) {
 	}));
 	const links = () => runs.flatMap((run) => run.gate.current() ?? []);
 	c.links = links;
+	lists = () => runs.map((run) => run.approved.version()).join("\n");
+	const unlisten = runs.map((run) => run.approved.onChange(() => passNow()));
+	const stopListening = () => unlisten.forEach((stop) => stop());
+	c.failed.then(stopListening);
 	const isUnwanted = () => runs.some((r) => r.unwanted) && runs.every((r) => r.unwanted || r.dormant === "not-approved");
 	const check = (run, projects, workspace) => run.homing ??= run.gate.home(projects).then((gated) => void (run.result = {
 		dormancy: gated.dormancy,
@@ -22269,6 +22342,7 @@ async function reporting(o, c) {
 		await Promise.race([Promise.allSettled(checks), new Promise((r) => slow = setTimeout(r, config.streamSeconds * 1e3))]);
 		clearTimeout(slow);
 		for (const run of runs) apply(run);
+		gatedOn = lists();
 		const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
 		pending = runs.some((r) => !r.known);
 		dormant = taking.length ? null : pending ? "no-list" : runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved";
@@ -22452,6 +22526,7 @@ async function reporting(o, c) {
 			break;
 		}
 	} while (await goOn());
+	stopListening();
 	for (const link of links()) link.close();
 	await releaseLock(lock, process.pid).catch(() => {});
 	const failure = c.why();
@@ -29596,8 +29671,8 @@ async function worker() {
 				emit: emitFor(office),
 				pairing,
 				onMessage: (message) => runner.take(message),
-				onDrive: (message) => drive.take(office.server, message),
-				onExpertRecordMessages: (message) => records.take(message),
+				onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+				onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
 				onExpertCreationSuggestionMessages: (message) => {
 					if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();
 					expertCreationSuggestions.take(answering.indexOf(office), message);

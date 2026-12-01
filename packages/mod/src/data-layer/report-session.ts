@@ -376,11 +376,18 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   void closed.then((reason) => ((closedFor = reason || null), stop()));
   void c.failed.then(stop);
   const emit = o.emit;
+  // An office's list of another version than the pass's gating went by ends the wait at once, so a
+  // session waiting out DORMANT_MS in a repo an admin has just added connects in seconds (approved.ts onChange).
+  let lists = () => "";
+  let gatedOn = "";
+  let passNow = () => {};
   const wait = (ms: number) =>
     new Promise<boolean>((resolve) => {
       if (stopped) return resolve(false);
+      if (lists() !== gatedOn) return resolve(true);
       const timer = setTimeout(() => resolve(true), ms);
       wake = () => (clearTimeout(timer), resolve(false));
+      passNow = () => (clearTimeout(timer), resolve(true));
     });
   let why = "it was stopped"; // why it ends, once it does
   const stopping = (reason: string) => {
@@ -621,6 +628,10 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
   c.links = links;
+  lists = () => runs.map((run) => run.approved.version()).join("\n");
+  const unlisten = runs.map((run) => run.approved.onChange(() => passNow()));
+  const stopListening = () => unlisten.forEach((stop) => stop());
+  void c.failed.then(stopListening);
   // Without a hooks module, and every office either doesn't want this project or doesn't take its repo, one at least not wanting it.
   const isUnwanted = () => runs.some((r) => r.unwanted) && runs.every((r) => r.unwanted || r.dormant === "not-approved");
   // Whether an office's list now takes the session's home, checked at once with the others'; a check
@@ -714,6 +725,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     await Promise.race([Promise.allSettled(checks), new Promise((r) => (slow = setTimeout(r, config.streamSeconds * 1000)))]);
     clearTimeout(slow);
     for (const run of runs) apply(run);
+    gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
     const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
     pending = runs.some((r) => !r.known);
@@ -838,6 +850,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     // A dormant session waits longer between passes: there is nothing to send, only the list to check.
   } while (await goOn());
 
+  stopListening();
   for (const link of links()) link.close();
   await releaseLock(lock, process.pid).catch(() => {});
   // An error that ended the session during a pass that then stopped for another reason is said too,
