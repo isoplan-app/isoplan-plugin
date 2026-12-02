@@ -328,6 +328,7 @@ const offices = /* @__PURE__ */ new Map();
 const openExpertCreationSuggestionsByOffice = /* @__PURE__ */ new Map();
 const expertCreationSuggestionsPutInTranscript = /* @__PURE__ */ new Set();
 const openExpertSetUpOffers = /* @__PURE__ */ new Map();
+const openEmployeeCreationSuggestions = /* @__PURE__ */ new Map();
 const readyTold = /* @__PURE__ */ new Set();
 const floorWaits = /* @__PURE__ */ new Map();
 const questionCalls = /* @__PURE__ */ new Set();
@@ -668,6 +669,7 @@ async function run($) {
 		offices.clear();
 		openExpertCreationSuggestionsByOffice.clear();
 		openExpertSetUpOffers.clear();
+		openEmployeeCreationSuggestions.clear();
 		running = session;
 		lead = `claude-code:${session}:lead`;
 		let switched = false;
@@ -770,6 +772,7 @@ function handle($, text) {
 			pairings.clear();
 			openExpertCreationSuggestionsByOffice.clear();
 			openExpertSetUpOffers.clear();
+			openEmployeeCreationSuggestions.clear();
 			show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
 			break;
 		case "title-ask":
@@ -812,6 +815,14 @@ function handle($, text) {
 			break;
 		case "expert-set-up-offer-ended":
 			openExpertSetUpOffers.delete(`${line.server}\n${line.key}`);
+			show($, statusText());
+			break;
+		case "employee-creation-suggestion":
+			openEmployeeCreationSuggestions.set(`${line.server}\n${line.id}`, line);
+			show($, statusText());
+			break;
+		case "employee-creation-suggestion-ended":
+			openEmployeeCreationSuggestions.delete(`${line.server}\n${line.id}`);
 			show($, statusText());
 			break;
 		case "asked":
@@ -910,6 +921,7 @@ function statusText() {
 			offer: offer.offer
 		}));
 		for (const offer of openExpertSetUpOffers.values()) if (offer.server === server) parts.push(`The ${offer.name} isn't set up on this computer · set up: ${offer.url}`);
+		for (const suggestion of openEmployeeCreationSuggestions.values()) if (suggestion.server === server) parts.push(employeeCreationSuggestionText(suggestion));
 		const suggestion = [...openExpertCreationSuggestionsByOffice.get(server)?.values() ?? []].reverse().find((o) => !linked.has(o.id));
 		if (!suggestion) continue;
 		linked.add(suggestion.id);
@@ -917,6 +929,8 @@ function statusText() {
 	}
 	return parts.length ? `Isoplan: ${parts.join(" · ")}` : void 0;
 }
+/** The status line's words for an employee creation suggestion: its skill's, or a prompt's job. */
+const employeeCreationSuggestionText = (suggestion) => `${suggestion.skill ? `Your /${suggestion.skill}` : "This job"} could run on its own · make an employee: ${suggestion.url}`;
 function addExpertCreationSuggestion($, line) {
 	let open = openExpertCreationSuggestionsByOffice.get(line.server);
 	if (!open) openExpertCreationSuggestionsByOffice.set(line.server, open = /* @__PURE__ */ new Map());
@@ -2009,4 +2023,4 @@ async function isThere($, file) {
 }
 const message = (err) => String(err && err.message || err);
 //#endregion
-export { expertToolDescription, register };
+export { employeeCreationSuggestionText, expertToolDescription, register };
