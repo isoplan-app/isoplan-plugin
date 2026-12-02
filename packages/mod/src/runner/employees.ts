@@ -3,19 +3,22 @@
 // health log at ~/.claude/isoplan/logs/employee-<key>.log, and one per folder there whose
 // expert-records.json ties it to a record but whose job file is gone.
 //
-// - Each has its trunk (employee.ts), its drafts here (employee-drafts-here.ts), its writer of the
-//   file of who was contacted (who-was-contacted-writer.ts), its runs (employee-runs.ts, employee-run.ts),
-//   its ledger, and its record of what it learned (what-was-learned-for-one-expert.ts, #366's), made
-//   over its folder and bound as experts.ts binds its own.
+// - Each has its trunk (employee.ts), its drafts here (employee-drafts-here.ts), its runs
+//   (employee-runs.ts, employee-run.ts), its ledger, and its record of what it learned
+//   (what-was-learned-for-one-expert.ts, #366's), made over its folder and bound as experts.ts binds
+//   its own.
+// - Its owner's rejections and the drafts they changed before approving them are learned from on the
+//   minute's tick (`learn`). An approved draft whose job says what happens after approval is finished
+//   by a fork of its trunk (`finish`), one at a time, prompts/employee-after-approval.md giving it the
+//   draft as approved; its outcome, finished or failed with why (secret-checked), is the draft's to
+//   send to the office (employee-link.ts).
 // - The folder is watched as the experts' is (expert-files.ts). A file that doesn't parse is logged
 //   to runner.log and the employee's health log, and one already running keeps running. A key an
 //   expert file or instance file here has doesn't run.
 // - A job file removed by hand stops its runs on this computer and nothing else: its folder, its
 //   record and its drafts stay, decisions still apply, and its listing says `jobFileGone`; put back,
 //   it carries on. Deleting it for good is the floor's (`remove`): its run under way ends first, then
-//   every claim it holds is released and pushed, then its trunks' transcripts, clones and folder go.
-// - Its file of who was contacted inside an area of one of this computer's experts of its project is
-//   warned of once, in runner.log and its health log: that expert reads prospects' details as it grounds.
+//   its trunks' transcripts, clones and folder go.
 // - Its trunks are known to `isEmployeeSession`, so none is ever reported; `anyTied` keeps the
 //   runner up between runs.
 
@@ -25,18 +28,18 @@ import type { EmployeeDraftDecidedMessage, EmployeeRunsMessage } from "@isoplan/
 import { openLedger, type Ledger } from "./caps.js";
 import type { Spawn, Track } from "./claude.js";
 import { createEmployeeDraftsHere, type DecisionApplied, type EmployeeDraftsHere, type KeptDraft, type RunAnswer } from "./employee-drafts-here.js";
+import { WHY_HELD } from "./employee-runs.js";
 import { parseEmployeeFile, type EmployeeFile } from "./employee-file.js";
 import { dayTokensSpent, endOfRun, limitsOf, runOnce, type EmployeeRunDeps } from "./employee-run.js";
 import { createEmployeeRuns, type EmployeeRuns } from "./employee-runs.js";
 import type { EmployeeTools } from "./employee-tools.js";
-import { createEmployeeTrunk, removeTrunkTranscripts, type EmployeeSettings, type EmployeeTrunk, type TrunkState } from "./employee.js";
+import { createEmployeeTrunk, loadEmployeePrompt, removeTrunkTranscripts, type Correction, type EmployeeSettings, type EmployeeTrunk, type TrunkState } from "./employee.js";
 import { inside } from "./expert-claude.js";
 import { watchExpertFiles, type ExpertFiles } from "./expert-files.js";
 import { createHealthLog, type HealthLog } from "./expert-health.js";
 import type { RunGit } from "../handoff/git.js";
-import { areaCovers, employeeDisplayName } from "@isoplan/protocol";
+import { fill } from "./prompts.js";
 import { createWhatWasLearnedForOneExpert, type WhatWasLearnedBinding, type WhatWasLearnedForOneExpert } from "./what-was-learned-for-one-expert.js";
-import { createWhoWasContactedWriter, type WhoWasContactedWriter } from "./who-was-contacted-writer.js";
 
 type Row = EmployeeRunsMessage["employees"][number];
 
@@ -60,8 +63,6 @@ export interface EmployeesOptions {
   expertHasKey: (key: string) => boolean;
   /** The job's experts, as the directory of its record's office has them. */
   expertsOf: (key: string) => { key: string; subject: string }[];
-  /** This computer's experts of the employee's project, with their areas. */
-  expertAreasOf?: (key: string) => { expert: string; areas: string[] }[];
   /** Teaches the expert `expert` on this computer from rejected drafts and its answers in their runs: `waiting` while it can't now (no instance ready, its day's tokens spent). */
   teach?: (expert: string, corrections: { correction: string; draftText: string; answers: RunAnswer[] }[]) => Promise<"learned" | "none" | "failed" | "waiting">;
   /** A run's question to one of the job's experts. */
@@ -75,9 +76,8 @@ export interface EmployeesOptions {
   minuteMs?: number;
   /** Every minute in the runner; null in tests, which tick by hand. */
   tickMs?: number | null;
-  /** Whether the writer may clone from an address that isn't on the wire: tests' local origins. */
+  /** Whether its read clone may be cloned from an address that isn't on the wire: tests' local origins. */
   cloneFrom?: (remote: string) => boolean;
-  writeDelayMs?: (n: number) => number;
 }
 
 /** One employee on this computer. */
@@ -85,15 +85,13 @@ export interface EmployeeHere {
   key: string;
   /** Its job file; null once it is gone from this computer. */
   file: EmployeeFile | null;
-  /** The project its record names, once it is tied to one: what its writer clones when there is no job file. */
+  /** The project its record names, once it is tied to one. */
   project: string | null;
   trunk: EmployeeTrunk | null;
   runs: EmployeeRuns | null;
   drafts: EmployeeDraftsHere;
-  writer: WhoWasContactedWriter;
   ledger: Ledger;
   health: HealthLog;
-  approvedTwice: NonNullable<Row["approvedTwice"]>;
 }
 
 export interface Employees {
@@ -111,9 +109,9 @@ export interface Employees {
   refresh(key: string): Promise<void>;
   /** Its first run, now, outside its schedule. */
   runNow(key: string): Promise<void>;
-  /** Each employee's expired drafts released, its corrections learned from, its schedule looked at: every minute in the runner. */
+  /** Each employee's drafts past keeping forgotten, its corrections learned from, its approved drafts finished, its schedule looked at: every minute in the runner. */
   tick(): Promise<void>;
-  /** Deleted for good: its claims released, its runs stopped, its folder deleted. */
+  /** Deleted for good: its runs stopped, its folder deleted. */
   remove(key: string): Promise<void>;
   /** Stops its runs while it is refused on its record's office (runs elsewhere, a key taken), or starts them again. */
   setRefused(key: string, why: string | null): void;
@@ -143,7 +141,7 @@ export function createEmployees(o: EmployeesOptions): Employees {
   const chains = new Map<string, Promise<void>>();
   const saidKeyClash = new Set<string>();
   const learning = new Set<string>();
-  const warnedOfAreas = new Set<string>();
+  const finishing = new Set<string>();
   // The run under way of an employee whose runs were stopped, until it has ended.
   const ending = new Map<string, Promise<void>>();
   const timers: ReturnType<typeof setInterval>[] = [];
@@ -181,46 +179,24 @@ export function createEmployees(o: EmployeesOptions): Employees {
   async function make(key: string, file: EmployeeFile | null): Promise<EmployeeHere> {
     const ledger = await openLedger(path.join(dir(key), "ledger.json"));
     const settings = o.settings;
-    const e: EmployeeHere = { key, file, project: null, trunk: null, runs: null, drafts: null!, writer: null!, ledger, health: health(key), approvedTwice: [] };
-    e.writer = createWhoWasContactedWriter({
-      git: o.git,
-      dir: dir(key),
-      repo: () => e.file?.repo ?? null,
-      project: () => e.project ?? "",
-      file: () => e.file?.job.whoWasContacted ?? cachedSettings?.employees.whoWasContacted ?? "who-was-contacted.csv",
-      me: () => ({ sender: o.account.name || o.account.id, employee: key }),
-      employeeName: () => employeeDisplayName(key),
-      timeoutMs: o.gitTimeoutMs,
-      scan: o.scan,
-      log: (t) => o.log(`employee ${key}: ${t}`),
-      tries: async () => (await settings()).employees.whoWasContactedPushTries,
-      ...(o.writeDelayMs && { delayMs: o.writeDelayMs }),
-      ...(o.cloneFrom && { cloneFrom: o.cloneFrom }),
-    });
+    const e: EmployeeHere = { key, file, project: null, trunk: null, runs: null, drafts: null!, ledger, health: health(key) };
     e.drafts = createEmployeeDraftsHere({
       dir: dir(key),
-      writer: e.writer,
       account: () => o.account,
+      afterApproval: () => !!e.file?.job.afterApproval,
       ...(o.now && { now: o.now }),
       log: (t) => o.log(`employee ${key}: ${t}`),
-      // A decision may let a held-back time run now; corrections are learned on the minute's tick, so a burst of rejections makes one fork.
+      // A decision may let a held-back time run now, and an approval be finished; corrections are learned on the minute's tick, so a burst of rejections makes one fork.
       onDecided: () => {
         changed(key);
         void e.runs?.tick();
-      },
-      onApprovedTwice: (x) => {
-        e.approvedTwice = [x, ...e.approvedTwice].filter((y) => now() - Date.parse(y.approvedAt) < 7 * 86400000).slice(0, 20);
-        health(key).say("approved-twice", { approvedAt: x.approvedAt, alreadyContactedBy: x.alreadyContactedBy });
-        changed(key);
+        void finish(e);
       },
     });
-    await e.writer.load();
     await e.drafts.load();
     await whatWasLearned(key).load();
     return e;
   }
-
-  let cachedSettings: EmployeeSettings | null = null;
 
   // Its trunk and runs, for a job file that is there.
   async function startRunning(e: EmployeeHere) {
@@ -258,7 +234,6 @@ export function createEmployees(o: EmployeesOptions): Employees {
       file,
       trunk,
       drafts: e.drafts,
-      writer: e.writer,
       ledger: e.ledger,
       settings: o.settings,
       appDir: o.appDir,
@@ -295,26 +270,60 @@ export function createEmployees(o: EmployeesOptions): Employees {
     e.runs = null;
   }
 
-  // Its file of who was contacted inside an area of one of this computer's experts of its project: said once.
-  function warnOfAreas(e: EmployeeHere) {
-    if (!e.file || !o.expertAreasOf) return;
-    const tracker = e.file.job.whoWasContacted ?? cachedSettings?.employees.whoWasContacted ?? "who-was-contacted.csv";
-    for (const { expert, areas } of o.expertAreasOf(e.key)) {
-      const area = areas.find((a) => areaCovers([a], tracker));
-      const said = `${e.key}\n${expert}\n${area}\n${tracker}`;
-      if (!area || warnedOfAreas.has(said)) continue;
-      warnedOfAreas.add(said);
-      const why = `its file of who was contacted, ${tracker}, is inside expert ${expert}'s area ${area}, so that expert reads prospects' details as it grounds: move the file out of the area, or the area off the file`;
-      o.log(`employee ${e.key}: ${why}`);
-      e.health.say("file", { warning: why });
-    }
-  }
-
   async function tickOf(e: EmployeeHere) {
-    warnOfAreas(e);
     await e.drafts.tidy().catch(() => {});
     void learn(e).catch((err: Error) => o.log(`employee ${e.key}: couldn't learn from its owner's corrections: ${err.message}`));
+    void finish(e);
     await e.runs?.tick();
+  }
+
+  // Each approved draft waiting for what happens after approval, one at a time per employee, on a fork
+  // of its newest generation; one waits while it has none.
+  async function finish(e: EmployeeHere) {
+    if (finishing.has(e.key) || !e.trunk) return;
+    finishing.add(e.key);
+    try {
+      for (let d = e.drafts.toFinish()[0]; d && e.trunk; d = e.drafts.toFinish()[0]) {
+        const after = e.file?.job.afterApproval;
+        const id = d.draft.id;
+        if (!after) {
+          await e.drafts.finishing(id, "failed", "its job no longer says what happens after approval, so finish it yourself");
+          changed(e.key);
+          continue;
+        }
+        const draft = d.decision?.edited ?? { text: d.draft.text, ...(d.draft.subject && { subject: d.draft.subject }) };
+        const to = d.draft.to;
+        const prompt = fill(await loadEmployeePrompt(o.appDir, "employee-after-approval"), {
+          edited: d.decision?.edited ? ", after changing it" : "",
+          brief: after.brief.trim(),
+          draft: [to && `To: ${to.name ? `${to.name} <${to.address}>` : to.address}${to.organisation ? `, ${to.organisation}` : ""}`, draft.subject && `Subject: ${draft.subject}`, "", draft.text.trim()].filter((x): x is string => typeof x === "string").join("\n"),
+          tools: after.tools.join(", "),
+        });
+        // No generation to fork yet: it waits, and a later tick tries again.
+        if (!e.trunk.grounded()) return;
+        const minutes = (await o.settings()).employees.afterApprovalMinutes;
+        await e.drafts.finishing(id, "running");
+        changed(e.key);
+        const c = await e.trunk.afterApproval({ prompt, timeoutMs: minutes * 60000 });
+        // Stopped as it ran: the runner's next start says it failed.
+        if (!c) return;
+        const said = c.ok ? /<failed>([\s\S]*?)<\/failed>/.exec(c.turns.at(-1)?.text ?? "")?.[1]?.trim() : undefined;
+        const why = !c.ok ? (c.failure!.kind === "timed-out" ? `it didn't finish within ${minutes} minutes` : c.failure!.detail) : said;
+        if (why === undefined) {
+          e.health.say("after-approval", { draft: id, state: "finished" });
+          await e.drafts.finishing(id, "finished");
+        } else {
+          o.log(`employee ${e.key}: what happens after approval failed for a draft: ${why}`);
+          e.health.say("after-approval", { draft: id, state: "failed", why });
+          await e.drafts.finishing(id, "failed", (await o.scan(why)) ? WHY_HELD : why.slice(0, 1000));
+        }
+        changed(e.key);
+      }
+    } catch (err) {
+      o.log(`employee ${e.key}: couldn't finish an approved draft: ${(err as Error).message}`);
+    } finally {
+      finishing.delete(e.key);
+    }
   }
 
   // Rejections into what the employee learned, and into each expert its owner chose to teach: one
@@ -331,7 +340,8 @@ export function createEmployees(o: EmployeesOptions): Employees {
       const atOnce = s.employees.correctionsLearnedAtOnce;
       const mine = e.drafts.toLearn().filter((d) => !d.learning!.employee).slice(0, atOnce);
       if (mine.length) {
-        const r = await e.trunk.learnFromCorrections(mine.map((d) => ({ correction: d.decision!.correction!, text: d.draft.text, at: d.decision!.at })));
+        const corrections = mine.map((d): Correction => (d.decision!.edited ? { edited: d.decision!.edited, text: d.draft.text, ...(d.draft.subject && { subject: d.draft.subject }), at: d.decision!.at } : { correction: d.decision!.correction!, text: d.draft.text, at: d.decision!.at }));
+        const r = await e.trunk.learnFromCorrections(corrections);
         if (r !== "waiting") await e.drafts.learned(mine.map((d) => d.draft.id), "employee", r !== "failed");
       }
       const byExpert = new Map<string, KeptDraft[]>();
@@ -383,7 +393,6 @@ export function createEmployees(o: EmployeesOptions): Employees {
     if (!e) here.set(key, (e = await make(key, file)));
     const was = e.file;
     e.file = file;
-    warnOfAreas(e);
     if (!e.trunk) await startRunning(e);
     else if (JSON.stringify(was) !== JSON.stringify(file)) {
       e.trunk.update();
@@ -394,7 +403,6 @@ export function createEmployees(o: EmployeesOptions): Employees {
 
   return {
     async start() {
-      cachedSettings = await o.settings();
       // Folders tied to a record whose job file is gone.
       for (const d of await fs.promises.readdir(o.employeesDir, { withFileTypes: true }).catch(() => [])) {
         if (!d.isDirectory() || fs.existsSync(jobFilePath(d.name)) || !fs.existsSync(path.join(dir(d.name), "expert-records.json"))) continue;
@@ -420,12 +428,9 @@ export function createEmployees(o: EmployeesOptions): Employees {
     rowOf(key) {
       const e = here.get(key);
       if (!e) return null;
-      const problem = e.writer.problem();
       return {
         ...(e.runs?.listing() ?? { ended: [] }),
         ...(!e.file && { jobFileGone: true as const }),
-        ...(problem && { whoWasContactedProblem: { detail: problem.detail.slice(0, 1000), ...(problem.refused && { refused: true as const }) } }),
-        ...(e.approvedTwice.length && { approvedTwice: e.approvedTwice }),
       };
     },
     onChange: (l) => void listeners.push(l),
@@ -450,22 +455,15 @@ export function createEmployees(o: EmployeesOptions): Employees {
         if (!e) return;
         const trunk = e.trunk;
         stopRunning(e);
-        // Its run under way ends first, its fork ended, so no claim of that run is pushed after the release.
+        // Its run under way ends first, its fork ended.
         await ending.get(key);
         ending.delete(key);
-        const releasing = e.drafts.releaseAll();
-        if (releasing.length) {
-          await e.writer.add(releasing);
-          const r = await e.writer.write();
-          if (!r.pushed) o.log(`employee ${key}: its claims couldn't be released in the file of who was contacted as it was deleted: ${r.detail}`);
-        }
         if (trunk) await trunk.remove();
         else await removeTrunkTranscripts(dir(key), o.projectsDir);
         learned.get(key)?.forget();
         learned.delete(key);
         here.delete(key);
         await e.drafts.written();
-        await e.writer.remove();
         await fs.promises.rm(dir(key), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((err: Error) => o.log(`employee ${key}: couldn't delete its folder: ${err.message}`));
         await fs.promises.rm(readFolder(key), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
         o.log(`employee ${key}: deleted, with its trunks, its clones and its folder`);
@@ -493,7 +491,7 @@ export function createEmployees(o: EmployeesOptions): Employees {
     jobFilePath,
     isEmployeeSession: (id) => [...here.values()].some((e) => e.trunk?.isTrunk(id)),
     anyTied: () => [...here.values()].some((e) => e.file && tied(e.key) !== null),
-    idle: () => [...here.values()].every((e) => (e.trunk?.idle() ?? true) && !(e.runs?.running() ?? false)),
+    idle: () => finishing.size === 0 && [...here.values()].every((e) => (e.trunk?.idle() ?? true) && !(e.runs?.running() ?? false)),
     close() {
       watcher?.stop();
       for (const t of timers) clearInterval(t);

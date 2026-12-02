@@ -11,11 +11,13 @@
 //   another computer of its owner's) and `key-taken` stop its runs here, its health log and runner.log
 //   saying why; `edited-elsewhere` writes the record's definition into its job file, keeping this
 //   computer's beside it; `deleted`, and its record gone from its office's directory, delete it.
-// - A deletion (`expert-deleted` naming its record): its claims released, its runs stopped, its job
+// - A deletion (`expert-deleted` naming its record): its runs stopped, its job
 //   file moved to ~/.claude/isoplan/deleted-employees/<key>-<ms>.json so it is never published again,
 //   and its folder deleted (employees.ts `remove`).
 // - The listing's row of each employee tied to a server's record: `setting-up` at `grounding`,
-//   `ready`, or `failed` with fixed words (its health log has the detail).
+//   `ready`, or `failed` with fixed words (its health log has the detail), or with which tool of its
+//   job this computer lacks, or didn't connect, and why.
+// - A making from the floor that failed forgets its tie (`forget`), as it removes the rest.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -72,6 +74,8 @@ export interface EmployeeTies {
   tiedRecords(server: string): { key: string; expertRecordId: string }[];
   tiedRecordsOf(key: string): { server: string; expertRecordId: string }[];
   heldOn(server: string, key: string): string | undefined;
+  /** A making from the floor failed: its tie is forgotten, and the office deletes its record. */
+  forget(key: string): void;
   /** Its owner's Try again after a failed grounding (`set-up-expert-instance` `again`). */
   setUpAgain(key: string): void;
   onChange(listener: () => void): void;
@@ -90,7 +94,9 @@ const FIELDS: [string, (d: Checked) => string][] = [
   ["documents", (d) => d.job!.documents.join("\n")],
   ["examples", (d) => d.job!.examples.join("\n")],
   ["experts", (d) => d.job!.experts.join("\n")],
-  ["whoWasContacted", (d) => d.job!.whoWasContacted ?? ""],
+  ["tools", (d) => d.job!.tools.join("\n")],
+  ["afterApproval.brief", (d) => d.job!.afterApproval?.brief ?? ""],
+  ["afterApproval.tools", (d) => d.job!.afterApproval?.tools.join("\n") ?? ""],
 ];
 
 /** The first field of a definition a check matched, with why, or null; `unreadable` when the patterns can't be read. */
@@ -152,7 +158,7 @@ export function createEmployeeTies(o: EmployeeTiesOptions): EmployeeTies {
     if (!s) return { key, expertRecordId, state: "failed", failure: { why: "other", detail: JOB_FILE_GONE } };
     if (s.state === "ready") return { key, expertRecordId, state: "ready", ...(s.groundingTokens && { groundingTokens: s.groundingTokens }) };
     if (s.state === "setting-up") return { key, expertRecordId, state: "setting-up", step: "grounding" };
-    return { key, expertRecordId, state: "failed", failure: { why: s.why, detail: (s.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : GROUNDING_FAILED).slice(0, MAX_DETAIL_LENGTH) } };
+    return { key, expertRecordId, state: "failed", failure: { why: s.why, detail: (s.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : (s.shown ?? GROUNDING_FAILED)).slice(0, MAX_DETAIL_LENGTH) } };
   };
 
   const ties: EmployeeTies = {
@@ -284,6 +290,12 @@ export function createEmployeeTies(o: EmployeeTiesOptions): EmployeeTies {
       }),
     tiedRecordsOf: (key) => Object.entries(of(key).servers).flatMap(([server, r]) => (r.lastResult === "published" && r.record ? [{ server, expertRecordId: r.record.expertRecordId }] : [])),
     heldOn: (server, key) => of(key).servers[server]?.record?.expertRecordId,
+    forget(key) {
+      files.delete(key);
+      blocked.delete(key);
+      refusals.delete(key);
+      changed();
+    },
     setUpAgain(key) {
       const trunk = o.employees.get(key)?.trunk;
       if (trunk) return trunk.retryNow();

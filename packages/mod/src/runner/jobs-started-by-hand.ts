@@ -1,4 +1,4 @@
-// The signal behind an offer to make an employee (isoplan-app#341, E6, ADR 0013): the same job
+// The signal behind an employee creation suggestion (isoplan-app#341, E6, ADR 0013): the same job
 // started by hand on a rhythm, measured on this computer from the sessions the runner reports.
 //
 // - A session's job is its first message from its person (data-layer/claude-code.ts firstMessages):
@@ -10,7 +10,7 @@
 //   a prompt is its text normalised (lower case, white space collapsed, the first 2000 characters),
 //   hashed with sha256, so two prompts that differ in a word never match. A helper prompt
 //   (config.json's `helperPrompts`) never counts.
-// - The rhythm (runner.json's `employees.offerAfter`): the same job started on `daysOfTheLastSeven`
+// - The rhythm (runner.json's `employees.suggestAfter`): the same job started on `daysOfTheLastSeven`
 //   of the last 7 local days, or in each of the last `weeksRunning` weeks, each 7-day window back
 //   from today holding one start.
 // - Kept in ~/.claude/isoplan/runner/jobs-started-by-hand.json: per session, its first local day,
@@ -44,7 +44,7 @@ export interface StartedByHand {
 export interface JobsStartedByHandOptions {
   file: string;
   claudeDir: string;
-  settings: () => Promise<{ offerAfter: { daysOfTheLastSeven: number; weeksRunning: number }; rememberStartsDays: number }>;
+  settings: () => Promise<{ suggestAfter: { daysOfTheLastSeven: number; weeksRunning: number }; rememberStartsDays: number }>;
   helperPrompts: () => Promise<readonly string[]>;
   now?: () => number;
   /** What its person started by hand crossed its rhythm's threshold: its starts, newest first. */
@@ -132,7 +132,7 @@ export function createJobsStartedByHand(o: JobsStartedByHandOptions): JobsStarte
       starts.push(start);
       await save();
       const same = starts.filter((x) => x.startedWith === started.startedWith).sort((a, b) => b.at - a.at);
-      const rhythm = rhythmOf(same, now(), settings.offerAfter);
+      const rhythm = rhythmOf(same, now(), settings.suggestAfter);
       if (rhythm) o.onRhythm(started.startedWith, rhythm, same);
     },
     starts: (startedWith) => starts.filter((x) => x.startedWith === startedWith).sort((a, b) => b.at - a.at),

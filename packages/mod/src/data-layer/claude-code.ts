@@ -145,7 +145,7 @@ export interface SourceRead {
   said?: (project: string | null, folder: string) => Promise<string[]>;
   /** The files the session's agents read, most readings first, at most MAX_READINGS. Never sent: the runner counts reading again from them. */
   readings?: FileReading[];
-  /** Its person's messages up to and including its first prompt, when its transcript was read from its start; null when it wasn't. Never sent: the runner's offers to make an employee count them (isoplan-app#341). */
+  /** Its person's messages up to and including its first prompt, when its transcript was read from its start; null when it wasn't. Never sent: the runner's employee creation suggestions count them (isoplan-app#341). */
   firstMessages?: { at: number; messages: FirstMessage[] } | null;
 }
 
@@ -1136,8 +1136,8 @@ function userTurn(ev: Line, content: unknown): boolean | null {
 const PROMPT_CHARS = 200;
 
 /**
- * One of a person's first messages in a session (isoplan-app#341, for the runner's offers to make an
- * employee): a command they typed (`/x`, as Claude Code records it in `<command-name>/x</command-name>`,
+ * One of a person's first messages in a session (isoplan-app#341, for the runner's employee creation
+ * suggestions): a command they typed (`/x`, as Claude Code records it in `<command-name>/x</command-name>`,
  * a skill's with `<command-message>x</command-message>` before it, a built-in's alone), or a prompt.
  */
 export type FirstMessage = { command: string } | { prompt: string };

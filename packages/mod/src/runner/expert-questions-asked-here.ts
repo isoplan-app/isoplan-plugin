@@ -422,7 +422,7 @@ export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOption
         return unreachable(`this computer's runner hasn't heard from the office at ${server} yet; try again in a minute`);
       }
 
-      // An employee's record is never one a session may ask (protocol 0.19.0).
+      // An employee's record is never one a session may ask.
       const rights = (o.rights(r.session, server) ?? directory.experts.filter((e) => !e.employee).map((e) => ({ name: e.key }))).filter((x) => !directory.experts.some((e) => e.employee && e.key === x.name));
       const unknown = (): ExpertTold => ({ text: expertText("EXPERT_UNKNOWN", { ...a, words: rights.length ? `No expert named ${r.expert} in this session's office; ask one of: ${rights.map((x) => x.name).join(", ")}.` : "There are no experts in this session's office now." }), failed: true, code: "EXPERT_UNKNOWN" });
       if (!rights.some((x) => x.name === r.expert)) return unknown();

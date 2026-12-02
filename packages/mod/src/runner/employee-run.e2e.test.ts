@@ -3,15 +3,18 @@
 // own Claude Code and Anthropic variables stripped), as expert-fork-during-addition.e2e.test.ts runs
 // it. The registry (employees.ts) grounds the employee, tied to its record on a stand-in office
 // through this computer's record, employee and what-was-learned links as the runner puts them
-// together (employee-link.test.ts's stack), every message parsed with the 0.19.0 schemas. A run's
+// together (employee-link.test.ts's stack), every message parsed with the protocol's schemas. A run's
 // stand-in replies call Isoplan's tools through the runner's own HTTP endpoint (employee-tools.ts):
 // `ask_expert`, whose answer is held 40 seconds, under MCP_TOOL_TIMEOUT, and is still the tool's
 // result; then `leave_draft` twice. Real Claude Code lists the `isoplan` server connected with both
-// tools at init, the grounding's and the run's requests offer byte-identical tools, none outside the
-// job's and Isoplan's two, a job listing WebSearch offers it and isn't failed, the drafts reach the
-// office, a rejection's correction from the office comes back as an `expert-instance-learned` with no
-// files, and the next run's request carries the rejected recipient. No process is started for the
-// tools, so none could open a window.
+// tools at init, and its owner's own MCP server (a stand-in `crm`, added to its Claude folder's
+// config as `claude mcp add` would) that its job's after approval names; the grounding's, the run's
+// and after approval's requests offer byte-identical tools, none outside the job's and Isoplan's two,
+// a job listing WebSearch offers it and isn't failed, the drafts reach the office, a rejection's
+// correction from the office comes back as an `expert-instance-learned` with no files, the next
+// run's request carries the rejected recipient, and an approval after an edit gives after approval
+// the edited draft, whose fork calls the owner's own tool with it, its states reaching the office.
+// No process is started for the tools, so none could open a window.
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -64,7 +67,9 @@ async function messagesApi() {
       if (said.includes("Today's run")) {
         const done = toolResults(b).length;
         reply = [{ tool: ASK_EXPERT_TOOL, input: { expert: "adams-writing", question: "How does Adam open a cold email?" } }, { tool: LEAVE_DRAFT_TOOL, input: { text: "Hello Ana, a question about your studio.", subject: "A question", to: { name: "Ana", address: "ana@studio.example", organisation: "Studio" } } }, { tool: LEAVE_DRAFT_TOOL, input: { text: "Hello Bo, a question about your agency.", to: { address: "bo@agency.example" } } }, { text: "done" }][Math.min(done, 3)]!;
-      } else if (said.includes("Your owner rejected these drafts")) reply = { text: "<learned>Open with the agency's newest project, in the first line.</learned>" };
+      } else if (said.includes("now do what happens after approval")) {
+        reply = toolResults(b).length ? { text: "done" } : { tool: "mcp__crm__log_email", input: { text: said.includes(EDITED) ? EDITED : "not the edited draft" } };
+      } else if (said.includes("Your owner corrected these drafts")) reply = { text: "<learned>Open with the agency's newest project, in the first line.</learned>" };
       else if (said.includes("From your owner's corrections you learned")) reply = { text: "added" };
       else if (said.includes("Now read your job's documents")) reply = { text: "grounded" };
       else if (said.includes("Reply with only the word: ready")) reply = { text: "ready" };
@@ -94,7 +99,35 @@ async function messagesApi() {
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, bodies, asking: (words: string) => bodies.filter((b) => all(b).includes(words)) };
 }
 
-test("an employee with real Claude Code: grounded and published, its run calls Isoplan's tools through the runner's own endpoint, waiting 40 seconds for an answer, and leaves two drafts that reach the office, its requests' tools the same as its grounding's and only the job's and Isoplan's, and a correction from the office becomes what it learned, sent to its record, and reaches its next run", async () => {
+const EDITED = "Hello Bo, one line about your agency.";
+
+/** A stand-in MCP server of its owner's own, over HTTP as Claude Code connects one: one tool, `log_email`, each call kept. */
+async function crmServer() {
+  const logged: unknown[] = [];
+  const server = http.createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("utf8").on("data", (piece: string) => (raw += piece));
+    request.on("end", () => {
+      if (request.method !== "POST") return void response.writeHead(405).end();
+      const m = JSON.parse(raw) as { id?: number; method: string; params?: { protocolVersion?: string; arguments?: unknown } };
+      if (m.id === undefined) return void response.writeHead(202).end();
+      const result =
+        m.method === "initialize"
+          ? { protocolVersion: m.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "crm", version: "stand-in" } }
+          : m.method === "tools/list"
+            ? { tools: [{ name: "log_email", description: "Logs an email in the CRM.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] }
+            : m.method === "tools/call"
+              ? (logged.push(m.params?.arguments), { content: [{ type: "text", text: "Logged." }] })
+              : {};
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  closing.push(() => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, logged };
+}
+
+test("an employee with real Claude Code: grounded and published, its run calls Isoplan's tools through the runner's own endpoint, waiting 40 seconds for an answer, and leaves two drafts that reach the office, its requests' tools the same as its grounding's and only the job's and Isoplan's, a correction from the office becomes what it learned, sent to its record, and reaches its next run, and an approval after an edit is finished by its owner's own MCP tool with the edited draft", async () => {
   const binary = await findClaude(process.env, process.platform, os.homedir());
   if (!binary) throw new Error("this test runs real Claude Code, and none was found on this computer");
   const api = await messagesApi();
@@ -103,9 +136,13 @@ test("an employee with real Claude Code: grounded and published, its run calls I
   fs.mkdirSync(home, { recursive: true });
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC_)/i.test(key)));
   const answered: string[] = [];
+  // Its owner's own MCP server, in the Claude folder's config as `claude mcp add --scope user` writes it.
+  const crm = await crmServer();
+  fs.mkdirSync(path.join(root, "claude"), { recursive: true });
+  fs.writeFileSync(path.join(root, "claude", ".claude.json"), JSON.stringify({ mcpServers: { crm: { type: "http", url: crm.url } } }));
   const s = await setUpEmployee({
     root,
-    job: { tools: ["Read", "Grep", "Glob", "WebSearch"] },
+    job: { tools: ["Read", "Grep", "Glob", "WebSearch"], afterApproval: { brief: "Log the draft as an email in my CRM.", tools: ["mcp__crm__log_email"] } },
     claude: { binary, env: (claudeDir) => ({ ...inherited, CLAUDE_CONFIG_DIR: claudeDir, USERPROFILE: home, HOME: home, CLAUDE_CODE_PLUGIN_CACHE_DIR: "", ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: "isoplan-test-key", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }) },
     // The expert's answer is held 40 seconds: the run waits for it, as a blocking ask_expert does, inside MCP_TOOL_TIMEOUT.
     ask: async (expert, question) => (await new Promise((r) => setTimeout(r, 40000)), answered.push(question), { text: `Expert ${expert} answered: open with their newest project.` }),
@@ -139,15 +176,15 @@ test("an employee with real Claude Code: grounded and published, its run calls I
   const results = api.asking("Today's run").flatMap((b) => toolResults(b).map((r) => JSON.stringify(r.content)));
   expect(results.some((r) => r.includes("Left draft 2 of 10."))).toBe(true);
 
-  // The same tools for the grounding and the run, byte for byte; none but the job's and Isoplan's two; WebSearch offered.
+  // The same tools for the grounding and the run, byte for byte; none but the job's, its owner's server's and Isoplan's two; WebSearch offered.
   const toolsOf = (b: Body) => JSON.stringify(b.tools ?? []);
   const grounding = api.asking("Reply with only the word: ready")[0]!;
   const run = api.asking("Today's run")[0]!;
   expect(toolsOf(run)).toBe(toolsOf(grounding));
   const names = (run.tools ?? []).map((t) => t.name).sort();
-  expect(names).toEqual(expect.arrayContaining([ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL, "WebSearch", "Read"]));
+  expect(names).toEqual(expect.arrayContaining([ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL, "WebSearch", "Read", "mcp__crm__log_email"]));
   // DeferredToolPlaceholder is Claude Code's own stand-in for tools it lists later, not a tool of its own.
-  for (const n of names) expect(["Read", "Grep", "Glob", "WebSearch", ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL, "DeferredToolPlaceholder"]).toContain(n);
+  for (const n of names) expect(["Read", "Grep", "Glob", "WebSearch", ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL, "mcp__crm__log_email", "DeferredToolPlaceholder"]).toContain(n);
 
   // A rejection with a correction from the office: learned in one fork, added to its trunk, and sent to its record with no files; its next run carries the recipient.
   const ana = c.of("employee-drafts")[0]!.drafts.find((d) => d.to?.address === "ana@studio.example")!;
@@ -161,6 +198,20 @@ test("an employee with real Claude Code: grounded and published, its run calls I
   await until(async () => (await s.e().runs!.tick(), s.e().runs!.listing().ended.length === 2 && !s.e().runs!.running()), 240000, "the next run ended");
   const next = api.asking("Today's run, Friday")[0] ?? api.asking("Today's run").at(-1)!;
   expect(all(next)).toContain("ana@studio.example>: Name their newest project first.");
+
+  // Bo's draft approved after an edit: after approval's fork has the edited draft and calls its owner's own tool with it; its states reach the office.
+  const bo = c.of("employee-drafts")[0]!.drafts.find((d) => d.to?.address === "bo@agency.example")!;
+  c.take({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: bo.id, by: ADAM, at: "2026-11-27T10:00:00.000Z", decision: "approved", edited: { text: EDITED } });
+  await until(() => c.of("employee-draft-after-approval").some((m) => m.state === "finished"), 240000, "after approval finished");
+  expect(c.of("employee-draft-after-approval").map((m) => [m.draft, m.state])).toEqual([
+    [bo.id, "running"],
+    [bo.id, "finished"],
+  ]);
+  expect(crm.logged).toEqual([{ text: EDITED }]);
+  const after = api.asking("now do what happens after approval");
+  expect(all(after[0]!)).toContain(`To: bo@agency.example\n\n${EDITED}`);
+  expect(toolsOf(after[0]!)).toBe(toolsOf(grounding));
+  expect(JSON.stringify(toolResults(after.at(-1)!))).toContain("Logged.");
   // Every message the office was sent, as the protocol has it.
   for (const m of c.sent.get(SERVER)!) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
 });

@@ -32,13 +32,15 @@ const received = (dir: string) => {
   fs.writeFileSync(path.join(dir, "what-was-learned-in-the-expert-record.json"), JSON.stringify({ version: 1, records: { [RECORD]: { server: SERVER, lastArrivalNumberReceived: 1, chain: "", serverLastArrivalNumber: 1, entries: [entry], removed: [], keptNotYetReceived: [] } } }));
 };
 
-test("grounded in a folder with only what its record holds (its folder lost, say): two turns, and a third carrying what it learned before; with no proof, its newest generation runs at once; a failed grounding grounds again on its owner's Try again", async () => {
+test("grounded in a folder with only what its record holds (its folder lost, say): two turns, and a third carrying what it learned before; with no proof, its newest generation runs at once; a failed grounding says failed with why at once, while its try again waits, and grounds again on its owner's Try again", async () => {
   const root = tempRoot();
   received(path.join(root, "claude", "isoplan", "employees", "adams-outreach"));
   const learned = { tied: () => [{ server: SERVER, expertRecordId: RECORD }], held: (server: string) => (server === SERVER ? RECORD : undefined), servers: [SERVER], catchUp: () => "answered" as const, waiting: () => {} };
   const s = await setUpEmployee({ root, learned, rules: [{ kind: "trunk", text: "Now read your job's documents", exit: true }] });
   closing.push(s.close);
-  await until(() => s.logs.some((l) => l.includes("generation 1 failed")), 60000);
+  await until(() => s.e().trunk!.state().state === "failed", 60000, "failed at once");
+  expect(s.e().trunk!.state()).toMatchObject({ state: "failed", why: "other", detail: expect.stringMatching(/./) });
+  expect(s.logs.some((l) => l.includes("tried again in 10 minutes"))).toBe(true);
   s.rules([...GROUNDS, { kind: "fork", text: RUN, reply: "done" }]);
   s.e().trunk!.retryNow();
   await s.ready();
@@ -52,7 +54,7 @@ test("grounded in a folder with only what its record holds (its folder lost, say
 
 test("three rejections together make one fork, whose <learned> blocks wait to be sent with no files before its addition turn adds them; with its day's tokens spent, it waits", async () => {
   const learnedReply = "<learned>Name the agency's newest project in the first line.</learned>\n<learned>Keep it under 120 words.</learned>";
-  const rules: EmployeeRule[] = [...GROUNDS, { kind: "fork", text: RUN, calls: ["ana", "bo", "cy"].map((n) => draftTo(`${n}@agency.example`)), reply: "done" }, { kind: "fork", text: "Your owner rejected these drafts", reply: learnedReply }];
+  const rules: EmployeeRule[] = [...GROUNDS, { kind: "fork", text: RUN, calls: ["ana", "bo", "cy"].map((n) => draftTo(`${n}@agency.example`)), reply: "done" }, { kind: "fork", text: "Your owner corrected these drafts", reply: learnedReply }];
   const s = await setUpEmployee({ rules });
   closing.push(s.close);
   await s.ready();
@@ -60,7 +62,7 @@ test("three rejections together make one fork, whose <learned> blocks wait to be
   for (const d of s.e().drafts.toSend()[0]!.drafts) await s.decided("rejected", d.id, { correction: `Too generic for ${d.to!.address}.` });
   await s.employees.tick();
   await until(() => s.claude().some((x) => x.kind === "append" && x.text?.includes("From your owner's corrections you learned")), 60000, "its addition");
-  const forks = s.claude().filter((x) => x.kind === "fork" && x.text?.includes("Your owner rejected these drafts"));
+  const forks = s.claude().filter((x) => x.kind === "fork" && x.text?.includes("Your owner corrected these drafts"));
   expect(forks).toHaveLength(1);
   expect(forks[0]!.text).toContain("Too generic for cy@agency.example.");
   await until(() => state(s).generations.at(-1)!.addedToItsTrunk.length === 2, 30000);
@@ -81,7 +83,7 @@ test("three rejections together make one fork, whose <learned> blocks wait to be
   // Its health log says it waits: learning decided that, and started nothing.
   const health = path.join(s.claudeDir, "isoplan", "logs", "employee-adams-outreach.log");
   await until(() => fs.existsSync(health) && fs.readFileSync(health, "utf8").includes("its day's tokens are spent"), 30000, "the wait said");
-  expect(s.claude().filter((x) => x.kind === "fork" && x.text?.includes("Your owner rejected these drafts"))).toHaveLength(1);
+  expect(s.claude().filter((x) => x.kind === "fork" && x.text?.includes("Your owner corrected these drafts"))).toHaveLength(1);
   expect(s.e().drafts.toLearn()).toHaveLength(1);
 });
 
@@ -116,7 +118,7 @@ test("a new generation grounds before the next run when its job's brief changes,
   expect((await runAt(s, "2026-11-30T09:01:00Z")).outcome).toBe("ran");
 });
 
-test("the runner's own minute timer starts a run that is due and releases an expired draft's claim, with no tick by hand", async () => {
+test("the runner's own minute timer starts a run that is due, with no tick by hand", async () => {
   // Its timers are the runner's, each minute, moved on by hand.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
@@ -126,23 +128,9 @@ test("the runner's own minute timer starts a run that is due and releases an exp
     s.clock.t = Date.parse("2026-11-26T09:01:00Z");
     vi.advanceTimersByTime(60000);
     await until(() => s.e().runs!.listing().ended.length === 1 && !s.e().runs!.running(), 60000, "its run, on the minute");
-    await s.e().writer.write();
-    expect(s.onRemote().map((r) => [r.prospect, r.state])).toEqual([["ana@agency.example", "claimed"]]);
-    s.clock.t = Date.parse("2026-11-28T10:00:00Z");
-    vi.advanceTimersByTime(60000);
-    await until(() => s.onRemote().length === 0, 60000, "its claim released at expiry, on the minute");
+    expect(s.e().drafts.toSend().flatMap((x) => x.drafts.map((d) => d.to?.address))).toEqual(["ana@agency.example"]);
   } finally {
     vi.useRealTimers();
   }
 });
 
-test("its file of who was contacted inside an area of one of this computer's experts of its project is warned of once, in the runner log and its health log", async () => {
-  const s = await setUpEmployee({ expertAreas: [{ expert: "adams-writing", areas: ["outreach/**"] }], job: { whoWasContacted: "outreach/who-was-contacted.csv" } });
-  closing.push(s.close);
-  await s.employees.tick();
-  await s.employees.tick();
-  const warned = s.logs.filter((l) => l.includes("its file of who was contacted, outreach/who-was-contacted.csv, is inside expert adams-writing's area outreach/**"));
-  expect(warned).toHaveLength(1);
-  const health = fs.readFileSync(path.join(s.claudeDir, "isoplan", "logs", "employee-adams-outreach.log"), "utf8");
-  expect(health).toContain("adams-writing's area outreach/**");
-});

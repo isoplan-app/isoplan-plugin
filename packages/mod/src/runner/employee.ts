@@ -9,7 +9,10 @@
 //   was lost): prompts/employee-grounding-what-it-learned.md, within its room. The meter, the room
 //   below promoteAtTokens, a compaction, a disallowed tool, Isoplan's tools not connecting and a turn
 //   cut short fail it as they fail an expert's; three tries spaced as an expert's, then failed, and
-//   its owner's Try again grounds it again now (`retryNow`).
+//   its owner's Try again grounds it again now (`retryNow`). While a try again waits, it says failed,
+//   with why. A tool of its owner's that its job names and this computer lacks, or that doesn't
+//   connect, fails it with why, and it isn't tried again until its job file changes or its owner tries
+//   again.
 // - No proof question: its owner judges every draft. A grounded generation is its newest at once
 //   (`junior` in state.json, as expert-state.ts names it) and takes the runs; the one before it
 //   retires once no process of it runs. No senior.
@@ -20,11 +23,16 @@
 //   addition running meanwhile isn't read; its usage and every grounding's, correction fork's and
 //   addition's go in the employee's ledger.
 // - Corrections (`learnFromCorrections`): a fork with prompts/employee-correction.md writes each thing
-//   it now knows as a <learned> block, a rule for every draft, never a person or an address; each goes
-//   to the waiting file first (#366's A3), with no files, then one addition turn adds them all to the
-//   trunk, then what-was-learned-link.ts sends them to its record after both checks.
-// - Its processes are recorded as forks of its trunk (`track`), each with an MCP config of its own,
-//   written before it starts and deleted as it ends (employees/<key>/mcp/<process>.json).
+//   it now knows as a <learned> block, a rule for every draft, never a person or an address, from its
+//   owner's rejections and their corrections, and from drafts they changed before approving them;
+//   each goes to the waiting file first (#366's A3), with no files, then one addition turn adds them
+//   all to the trunk, then what-was-learned-link.ts sends them to its record after both checks.
+// - What happens after approval (`afterApproval`): a fork of its newest generation, given the
+//   approved draft and its job's after-approval brief, that may use only its after-approval tools.
+// - Each process is given its job's tools as this computer has them (job-tools-on-this-computer.ts,
+//   employee-claude.ts), and is recorded as a fork of its trunk (`track`), with an MCP config and a
+//   plugin of its owner's skills of its own, written before it starts and deleted as it ends
+//   (employees/<key>/mcp/<process>.json and <process>-skills).
 
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -35,7 +43,7 @@ import type { Usage } from "./answerer.js";
 import { weighted, type CapSettings, type Ledger } from "./caps.js";
 import { claudeCommand } from "./claude-binary.js";
 import { forkEnv, hiddenSpawn, killTree, type Spawn, type Track } from "./claude.js";
-import { employeeAppendArgs, employeeDisallowed, employeeForkArgs, employeeTrunkArgs, ASK_EXPERT_TOOL, ISOPLAN_MCP_SERVER, LEAVE_DRAFT_TOOL, mcpConfigText, mcpToolTimeout, TOOLS_DIDNT_CONNECT } from "./employee-claude.js";
+import { allowedOf, employeeAppendArgs, employeeDisallowed, employeeForkArgs, employeeToolsGiven, employeeTrunkArgs, usesOf, ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL, mcpConfigText, mcpToolTimeout, OWNER_TOOLS_DIDNT_CONNECT, TOOLS_DIDNT_CONNECT, type EmployeeProcessTools } from "./employee-claude.js";
 import { jobFingerprint, type EmployeeFile } from "./employee-file.js";
 import type { EmployeeToolHandlers, EmployeeTools } from "./employee-tools.js";
 import { createExpertCheckout, type ExpertCheckout } from "./expert-checkout.js";
@@ -49,6 +57,7 @@ import { freshnessText } from "./expert.js";
 import type { RunGit } from "../handoff/git.js";
 import { fill } from "./prompts.js";
 import { createTrunkTranscripts } from "./trunk-transcript.js";
+import { jobToolsOnThisComputer, jobToolsPlaces, writeOwnerSkillsPlugin } from "./job-tools-on-this-computer.js";
 import { firstLineOf, type ThingToCarry, type WhatWasLearnedForOneExpert } from "./what-was-learned-for-one-expert.js";
 import { tokensOfAll } from "./what-was-learned-in-a-question.js";
 import type { ThingLearnedHere } from "./what-was-learned-waiting-to-be-sent.js";
@@ -65,9 +74,10 @@ export interface EmployeesSettings {
   draftsWaitHours: number;
   tryAgainAfterMinutes: number;
   expertAnswerWaitMinutes: number;
-  whoWasContacted: string;
-  whoWasContactedPushTries: number;
-  offerAfter: { daysOfTheLastSeven: number; weeksRunning: number };
+  /** The longest what happens after approval may take, for one draft. */
+  afterApprovalMinutes: number;
+  /** How often the same job started by hand makes an employee creation suggestion. */
+  suggestAfter: { daysOfTheLastSeven: number; weeksRunning: number };
   jobFromSessionsModel: string;
   jobFromSessionsTimeoutSeconds: number;
   /** The newest sessions a job is written from. */
@@ -127,8 +137,8 @@ export interface EmployeeTrunkOptions {
   cloneFrom?: (remote: string) => boolean;
 }
 
-/** How its trunk stands, as the listing says it. */
-export type TrunkState = { state: "setting-up" } | { state: "ready"; groundingTokens?: number } | { state: "failed"; why: "clone" | "other"; detail: string };
+/** How its trunk stands, as the listing says it; `shown`, words of a failure that may go to the floor as they are: a tool of the job this computer lacks, or that didn't connect. */
+export type TrunkState = { state: "setting-up" } | { state: "ready"; groundingTokens?: number } | { state: "failed"; why: "clone" | "other"; detail: string; shown?: string };
 
 export interface RunFork {
   prompt: string;
@@ -136,6 +146,12 @@ export interface RunFork {
   handlers: EmployeeToolHandlers;
   onUsage: (sofar: Usage, context: number) => string | null;
 }
+
+/** What its owner taught it with one draft: a rejection's correction, or the draft as they changed it before approving it. */
+export type Correction = { text: string; at: string } & ({ correction: string } | { edited: { text: string; subject?: string }; subject?: string });
+
+// Which of its processes: what each may use follows (employee-claude.ts).
+type ProcessKind = "grounding" | "addition" | "learning" | "run" | "after-approval";
 
 export interface EmployeeTrunk {
   start(): Promise<void>;
@@ -151,7 +167,11 @@ export interface EmployeeTrunk {
   /** What changed in the checkout since its newest generation read it, for the run's prompt. */
   freshness(): Promise<string>;
   /** Corrections into what it learned: `learned`, `none` (no block), or `failed`; `waiting` while it can't now. */
-  learnFromCorrections(corrections: { correction: string; text: string; at: string }[]): Promise<"learned" | "none" | "failed" | "waiting">;
+  learnFromCorrections(corrections: Correction[]): Promise<"learned" | "none" | "failed" | "waiting">;
+  /** Whether it has a grounded generation to fork. */
+  grounded(): boolean;
+  /** What happens after approval, for one approved draft, on a fork of its newest generation; null when it has none, or it stopped. */
+  afterApproval(r: { prompt: string; timeoutMs: number }): Promise<Conversation | null>;
   /** Its job file changed. */
   update(): void;
   retryNow(): void;
@@ -205,7 +225,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
   let checkout = makeCheckout();
   let prepared: Promise<boolean> | null = null;
   let grounding: Promise<void> | null = null;
-  let lastFailure: { why: "clone" | "other"; detail: string } | null = null;
+  let lastFailure: { why: "clone" | "other"; detail: string; shown?: string } | null = null;
   let retries = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   // A new generation for promotion or a removal failed: the newest one goes on running until a Try again or its file changes.
@@ -225,7 +245,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
   const state = (): TrunkState => {
     const j = junior();
     if (j && saved.fingerprint === fingerprintNow()) return { state: "ready", ...((j.groundingTokens ?? 0) > 0 && { groundingTokens: j.groundingTokens }) };
-    if (!grounding && lastFailure && !retryTimer) return { state: "failed", ...lastFailure };
+    if (!grounding && lastFailure) return { state: "failed", ...lastFailure };
     return { state: "setting-up" };
   };
   const changed = () => {
@@ -253,25 +273,43 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
       },
     ));
 
-  /** One claude process to the end of its conversation, with its own MCP config and tools. */
-  async function runClaude(args: (config: string) => string[], trunk: string, first: string, next: (turn: TurnResult) => string | null | Promise<string | null>, timeoutMs: number, handlers: EmployeeToolHandlers, more: Pick<ConverseOptions, "check" | "onUsage"> = {}): Promise<Conversation> {
+  /**
+   * One claude process to the end of its conversation, with its own MCP config and plugin of its
+   * owner's skills: given every tool of its job as this computer has them, and allowed only those of
+   * its `kind`.
+   */
+  async function runClaude(kind: ProcessKind, args: (t: EmployeeProcessTools) => string[], trunk: string, first: string, next: (turn: TurnResult) => string | null | Promise<string | null>, timeoutMs: number, handlers: EmployeeToolHandlers, more: Pick<ConverseOptions, "check" | "onUsage"> = {}): Promise<Conversation> {
     const failed = (kind: ConversationFailure["kind"], detail: string): Conversation => ({ ok: false, turns: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reads: new Set(), explored: false, compacted: false, failure: { kind, detail } });
     const bin = await o.binary();
     if (!bin) return failed("no-claude", "the claude binary wasn't found; run the plugin's install script, or set its path in ~/.claude/isoplan/claude-binary.json");
     if (stopped) return failed("failed", "the employee was stopped");
     const job = o.file().job;
     const s = await o.settings();
-    const tools = o.tools.open(key, job.experts, handlers);
+    const found = await jobToolsOnThisComputer(job, jobToolsPlaces(env, o.file().repo));
+    if (!found.ok) return failed("lacks-a-tool", found.why);
+    const here = found.here;
+    const lists = [here.run, ...(here.afterApproval ? [here.afterApproval] : [])];
     const id = randomUUID();
     const config = path.join(o.dir, "mcp", `${id}.json`);
+    const skillsDir = path.join(o.dir, "mcp", `${id}-skills`);
+    const removeFiles = () => Promise.all([fs.rm(config, { force: true }), fs.rm(skillsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })]).catch(() => {});
+    const skills = lists.flatMap((l) => l.skills);
+    const own = await writeOwnerSkillsPlugin(skillsDir, skills);
+    const pluginDirs = [...new Set(skills.flatMap((x) => (x.kind === "plugin" ? [x.pluginDir] : []))), ...(own ? [own] : [])];
+    const given = employeeToolsGiven(job, lists, { otherConnectors: here.otherConnectors, pluginDirs });
+    const isoplan = [ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL];
+    const mine = kind === "run" ? here.run : kind === "after-approval" ? here.afterApproval : null;
+    const allowed = kind === "after-approval" ? allowedOf(mine!) : [...isoplan, ...(mine ? allowedOf(mine) : [])];
+    const ownerTools = kind === "grounding" ? lists.flatMap((l) => l.mcpTools) : (mine?.mcpTools ?? []);
+    const tools = o.tools.open(key, job.experts, handlers);
     await fs.mkdir(path.dirname(config), { recursive: true });
-    await fs.writeFile(config, mcpConfigText(tools.url, tools.token));
+    await fs.writeFile(config, mcpConfigText(tools.url, tools.token, given.servers));
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn([...claudeCommand(bin), ...args(config)], { cwd: o.read, env: { ...forkEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", MCP_TOOL_TIMEOUT: mcpToolTimeout(s.employees.expertAnswerWaitMinutes) } });
+      child = spawn([...claudeCommand(bin), ...args({ given, allowed, mcpConfig: config })], { cwd: o.read, env: { ...forkEnv(env), CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", MCP_TOOL_TIMEOUT: mcpToolTimeout(s.employees.expertAnswerWaitMinutes), MCP_CONNECTION_NONBLOCKING: "false" } });
     } catch (err) {
       tools.close();
-      await fs.rm(config, { force: true });
+      await removeFiles();
       return failed("not-set-up", `couldn't start claude: ${(err as Error).message}`);
     }
     children.add(child);
@@ -279,7 +317,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
     child.on("close", () => {
       children.delete(child);
       tools.close();
-      void fs.rm(config, { force: true }).catch(() => {});
+      void removeFiles();
       const left = live.get(trunk)! - 1;
       if (left) live.set(trunk, left);
       else live.delete(trunk);
@@ -289,7 +327,14 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
     o.track?.(child, { kind: "fork", session: `claude-code:${trunk}`, folder: o.read });
     busy++;
     try {
-      return await converse(child, first, next, timeoutMs, { root: o.read, disallowed: employeeDisallowed(job), requireAtInit: { mcpServer: ISOPLAN_MCP_SERVER, tools: [ASK_EXPERT_TOOL, LEAVE_DRAFT_TOOL], words: TOOLS_DIDNT_CONNECT }, ...more });
+      return await converse(child, first, next, timeoutMs, {
+        root: o.read,
+        disallowed: employeeDisallowed(job),
+        requireAtInit: [{ tools: isoplan, words: TOOLS_DIDNT_CONNECT }, { tools: ownerTools, words: OWNER_TOOLS_DIDNT_CONNECT }],
+        ...(kind === "run" && { onlyUse: [...isoplan, ...usesOf(here.run)] }),
+        ...(kind === "after-approval" && { onlyUse: usesOf(here.afterApproval!) }),
+        ...more,
+      });
     } finally {
       busy--;
     }
@@ -375,6 +420,8 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
         brief: f.job.brief,
         rules: list(f.job.rules),
         experts: list(o.experts().filter((e) => f.job.experts.includes(e.key)).map((e) => `${e.key}: ${e.subject}`)),
+        tools: f.job.tools.join(", "),
+        afterApproval: f.job.afterApproval ? `a step of its own finishes it, with only the tools ${f.job.afterApproval.tools.join(", ")}: ${f.job.afterApproval.brief.trim()}` : "your owner finishes it themselves.",
         documents: list(f.job.documents),
         examples: list(f.job.examples),
         context: (await checkout.read("CONTEXT.md", GROUNDING_FILE_MAX)) ?? "none",
@@ -412,10 +459,17 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
         g.pickedUpTo = { ...o.whatWasLearned.lastReceived() };
         return carried.length ? fill(learnedText, { things: carried.map((t) => `- ${t.text.trim().replace(/\n/g, "\n  ")}`).join("\n") }) : null;
       };
-      const c = await runClaude((config) => employeeTrunkArgs(g.trunk, f.model, f.job, config), g.trunk, fill(groundingText, values), next, GROUNDING_MINUTES * minute, notARun, { check });
+      const c = await runClaude("grounding", (t) => employeeTrunkArgs(g.trunk, f.model, t), g.trunk, fill(groundingText, values), next, GROUNDING_MINUTES * minute, notARun, { check });
       spent(c.usage);
       if (stopped) return;
-      if (!c.ok) return fail(g, c.failure!.kind === "timed-out" ? `its grounding didn't finish within ${GROUNDING_MINUTES} minutes` : c.failure!.detail);
+      // A tool it lacks, or one of its owner's that doesn't connect, fails it the same way next time, and its words may go to the floor.
+      const tools = c.failure?.kind === "lacks-a-tool" || !!c.failure?.detail.startsWith(OWNER_TOOLS_DIDNT_CONNECT);
+      if (tools) repeats = true;
+      if (!c.ok) {
+        fail(g, c.failure!.kind === "timed-out" ? `its grounding didn't finish within ${GROUNDING_MINUTES} minutes` : c.failure!.detail);
+        if (tools) lastFailure = { why: "other", detail: c.failure!.detail, shown: c.failure!.detail };
+        return;
+      }
       g.model = c.model ?? f.model;
       const problem = (windowed ? null : check(g.model)) ?? (c.turns.length < 2 ? "its grounding ended before its second turn" : room);
       if (problem) return fail(g, problem);
@@ -488,7 +542,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
         const before = g.last ?? null;
         const text = fill(await loadEmployeePrompt(o.appDir, "employee-what-it-learned"), { things: adding.map((t) => `- ${t.text.trim().replace(/\n/g, "\n  ")}`).join("\n") });
         const f = o.file();
-        const c = await runClaude((config) => employeeAppendArgs(g.trunk, g.model, f.job, config), g.trunk, text, () => null, TURN_MINUTES * minute, notARun);
+        const c = await runClaude("addition", (t) => employeeAppendArgs(g.trunk, g.model, t), g.trunk, text, () => null, TURN_MINUTES * minute, notARun);
         spent(c.usage);
         if (!(await transcripts.onlyOurs(g.trunk, before, [text]))) {
           g.state = "retired";
@@ -566,8 +620,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
     async run(r) {
       const j = junior()!;
       return lock.shared(async () => {
-        const f = o.file();
-        const c = await runClaude((config) => employeeForkArgs(j.trunk, j.model, j.last ?? null, f.job, config), j.trunk, r.prompt, () => null, r.timeoutMs, r.handlers, { onUsage: r.onUsage });
+        const c = await runClaude("run", (t) => employeeForkArgs(j.trunk, j.model, j.last ?? null, t), j.trunk, r.prompt, () => null, r.timeoutMs, r.handlers, { onUsage: r.onUsage });
         spent(c.usage);
         // A generation a run compacted, or that offered or used a tool it may not, can't run again: a new one grounds, as an expert's broken junior is replaced.
         if (c.failure?.kind === "compacted" || c.failure?.kind === "disallowed") {
@@ -586,9 +639,13 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
     async learnFromCorrections(corrections) {
       const j = junior();
       if (!j || grounding || stopped) return "waiting";
-      const f = o.file();
-      const text = fill(await loadEmployeePrompt(o.appDir, "employee-correction"), { corrections: corrections.map((x) => `- On ${x.at.slice(0, 10)}, your draft:\n${x.text.trim().replace(/^/gm, "  > ")}\n  Your owner's correction: ${x.correction.trim()}`).join("\n\n") });
-      const c = await runClaude((config) => employeeForkArgs(j.trunk, j.model, j.last ?? null, f.job, config), j.trunk, text, () => null, TURN_MINUTES * minute, notARun);
+      const quoted = (text: string, subject?: string) => `${subject ? `  > Subject: ${subject}\n` : ""}${text.trim().replace(/^/gm, "  > ")}`;
+      const one = (x: Correction) =>
+        "correction" in x
+          ? `- On ${x.at.slice(0, 10)}, your draft:\n${quoted(x.text)}\n  Your owner rejected it: ${x.correction.trim()}`
+          : `- On ${x.at.slice(0, 10)}, your draft:\n${quoted(x.text, x.subject)}\n  Your owner approved it after changing it to:\n${quoted(x.edited.text, x.edited.subject)}`;
+      const text = fill(await loadEmployeePrompt(o.appDir, "employee-correction"), { corrections: corrections.map(one).join("\n\n") });
+      const c = await runClaude("learning", (t) => employeeForkArgs(j.trunk, j.model, j.last ?? null, t), j.trunk, text, () => null, TURN_MINUTES * minute, notARun);
       spent(c.usage);
       if (!c.ok) return (log(`couldn't learn from its owner's corrections: ${c.failure!.detail}`), "failed");
       const blocks = [...(c.turns.at(-1)?.text ?? "").matchAll(/<learned>([\s\S]*?)<\/learned>/g)].map((m) => m[1]!.trim().slice(0, MAX_WHAT_WAS_LEARNED_LENGTH)).filter(Boolean);
@@ -599,6 +656,16 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
       o.whatWasLearned.additionEnded(things.map((t) => t.id));
       say("learned", { from: "corrections", count: things.length, added: added ? "yes" : "no" });
       return "learned";
+    },
+    grounded: () => !!junior(),
+    async afterApproval(r) {
+      const j = junior();
+      if (!j || stopped) return null;
+      return lock.shared(async () => {
+        const c = await runClaude("after-approval", (t) => employeeForkArgs(j.trunk, j.model, j.last ?? null, t), j.trunk, r.prompt, () => null, r.timeoutMs, notARun);
+        spent(c.usage);
+        return c;
+      });
     },
     update() {
       blocked = false;

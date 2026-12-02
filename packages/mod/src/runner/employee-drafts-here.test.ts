@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { PROTOCOL_VERSION } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type EmployeeDraftDecidedMessage } from "@isoplan/protocol";
 import { tempRoot } from "../data-layer/fixture.js";
-import { createEmployeeDraftsHere } from "./employee-drafts-here.js";
+import { createEmployeeDraftsHere, STOPPED_AFTER_APPROVAL } from "./employee-drafts-here.js";
 import { ADAM, draftTo, GROUNDS, RECORD, setUpEmployee, until, type EmployeeRule } from "./employee-fixture.js";
 
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
@@ -30,139 +30,102 @@ async function runAt(s: S, iso: string) {
   return s.e().runs!.listing().ended[0]!;
 }
 const idOf = (s: S, address: string) => s.e().drafts.toSend().flatMap((x) => x.drafts).find((d) => d.to?.address === address)!.id;
-const adams = (s: S) => s.onRemote().filter((r) => r.sender === "Adam").map((r) => [r.prospect, r.state]);
+const rejected = (s: S) => JSON.parse(fs.readFileSync(path.join(s.dir, "rejected-for-the-next-run.json"), "utf8")).recipients.map((r: { address: string }) => r.address);
 
-test("approved: answered after the newest file is fetched, marked, or naming the other sender, or unchecked offline; a duplicate only the push's second try finds is approved twice; skipped marks it skipped; each once, and only for its owner", async () => {
-  let between: (() => void) | null = null;
-  const s = await started([{ kind: "fork", text: RUN, calls: ["ana", "bo", "cy", "di", "ed"].map((n) => draftTo(`${n}@agency.example`)), reply: "done" }], {
-    git: (real) => async (args, opts) => {
-      if (args.includes("push") && opts.cwd.endsWith("who-was-contacted") && between) {
-        const once = between;
-        between = null;
-        once();
-      }
-      return real(args, opts);
-    },
-  });
+// One draft on its own, its run ended, for the tests of the drafts alone.
+async function oneDraft(afterApproval: boolean) {
+  const dir = path.join(tempRoot(), "employee");
+  const clock = { t: Date.parse("2026-11-26T09:00:00Z") };
+  const make = () => createEmployeeDraftsHere({ dir, account: () => ADAM, afterApproval: () => afterApproval, now: () => clock.t, log: () => {} });
+  const d = make();
+  await d.load();
+  const answers = { "adams-writing": [{ question: "How does Adam open?", answer: "With their newest project.", files: [{ path: "voice.md" }] }] };
+  expect(await d.leave("r1", { text: "Hello Ana.", to: { name: "Ana", address: "ana@agency.example" } }, 10, answers)).toBe("Left draft 1 of 10.");
+  await d.endRun("r1", { held: new Set(), expiresAt: "2026-11-28T09:00:00.000Z", outcome: "ran" });
+  const id = d.toSend()[0]!.drafts[0]!.id;
+  const decided = (decision: EmployeeDraftDecidedMessage["decision"], more: Record<string, unknown> = {}) => d.decide({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: id, by: ADAM, at: "2026-11-26T10:00:00.000Z", decision, ...more } as EmployeeDraftDecidedMessage);
+  return { dir, clock, make, d, id, decided };
+}
+
+test("approved: answered and applied once, only for its owner; approved after an edit, its owner's change is kept and waits to be learned from, and an edit that changed nothing is an approval as it was left; skipped is only that", async () => {
+  const s = await started([{ kind: "fork", text: RUN, calls: ["ana", "bo", "cy", "di"].map((n) => draftTo(`${n}@agency.example`)), reply: "done" }]);
   await runAt(s, "2026-11-26T09:01:00Z");
-
   const ana = idOf(s, "ana@agency.example");
-  expect(await s.decided("approved", ana)).toEqual({ whoWasContacted: "marked" });
-  // The same decision again: the same answer, applied once.
-  expect(await s.decided("approved", ana)).toEqual({ whoWasContacted: "marked" });
-  s.valentinaPushes("bo@agency.example");
-  expect(await s.decided("approved", idOf(s, "bo@agency.example"))).toEqual({ whoWasContacted: { alreadyContactedBy: "Valentina", at: "2026-11-24T10:00:00.000Z" } });
+  const bo = idOf(s, "bo@agency.example");
+  const cy = idOf(s, "cy@agency.example");
+  expect(await s.decided("approved", ana)).toEqual({});
+  expect(await s.decided("approved", ana)).toEqual({});
   // Another account's decision is refused.
-  expect(await s.employees.decide("adams-outreach", { type: "employee-draft-decided", v: 1, key: "adams-outreach", expertRecordId: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", draft: idOf(s, "cy@agency.example"), by: { id: "claude:acc-valentina", name: "Valentina" }, at: "2026-11-26T10:00:00.000Z", decision: "approved" })).toEqual({ refused: "not-yours" });
+  expect(await s.employees.decide("adams-outreach", { type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: bo, by: { id: "claude:acc-valentina", name: "Valentina" }, at: "2026-11-26T10:00:00.000Z", decision: "approved" })).toEqual({ refused: "not-yours" });
 
-  // Origin out of reach: unchecked, and marked once it can be.
-  fs.renameSync(s.remote, `${s.remote}.away`);
-  expect(await s.decided("approved", idOf(s, "cy@agency.example"))).toEqual({ whoWasContacted: "unchecked" });
-  fs.renameSync(`${s.remote}.away`, s.remote);
-
-  await s.e().writer.write();
-  // Valentina's push lands between this approval's check and its push: the push's second try finds it.
-  between = () => s.valentinaPushes("di@agency.example");
-  expect(await s.decided("approved", idOf(s, "di@agency.example"))).toEqual({ whoWasContacted: "marked" });
-  await until(() => (s.employees.rowOf("adams-outreach")?.approvedTwice ?? []).length === 1, 30000, "approved twice");
-  expect(s.employees.rowOf("adams-outreach")!.approvedTwice![0]).toMatchObject({ alreadyContactedBy: "Valentina", at: "2026-11-24T10:00:00.000Z" });
-
-  await s.decided("skipped", idOf(s, "ed@agency.example"));
-  await until(() => adams(s).some(([p, st]) => p === "ed@agency.example" && st === "skipped"), 30000, "ed skipped");
-  await s.e().writer.write();
-  expect(adams(s)).toEqual([
-    ["ana@agency.example", "contacted"],
-    ["bo@agency.example", "contacted"],
-    ["cy@agency.example", "contacted"],
-    ["di@agency.example", "contacted"],
-    ["ed@agency.example", "skipped"],
-  ]);
+  expect(await s.decided("approved", bo, { edited: { text: "Hello Bo, a shorter one.", subject: "A question" } })).toEqual({});
+  await s.decided("approved", cy, { edited: { text: "Hello from Adam, for cy@agency.example.", subject: "A question" } });
+  await s.decided("skipped", idOf(s, "di@agency.example"));
+  expect(s.e().drafts.toLearn().map((d) => [d.draft.id, d.decision!.edited])).toEqual([[bo, { text: "Hello Bo, a shorter one.", subject: "A question" }]]);
+  // Its job says nothing of what happens after approval: nothing waits to be finished.
+  expect(s.e().drafts.toFinish()).toEqual([]);
+  expect(s.e().drafts.waiting()).toBe(0);
+  expect(rejected(s)).toEqual([]);
 });
 
-test("rejected: the claim is kept and the recipient and correction go to the next run's prompt; a failed run keeps them for its try again, a run that drafts them marks the draft after a correction, a run that doesn't lets them go", async () => {
+test("rejected: the recipient and correction go to the next run's prompt; a failed run keeps them for its try again, a run that drafts them marks the draft after a correction, a run that doesn't lets them go", async () => {
   const s = await started([{ kind: "fork", text: RUN, calls: [draftTo("ana@agency.example"), draftTo("bo@agency.example")], reply: "done" }]);
   await runAt(s, "2026-11-26T09:01:00Z");
   await s.decided("rejected", idOf(s, "ana@agency.example"), { correction: "Name their newest project." });
   await s.decided("rejected", idOf(s, "bo@agency.example"), { correction: "Too long." });
-  const rejected = () => JSON.parse(fs.readFileSync(path.join(s.dir, "rejected-for-the-next-run.json"), "utf8")).recipients.map((r: { prospect: string }) => r.prospect);
-  expect(rejected()).toEqual(["ana@agency.example", "bo@agency.example"]);
-  await until(() => adams(s).length === 2);
-  expect(adams(s)).toEqual([
-    ["ana@agency.example", "claimed"],
-    ["bo@agency.example", "claimed"],
-  ]);
+  expect(rejected(s)).toEqual(["ana@agency.example", "bo@agency.example"]);
 
   // A run that fails keeps them for its try again; its prompt carried them.
   s.rules([...GROUNDS, { kind: "fork", text: RUN, exit: true }]);
   expect((await runAt(s, "2026-11-27T09:01:00Z")).outcome).toBe("failed");
   const prompt = s.claude().filter((x) => x.kind === "fork" && x.text?.includes(RUN)).at(-1)!.text!;
   expect(prompt).toContain("ana@agency.example>: Name their newest project.");
-  expect(rejected()).toEqual(["ana@agency.example", "bo@agency.example"]);
+  expect(rejected(s)).toEqual(["ana@agency.example", "bo@agency.example"]);
 
-  // Its try again drafts ana again (after a correction) but not bo, whose kept claim is let go.
+  // Its try again drafts ana again (after a correction) but not bo, who is let go.
   s.rules([...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example")], reply: "done" }]);
   const retry = await runAt(s, "2026-11-27T09:11:00Z");
   expect(retry).toMatchObject({ wasTheTryAgain: true, drafts: 1 });
   expect(s.e().drafts.toSend().flatMap((x) => x.drafts).find((d) => d.to?.address === "ana@agency.example")!.afterACorrection).toBe(true);
-  expect(rejected()).toEqual([]);
-  await until(() => !adams(s).some(([p]) => p === "bo@agency.example"), 30000, "bo released");
+  expect(rejected(s)).toEqual([]);
 });
 
-test("expired: the claim is released, and a late decision is still applied, even 29 days past its expiry", async () => {
+test("expired: no longer waiting, and a late decision is still applied, even 29 days past its expiry", async () => {
   const s = await started([{ kind: "fork", text: RUN, calls: [draftTo("ana@agency.example"), draftTo("bo@agency.example")], reply: "done" }]);
   await runAt(s, "2026-11-26T09:01:00Z");
   const ana = idOf(s, "ana@agency.example");
   const bo = idOf(s, "bo@agency.example");
   s.clock.t = Date.parse("2026-11-28T10:00:00Z");
   await s.e().drafts.tidy();
-  await until(() => adams(s).length === 0, 30000, "claims released");
   expect(s.e().drafts.waiting()).toBe(0);
-  expect(await s.decided("approved", ana)).toEqual({ whoWasContacted: "marked" });
+  expect(await s.decided("approved", ana)).toEqual({});
   s.clock.t = Date.parse("2026-12-27T09:00:00Z");
   await s.e().drafts.tidy();
-  expect(await s.decided("skipped", bo)).toEqual({});
-  await until(() => adams(s).length === 2, 30000, "late decisions applied");
-  expect(adams(s)).toEqual([
-    ["ana@agency.example", "contacted"],
-    ["bo@agency.example", "skipped"],
-  ]);
+  expect(await s.decided("rejected", bo)).toEqual({});
+  expect(rejected(s)).toEqual(["bo@agency.example"]);
 });
 
-test("decisions are applied one at a time, so the same rejection twice at once is applied once; a late rejection of an expired draft releases no claim a newer draft to the same person holds", async () => {
+test("decisions are applied one at a time, so the same rejection twice at once is applied once; the next run can't draft its recipient while a newer draft to them waits", async () => {
   const s = await started([{ kind: "fork", text: RUN, calls: [draftTo("ana@agency.example")], reply: "done" }]);
-  const rejected = () => JSON.parse(fs.readFileSync(path.join(s.dir, "rejected-for-the-next-run.json"), "utf8")).recipients.map((r: { prospect: string }) => r.prospect);
   await runAt(s, "2026-11-26T09:01:00Z");
   const first = idOf(s, "ana@agency.example");
-  // Expired, its claim released; the next run drafts ana again, and claims her.
+  // Expired; the next run drafts ana again.
   s.clock.t = Date.parse("2026-11-28T10:00:00Z");
   await s.e().drafts.tidy();
-  await until(() => adams(s).length === 0, 30000, "released");
   await runAt(s, "2026-11-29T09:01:00Z");
-  expect(adams(s)).toEqual([["ana@agency.example", "claimed"]]);
 
   // The first draft's rejection comes late, twice at once.
   const [a, b] = await Promise.all([s.decided("rejected", first), s.decided("rejected", first)]);
   expect(b).toEqual(a);
-  expect(rejected()).toEqual(["ana@agency.example"]);
-  // The next run carries her, can't draft her while the newer draft waits, and ends: the newer draft's claim stays.
+  expect(rejected(s)).toEqual(["ana@agency.example"]);
   await runAt(s, "2026-11-30T09:01:00Z");
   expect(s.results().at(-1)).toBe("A draft to ana@agency.example waits for your owner already: pick another.");
-  expect(rejected()).toEqual([]);
-  await s.e().writer.write();
-  expect(adams(s)).toEqual([["ana@agency.example", "claimed"]]);
+  expect(rejected(s)).toEqual([]);
 });
 
 test("learning from a rejection: the employee's fork and each expert taught count their own failed tries, so one giving up leaves the rest waiting; 30 days past its expiry the draft goes, learned from or not", async () => {
-  const dir = path.join(tempRoot(), "employee");
-  const clock = { t: Date.parse("2026-11-26T09:00:00Z") };
-  const writer = { fetch: async () => ({ ok: true as const }), lookUp: () => ({ mine: null, others: [] }), add: async () => {}, write: async () => ({ pushed: true as const, someoneElseHad: [], contactedTwice: [] }) };
-  const d = createEmployeeDraftsHere({ dir, writer, account: () => ADAM, now: () => clock.t, log: () => {} });
-  await d.load();
-  const answers = { "adams-writing": [{ question: "How does Adam open?", answer: "With their newest project.", files: [{ path: "voice.md" }] }] };
-  expect(await d.leave("r1", { text: "Hello Ana.", to: { name: "Ana", address: "ana@agency.example" } }, 10, answers)).toBe("Left draft 1 of 10.");
-  await d.endRun("r1", { held: new Set(), dropped: new Set(), expiresAt: "2026-11-28T09:00:00.000Z", outcome: "ran" });
-  const id = d.toSend()[0]!.drafts[0]!.id;
-  await d.decide({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: id, by: ADAM, at: "2026-11-26T10:00:00.000Z", decision: "rejected", correction: "Shorter.", teach: ["adams-writing"] });
+  const { dir, clock, d, id, decided } = await oneDraft(false);
+  await decided("rejected", { correction: "Shorter.", teach: ["adams-writing"] });
   // The employee's fork fails twice and gives up; the expert, whose instance wasn't ready each time, still waits.
   await d.learned([id], "employee", false);
   expect(d.toLearn()[0]!.learning).toEqual({ employee: false, experts: [], tries: { employee: 1 } });
@@ -171,5 +134,28 @@ test("learning from a rejection: the employee's fork and each expert taught coun
   clock.t = Date.parse("2026-12-28T09:01:00Z");
   await d.tidy();
   expect(d.toLearn()).toEqual([]);
+  expect(JSON.parse(fs.readFileSync(path.join(dir, "drafts-waiting.json"), "utf8")).drafts).toEqual([]);
+});
+
+test("after approval: an approved draft of a job that says what happens after approval waits to be finished; each state goes to the office once, one not over yet again on a new connection; one running as the runner stopped failed and never starts again; its last state sent, the draft goes", async () => {
+  const { dir, make, d, id, decided } = await oneDraft(true);
+  await decided("approved");
+  expect(d.toFinish().map((x) => x.draft.id)).toEqual([id]);
+  expect(d.afterApprovalToSend(false)).toEqual([]);
+  await d.finishing(id, "running");
+  expect(d.toFinish()).toEqual([]);
+  expect(d.afterApprovalToSend(false)).toEqual([{ draft: id, state: "running" }]);
+  await d.afterApprovalSent(id, "running");
+  expect(d.afterApprovalToSend(false)).toEqual([]);
+  expect(d.afterApprovalToSend(true)).toEqual([{ draft: id, state: "running" }]);
+  await d.written();
+
+  // The runner stopped as it ran.
+  const again = make();
+  await again.load();
+  expect(again.toFinish()).toEqual([]);
+  expect(again.afterApprovalToSend(false)).toEqual([{ draft: id, state: "failed", why: STOPPED_AFTER_APPROVAL }]);
+  await again.afterApprovalSent(id, "failed");
+  await again.written();
   expect(JSON.parse(fs.readFileSync(path.join(dir, "drafts-waiting.json"), "utf8")).drafts).toEqual([]);
 });

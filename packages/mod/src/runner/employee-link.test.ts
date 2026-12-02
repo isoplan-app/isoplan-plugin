@@ -1,5 +1,5 @@
-// One office's employee link with its record link (protocol 0.19.0, isoplan-app#341): the gate, the
-// job published and listed, its runs and drafts, and what the office's answers do, with this
+// One office's employee link with its record link (isoplan-app#341): the gate, the job published and
+// listed, its runs and drafts, what happens after approval, and what the office's answers do, with this
 // computer's employee (employee-fixture.ts) and expert stack (expert-stack-fixture.ts) against a
 // stand-in office.
 
@@ -54,7 +54,6 @@ async function stack(job: Record<string, unknown> = {}, rules: EmployeeRule[] = 
   const t = { s, c, ties, link, types, jobDefinitions, health, published };
   return t;
 }
-const adams = (rows: { sender: string; prospect: string; state: string }[]) => rows.filter((r) => r.sender === "Adam").map((r) => [r.prospect, r.state]);
 
 test("nothing of the family, and no job, on a connection whose directory doesn't take employees; on one that does, its job, then its row in the listing, then its runs and drafts, each message as the protocol has it", async () => {
   const t = await stack();
@@ -86,8 +85,25 @@ test("nothing of the family, and no job, on a connection whose directory doesn't
   t.c.take({ type: "employee-drafts-received", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, run: drafts.run, kept: drafts.drafts.map((d) => d.id), refused: [] });
   t.c.take({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: drafts.drafts[0]!.id, by: ADAM, at: "2026-11-26T10:00:00.000Z", decision: "approved" });
   await until(() => t.c.of("employee-draft-decision-applied").length === 1, 30000, "the decision answered");
-  expect(t.c.of("employee-draft-decision-applied")[0]).toMatchObject({ draft: drafts.drafts[0]!.id, whoWasContacted: "marked" });
+  expect(t.c.of("employee-draft-decision-applied")[0]).toEqual({ type: "employee-draft-decision-applied", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: drafts.drafts[0]!.id });
   for (const m of t.c.sent.get(SERVER)!.filter((x) => x.type.startsWith("employee-") || ("definition" in x && x.definition.job))) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
+});
+
+test("what happens after an approval goes to the office as each state comes, as the protocol has it", async () => {
+  const t = await stack({ afterApproval: { brief: "Send it from my mail.", tools: ["WebFetch"] } }, [...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example")], reply: "done" }, { kind: "fork", text: "now do what happens after approval", reply: "done" }]);
+  await t.s.ready();
+  await t.published();
+  t.s.clock.t = Date.parse("2026-11-26T09:01:00Z");
+  await until(async () => (await t.s.e().runs!.tick(), t.c.of("employee-drafts").length > 0), 60000, "its drafts sent");
+  const draft = t.c.of("employee-drafts")[0]!.drafts[0]!;
+  t.c.take({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: draft.id, by: ADAM, at: "2026-11-26T10:00:00.000Z", decision: "approved" });
+  await until(() => t.c.of("employee-draft-after-approval").some((m) => m.state === "finished"), 60000, "finished sent");
+  const sent = t.c.of("employee-draft-after-approval");
+  expect(sent.map((m) => [m.key, m.expertRecordId, m.draft, m.state])).toEqual([
+    ["adams-outreach", RECORD, draft.id, "running"],
+    ["adams-outreach", RECORD, draft.id, "finished"],
+  ]);
+  for (const m of sent) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
 });
 
 test("a job whose brief has an email address is never published, its health log naming the brief; runs-elsewhere stops its runs here with its words", async () => {
@@ -113,7 +129,7 @@ test("a job whose brief has an email address is never published, its health log 
 });
 
 test("a rejection's correction becomes what it learned and goes to its record on its office as what an instance learns does, with no files, as the protocol has it", async () => {
-  const t = await stack({}, [...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example")], reply: "done" }, { kind: "fork", text: "Your owner rejected these drafts", reply: "<learned>Name the agency's newest project in the first line.</learned>" }]);
+  const t = await stack({}, [...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example")], reply: "done" }, { kind: "fork", text: "Your owner corrected these drafts", reply: "<learned>Name the agency's newest project in the first line.</learned>" }]);
   await t.s.ready();
   await t.published();
   t.s.clock.t = Date.parse("2026-11-26T09:01:00Z");
@@ -143,32 +159,23 @@ test("its owner's Try again from the floor grounds a failed employee again; with
   expect(t.s.e().trunk).toBeNull();
 });
 
-test("deleted on the floor during a run: the run ends first, every claim it held is released, a rejected recipient's kept one too, its job file is moved aside, and its trunks' transcripts and its folder are gone", async () => {
+test("deleted on the floor during a run: the run ends first, its job file is moved aside, and its trunks' transcripts and its folder are gone", async () => {
   const t = await stack({}, [...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example"), draftTo("bo@agency.example")], reply: "done" }]);
   await t.s.ready();
   await t.published();
   t.s.clock.t = Date.parse("2026-11-26T09:01:00Z");
   await until(async () => (await t.s.e().runs!.tick(), t.c.of("employee-drafts").length > 0), 60000, "its drafts sent");
-  const ana = t.c.of("employee-drafts")[0]!.drafts.find((d) => d.to?.address === "ana@agency.example")!;
-  t.c.take({ type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft: ana.id, by: ADAM, at: "2026-11-26T10:00:00.000Z", decision: "rejected", correction: "Too generic.", teach: [] });
-  await until(() => t.c.of("employee-draft-decision-applied").length === 1, 30000, "the rejection applied");
   // Its next run leaves a draft to cy@ and is still going when it is deleted.
   t.s.rules([...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("cy@agency.example")], hang: true }]);
   t.s.clock.t = Date.parse("2026-11-27T09:01:00Z");
   await t.s.e().runs!.tick();
   await until(() => t.s.results().filter((r) => r === "Left draft 1 of 10.").length === 2, 60000, "the run's draft left");
-  await t.s.e().writer.write();
-  expect(adams(t.s.onRemote())).toEqual([
-    ["ana@agency.example", "claimed"],
-    ["bo@agency.example", "claimed"],
-  ]);
   const transcripts = () => fs.readdirSync(path.join(t.s.claudeDir, "projects", "fake")).filter((x) => x.endsWith(".jsonl"));
   expect(transcripts().length).toBeGreaterThan(0);
 
   t.c.take({ type: "expert-deleted", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, by: ADAM });
   await until(() => t.s.logs.some((l) => l.startsWith("employee adams-outreach: deleted, with its trunks")), 60000, "deleted");
   expect(t.s.employees.get("adams-outreach")).toBeNull();
-  expect(adams(t.s.onRemote())).toEqual([]);
   expect(fs.readdirSync(path.join(t.s.claudeDir, "isoplan", "deleted-employees"))).toEqual([expect.stringMatching(/^adams-outreach-\d+\.json$/)]);
   expect(fs.existsSync(path.join(t.s.employeesDir, "adams-outreach.json"))).toBe(false);
   expect(transcripts()).toEqual([]);

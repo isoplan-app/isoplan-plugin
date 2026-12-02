@@ -136,7 +136,7 @@ import { createEmployees, employeeIgnored, type Employees } from "./employees.js
 import { createJobFromSessionsModelCall } from "./job-from-sessions-model-call.js";
 import { createJobsStartedByHand, type JobsStartedByHand } from "./jobs-started-by-hand.js";
 import { createMakeAnEmployee } from "./make-an-employee.js";
-import { createOffersToMakeAnEmployee, type OffersToMakeAnEmployee } from "./offers-to-make-an-employee.js";
+import { createEmployeeCreationSuggestions, employeeDoesIt, type EmployeeCreationSuggestions } from "./employee-creation-suggestions.js";
 import { bindWhatEmployeesLearned, whatWasLearnedOfExpertsAndEmployees } from "./what-was-learned-of-employees.js";
 import { readJson } from "./expert-state.js";
 import { createPipeServer, type Hooked } from "../pipe/server.js";
@@ -300,7 +300,7 @@ async function worker(): Promise<number> {
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
-    onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), offersToMakeAnEmployeeOnceStarted?.rehooked(session)),
+    onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
@@ -331,7 +331,7 @@ async function worker(): Promise<number> {
   const employeesDir = path.join(isoplanDir, "employees");
   let employees: Employees | null = null;
   let jobsStartedByHandOnceStarted: JobsStartedByHand | null = null;
-  let offersToMakeAnEmployeeOnceStarted: OffersToMakeAnEmployee | null = null;
+  let employeeCreationSuggestionsOnceStarted: EmployeeCreationSuggestions | null = null;
   const reporting = watchSessions<Hooked>({
     claudeDir,
     io,
@@ -354,7 +354,7 @@ async function worker(): Promise<number> {
       const expertCreationSuggestionSignals = {
         areas: (s: Parameters<ExpertCreationSuggestions["seen"]>[0]) => expertCreationSuggestionsOnceStarted?.seen(s),
         corrected: (key: string, text: string, reply: string | null) => expertCreationSuggestionsOnceStarted?.corrected(sessionId, key, text, reply) ?? null,
-        // How the session started, for the offers to make an employee (jobs-started-by-hand.ts).
+        // How the session started, for the employee creation suggestions (jobs-started-by-hand.ts).
         startedByHand: (s: Parameters<JobsStartedByHand["seen"]>[0]) => void jobsStartedByHandOnceStarted?.seen(s).catch((err: Error) => log(`couldn't count how a session started: ${err.message}`)),
       };
       try {
@@ -418,7 +418,7 @@ async function worker(): Promise<number> {
   const namer = createNamer({ binary, settings, system: () => fs.readFile(path.join(appDir, "prompts", "naming.md"), "utf8"), log });
   // An expert creation suggestion's draft and the correction check, local model calls as naming is (expert-creation-suggestion-model-calls.ts).
   const expertCreationSuggestionModelCalls = createExpertCreationSuggestionModelCalls({ binary, prompt: (name) => fs.readFile(path.join(appDir, "prompts", name), "utf8"), log });
-  // The job an offer to make an employee writes from its sessions, a local model call as those are (job-from-sessions-model-call.ts).
+  // The job an employee creation suggestion writes from its sessions, a local model call as those are (job-from-sessions-model-call.ts).
   const jobFromSessions = createJobFromSessionsModelCall({ binary, prompt: () => fs.readFile(path.join(appDir, "prompts", "employee-job-from-sessions.md"), "utf8"), log });
   let driver: Driver | null = null;
   // However the worker ends, its forks, naming calls, expert creation suggestions' model calls and driven sessions end with it.
@@ -695,12 +695,6 @@ async function worker(): Promise<number> {
     expertHasKey,
     // The subjects of the job's experts, as this computer's instances of them have them.
     expertsOf: (key) => (employeesOnThisComputer.get(key)?.file?.job.experts ?? []).map((k) => ({ key: k, subject: hosted.running(k)?.file.subject ?? "not set up on this computer yet" })),
-    // This computer's experts whose record is of the employee's project, for the warning that one's area covers its file of who was contacted.
-    expertAreasOf: (key) => {
-      const project = employeesOnThisComputer.get(key)?.project;
-      if (!project) return [];
-      return hosted.all().flatMap((x) => (servers.some((s) => instances.heldOn(s, x.key)?.record?.definition.project.id === project) ? [{ expert: x.key, areas: x.file.areas }] : []));
-    },
     ask: async (key, run, expert, question, deadline) => {
       const server = employeeTies.serverOf(key);
       if (!server || !askForARun) return { text: `Expert ${expert}: Isoplan's runner can't ask it now. Carry on without it.` };
@@ -816,7 +810,7 @@ async function worker(): Promise<number> {
   expertQuestionsOnceStarted = expertQuestions;
   askForARun = (r) => expertQuestions.askForAnEmployeeRun(r);
 
-  // Each office's employee link (employee-link.ts): runs, drafts and decisions, offers to make an employee, and making one from the floor.
+  // Each office's employee link (employee-link.ts): runs, drafts and decisions, what happens after approval, employee creation suggestions, and making one from the floor.
   const employeeLinks = new Map<string, EmployeeLink>();
   answering.forEach((office, index) => {
     employeeLinks.set(office.server, createEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: employeesOnThisComputer, ties: employeeTies, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
@@ -830,8 +824,8 @@ async function worker(): Promise<number> {
     }
     return null;
   };
-  const offersToMakeAnEmployee = createOffersToMakeAnEmployee({
-    file: path.join(isoplanDir, "runner", "offers-to-make-an-employee.json"),
+  const employeeCreationSuggestions = createEmployeeCreationSuggestions({
+    file: path.join(isoplanDir, "runner", "employee-creation-suggestions.json"),
     projectsDir: path.join(claudeDir, "projects"),
     claudeDir,
     account,
@@ -848,18 +842,19 @@ async function worker(): Promise<number> {
       const read = (await readJson(path.join(isoplanDir, "runner", "expert-questions-asked-here.json"))) as { questions?: { session?: string; key?: string }[] } | null;
       return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key!))];
     },
-    madeHere: () => false,
+    // An employee here whose job names the skill the job was started with does it already.
+    madeHere: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
     hooked: (session) => pipe?.hooked(session) ?? null,
     log,
   });
-  await offersToMakeAnEmployee.load();
-  offersToMakeAnEmployeeOnceStarted = offersToMakeAnEmployee;
+  await employeeCreationSuggestions.load();
+  employeeCreationSuggestionsOnceStarted = employeeCreationSuggestions;
   const jobsStartedByHand = createJobsStartedByHand({
     file: path.join(isoplanDir, "runner", "jobs-started-by-hand.json"),
     claudeDir,
     settings: async () => (await settings()).employees,
     helperPrompts: async () => (await config()).helperPrompts,
-    onRhythm: (startedWith, rhythm, starts) => void offersToMakeAnEmployee.rhythm(startedWith, rhythm, starts).catch((err: Error) => log(`couldn't offer to make an employee: ${err.message}`)),
+    onRhythm: (startedWith, rhythm, starts) => void employeeCreationSuggestions.rhythm(startedWith, rhythm, starts).catch((err: Error) => log(`couldn't suggest making an employee: ${err.message}`)),
     log,
   });
   await jobsStartedByHand.load();
@@ -868,6 +863,7 @@ async function worker(): Promise<number> {
     account,
     employees: employeesOnThisComputer,
     ties: employeeTies,
+    env: process.env,
     expertHasKey,
     checkoutOf: (server, project) => checkoutFor(indexOf(server), project),
     clone: (url, project) => isoplanClone({ url }, project),
@@ -888,10 +884,10 @@ async function worker(): Promise<number> {
   });
   for (const [server, link] of employeeLinks) {
     link.handle({
-      offerEnded: (m) => offersToMakeAnEmployee.ended(server, m),
-      offerJobWanted: (m) => void offersToMakeAnEmployee.jobWanted(server, m).catch((err: Error) => log(`couldn't send the job of an offer to make an employee: ${err.message}`)),
+      suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
+      suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err: Error) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
       make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err: Error) => log(`couldn't make an employee: ${err.message}`)),
-      opened: () => offersToMakeAnEmployee.opened(server),
+      opened: () => employeeCreationSuggestions.opened(server),
     });
   }
   const drive: Driver = createDriver({

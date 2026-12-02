@@ -235,7 +235,7 @@ export interface ReportSessionOptions {
   areas?: (seen: SessionAreas) => void;
   /** Whether the person's message corrected the agent, the runner's local model's word, or null while unknown (claude-code.ts ReadInput). */
   corrected?: (key: string, text: string, reply: string | null) => boolean | null;
-  /** Each pass, once per office that takes the session's repo: its person's first messages, for the runner's offers to make an employee (isoplan-app#341). Never sent. */
+  /** Each pass, once per office that takes the session's repo: its person's first messages, for the runner's employee creation suggestions (isoplan-app#341). Never sent. */
   startedByHand?: (s: { server: string; bare: string; cwd: string; project: Project; at: number; messages: FirstMessage[] }) => void;
 }
 
@@ -844,7 +844,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         }
       }
     }
-    // The person's first messages, for the runner's offers to make an employee: only where an office takes the repo.
+    // The person's first messages, for the runner's employee creation suggestions: only where an office takes the repo.
     const first = read.firstMessages;
     if (o.startedByHand && first?.messages.length) {
       for (const run of taking) {
@@ -852,7 +852,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         try {
           o.startedByHand({ server: run.office.server, bare: sessionId, cwd, project: run.home, at: first.at, messages: first.messages });
         } catch (err) {
-          emit({ type: "log", text: `couldn't look at how this session started for an offer to make an employee: ${await c.message(err)}` });
+          emit({ type: "log", text: `couldn't look at how this session started for an employee creation suggestion: ${await c.message(err)}` });
         }
       }
     }

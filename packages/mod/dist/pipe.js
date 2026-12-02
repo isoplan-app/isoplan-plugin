@@ -10330,6 +10330,15 @@ const RUNNER_FILES = [
 	"prompts/correction.md",
 	"prompts/expert-draft.md",
 	"prompts/task-session.md",
+	"prompts/employee-grounding.md",
+	"prompts/employee-read.md",
+	"prompts/employee-grounding-what-it-learned.md",
+	"prompts/employee-run.md",
+	"prompts/employee-correction.md",
+	"prompts/employee-what-it-learned.md",
+	"prompts/expert-correction.md",
+	"prompts/employee-job-from-sessions.md",
+	"prompts/employee-after-approval.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

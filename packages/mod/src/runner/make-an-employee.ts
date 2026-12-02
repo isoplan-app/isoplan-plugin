@@ -6,12 +6,15 @@
 // (expert-instance.ts, the one click covering them), waiting for their set-ups to end, so the
 // employee's grounding has their subjects and its first run can ask them; then the definition is
 // checked against the secret and personal-data patterns (a match fails it naming the field, before
-// anything is written); the job file is written whole (employee-file.ts `jobFileText`), which the
-// registry picks up and its office's link publishes; `grounding`; `ready` once it is grounded and
-// published, and its first run starts at once; or `failed` with why, the office's refusal of its job
-// included. A failure after the file was written removes it. What a failure says on the floor is
-// secret-checked, and an error that isn't one of its own words (a file this computer couldn't write)
-// says only that runner.log has it, since its words can name this computer's folders.
+// anything is written), and its tools against this computer's (job-tools-on-this-computer.ts: a tool
+// it lacks fails it, saying which and why, before anything is written); the job file is written whole
+// (employee-file.ts `jobFileText`), which the registry picks up and its office's link publishes;
+// `grounding`; `ready` once it is grounded and published, and its first run starts at once; or
+// `failed` with why, the office's refusal of its job included. A making that failed leaves nothing
+// behind: after the file was written, the runner removes it, the employee's tie and its folder, and
+// the office deletes the record it published. What a failure says on the floor is secret-checked, and
+// an error that isn't one of its own words (a file this computer couldn't write) says only that
+// runner.log has it, since its words can name this computer's folders.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -22,13 +25,16 @@ import { definitionCheck, type EmployeeTies } from "./employee-ties.js";
 import type { Employees } from "./employees.js";
 import { renamed } from "./expert-checkout.js";
 import { CLONE_WORDS_HELD } from "./expert-instance.js";
+import { jobToolsOnThisComputer, jobToolsPlaces } from "./job-tools-on-this-computer.js";
 import { findOrCloneProjectCheckoutForExpert } from "./project-checkout-for-expert.js";
 import type { CheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js";
 
 export interface MakeAnEmployeeOptions {
   account: { id: string; name: string };
-  employees: Pick<Employees, "refresh" | "stateOf" | "runNow" | "jobFilePath" | "get">;
-  ties: Pick<EmployeeTies, "tiedAndPublished" | "blocked" | "refused">;
+  employees: Pick<Employees, "refresh" | "stateOf" | "runNow" | "jobFilePath" | "get" | "remove">;
+  ties: Pick<EmployeeTies, "tiedAndPublished" | "blocked" | "refused" | "forget">;
+  /** The environment Claude Code runs in here: where its config and the person's skills are, for the job's tools. */
+  env: Record<string, string | undefined>;
   /** Whether an expert file or instance file here has the key. */
   expertHasKey: (key: string) => boolean;
   /** This computer's checkout of `project`, as the office `server` takes it; null when it has none. */
@@ -93,6 +99,8 @@ export function createMakeAnEmployee(o: MakeAnEmployeeOptions): MakeAnEmployee {
         }
         const hit = await definitionCheck(d, o.check);
         if (hit) return say("failed", hit === "unreadable" ? "the secret or personal-data patterns can't be read on this computer, so nothing was made" : hit.why);
+        const tools = await jobToolsOnThisComputer(d.job!, jobToolsPlaces(o.env, found.folder));
+        if (!tools.ok) return say("failed", (await o.scan(tools.why)) ? WORDS_HELD : tools.why);
         const file = o.employees.jobFilePath(key);
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(`${file}.${process.pid}.tmp`, jobFileText(d, found.folder));
@@ -103,7 +111,7 @@ export function createMakeAnEmployee(o: MakeAnEmployeeOptions): MakeAnEmployee {
         say("grounding");
         for (const end = Date.now() + waitMs; ; await wait()) {
           const state = o.employees.stateOf(key);
-          if (state?.state === "failed") throw new MakingFailed(state.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : "its grounding failed; this computer's health log for it says why");
+          if (state?.state === "failed") throw new MakingFailed(state.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : (state.shown ?? "its grounding failed; this computer's health log for it says why"));
           if (state?.state === "ready" && o.ties.tiedAndPublished(key)) break;
           const blocked = o.ties.blocked(key);
           if (blocked && blocked !== "project") throw new MakingFailed(blocked);
@@ -115,7 +123,11 @@ export function createMakeAnEmployee(o: MakeAnEmployeeOptions): MakeAnEmployee {
         void o.employees.runNow(key);
       } catch (err) {
         o.log(`employee ${key}: couldn't be made: ${(err as Error).message}`);
-        if (written) await fs.rm(o.employees.jobFilePath(key), { force: true }).catch(() => {});
+        if (written) {
+          await fs.rm(o.employees.jobFilePath(key), { force: true }).catch(() => {});
+          o.ties.forget(key);
+          await o.employees.remove(key).catch((err: Error) => o.log(`employee ${key}: couldn't remove what its making left: ${err.message}`));
+        }
         const words = err instanceof MakingFailed ? err.message : FAILED_HERE;
         say("failed", (await o.scan(words)) ? WORDS_HELD : words);
       } finally {

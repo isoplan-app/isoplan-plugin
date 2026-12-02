@@ -15,7 +15,7 @@ function setUp() {
   const j = createJobsStartedByHand({
     file: path.join(claudeDir, "isoplan", "runner", "jobs-started-by-hand.json"),
     claudeDir,
-    settings: async () => ({ offerAfter: { daysOfTheLastSeven: 4, weeksRunning: 3 }, rememberStartsDays: 30 }),
+    settings: async () => ({ suggestAfter: { daysOfTheLastSeven: 4, weeksRunning: 3 }, rememberStartsDays: 30 }),
     helperPrompts: async () => ["Summarise this diff"],
     now: () => NOW,
     onRhythm: (startedWith, rhythm) => void offered.push({ startedWith, rhythm }),

@@ -17,9 +17,8 @@
 // - One try again: a run that failed is tried again once, `tryAgainAfterMinutes` later, if still
 //   inside its window; a second failure isn't.
 // - At start, a run this file names as running whose end wasn't done gets its end (its drafts
-//   scanned, claimed and sent), and counts as failed, so its try again finds their recipients claimed.
-//   That end is in the background, as a run is: nothing is due before it is done, and git's time
-//   doesn't hold the runner's start.
+//   scanned and sent), and counts as failed. That end is in the background, as a run is: nothing is
+//   due before it is done.
 // - `stop` starts no more runs, and the run under way ends as it would, its end done; `close`, as the
 //   runner stops, leaves the end of the run under way to the next start.
 
@@ -65,7 +64,7 @@ export interface EmployeeRunsOptions {
   /** `closed`: whether the runner is stopping, so the run leaves its end to the next start. */
   run: (run: string, scheduledFor: number, closed: () => boolean) => Promise<RunOutcome>;
   /** The end of a run the runner died in. */
-  endLeftover: (run: string) => Promise<{ drafts: number; heldBySecretCheck: number; someoneElseHad: number }>;
+  endLeftover: (run: string) => Promise<{ drafts: number; heldBySecretCheck: number }>;
   scan: (text: string) => Promise<string | null>;
   now?: () => number;
   log: (text: string) => void;
@@ -139,14 +138,14 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     try {
       out = await o.run(run, scheduledFor, () => closed);
     } catch (err) {
-      out = { outcome: "failed", why: `the runner failed: ${(err as Error).message}`, drafts: 0, heldBySecretCheck: 0, someoneElseHad: 0, startedAt: since };
+      out = { outcome: "failed", why: `the runner failed: ${(err as Error).message}`, drafts: 0, heldBySecretCheck: 0, startedAt: since };
     }
     if (closed) return;
     const endedAt = now();
     s().dayMinutes = [...s().dayMinutes.filter((x) => endedAt - x.at < DAY), { at: endedAt, minutes: (endedAt - since) / 60000 }];
     const tryAgainAt = out.outcome === "failed" && !wasTheTryAgain ? endedAt + (await o.tryAgainAfterMinutes()) * 60000 : null;
     const retries = tryAgainAt !== null && tryAgainAt < windowEnd(scheduledFor);
-    end({ run, scheduledFor, startedAt: out.startedAt, endedAt, outcome: out.outcome, ...(out.limit && { limit: out.limit }), drafts: out.drafts, heldBySecretCheck: out.heldBySecretCheck, someoneElseHad: out.someoneElseHad, ...(out.why && { why: await why(out.why) }), ...(retries && { tryingAgainAt: tryAgainAt! }), ...(wasTheTryAgain && { wasTheTryAgain: true as const }) });
+    end({ run, scheduledFor, startedAt: out.startedAt, endedAt, outcome: out.outcome, ...(out.limit && { limit: out.limit }), drafts: out.drafts, heldBySecretCheck: out.heldBySecretCheck, ...(out.why && { why: await why(out.why) }), ...(retries && { tryingAgainAt: tryAgainAt! }), ...(wasTheTryAgain && { wasTheTryAgain: true as const }) });
     s().running = null;
     s().tryAgain = retries ? { scheduledFor, at: tryAgainAt! } : null;
     await save();
@@ -203,7 +202,7 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     if (t >= windowEnd(due)) {
       const outcome = heldBack?.scheduledFor === due ? "held-back" : "missed";
       s().lastScheduledFor = due;
-      end({ run: randomUUID(), scheduledFor: due, endedAt: t, outcome, drafts: 0, heldBySecretCheck: 0, someoneElseHad: 0 });
+      end({ run: randomUUID(), scheduledFor: due, endedAt: t, outcome, drafts: 0, heldBySecretCheck: 0 });
       heldBack = null;
       await save();
       o.log(`its run for ${new Date(due).toISOString()} was ${outcome === "missed" ? "missed: the runner wasn't running, or the employee wasn't ready, inside its window" : "held back until its window passed: too many drafts waited for its owner"}`);

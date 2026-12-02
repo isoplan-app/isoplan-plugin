@@ -3,20 +3,21 @@
 // one is made on the floor (version 1). It names the employee, this computer's checkout of its
 // project (`repo`, never sent), what it does (its subject), the model it grounds and runs with, its
 // promotion threshold, and its job, as the protocol's JobSchema says: brief, rules, documents and
-// examples, schedule, missed-run window, tools, experts, how long its drafts wait, limits, and the
-// path of its file of who was contacted. Parsed as an expert file is (expert-file.ts): plain checks,
-// no I/O, a newer version refused, a field this runner doesn't know reported, the first bad field
-// named with why.
+// examples, schedule, missed-run window, tools, experts, what happens after approval, how long its
+// drafts wait, and limits. Parsed as an expert file is (expert-file.ts): plain checks, no I/O, a newer
+// version refused, a field this runner doesn't know reported, the first bad field named with why.
+// Whether this computer has the MCP tools and skills it names is checked where its processes start
+// (job-tools-on-this-computer.ts), and before one made on the floor is written.
 //
 // - Only the fields the file sets are in its definition (`definitionOfJob`), so a default changing in
 //   runner.json changes no definition; runner.json's `employees` block holds the defaults.
-// - A change to the job's model, brief, rules, documents, examples, tools or experts grounds a new
-//   generation before its next run (`jobFingerprint`); its schedule, window, wait, limits and file of
-//   who was contacted apply at once.
+// - A change to the job's model, brief, rules, documents, examples, tools, experts or what happens
+//   after approval grounds a new generation before its next run (`jobFingerprint`); its schedule,
+//   window, wait and limits apply at once.
 
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { areaCovers, ExpertNameSchema, JOB_TOOLS, JobSchema, MAX_EXPERT_SUBJECT_LENGTH, type ExpertDefinition, type Job, type Project } from "@isoplan/protocol";
+import { ExpertNameSchema, JobSchema, MAX_EXPERT_SUBJECT_LENGTH, type ExpertDefinition, type Job, type Project } from "@isoplan/protocol";
 
 export interface EmployeeFile {
   version: 1;
@@ -34,12 +35,12 @@ export interface EmployeeFile {
 export type ParsedEmployee = { ok: true; employee: EmployeeFile; unknown: string[] } | { ok: false; field: string; reason: string };
 
 /** The fields of a job file in the order the runner writes them. */
-const ORDER = ["version", "name", "repo", "subject", "model", "promoteAtTokens", "brief", "rules", "documents", "examples", "schedule", "missedRunWindowMinutes", "tools", "experts", "draftsWaitHours", "limits", "whoWasContacted"] as const;
-const JOB_FIELDS = ["brief", "rules", "documents", "examples", "schedule", "missedRunWindowMinutes", "tools", "experts", "draftsWaitHours", "limits", "whoWasContacted"] as const;
+const ORDER = ["version", "name", "repo", "subject", "model", "promoteAtTokens", "brief", "rules", "documents", "examples", "schedule", "missedRunWindowMinutes", "tools", "experts", "afterApproval", "draftsWaitHours", "limits"] as const;
+const JOB_FIELDS = ["brief", "rules", "documents", "examples", "schedule", "missedRunWindowMinutes", "tools", "experts", "afterApproval", "draftsWaitHours", "limits"] as const;
 const KNOWN_SCHEDULE = ["every", "at", "on", "timeZone"];
 const KNOWN_LIMITS = ["runMinutes", "dayMinutes", "runTokens", "dayTokens", "draftsPerRun"];
+const KNOWN_AFTER_APPROVAL = ["brief", "tools"];
 
-export const ONLY_JOB_TOOLS = `a job may only use ${JOB_TOOLS.slice(0, -1).join(", ")} and ${JOB_TOOLS.at(-1)}: nothing it does may send, post, merge or pay`;
 export const JOB_NEEDS_READ = "a job needs Read to read its documents";
 
 class Bad extends Error {
@@ -104,21 +105,10 @@ function parse(value: unknown, base: string): ParsedEmployee {
   const folders = (v: unknown) => (Array.isArray(v) ? v.map((x) => (typeof x === "string" && x.length > 1 ? x.replace(/\/+$/, "") : x)) : v);
 
   // The words a person can act on, before the protocol's own.
-  if (Array.isArray(o.tools)) {
-    const outside = o.tools.find((t) => !(JOB_TOOLS as readonly unknown[]).includes(t));
-    if (outside !== undefined) throw new Bad("tools", `${JSON.stringify(outside)}: ${ONLY_JOB_TOOLS}`);
-    if (!o.tools.includes("Read")) throw new Bad("tools", JOB_NEEDS_READ);
-  }
+  if (Array.isArray(o.tools) && !o.tools.includes("Read")) throw new Bad("tools", JOB_NEEDS_READ);
   if (isObject(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
-  if (typeof o.whoWasContacted === "string") {
-    for (const field of ["documents", "examples"] as const) {
-      const list = Array.isArray(o[field]) ? (folders(o[field]) as unknown[]).filter((x): x is string => typeof x === "string") : [];
-      const covering = list.find((area) => areaCovers([area], o.whoWasContacted as string));
-      if (covering) throw new Bad("whoWasContacted", `the file of who was contacted holds prospects' details, so its runs must not read it while grounding: move it out of ${covering === "." ? "the project's root, which its " + field + " cover" : covering.replace(/\/?$/, "/")}`);
-    }
-  }
 
-  const job =Object.fromEntries(JOB_FIELDS.filter((f) => o[f] !== undefined).map((f) => [f, f === "documents" || f === "examples" ? folders(o[f]) : o[f]]));
+  const job = Object.fromEntries(JOB_FIELDS.filter((f) => o[f] !== undefined).map((f) => [f, f === "documents" || f === "examples" ? folders(o[f]) : o[f]]));
   // A job may leave out the lists it has none of; its tools it must name.
   const parsed = JobSchema.safeParse({ rules: [], documents: [], examples: [], experts: [], ...job });
   if (!parsed.success) {
@@ -130,6 +120,7 @@ function parse(value: unknown, base: string): ParsedEmployee {
     ...Object.keys(o).filter((k) => !(ORDER as readonly string[]).includes(k)),
     ...(isObject(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : []),
     ...(isObject(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : []),
+    ...(isObject(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []),
   ];
   return { ok: true, employee, unknown };
 }
@@ -142,7 +133,7 @@ export function definitionOfJob(f: EmployeeFile, project: Project, defaultPromot
 /** What a new generation is grounded for: a change to any of these grounds one before the next run. */
 export function jobFingerprint(f: EmployeeFile): string {
   const j = f.job;
-  return createHash("sha256").update(JSON.stringify([f.model, j.brief, j.rules, j.documents, j.examples, j.tools, j.experts])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([f.model, j.brief, j.rules, j.documents, j.examples, j.tools, j.experts, j.afterApproval ?? null])).digest("hex");
 }
 
 /** The job file the runner writes for a definition (made on the floor, or its record edited elsewhere), with this computer's checkout as `repo`. */

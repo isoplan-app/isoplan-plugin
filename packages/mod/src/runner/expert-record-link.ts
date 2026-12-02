@@ -55,7 +55,7 @@ export interface ExpertRecordLinkOptions {
   /** Sends on the link while it is up; false when it isn't. */
   send: (m: RunnerExpertRecordMessage) => boolean;
   checkMs: number;
-  /** This computer's employees' ties to records (protocol 0.19.0): their jobs published, their rows listed. */
+  /** This computer's employees' ties to records: their jobs published, their rows listed. */
   employeeTies?: EmployeeTies;
   /** Told whenever an employee here changes, so its row in the listing does. */
   onEmployeesChange?: (listener: () => void) => void;
@@ -85,7 +85,7 @@ export interface ExpertRecordLink {
   onListingSent(listener: () => void): void;
   /** Given the office's messages of what instances learn (protocol 0.18.0). */
   onWhatWasLearned(listener: (m: WhatWasLearnedServerMessage) => void): void;
-  /** Given the office's messages of employees (protocol 0.19.0). */
+  /** Given the office's messages of employees. */
   onEmployeeMessage(listener: (m: ServerEmployeeMessage) => void): void;
 }
 
@@ -163,7 +163,7 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
       return o.log(`couldn't tell which of this computer's experts ${server} takes (${(err as Error).message}), so what it was last told stands`);
     }
     if (stopped || mine !== connection) return;
-    // Each employee of this computer tied to this server's records, only to a server that takes employees (protocol 0.19.0).
+    // Each employee of this computer tied to this server's records, only to a server that takes employees.
     if (o.employeeTies && directory?.employees) instances = [...instances, ...o.employeeTies.listingFor(server)];
     const listing: ExpertInstanceStatesMessage = { type: "expert-instance-states", v: PROTOCOL_VERSION, instances };
     const text = JSON.stringify(instances);
@@ -226,7 +226,7 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
           awaitingResult.set(key, definition);
         }
       }
-      // Employees' jobs, checked there, only on a connection whose directory said `employees` (protocol 0.19.0).
+      // Employees' jobs, checked there, only on a connection whose directory said `employees`.
       if (o.employeeTies && directory?.employees) {
         for (const { definition, basedOn } of await o.employeeTies.definitionsFor(server)) {
           const text = JSON.stringify(definition);
@@ -349,10 +349,10 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
         return queue(async () => void learnedListeners.forEach((l) => l(m)));
       case "employee-drafts-received":
       case "employee-draft-decided":
-      case "offer-to-make-an-employee-ended":
-      case "offer-to-make-an-employee-job-wanted":
+      case "employee-creation-suggestion-ended":
+      case "employee-creation-suggestion-job-wanted":
       case "make-an-employee":
-        // Employees (protocol 0.19.0), in the same order: after the directory that opened them.
+        // Employees, in the same order: after the directory that opened them.
         return queue(async () => void employeeListeners.forEach((l) => l(m)));
     }
   }

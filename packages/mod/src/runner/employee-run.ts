@@ -1,18 +1,16 @@
 // One run of an employee's job, start to end (isoplan-app#341).
 //
-// - Before the fork: the waiting changes to the file of who was contacted are pushed (a remote that
-//   refused is tried again at a run's start), which fetches the newest file, so `leave_draft` checks
-//   against it; and the read clone is fetched and moved to origin's default branch.
+// - Before the fork: the read clone is fetched and moved to origin's default branch.
 // - The fork: prompts/employee-run.md, with the rejected recipients it carries and their corrections,
-//   the path of the file of who was contacted in its folder, and what changed since its generation
-//   read; Isoplan's tools bound to this run (`ask_expert` waits for its answer; `leave_draft` keeps
-//   each draft before answering, employee-drafts-here.ts); its limits: its minutes (the
+//   what happens after approval (anything that sends or changes something outside is for then, never
+//   a run), and what changed since its generation read; its run tools (employee-claude.ts); Isoplan's
+//   tools bound to this run (`ask_expert` waits for its answer; `leave_draft` keeps each draft before
+//   answering, employee-drafts-here.ts); its limits: its minutes (the
 //   conversation's time limit, the day's minutes left counted in), its tokens and the day's (weighted
 //   as caps.ts weighs, through `onUsage`), and its context, ended near the model's window.
 // - The run's end (`endOfRun`, also for a run the runner died in, at its next start): each draft
-//   scanned for secrets (a match never leaves and is only counted); a claim per draft with a
-//   recipient, pushed, a recipient another sender claimed or contacted since dropping its draft;
-//   then the drafts go to the office (employee-link.ts). A push that fails still lets the drafts go.
+//   scanned for secrets (a match never leaves and is only counted); then the drafts go to the office
+//   (employee-link.ts).
 //   A run the runner stopped during (`closed`) leaves its end to the runner's next start.
 
 import type { JOB_LIMITS } from "@isoplan/protocol";
@@ -23,8 +21,6 @@ import type { EmployeeDraftsHere, RunAnswer } from "./employee-drafts-here.js";
 import type { EmployeeFile } from "./employee-file.js";
 import { EMPLOYEE_ROOM, loadEmployeePrompt, type EmployeeSettings, type EmployeeTrunk } from "./employee.js";
 import { fill } from "./prompts.js";
-import type { WhoWasContactedWriter } from "./who-was-contacted-writer.js";
-import { prospectOf } from "./who-was-contacted.js";
 
 export type JobLimit = (typeof JOB_LIMITS)[number];
 
@@ -34,7 +30,6 @@ export interface RunOutcome {
   why?: string;
   drafts: number;
   heldBySecretCheck: number;
-  someoneElseHad: number;
   startedAt: number;
 }
 
@@ -61,7 +56,6 @@ export interface EmployeeRunDeps {
   file: () => EmployeeFile;
   trunk: EmployeeTrunk;
   drafts: EmployeeDraftsHere;
-  writer: WhoWasContactedWriter;
   ledger: Ledger;
   settings: () => Promise<EmployeeSettings>;
   appDir: string;
@@ -77,7 +71,7 @@ export interface EmployeeRunDeps {
 /** One run: `run` its id, for the scheduled time `scheduledFor`; `closed`, whether the runner is stopping. */
 export async function runOnce(d: EmployeeRunDeps, run: string, scheduledFor: number, closed: () => boolean = () => false): Promise<RunOutcome> {
   const startedAt = d.now();
-  const leftToTheNextStart: RunOutcome = { outcome: "failed", why: "the runner stopped during the run", drafts: 0, heldBySecretCheck: 0, someoneElseHad: 0, startedAt };
+  const leftToTheNextStart: RunOutcome = { outcome: "failed", why: "the runner stopped during the run", drafts: 0, heldBySecretCheck: 0, startedAt };
   const f = d.file();
   const s = await d.settings();
   const limits = limitsOf(f, s.employees);
@@ -88,22 +82,22 @@ export async function runOnce(d: EmployeeRunDeps, run: string, scheduledFor: num
   if (daySpent >= limits.dayTokens) return { outcome: "stopped", limit: "day-tokens", ...(await endOfRun(d, run, "stopped")), startedAt };
   if (minutesLeft <= 0) return { outcome: "stopped", limit: "day-minutes", ...(await endOfRun(d, run, "stopped")), startedAt };
 
-  await d.writer.write({ runStart: true, alreadySent: alreadySent(d.drafts, run) });
   const refreshed = await d.trunk.refresh();
   if (closed()) return leftToTheNextStart;
   if (refreshed) return failed(refreshed);
 
   const zone = zoneOf(f.job.schedule);
   const carried = await d.drafts.carry(run);
-  const file = f.job.whoWasContacted ?? s.employees.whoWasContacted;
   const when = new Date(scheduledFor).toLocaleString("en-GB", { timeZone: zone, weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const prompt = fill(await loadEmployeePrompt(d.appDir, "employee-run"), {
     when,
     timeZone: zone,
     batch: String(limits.draftsPerRun),
     research: f.job.tools.includes("Agent") ? "Do your web searches and reading in Agent subagents and keep only what you need: your own context is limited.\n\n" : "",
-    rejectedAgain: carried.length ? `Your owner rejected your last draft to each of these, with a correction. Draft each again first, following its correction:\n${carried.map((r) => `- ${[r.name, r.organisation].filter(Boolean).join(", ") || "(no name)"} <${r.prospect}>: ${r.correction}`).join("\n")}\n\n` : "",
-    whoWasContacted: `The file of who was contacted is ${file} in your folder, as fetched at this run's start: skip everyone in it.\n\n`,
+    rejectedAgain: carried.length ? `Your owner rejected your last draft to each of these, with a correction. Draft each again first, following its correction:\n${carried.map((r) => `- ${[r.name, r.organisation].filter(Boolean).join(", ") || "(no name)"} <${r.address}>: ${r.correction}`).join("\n")}\n\n` : "",
+    afterApproval: f.job.afterApproval
+      ? `Once your owner approves a draft, this happens to it by itself: ${f.job.afterApproval.brief.trim()}\nSo a run never sends, posts or changes anything outside: it reads, and leaves drafts.\n\n`
+      : "Your owner finishes each draft they approve themselves. So a run never sends, posts or changes anything outside: it reads, and leaves drafts.\n\n",
     freshness: await d.trunk.freshness(),
   });
 
@@ -135,11 +129,8 @@ export async function runOnce(d: EmployeeRunDeps, run: string, scheduledFor: num
   return { outcome: "failed", why: c.failure!.detail, ...end, startedAt };
 }
 
-/** The drafts of runs before `run` that went to the office already: their claims stand whatever the file says now. */
-const alreadySent = (drafts: EmployeeDraftsHere, run: string) => new Set(drafts.toSend().flatMap((x) => (x.run === run ? [] : x.drafts.map((d) => d.id))));
-
-/** The end of a run: secret check, claims, then the drafts can go. Also for a run the runner died in. */
-export async function endOfRun(d: Pick<EmployeeRunDeps, "drafts" | "writer" | "scan" | "settings" | "file" | "now" | "log" | "key">, run: string, outcome: "ran" | "failed" | "stopped"): Promise<{ drafts: number; heldBySecretCheck: number; someoneElseHad: number }> {
+/** The end of a run: the secret check, then the drafts can go. Also for a run the runner died in. */
+export async function endOfRun(d: Pick<EmployeeRunDeps, "drafts" | "scan" | "settings" | "file" | "now" | "log" | "key">, run: string, outcome: "ran" | "failed" | "stopped"): Promise<{ drafts: number; heldBySecretCheck: number }> {
   const s = await d.settings();
   const kept = d.drafts.ofRun(run).filter((x) => !x.ended);
   const held = new Set<string>();
@@ -148,14 +139,7 @@ export async function endOfRun(d: Pick<EmployeeRunDeps, "drafts" | "writer" | "s
     if (hit) held.add(x.draft.id);
   }
   if (held.size) d.log(`employee ${d.key}: the secret check held ${held.size} of run ${run}'s drafts on this computer`);
-  const claims = kept.filter((x) => x.draft.to && !held.has(x.draft.id)).map((x) => ({ op: "claim" as const, prospect: prospectOf(x.draft.to!.address), ...(x.draft.to!.name && { name: x.draft.to!.name }), ...(x.draft.to!.organisation && { organisation: x.draft.to!.organisation }), draft: x.draft.id, at: new Date(d.now()).toISOString() }));
-  let dropped = new Set<string>();
-  if (claims.length) {
-    await d.writer.add(claims);
-    const pushed = await d.writer.write({ alreadySent: alreadySent(d.drafts, run) });
-    if (pushed.pushed) dropped = new Set(pushed.someoneElseHad);
-  }
   const waitHours = d.file().job.draftsWaitHours ?? s.employees.draftsWaitHours;
-  await d.drafts.endRun(run, { held, dropped, expiresAt: new Date(d.now() + waitHours * 3600000).toISOString(), outcome });
-  return { drafts: kept.length - held.size - dropped.size, heldBySecretCheck: held.size, someoneElseHad: dropped.size };
+  await d.drafts.endRun(run, { held, expiresAt: new Date(d.now() + waitHours * 3600000).toISOString(), outcome });
+  return { drafts: kept.length - held.size, heldBySecretCheck: held.size };
 }

@@ -37,10 +37,12 @@ async function stack(o: { refused?: string; jobFilesIn?: string } = {}) {
   const cloned: string[] = [];
   // Each look at the experts' set-ups: whether the job file was there yet. They end at the third look.
   const looks: boolean[] = [];
+  const forgotten: string[] = [];
   const make = createMakeAnEmployee({
     account: ADAM,
     employees: o.jobFilesIn ? { ...s.employees, jobFilePath: (key) => path.join(o.jobFilesIn!, `${key}.json`) } : s.employees,
-    ties: { tiedAndPublished: (key) => (s.employees.get(key) ? RECORD : null), blocked: () => null, refused: () => o.refused ?? null },
+    ties: { tiedAndPublished: (key) => (s.employees.get(key) ? RECORD : null), blocked: () => null, refused: () => o.refused ?? null, forget: (key) => void forgotten.push(key) },
+    env: { ...process.env, CLAUDE_CONFIG_DIR: s.claudeDir },
     expertHasKey: (key) => key === "adr",
     checkoutOf: async () => null,
     // Isoplan's own clone, made from the project's address: here, the project's checkout.
@@ -58,7 +60,7 @@ async function stack(o: { refused?: string; jobFilesIn?: string } = {}) {
   const said: RunnerEmployeeMessage[] = [];
   const take = (o: Partial<MakeAnEmployeeMessage> = {}, definition: ExpertDefinition = DEFINITION) => make.take(SERVER, { type: "make-an-employee", v: PROTOCOL_VERSION, request: "q1", by: ADAM, definition, ...o }, (m) => (said.push(m), true));
   const states = () => said.map((m) => (m as { state: string }).state);
-  return { s, take, said, states, setUp, cloned, looks };
+  return { s, take, said, states, setUp, cloned, looks, forgotten };
 }
 
 test("made from the floor: cloned where there is no checkout, its experts set up here and waited for before its job file is written, grounded, each state said, and its first run starts at once", async () => {
@@ -75,23 +77,28 @@ test("made from the floor: cloned where there is no checkout, its experts set up
   expect(t.s.e().runs!.listing().ended[0]).toMatchObject({ outcome: "ran", drafts: 1 });
 });
 
-test("a key used here fails at once; a brief with an email address fails before anything is written, naming the brief; another account's ask makes nothing", async () => {
+test("a key used here fails at once; a brief with an email address, or a tool this computer lacks, fails it before anything is written, naming the brief or the tool; another account's ask makes nothing", async () => {
   const t = await stack();
   await t.take({}, { ...DEFINITION, key: "adr" });
   expect(t.said).toEqual([expect.objectContaining({ key: "adr", state: "failed", detail: expect.stringContaining("pick another") })]);
   await t.take({}, { ...DEFINITION, job: { ...DEFINITION.job!, brief: "Draft emails Adam signs as adam@studio.example." } });
   expect(t.said.at(-1)).toMatchObject({ state: "failed", detail: expect.stringContaining("its brief has") });
+  await t.take({}, { ...DEFINITION, job: { ...DEFINITION.job!, afterApproval: { brief: "Log it in my CRM.", tools: ["mcp__crm__log_email"] } } });
+  expect(t.said.at(-1)).toMatchObject({ state: "failed", detail: "mcp__crm__log_email: this computer has no MCP server of yours named crm; add it with claude mcp add, or name a tool you have" });
   expect(fs.existsSync(t.s.employees.jobFilePath("adams-outreach"))).toBe(false);
   const before = t.said.length;
   await t.take({ by: { id: "claude:acc-valentina", name: "Valentina" } });
   expect(t.said).toHaveLength(before);
 });
 
-test("its office refusing its job fails it with why, and its job file goes; a file this computer can't write fails it saying only that the runner log has why, never its folder", async () => {
+test("its office refusing its job fails it with why, and leaves nothing behind: its job file, its tie and its folder go; a file this computer can't write fails it saying only that the runner log has why, never its folder", async () => {
   const refused = await stack({ refused: "another expert or employee has this key: rename its job file" });
   await refused.take();
   expect(refused.said.at(-1)).toMatchObject({ state: "failed", detail: "another expert or employee has this key: rename its job file" });
   expect(fs.existsSync(refused.s.employees.jobFilePath("adams-outreach"))).toBe(false);
+  expect(refused.forgotten).toEqual(["adams-outreach"]);
+  await until(() => !fs.existsSync(refused.s.dir), 30000, "its folder gone");
+  expect(refused.s.employees.get("adams-outreach")).toBeNull();
 
   // Its job file's folder is a file here, so it can't be made.
   const blocked = path.join(tempRoot(), "not-a-folder");

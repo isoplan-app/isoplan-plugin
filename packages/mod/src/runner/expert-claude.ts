@@ -71,8 +71,8 @@ export interface TurnResult {
   context: number;
 }
 
-/** `stopped`: `onUsage` asked for it, as a run reaches a limit. */
-export type ConversationFailure = { kind: "timed-out" | "failed" | "compacted" | "disallowed" | "not-set-up" | "no-claude" | "stopped"; detail: string };
+/** `stopped`: `onUsage` asked for it, as a run reaches a limit. `lacks-a-tool`: an employee's job names a tool this computer lacks. */
+export type ConversationFailure = { kind: "timed-out" | "failed" | "compacted" | "disallowed" | "not-set-up" | "no-claude" | "stopped" | "lacks-a-tool"; detail: string };
 
 export interface Conversation {
   /** Every turn ended, and `next` said there was no more. */
@@ -104,8 +104,10 @@ export interface ConverseOptions {
    * end the process tree and fail the conversation `stopped` with them, as a run at a limit does.
    */
   onUsage?: (sofar: Usage, context: number) => string | null | void;
-  /** An MCP server the init event must list `connected`, with every one of `tools` offered; otherwise it fails at once. */
-  requireAtInit?: { mcpServer: string; tools: readonly string[]; words: string };
+  /** Tools the init event must offer, each MCP tool's server listed `connected`; otherwise it fails at once, with `words`. */
+  requireAtInit?: readonly { tools: readonly string[]; words: string }[];
+  /** The only tools a tool use, a subagent's too, may name: another ends it, failed (an employee's run, or what happens after approval). */
+  onlyUse?: readonly string[];
 }
 
 /**
@@ -171,13 +173,18 @@ export function converse(child: ChildProcessWithoutNullStreams, first: string, n
       if (offered !== undefined) fail("disallowed", `a disallowed tool was offered: ${String(offered)}`);
     };
     const onInit = (e: Record<string, any>) => {
-      const need = o.requireAtInit;
-      if (!need || isDone) return;
-      const server = (Array.isArray(e.mcp_servers) ? e.mcp_servers : []).find((s: { name?: unknown }) => s?.name === need.mcpServer);
+      const servers: { name?: unknown; status?: unknown }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
       const tools = Array.isArray(e.tools) ? e.tools.map(String) : [];
-      if (server?.status !== "connected") return fail("failed", `${need.words}: the ${need.mcpServer} server is ${typeof server?.status === "string" ? server.status : "missing"}`);
-      const missing = need.tools.find((t) => !tools.includes(t));
-      if (missing) fail("failed", `${need.words}: ${missing} isn't offered`);
+      for (const need of o.requireAtInit ?? []) {
+        for (const tool of need.tools) {
+          if (isDone) return;
+          // A server's tools carry its name with anything but letters, digits, _ and - as _.
+          const name = /^mcp__(.+?)__/.exec(tool)?.[1];
+          const server = name === undefined ? undefined : servers.find((s) => String(s?.name).replace(/[^A-Za-z0-9_-]/g, "_") === name);
+          if (name !== undefined && server?.status !== "connected") return fail("failed", `${need.words}: the ${typeof server?.name === "string" ? server.name : name} server is ${typeof server?.status === "string" ? server.status : "missing"}`);
+          if (!tools.includes(tool)) return fail("failed", `${need.words}: ${tool} isn't offered`);
+        }
+      }
     };
     const onAssistant = (e: Record<string, any>) => {
       const message = e.message && typeof e.message === "object" ? e.message : {};
@@ -188,6 +195,7 @@ export function converse(child: ChildProcessWithoutNullStreams, first: string, n
       for (const block of Array.isArray(message.content) ? message.content : []) {
         if (block?.type !== "tool_use" || typeof block.name !== "string") continue;
         if (disallowed.includes(block.name)) return fail("disallowed", `a disallowed tool was used: ${block.name}`);
+        if (o.onlyUse && !o.onlyUse.includes(block.name)) return fail("failed", `it used ${block.name}, which it may not use here`);
         if (EXPLORING.has(block.name)) c.explored = true;
         const file = block.input?.file_path;
         if (block.name === "Read" && typeof file === "string" && o.root !== undefined) {

@@ -7,14 +7,13 @@ import path from "node:path";
 import { PROTOCOL_VERSION, type EmployeeDraftDecidedMessage } from "@isoplan/protocol";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { git, remoteAndClone } from "../handoff/fixture.js";
-import { createRunGit, type RunGit } from "../handoff/git.js";
+import { createRunGit } from "../handoff/git.js";
 import type { RunAnswer } from "./employee-drafts-here.js";
 import { createEmployeeTools, type EmployeeTools } from "./employee-tools.js";
 import type { EmployeeSettings } from "./employee.js";
 import { NOTHING_TIED } from "./expert-fixture.js";
 import type { WhatWasLearnedBinding } from "./what-was-learned-for-one-expert.js";
 import { createEmployees, type Employees } from "./employees.js";
-import { parseTable } from "./who-was-contacted.js";
 
 export const RECORD = "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 export const ADAM = { id: "claude:acc-adam", name: "Adam" };
@@ -161,14 +160,10 @@ export interface EmployeeSetUp {
   claude?: { binary: string; env: (claudeDir: string) => Record<string, string | undefined> };
   /** No job file to start with: one made from the floor writes it. */
   noJob?: boolean;
-  /** Wraps the real git, to put another computer's push between two of this one's calls. */
-  git?: (real: RunGit) => RunGit;
   /** What its record of what it learned is bound to: nothing tied unless given. */
   learned?: WhatWasLearnedBinding;
   /** The registry's own minute timer, as the runner has it, in place of ticking by hand. */
   minuteTimer?: boolean;
-  /** This computer's experts of its project, with their areas. */
-  expertAreas?: { expert: string; areas: string[] }[];
 }
 
 export async function setUpEmployee(o: EmployeeSetUp = {}) {
@@ -195,7 +190,6 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
     git(checkout, "commit", "-q", "-m", "who qualifies");
     git(checkout, "push", "-q", "origin", "main");
   }
-  const remote = path.join(root, "remote.git");
   const clock = { t: Date.parse(o.at ?? "2026-11-26T08:00:00Z") };
   const base = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")) as EmployeeSettings;
   const settings: EmployeeSettings = { ...base, employees: { ...base.employees, ...o.settings } };
@@ -215,13 +209,12 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
     binary: async () => o.claude?.binary ?? bin,
     settings: async () => settings,
     scan: async (text) => (text.includes("SECRET") ? "test secret" : null),
-    git: o.git ? o.git(createRunGit()) : createRunGit(),
+    git: createRunGit(),
     gitTimeoutMs: async () => 20000,
     tools,
     account: ADAM,
     expertHasKey: () => false,
     expertsOf: () => [{ key: "adams-writing", subject: "How Adam writes." }],
-    ...(o.expertAreas && { expertAreasOf: () => o.expertAreas! }),
     ask: async (_key, _run, expert, question) => (asked.push({ expert, question }), o.ask ? o.ask(expert, question) : { text: `${expert} answered: write warmly.` }),
     env,
     log: (t) => void logs.push(t),
@@ -230,7 +223,6 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
     minuteMs: 2000,
     ...(!o.minuteTimer && { tickMs: null }),
     cloneFrom: () => true,
-    writeDelayMs: () => 10,
   });
   employees.bindTies((key) => (tied && key === "adams-outreach" ? RECORD : null));
   employees.bindWhatWasLearned(() => o.learned ?? NOTHING_TIED);
@@ -242,27 +234,9 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
   const ready = () => until(async () => e().trunk?.state().state === "ready", 60000, "the employee grounded");
   const decided = (decision: "approved" | "rejected" | "skipped", draft: string, more: Record<string, unknown> = {}) =>
     employees.decide("adams-outreach", { type: "employee-draft-decided", v: PROTOCOL_VERSION, key: "adams-outreach", expertRecordId: RECORD, draft, by: ADAM, at: new Date(clock.t).toISOString(), decision, ...(decision === "rejected" && { correction: "Shorter, please.", teach: [] }), ...more } as EmployeeDraftDecidedMessage);
-  // What the origin's main holds of who was contacted.
-  const onRemote = () => {
-    const look = path.join(root, `look-${Math.random().toString(36).slice(2)}`);
-    git(root, "clone", "-q", remote, look);
-    const file = path.join(look, "who-was-contacted.csv");
-    return parseTable(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null).rows;
-  };
   const close = async () => {
     employees.close();
     await tools.stop();
   };
-  // Another sender's computer pushing its own row of who was contacted.
-  const valentinaPushes = (prospect: string, state = "contacted") => {
-    const other = path.join(root, `valentina-${Math.random().toString(36).slice(2)}`);
-    git(root, "clone", "-q", remote, other);
-    const file = path.join(other, "who-was-contacted.csv");
-    const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "prospect,state,sender,employee,since,name,organisation\r\n";
-    fs.writeFileSync(file, before + `${prospect},${state},Valentina,valentinas-outreach,2026-11-24T10:00:00.000Z,,\r\n`);
-    git(other, "-c", "user.name=V", "-c", "user.email=v@example.invalid", "add", ".");
-    git(other, "-c", "user.name=V", "-c", "user.email=v@example.invalid", "commit", "-q", "-m", "Valentina");
-    git(other, "push", "-q", "origin", "main");
-  };
-  return { valentinaPushes, root, claudeDir, employeesDir, remote, checkout, clock, settings, tools, logs, asked, employees, e, rules, claude, results, ready, decided, onRemote, writeJob, close, setTied: (t: boolean) => void (tied = t), dir: path.join(employeesDir, "adams-outreach") };
+  return { root, claudeDir, employeesDir, checkout, clock, settings, tools, logs, asked, employees, e, rules, claude, results, ready, decided, writeJob, close, setTied: (t: boolean) => void (tied = t), dir: path.join(employeesDir, "adams-outreach") };
 }
