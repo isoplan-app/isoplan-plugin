@@ -12,7 +12,9 @@
 // `grounding`; `ready` once it is grounded and published, and its first run starts at once; or
 // `failed` with why, the office's refusal of its job included. A making that failed leaves nothing
 // behind: after the file was written, the runner removes it, the employee's tie and its folder, and
-// the office deletes the record it published. What a failure says on the floor is secret-checked, and
+// the office deletes the record it published. Once its job file was written, its last word, `ready` or
+// `failed`, is sent again each time its office's connection opens until the link takes it, so a
+// failure while the link is down still frees the name there. What a failure says on the floor is secret-checked, and
 // an error that isn't one of its own words (a file this computer couldn't write) says only that
 // runner.log has it, since its words can name this computer's folders.
 
@@ -56,6 +58,8 @@ export interface MakeAnEmployeeOptions {
 
 export interface MakeAnEmployee {
   take(server: string, m: MakeAnEmployeeMessage, send: (m: RunnerEmployeeMessage) => boolean): Promise<void>;
+  /** The office `server`'s connection carries employees again: each making's last word it didn't take goes now. */
+  opened(server: string, send: (m: RunnerEmployeeMessage) => boolean): void;
 }
 
 /** A making's failure in its own words, which can go to the floor. */
@@ -65,15 +69,20 @@ const WORDS_HELD = "why it failed matched a secret pattern, so only the runner l
 
 export function createMakeAnEmployee(o: MakeAnEmployeeOptions): MakeAnEmployee {
   const making = new Set<string>();
+  // A request's id → the last word of a making whose job file was written, which its office's link didn't take.
+  const lastWordsNotTaken = new Map<string, { server: string; word: MakingAnEmployeeMessage }>();
   return {
     async take(server, m, send) {
       if (m.by.id !== o.account.id) return void o.log(`${server} asked to make an employee for ${m.by.name || m.by.id}, not this runner's own account, so nothing is made`);
       const d = m.definition;
       const key = d.key;
-      const say = (state: MakingAnEmployeeMessage["state"], detail?: string) => void send({ type: "making-an-employee", v: PROTOCOL_VERSION, request: m.request, key, state, ...(detail && { detail: detail.slice(0, MAX_DETAIL_LENGTH) }) });
+      let written = false;
+      const say = (state: MakingAnEmployeeMessage["state"], detail?: string) => {
+        const word: MakingAnEmployeeMessage = { type: "making-an-employee", v: PROTOCOL_VERSION, request: m.request, key, state, ...(detail && { detail: detail.slice(0, MAX_DETAIL_LENGTH) }) };
+        if (!send(word) && written && (state === "ready" || state === "failed")) lastWordsNotTaken.set(m.request, { server, word });
+      };
       if (making.has(key) || o.expertHasKey(key) || o.employees.get(key) || (await fs.stat(o.employees.jobFilePath(key)).then(() => true, () => false))) return say("failed", "this computer has an expert or an employee with this name already: pick another");
       making.add(key);
-      let written = false;
       try {
         say("cloning");
         const found = await findOrCloneProjectCheckoutForExpert({ project: d.project, checkoutOf: (p) => o.checkoutOf(server, p), clone: o.clone });
@@ -133,6 +142,9 @@ export function createMakeAnEmployee(o: MakeAnEmployeeOptions): MakeAnEmployee {
       } finally {
         making.delete(key);
       }
+    },
+    opened(server, send) {
+      for (const [request, x] of lastWordsNotTaken) if (x.server === server && send(x.word)) lastWordsNotTaken.delete(request);
     },
   };
 }

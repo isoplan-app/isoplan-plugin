@@ -17,7 +17,7 @@ const HOUR = 3600000;
 const JOB: JobFromSessions = { key: "agency-outreach", subject: "Drafts cold emails to agencies.", job: { brief: "Find agencies that qualify and draft one email to each.", rules: ["One email per agency."], documents: [], examples: [], schedule: { every: "weekday", at: "09:00" }, tools: ["Read", "WebSearch"], experts: [] } };
 const start = { session: "s1", day: "2026-11-26", at: Date.parse("2026-11-26T09:00:00Z"), startedWith: "skill:outreach", skill: "outreach", server: SERVER, project: PROJECT.id, cwd: "/work/docs" };
 
-function setUp(written: (JobFromSessions | null)[] = [JOB], root = tempRoot(), madeHere: (startedWith: string) => boolean = () => false) {
+function setUp(written: (JobFromSessions | null)[] = [JOB], root = tempRoot(), anEmployeeHereDoesIt: (startedWith: string) => boolean = () => false) {
   const sent: RunnerEmployeeMessage[] = [];
   const lines: DataLayerLine[] = [];
   const inputs: JobFromSessionsInput[] = [];
@@ -33,7 +33,7 @@ function setUp(written: (JobFromSessions | null)[] = [JOB], root = tempRoot(), m
     write: async (input) => (inputs.push(input), written.length > 1 ? written.shift()! : written[0]!),
     check: createCheckBeforeItLeaves({ secretPatterns: async () => [{ name: "test secret", regex: /SECRET/ }], personalDataPatterns: () => loadPatterns(path.join(modDir, "personal-data-patterns.json"), path.join(root, "none.json"), () => {}) }),
     expertsAsked: async () => ["adams-writing"],
-    madeHere,
+    anEmployeeHereDoesIt,
     hooked: () => ({ send: (l) => void lines.push(l) }),
     log: () => {},
     now: () => clock.t,

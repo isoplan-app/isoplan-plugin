@@ -843,7 +843,7 @@ async function worker(): Promise<number> {
       return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key!))];
     },
     // An employee here whose job names the skill the job was started with does it already.
-    madeHere: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
+    anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
     hooked: (session) => pipe?.hooked(session) ?? null,
     log,
   });
@@ -887,7 +887,7 @@ async function worker(): Promise<number> {
       suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
       suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err: Error) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
       make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err: Error) => log(`couldn't make an employee: ${err.message}`)),
-      opened: () => employeeCreationSuggestions.opened(server),
+      opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x))),
     });
   }
   const drive: Driver = createDriver({

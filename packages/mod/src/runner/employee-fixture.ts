@@ -75,6 +75,7 @@ async function respond(text) {
     if (rule.callDelayMs) await new Promise((r) => setTimeout(r, rule.callDelayMs));
   }
   if (rule.hang) return new Promise(() => {});
+  for (const tool of rule.uses || []) out({ type: "assistant", parent_tool_use_id: null, message: { id: "u" + turn + tool, usage: { input_tokens: 10, output_tokens: 10 }, content: [{ type: "tool_use", id: "u" + tool, name: tool, input: {} }] } });
   for (const tool of rule.subagentTools || []) out({ type: "assistant", parent_tool_use_id: "agent-1", message: { id: "s" + turn + tool, usage: { input_tokens: 10, output_tokens: 10 }, content: [{ type: "tool_use", id: "s" + tool, name: tool, input: {} }] } });
   await new Promise((r) => setTimeout(r, rule.delayMs || 0));
   const usage = { input_tokens: 0, cache_read_input_tokens: context - 10, cache_creation_input_tokens: 0, output_tokens: 10 };
@@ -110,6 +111,8 @@ export interface EmployeeRule {
   reads?: string[];
   calls?: { tool: "ask_expert" | "leave_draft"; arguments: Record<string, unknown> }[];
   callDelayMs?: number;
+  /** Tools it uses itself, by name, after its calls. */
+  uses?: string[];
   subagentTools?: string[];
   /** Tools its init lists beside its own and Isoplan's. */
   initTools?: string[];
@@ -201,6 +204,8 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
   const writeJob = (j: Record<string, unknown> = o.job ?? {}) => fs.writeFileSync(path.join(employeesDir, "adams-outreach.json"), JSON.stringify(job({ repo: checkout, ...j }), null, 2));
   if (!o.noJob) writeJob();
   let tied = !o.untied;
+  // The keys of the experts on this computer.
+  const expertKeys = new Set<string>();
   const employees: Employees = createEmployees({
     employeesDir,
     logsDir: path.join(isoplanDir, "logs"),
@@ -213,7 +218,7 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
     gitTimeoutMs: async () => 20000,
     tools,
     account: ADAM,
-    expertHasKey: () => false,
+    expertHasKey: (key) => expertKeys.has(key),
     expertsOf: () => [{ key: "adams-writing", subject: "How Adam writes." }],
     ask: async (_key, _run, expert, question) => (asked.push({ expert, question }), o.ask ? o.ask(expert, question) : { text: `${expert} answered: write warmly.` }),
     env,
@@ -238,5 +243,5 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
     employees.close();
     await tools.stop();
   };
-  return { root, claudeDir, employeesDir, checkout, clock, settings, tools, logs, asked, employees, e, rules, claude, results, ready, decided, writeJob, close, setTied: (t: boolean) => void (tied = t), dir: path.join(employeesDir, "adams-outreach") };
+  return { root, claudeDir, employeesDir, checkout, clock, settings, tools, logs, asked, employees, e, rules, claude, results, ready, decided, writeJob, expertKeys, close, setTied: (t: boolean) => void (tied = t), dir: path.join(employeesDir, "adams-outreach") };
 }

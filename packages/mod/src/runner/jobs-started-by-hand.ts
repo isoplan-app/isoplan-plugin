@@ -127,6 +127,8 @@ export function createJobsStartedByHand(o: JobsStartedByHandOptions): JobsStarte
       }
       if (!started) return;
       const settings = await o.settings();
+      // Seen for each office that takes its repo at once: the first to get here counts it.
+      if (starts.some((x) => x.session === s.bare)) return;
       starts = starts.filter((x) => now() - x.at < settings.rememberStartsDays * DAY);
       const start: StartedByHand = { session: s.bare, day: localDay(s.at), at: s.at, ...started, server: s.server, project: s.project.id.toLowerCase(), cwd: s.cwd };
       starts.push(start);

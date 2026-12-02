@@ -448,7 +448,8 @@ test("an answer that matches a secret pattern is refused at once, logged with th
   const refused = await t.reply("x-1");
   expect(refused).toEqual(forkFailed("its answer looked like it held a secret, so it wasn't sent"));
   expect(t.logs.some((l) => l.includes('refused its answer to x-1: it matches the secret pattern'))).toBe(true);
-  expect(t.health()).toMatch(/outcome=secret/);
+  // Its health line is written once the question's handling ends, after the answer is refused.
+  await until(() => /outcome=secret/.test(t.health()));
 });
 
 test("one question per id: asked again while it runs, only the newest asking is told, and a finished one is answered from memory", async () => {
@@ -912,7 +913,8 @@ test("taught from an employee's rejected drafts: a fork of its junior with each 
   const LEARNED = "<learned>Rule or fact: a question waits in the relay until its answer comes. Why: the relay holds it in flight. Files: src/relay.ts</learned>";
   // The correction fork's usage is told apart by its context.
   const t = await setUp({ rules: [...BASE, { kind: "fork", text: "An employee asked you", reply: LEARNED, context: 77777 }] });
-  await until(() => t.expert.hosted().state === "ready");
+  // Ready once its junior is saved; its grounding lets go just after, and until then it waits.
+  await until(() => t.expert.hosted().state === "ready" && t.expert.idle());
   const correction = { correction: "The relay keeps questions until answered.", draftText: "Questions are dropped at once.", answers: [{ question: "How long is a question kept?", answer: "Until it is answered.", files: [{ path: "src/relay.ts", commit: C1 }, { path: "src/other.ts" }] }] };
   expect(await t.expert.learnFromCorrections([correction])).toBe("learned");
   const fork = turns(t, "fork").find((l) => l.text?.includes("An employee asked you"))!;

@@ -58,9 +58,13 @@ async function stack(o: { refused?: string; jobFilesIn?: string } = {}) {
     pollMs: 100,
   });
   const said: RunnerEmployeeMessage[] = [];
-  const take = (o: Partial<MakeAnEmployeeMessage> = {}, definition: ExpertDefinition = DEFINITION) => make.take(SERVER, { type: "make-an-employee", v: PROTOCOL_VERSION, request: "q1", by: ADAM, definition, ...o }, (m) => (said.push(m), true));
+  // Whether its office's link takes what is sent.
+  const link = { up: true };
+  const send = (m: RunnerEmployeeMessage) => link.up && (said.push(m), true);
+  const take = (o: Partial<MakeAnEmployeeMessage> = {}, definition: ExpertDefinition = DEFINITION) => make.take(SERVER, { type: "make-an-employee", v: PROTOCOL_VERSION, request: "q1", by: ADAM, definition, ...o }, send);
+  const opened = () => make.opened(SERVER, send);
   const states = () => said.map((m) => (m as { state: string }).state);
-  return { s, take, said, states, setUp, cloned, looks, forgotten };
+  return { s, take, opened, link, said, states, setUp, cloned, looks, forgotten };
 }
 
 test("made from the floor: cloned where there is no checkout, its experts set up here and waited for before its job file is written, grounded, each state said, and its first run starts at once", async () => {
@@ -109,4 +113,17 @@ test("its office refusing its job fails it with why, and leaves nothing behind: 
   expect(failed).toMatchObject({ state: "failed", detail: "something on this computer failed as it was made; the runner log there says what" });
   expect(failed.detail).not.toContain("not-a-folder");
   expect(unwritable.s.logs.some((l) => l.includes("not-a-folder"))).toBe(true);
+});
+
+test("one that fails after its job file was written while its office's link is down says failed once the link opens again, so the office frees its name; said once", async () => {
+  const t = await stack({ refused: "another expert or employee has this key: rename its job file" });
+  t.link.up = false;
+  await t.take();
+  expect(t.said).toEqual([]);
+  expect(t.forgotten).toEqual(["adams-outreach"]);
+  t.link.up = true;
+  t.opened();
+  expect(t.said).toEqual([expect.objectContaining({ request: "q1", key: "adams-outreach", state: "failed", detail: "another expert or employee has this key: rename its job file" })]);
+  t.opened();
+  expect(t.said).toHaveLength(1);
 });

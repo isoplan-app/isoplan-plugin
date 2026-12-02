@@ -29649,6 +29649,7 @@ function jobFileText(d, repo, promoteAtTokensSet = true) {
 /** What a failed grounding says on the floor: the health log has the detail, which can name paths on this computer. */
 const GROUNDING_FAILED = "its grounding failed; this computer's health log for it says why";
 const JOB_FILE_GONE = "its job file is gone from this computer";
+const KEY_TAKEN_HERE = "an expert on this computer has its name; rename that expert, then Try again";
 const FIELDS = [
 	["key", (d) => d.key],
 	["subject", (d) => d.subject],
@@ -29730,7 +29731,7 @@ function createEmployeeTies(o) {
 			state: "failed",
 			failure: {
 				why: "other",
-				detail: JOB_FILE_GONE
+				detail: o.employees.anExpertHereHasItsKey(key) ? KEY_TAKEN_HERE : JOB_FILE_GONE
 			}
 		};
 		if (s.state === "ready") return {
@@ -29936,7 +29937,8 @@ function createEmployeeTies(o) {
 		setUpAgain(key) {
 			const trunk = o.employees.get(key)?.trunk;
 			if (trunk) return trunk.retryNow();
-			log(key, `asked to try again, but its job file is gone from this computer, so nothing grounds until it is back in ${path.dirname(o.employees.jobFilePath(key))}`);
+			if (o.employees.anExpertHereHasItsKey(key)) log(key, "asked to try again: its job file is read again, and it grounds once no expert on this computer has its name");
+			else log(key, `asked to try again, but its job file is gone from this computer, so nothing grounds until it is back in ${path.dirname(o.employees.jobFilePath(key))}`);
 			o.employees.refresh(key);
 		},
 		onChange: (l) => void listeners.push(l)
@@ -32039,7 +32041,8 @@ function createEmployees(o) {
 			if (parsed.unknown.length) o.log(`job file ${key}.json: fields this runner doesn't know, ignored: ${parsed.unknown.join(", ")}`);
 			file = parsed.employee;
 		}
-		if (file && o.expertHasKey(key)) {
+		const clash = !!file && o.expertHasKey(key);
+		if (clash) {
 			if (!saidKeyClash.has(key)) o.log(`employee ${key}: an expert on this computer has this key, so it doesn't run`), health(key).say("file", { error: "an expert on this computer has this key" });
 			saidKeyClash.add(key);
 			file = null;
@@ -32047,7 +32050,7 @@ function createEmployees(o) {
 		let e = here.get(key) ?? null;
 		if (!file) {
 			if (!e) return;
-			if (e.file) {
+			if (e.file && !clash) {
 				o.log(`employee ${key}: its job file was removed, so it doesn't run on this computer; its folder, record and drafts stay`);
 				health(key).say("file", { gone: "yes" });
 			}
@@ -32093,9 +32096,10 @@ function createEmployees(o) {
 			if (!e) return null;
 			return {
 				...e.runs?.listing() ?? { ended: [] },
-				...!e.file && { jobFileGone: true }
+				...!e.file && !saidKeyClash.has(key) && { jobFileGone: true }
 			};
 		},
+		anExpertHereHasItsKey: (key) => saidKeyClash.has(key),
 		onChange: (l) => void listeners.push(l),
 		async decide(key, m) {
 			const e = here.get(key);
@@ -32342,6 +32346,7 @@ function createJobsStartedByHand(o) {
 			}
 			if (!started) return;
 			const settings = await o.settings();
+			if (starts.some((x) => x.session === s.bare)) return;
 			starts = starts.filter((x) => now() - x.at < settings.rememberStartsDays * DAY);
 			const start = {
 				session: s.bare,
@@ -32369,83 +32374,95 @@ const FAILED_HERE = "something on this computer failed as it was made; the runne
 const WORDS_HELD = "why it failed matched a secret pattern, so only the runner log on this computer says it";
 function createMakeAnEmployee(o) {
 	const making = /* @__PURE__ */ new Set();
-	return { async take(server, m, send) {
-		if (m.by.id !== o.account.id) return void o.log(`${server} asked to make an employee for ${m.by.name || m.by.id}, not this runner's own account, so nothing is made`);
-		const d = m.definition;
-		const key = d.key;
-		const say = (state, detail) => void send({
-			type: "making-an-employee",
-			v: 1,
-			request: m.request,
-			key,
-			state,
-			...detail && { detail: detail.slice(0, 1e3) }
-		});
-		if (making.has(key) || o.expertHasKey(key) || o.employees.get(key) || await fs$1.stat(o.employees.jobFilePath(key)).then(() => true, () => false)) return say("failed", "this computer has an expert or an employee with this name already: pick another");
-		making.add(key);
-		let written = false;
-		try {
-			say("cloning");
-			const found = await findOrCloneProjectCheckoutForExpert({
-				project: d.project,
-				checkoutOf: (p) => o.checkoutOf(server, p),
-				clone: o.clone
-			});
-			if ("failed" in found) {
-				o.log(`employee ${key}: couldn't be made: ${found.failed}`);
-				return say("failed", await o.scan(found.failed) ? CLONE_WORDS_HELD : found.failed);
+	const lastWordsNotTaken = /* @__PURE__ */ new Map();
+	return {
+		async take(server, m, send) {
+			if (m.by.id !== o.account.id) return void o.log(`${server} asked to make an employee for ${m.by.name || m.by.id}, not this runner's own account, so nothing is made`);
+			const d = m.definition;
+			const key = d.key;
+			let written = false;
+			const say = (state, detail) => {
+				const word = {
+					type: "making-an-employee",
+					v: 1,
+					request: m.request,
+					key,
+					state,
+					...detail && { detail: detail.slice(0, 1e3) }
+				};
+				if (!send(word) && written && (state === "ready" || state === "failed")) lastWordsNotTaken.set(m.request, {
+					server,
+					word
+				});
+			};
+			if (making.has(key) || o.expertHasKey(key) || o.employees.get(key) || await fs$1.stat(o.employees.jobFilePath(key)).then(() => true, () => false)) return say("failed", "this computer has an expert or an employee with this name already: pick another");
+			making.add(key);
+			try {
+				say("cloning");
+				const found = await findOrCloneProjectCheckoutForExpert({
+					project: d.project,
+					checkoutOf: (p) => o.checkoutOf(server, p),
+					clone: o.clone
+				});
+				if ("failed" in found) {
+					o.log(`employee ${key}: couldn't be made: ${found.failed}`);
+					return say("failed", await o.scan(found.failed) ? CLONE_WORDS_HELD : found.failed);
+				}
+				say("setting-up-experts");
+				const setting = [];
+				for (const expert of d.job.experts) {
+					const entry = o.expertEntry(server, expert);
+					if (!entry) continue;
+					if (!o.hasInstance(server, expert)) o.setUpExpert(server, entry);
+					setting.push(expert);
+				}
+				const waitMs = await o.waitMinutes() * 6e4;
+				const wait = () => new Promise((r) => setTimeout(r, o.pollMs ?? 2e3));
+				for (const end = Date.now() + waitMs; setting.some((k) => !o.expertSetUpDone(server, k)); await wait()) if (Date.now() > end) {
+					o.log(`employee ${key}: its experts' set-ups didn't end in time, so it grounds without waiting for ${setting.filter((k) => !o.expertSetUpDone(server, k)).join(", ")}`);
+					break;
+				}
+				const hit = await definitionCheck(d, o.check);
+				if (hit) return say("failed", hit === "unreadable" ? "the secret or personal-data patterns can't be read on this computer, so nothing was made" : hit.why);
+				const tools = await jobToolsOnThisComputer(d.job, jobToolsPlaces(o.env, found.folder));
+				if (!tools.ok) return say("failed", await o.scan(tools.why) ? WORDS_HELD : tools.why);
+				const file = o.employees.jobFilePath(key);
+				await fs$1.mkdir(path.dirname(file), { recursive: true });
+				await fs$1.writeFile(`${file}.${process.pid}.tmp`, jobFileText(d, found.folder));
+				await renamed(`${file}.${process.pid}.tmp`, file);
+				written = true;
+				o.log(`employee ${key}: made from the floor of ${server}; its job file is ${file}`);
+				await o.employees.refresh(key);
+				say("grounding");
+				for (const end = Date.now() + waitMs;; await wait()) {
+					const state = o.employees.stateOf(key);
+					if (state?.state === "failed") throw new MakingFailed(state.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : state.shown ?? "its grounding failed; this computer's health log for it says why");
+					if (state?.state === "ready" && o.ties.tiedAndPublished(key)) break;
+					const blocked = o.ties.blocked(key);
+					if (blocked && blocked !== "project") throw new MakingFailed(blocked);
+					const refused = o.ties.refused(key);
+					if (refused) throw new MakingFailed(refused);
+					if (Date.now() > end) throw new MakingFailed("its grounding and its publish didn't finish in time; its health log says how far it got");
+				}
+				say("ready");
+				o.employees.runNow(key);
+			} catch (err) {
+				o.log(`employee ${key}: couldn't be made: ${err.message}`);
+				if (written) {
+					await fs$1.rm(o.employees.jobFilePath(key), { force: true }).catch(() => {});
+					o.ties.forget(key);
+					await o.employees.remove(key).catch((err) => o.log(`employee ${key}: couldn't remove what its making left: ${err.message}`));
+				}
+				const words = err instanceof MakingFailed ? err.message : FAILED_HERE;
+				say("failed", await o.scan(words) ? WORDS_HELD : words);
+			} finally {
+				making.delete(key);
 			}
-			say("setting-up-experts");
-			const setting = [];
-			for (const expert of d.job.experts) {
-				const entry = o.expertEntry(server, expert);
-				if (!entry) continue;
-				if (!o.hasInstance(server, expert)) o.setUpExpert(server, entry);
-				setting.push(expert);
-			}
-			const waitMs = await o.waitMinutes() * 6e4;
-			const wait = () => new Promise((r) => setTimeout(r, o.pollMs ?? 2e3));
-			for (const end = Date.now() + waitMs; setting.some((k) => !o.expertSetUpDone(server, k)); await wait()) if (Date.now() > end) {
-				o.log(`employee ${key}: its experts' set-ups didn't end in time, so it grounds without waiting for ${setting.filter((k) => !o.expertSetUpDone(server, k)).join(", ")}`);
-				break;
-			}
-			const hit = await definitionCheck(d, o.check);
-			if (hit) return say("failed", hit === "unreadable" ? "the secret or personal-data patterns can't be read on this computer, so nothing was made" : hit.why);
-			const tools = await jobToolsOnThisComputer(d.job, jobToolsPlaces(o.env, found.folder));
-			if (!tools.ok) return say("failed", await o.scan(tools.why) ? WORDS_HELD : tools.why);
-			const file = o.employees.jobFilePath(key);
-			await fs$1.mkdir(path.dirname(file), { recursive: true });
-			await fs$1.writeFile(`${file}.${process.pid}.tmp`, jobFileText(d, found.folder));
-			await renamed(`${file}.${process.pid}.tmp`, file);
-			written = true;
-			o.log(`employee ${key}: made from the floor of ${server}; its job file is ${file}`);
-			await o.employees.refresh(key);
-			say("grounding");
-			for (const end = Date.now() + waitMs;; await wait()) {
-				const state = o.employees.stateOf(key);
-				if (state?.state === "failed") throw new MakingFailed(state.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : state.shown ?? "its grounding failed; this computer's health log for it says why");
-				if (state?.state === "ready" && o.ties.tiedAndPublished(key)) break;
-				const blocked = o.ties.blocked(key);
-				if (blocked && blocked !== "project") throw new MakingFailed(blocked);
-				const refused = o.ties.refused(key);
-				if (refused) throw new MakingFailed(refused);
-				if (Date.now() > end) throw new MakingFailed("its grounding and its publish didn't finish in time; its health log says how far it got");
-			}
-			say("ready");
-			o.employees.runNow(key);
-		} catch (err) {
-			o.log(`employee ${key}: couldn't be made: ${err.message}`);
-			if (written) {
-				await fs$1.rm(o.employees.jobFilePath(key), { force: true }).catch(() => {});
-				o.ties.forget(key);
-				await o.employees.remove(key).catch((err) => o.log(`employee ${key}: couldn't remove what its making left: ${err.message}`));
-			}
-			const words = err instanceof MakingFailed ? err.message : FAILED_HERE;
-			say("failed", await o.scan(words) ? WORDS_HELD : words);
-		} finally {
-			making.delete(key);
+		},
+		opened(server, send) {
+			for (const [request, x] of lastWordsNotTaken) if (x.server === server && send(x.word)) lastWordsNotTaken.delete(request);
 		}
-	} };
+	};
 }
 //#endregion
 //#region src/runner/employee-creation-suggestions.ts
@@ -32547,7 +32564,7 @@ function createEmployeeCreationSuggestions(o) {
 			suggestions = suggestions.filter((x) => !old.includes(x));
 		},
 		async rhythm(startedWith, rhythm, starts) {
-			if (busy.has(startedWith) || suggestions.some((x) => x.startedWith === startedWith && stands(x)) || suggestedFor.includes(startedWith) || o.madeHere(startedWith)) return;
+			if (busy.has(startedWith) || suggestions.some((x) => x.startedWith === startedWith && stands(x)) || suggestedFor.includes(startedWith) || o.anEmployeeHereDoesIt(startedWith)) return;
 			const s = await o.settings();
 			noJob = noJob.filter((x) => now() - x.at < s.jobFromSessionsTriedAgainAfterHours * 36e5);
 			if (noJob.some((x) => x.startedWith === startedWith)) return;
@@ -33973,7 +33990,7 @@ async function worker() {
 			const read = await readJson$2(path.join(isoplanDir, "runner", "expert-questions-asked-here.json"));
 			return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key))];
 		},
-		madeHere: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
+		anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
 	});
@@ -34016,7 +34033,7 @@ async function worker() {
 		suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
 		suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
 		make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err) => log(`couldn't make an employee: ${err.message}`)),
-		opened: () => employeeCreationSuggestions.opened(server)
+		opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x)))
 	});
 	const drive = createDriver({
 		claudeDir,

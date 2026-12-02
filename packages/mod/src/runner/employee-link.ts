@@ -16,7 +16,8 @@
 // - `employee-draft-after-approval`: each state of what happens after an approval, on change, and
 //   after each listing again until its last state went.
 // - The employee creation suggestions and the making from the floor go through the handlers, which
-//   send with `sendNow`. Everything counts as sent only when the link took it.
+//   send with `sendNow`, and send what the link didn't take again once it is `opened`. Everything
+//   counts as sent only when the link took it.
 
 import { EmployeeDraftsMessageSchema, EmployeeRunsMessageSchema, PROTOCOL_VERSION, type EmployeeDraftAfterApprovalMessage, type EmployeeDraftDecisionAppliedMessage, type EmployeeDraftsMessage, type EmployeeRunsMessage } from "@isoplan/protocol";
 import type { RunnerEmployeeMessage, ServerEmployeeMessage } from "../data-layer/link.js";

@@ -6,7 +6,7 @@
 // published to. No job written, or one that didn't pass its check, is no suggestion: the skill or
 // prompt is tried again `jobFromSessionsTriedAgainAfterHours` later, on its next start by hand.
 //
-// - Once per skill or prompt: never one an employee here does already (`madeHere`, `employeeDoesIt`),
+// - Once per skill or prompt: never one an employee here does already (`anEmployeeHereDoesIt`, `employeeDoesIt`),
 //   never one suggested before. Dismissed for now, it may be suggested again once its `until` has
 //   passed; any other end is for good. An ended suggestion is kept 30 days, or until its `until`;
 //   what one ended for good was made for is kept for good (`suggestedFor`).
@@ -77,7 +77,7 @@ export interface EmployeeCreationSuggestionsOptions {
   /** The experts the sessions asked, from the asking module's file. */
   expertsAsked: (sessions: readonly string[]) => Promise<string[]>;
   /** Whether an employee here does what its person started by hand already (`employeeDoesIt`). */
-  madeHere: (startedWith: string) => boolean;
+  anEmployeeHereDoesIt: (startedWith: string) => boolean;
   hooked: (session: string) => { send(line: DataLayerLine): void } | null;
   log: (text: string) => void;
   now?: () => number;
@@ -176,7 +176,7 @@ export function createEmployeeCreationSuggestions(o: EmployeeCreationSuggestions
       suggestions = suggestions.filter((x) => !old.includes(x));
     },
     async rhythm(startedWith, rhythm, starts) {
-      if (busy.has(startedWith) || suggestions.some((x) => x.startedWith === startedWith && stands(x)) || suggestedFor.includes(startedWith) || o.madeHere(startedWith)) return;
+      if (busy.has(startedWith) || suggestions.some((x) => x.startedWith === startedWith && stands(x)) || suggestedFor.includes(startedWith) || o.anEmployeeHereDoesIt(startedWith)) return;
       const s = await o.settings();
       noJob = noJob.filter((x) => now() - x.at < s.jobFromSessionsTriedAgainAfterHours * 3600000);
       if (noJob.some((x) => x.startedWith === startedWith)) return;

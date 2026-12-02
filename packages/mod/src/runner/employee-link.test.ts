@@ -159,6 +159,22 @@ test("its owner's Try again from the floor grounds a failed employee again; with
   expect(t.s.e().trunk).toBeNull();
 });
 
+test("an expert here taking its name stops it, and its row says so, never that its job file is gone; renamed, its owner's Try again grounds it", async () => {
+  const t = await stack();
+  await t.s.ready();
+  await t.published();
+  t.s.expertKeys.add("adams-outreach");
+  t.s.writeJob({ rules: ["One email per agency.", "Never on a Friday."] });
+  const row = () => t.c.of("expert-instance-states").at(-1)?.instances.find((i) => i.key === "adams-outreach");
+  await until(() => row()?.state === "failed", 30000, "its row failed");
+  expect(row()!.failure).toEqual({ why: "other", detail: "an expert on this computer has its name; rename that expert, then Try again" });
+  expect(t.s.employees.rowOf("adams-outreach")!.jobFileGone).toBeUndefined();
+
+  t.s.expertKeys.delete("adams-outreach");
+  t.c.take({ type: "set-up-expert-instance", v: PROTOCOL_VERSION, request: "r-1", key: "adams-outreach", expertRecordId: RECORD, by: ADAM, again: true });
+  await t.s.ready();
+});
+
 test("deleted on the floor during a run: the run ends first, its job file is moved aside, and its trunks' transcripts and its folder are gone", async () => {
   const t = await stack({}, [...GROUNDS, { kind: "fork", text: RUN, calls: [draftTo("ana@agency.example"), draftTo("bo@agency.example")], reply: "done" }]);
   await t.s.ready();

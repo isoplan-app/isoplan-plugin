@@ -49,7 +49,7 @@ test("the trunk's turns and a run are given the job's tools and only those, the 
   expect(flag(run, "--allowedTools")).toBe("mcp__isoplan__ask_expert,mcp__isoplan__leave_draft,Read,Grep,WebSearch");
   // Each process had a config of its own, gone once it ended; the run's wait for an answer is under Claude Code's.
   expect(flag(trunk, "--mcp-config")).not.toBe(flag(run, "--mcp-config"));
-  expect(fs.existsSync(flag(run, "--mcp-config"))).toBe(false);
+  await until(() => !fs.existsSync(flag(run, "--mcp-config")), 10000, "the run's config removed once it ended");
   expect(Number(starts.find((x) => x.kind === "fork")!.env!.MCP_TOOL_TIMEOUT)).toBeGreaterThan(s.settings.employees.expertAnswerWaitMinutes * 60000);
   const strip = (argv: string[]) => argv.filter((a, i) => !["--session-id", "--resume", "--resume-session-at", "--mcp-config", "--model", "--allowedTools"].includes(argv[i - 1] ?? "") && !["-p", "--session-id", "--resume", "--fork-session", "--no-session-persistence", "--resume-session-at"].includes(a));
   // The run takes the model id its grounding resolved to.
@@ -101,6 +101,11 @@ test("an approved draft of a job that says what happens after approval: a fork o
   await s.decided("approved", idOf("cy@agency.example"));
   await until(() => states()[idOf("cy@agency.example")]?.startsWith("failed") === true, 60000, "cy's failed");
   expect(states()[idOf("cy@agency.example")]).toContain("mcp__isoplan__leave_draft, which it may not use here");
+});
+
+test("a run of a job that says what happens after approval is given after approval's tools, for the cache, but one that uses one fails", async () => {
+  const s = await started([{ kind: "fork", text: "Today's run", uses: ["WebFetch"], reply: "done" }], { job: { tools: ["Read", "Grep"], afterApproval: { brief: "Send it from my mail.", tools: ["WebFetch"] } } });
+  expect(await runAt(s)).toMatchObject({ outcome: "failed", why: expect.stringContaining("it used WebFetch, which it may not use here") });
 });
 
 test("leave_draft keeps a draft before it answers, refuses past the batch and a recipient already waiting; the run's end holds a secret draft and sends the rest", async () => {

@@ -14,7 +14,8 @@
 //   send to the office (employee-link.ts).
 // - The folder is watched as the experts' is (expert-files.ts). A file that doesn't parse is logged
 //   to runner.log and the employee's health log, and one already running keeps running. A key an
-//   expert file or instance file here has doesn't run.
+//   expert file or instance file here has doesn't run, and its listing says that, not that its job
+//   file is gone.
 // - A job file removed by hand stops its runs on this computer and nothing else: its folder, its
 //   record and its drafts stay, decisions still apply, and its listing says `jobFileGone`; put back,
 //   it carries on. Deleting it for good is the floor's (`remove`): its run under way ends first, then
@@ -102,6 +103,8 @@ export interface Employees {
   /** The listing's facts of one employee: its trunk's state and its row but its key and record. */
   stateOf(key: string): TrunkState | null;
   rowOf(key: string): Omit<Row, "key" | "expertRecordId"> | null;
+  /** Whether its job file is here but an expert on this computer has its key, so it doesn't run. */
+  anExpertHereHasItsKey(key: string): boolean;
   /** Something of an employee changed: its runs, its drafts, its state. */
   onChange(listener: (key: string) => void): void;
   decide(key: string, m: EmployeeDraftDecidedMessage): Promise<DecisionApplied>;
@@ -374,7 +377,8 @@ export function createEmployees(o: EmployeesOptions): Employees {
       if (parsed.unknown.length) o.log(`job file ${key}.json: fields this runner doesn't know, ignored: ${parsed.unknown.join(", ")}`);
       file = parsed.employee;
     }
-    if (file && o.expertHasKey(key)) {
+    const clash = !!file && o.expertHasKey(key);
+    if (clash) {
       if (!saidKeyClash.has(key)) (o.log(`employee ${key}: an expert on this computer has this key, so it doesn't run`), health(key).say("file", { error: "an expert on this computer has this key" }));
       saidKeyClash.add(key);
       file = null;
@@ -382,7 +386,7 @@ export function createEmployees(o: EmployeesOptions): Employees {
     let e = here.get(key) ?? null;
     if (!file) {
       if (!e) return;
-      if (e.file) {
+      if (e.file && !clash) {
         o.log(`employee ${key}: its job file was removed, so it doesn't run on this computer; its folder, record and drafts stay`);
         health(key).say("file", { gone: "yes" });
       }
@@ -430,9 +434,10 @@ export function createEmployees(o: EmployeesOptions): Employees {
       if (!e) return null;
       return {
         ...(e.runs?.listing() ?? { ended: [] }),
-        ...(!e.file && { jobFileGone: true as const }),
+        ...(!e.file && !saidKeyClash.has(key) && { jobFileGone: true as const }),
       };
     },
+    anExpertHereHasItsKey: (key) => saidKeyClash.has(key),
     onChange: (l) => void listeners.push(l),
     async decide(key, m) {
       const e = here.get(key);

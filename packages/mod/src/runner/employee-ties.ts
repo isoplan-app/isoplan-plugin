@@ -32,6 +32,7 @@ import type { CheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js
 /** What a failed grounding says on the floor: the health log has the detail, which can name paths on this computer. */
 const GROUNDING_FAILED = "its grounding failed; this computer's health log for it says why";
 const JOB_FILE_GONE = "its job file is gone from this computer";
+const KEY_TAKEN_HERE = "an expert on this computer has its name; rename that expert, then Try again";
 
 export interface PublishedDefinition {
   definition: ExpertDefinition;
@@ -155,7 +156,7 @@ export function createEmployeeTies(o: EmployeeTiesOptions): EmployeeTies {
 
   const stateRow = (key: string, expertRecordId: string): ExpertInstanceState => {
     const s = o.employees.stateOf(key);
-    if (!s) return { key, expertRecordId, state: "failed", failure: { why: "other", detail: JOB_FILE_GONE } };
+    if (!s) return { key, expertRecordId, state: "failed", failure: { why: "other", detail: o.employees.anExpertHereHasItsKey(key) ? KEY_TAKEN_HERE : JOB_FILE_GONE } };
     if (s.state === "ready") return { key, expertRecordId, state: "ready", ...(s.groundingTokens && { groundingTokens: s.groundingTokens }) };
     if (s.state === "setting-up") return { key, expertRecordId, state: "setting-up", step: "grounding" };
     return { key, expertRecordId, state: "failed", failure: { why: s.why, detail: (s.why === "clone" ? "its own clone of the project couldn't be made or fetched on this computer" : (s.shown ?? GROUNDING_FAILED)).slice(0, MAX_DETAIL_LENGTH) } };
@@ -299,8 +300,9 @@ export function createEmployeeTies(o: EmployeeTiesOptions): EmployeeTies {
     setUpAgain(key) {
       const trunk = o.employees.get(key)?.trunk;
       if (trunk) return trunk.retryNow();
-      // No trunk: its job file is gone. It is read again, which starts it if it is back.
-      log(key, `asked to try again, but its job file is gone from this computer, so nothing grounds until it is back in ${path.dirname(o.employees.jobFilePath(key))}`);
+      // No trunk: its job file is gone, or an expert here has its key. It is read again, which starts it if that changed.
+      if (o.employees.anExpertHereHasItsKey(key)) log(key, "asked to try again: its job file is read again, and it grounds once no expert on this computer has its name");
+      else log(key, `asked to try again, but its job file is gone from this computer, so nothing grounds until it is back in ${path.dirname(o.employees.jobFilePath(key))}`);
       void o.employees.refresh(key);
     },
     onChange: (l) => void listeners.push(l),
