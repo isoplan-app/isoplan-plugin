@@ -1,4 +1,14 @@
 import { z } from "zod";
+import { ConnectedToolSchema, MAX_CONNECTED_TOOLS } from "./connected-tool.js";
+import {
+  EmployeeIdSchema,
+  EmployeeSaveIdSchema,
+  JobTemplateStageSchema,
+  MAX_RUN_MESSAGE_LENGTH,
+  MAX_RUN_RECORD_PIECE_LENGTH,
+  RunRecordValueSchema,
+  WhatAStepLearnedSchema,
+} from "./employee-builder-parts.js";
 import {
   AreaPathSchema,
   AttemptFactSchema,
@@ -13,6 +23,14 @@ import {
   TaskFactSchema,
   TaskIdSchema,
 } from "./facts.js";
+import { FlowchartIdSchema, WAY_OUT } from "./flowchart-ids.js";
+import { FlowchartJobSchema, FlowchartJobSettingsSchema, MAX_FLOWCHART_STEPS } from "./flowchart-job.js";
+import { FlowchartJobOperationSchema } from "./flowchart-job-operations.js";
+import { FlowchartJobProblemSchema, MAX_FLOWCHART_JOB_PROBLEMS } from "./flowchart-job-problem.js";
+import { everyStepHolds, FlowchartWayOutSchema, MAX_STEP_TRIES, MAX_STEP_VARIABLES, MAX_WAYS_OUT } from "./flowchart-step-parts.js";
+import { IN_A_TRIAL_RUN } from "./flowchart-steps-ai-and-tool.js";
+import { MAX_KEPT_FOR_DAYS, MAX_STORAGE_KEY_LENGTH } from "./flowchart-steps-storage.js";
+import { FlowchartValueSchema, FlowchartVariableSchema, whyAValueDoesNotFit } from "./flowchart-values.js";
 
 /**
  * The protocol version every message carries as `v`. Adding optional fields doesn't change it;
@@ -192,17 +210,32 @@ export const StartModeSchema = z.enum(["terminal", "headless", "orca", "desktop"
 
 // Data layer → office server.
 
-/** The first message on a connection: who is reporting, from where, about which session. */
-export const HelloMessageSchema = z.object({
-  type: z.literal("hello"),
-  v: Version,
-  source: SourceSchema,
-  account: Account,
-  machine: Machine,
-  session: z.string().min(1),
-  project: ProjectSchema,
-  token: Token,
-});
+/**
+ * The first message on a connection: who is reporting, from where, about which session.
+ * `employee` (see "Employee builder"): the session is an employee builder's, run in a folder of
+ * Isoplan's own in no repo, for the builder-made employee it names. Its `project` then names no
+ * folder: `{ id: "local:<machine>/employee-builder/<employee>", name: <the employee's key> }`. A
+ * server that reads `employee` routes the session by office, employee and person, and neither keeps
+ * nor shows `project`. A server from before drops `employee`, and refuses that project `not-wanted`.
+ */
+export const HelloMessageSchema = z
+  .object({
+    type: z.literal("hello"),
+    v: Version,
+    source: SourceSchema,
+    account: Account,
+    machine: Machine,
+    session: z.string().min(1),
+    project: ProjectSchema,
+    token: Token,
+    employee: EmployeeIdSchema.optional(),
+  })
+  .superRefine((hello, context) => {
+    if (hello.employee === undefined) return;
+    const id = /^local:([^/]+)\/employee-builder\/(.+)$/.exec(hello.project.id);
+    if (id?.[2] !== hello.employee) context.addIssue({ code: "custom", path: ["project", "id"], message: "an employee builder's session names no folder: local:<machine>/employee-builder/<employee>" });
+    if (!ExpertNameSchema.safeParse(hello.project.name).success) context.addIssue({ code: "custom", path: ["project", "name"], message: "an employee builder's session is named by its employee's key" });
+  });
 
 /**
  * The first message on a runner's link: the one link per machine that answers requests for its rooms.
@@ -250,6 +283,10 @@ export const HelloMessageSchema = z.object({
  * says how their runs go, sends their drafts, takes their owner's decisions and says how finishing
  * an approved draft goes, suggests making an employee, and makes one from the floor, in the
  * messages of "Employees". The server sends none of them to a runner that didn't say it.
+ * `employeeBuilder` (isoplan-app#449): this runner runs builder-made employees, whose jobs are
+ * flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
+ * it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
+ * runner that didn't say it.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -268,6 +305,7 @@ export const RunnerHelloMessageSchema = z.object({
   sharesWhatExpertInstancesLearn: z.literal(true).optional(),
   taskStarts: z.literal(true).optional(),
   employees: z.literal(true).optional(),
+  employeeBuilder: z.literal(true).optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -1800,6 +1838,526 @@ export const DrivenMessageSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+// Employee builder (isoplan-app#449): a builder-made employee's job is a flowchart
+// (FlowchartJobSchema), made and changed in the employee builder and saved on the office server,
+// which sends each save to the computer the employee runs on. Such an employee has no expert record,
+// so the family needs no listing first, and its job never rides in `expert-definition`, where
+// JobSchema refuses it. Every message names the employee by the office's id for it (EmployeeIdSchema).
+// The flag: a runner that does says `employeeBuilder` in its hello, only beside `expertInstances`,
+// `employees` and `drive`, and the server says it in the `expert-directory` it sends such a runner;
+// the first directory on a connection decides it for that connection. The server sends none of the
+// family to a runner whose hello didn't say it. A runner sends none on a connection whose first
+// directory didn't say it, and only while its link is up. The server takes a repeat as the same
+// message. Every `type` of the family goes one way only.
+// Size: every message of the family is at most MAX_RUN_MESSAGE_LENGTH characters of JSON, a refine
+// on each that can carry a value, a job or a record. Each side parses a message of the family with
+// its schema, length included, before it first sends it or keeps it to send again, and never sends
+// one that fails, so none can pass the office server's 4 MiB frame and close a link.
+// Isoplan's own words: every `Detail` a runner sends in the family is Isoplan's own words, never an
+// operating system's or a library's error message; a disk or unexpected error becomes a fixed line
+// naming the runner log on that computer. Each is secret-checked there, and a match is replaced by a
+// line naming that computer's log.
+// Checks before anything leaves (isoplan-app ADR 0004, "Secret check"): the runner checks everything
+// of the family on the computer before it leaves, as each message says. While the pattern files
+// can't be read, nothing that needs them is sent.
+// An older side: a released runner doesn't say the flag, so it is sent none of the family, and the
+// office keeps a save for an employee on that computer and tells the builder to update the Isoplan
+// plugin there. A released server drops the hello's flag and its directory never says it, so a
+// runner sends it none of the family; a released runner refuses a job file of `version: 2` in words.
+// Card-made employees and experts are unchanged.
+
+/** Adds an issue when the message is longer than MAX_RUN_MESSAGE_LENGTH characters of JSON. */
+const fitsInOneMessage = (message: object, context: z.RefinementCtx) => {
+  if (JSON.stringify(message).length > MAX_RUN_MESSAGE_LENGTH) context.addIssue({ code: "custom", path: [], message: `at most ${MAX_RUN_MESSAGE_LENGTH} characters of JSON` });
+};
+
+/**
+ * The answer to `employee-job` (see "Employee builder"), once the job file of save `save` is written
+ * on this computer: `on`, as the file now has it, and `nextRunAt` when it is on and scheduled; or
+ * `refused`, why not in words: the check's first problem with this computer's tools, a key that
+ * differs from the one this computer holds for the employee, a card-made employee or an expert with
+ * that key here, or the disk. Exactly one of `on` and `refused`.
+ */
+export const EmployeeJobAppliedMessageSchema = z
+  .object({
+    type: z.literal("employee-job-applied"),
+    v: Version,
+    employee: EmployeeIdSchema,
+    save: EmployeeSaveIdSchema,
+    on: z.boolean().optional(),
+    nextRunAt: Time.optional(),
+    refused: Detail.optional(),
+  })
+  .superRefine((message, context) => {
+    if ((message.on === undefined) === (message.refused === undefined)) context.addIssue({ code: "custom", path: ["on"], message: "on or refused: one of the two" });
+    if (message.nextRunAt !== undefined && message.on !== true) context.addIssue({ code: "custom", path: ["nextRunAt"], message: "only for a job that is on" });
+  });
+
+/**
+ * The tools connected on this computer (see "Employee builder", isoplan-app ADR 0004), the whole list
+ * each time: after the first directory on a connection and on each change. Each name once, and
+ * JOB_BUILT_IN_TOOLS among them. Each entry is secret-checked whole, `name` and `from`, and one with
+ * any match is left out.
+ */
+export const ConnectedToolsMessageSchema = z
+  .object({
+    type: z.literal("connected-tools"),
+    v: Version,
+    tools: z.array(ConnectedToolSchema).max(MAX_CONNECTED_TOOLS),
+  })
+  .superRefine((message, context) => {
+    const names = message.tools.map((tool) => tool.name);
+    checkEachOnce((i) => ["tools", i, "name"], names, context);
+    const missing = JOB_BUILT_IN_TOOLS.filter((tool) => !names.includes(tool));
+    if (missing.length > 0) context.addIssue({ code: "custom", path: ["tools"], message: `the built-in tools among them: ${missing.join(", ")}` });
+  });
+
+/**
+ * The defaults a computer gives a builder-made employee's job, from its runner.json: limits a job
+ * leaves out (`runMinutes`, `dayMinutes`, `runTokens`, `dayTokens`), the tries of a step that leaves
+ * them out (`stepTries`) and the hours a review step waits when it says none (`reviewWaitsForHours`),
+ * so the builder shows each as a number.
+ */
+export const ComputerJobDefaultsSchema = z.object({
+  runMinutes: z.number().int().positive(),
+  dayMinutes: z.number().int().positive(),
+  runTokens: z.number().int().positive(),
+  dayTokens: z.number().int().positive(),
+  stepTries: z.number().int().positive(),
+  reviewWaitsForHours: z.number().int().positive(),
+});
+
+/**
+ * This computer's defaults for a builder-made employee's job (see "Employee builder",
+ * ComputerJobDefaultsSchema). Sent after the first directory on a connection and when runner.json
+ * changes.
+ */
+export const ComputerJobDefaultsMessageSchema = z.object({
+  type: z.literal("computer-job-defaults"),
+  v: Version,
+  ...ComputerJobDefaultsSchema.shape,
+});
+
+/** The most items of each list a trial run goes through. */
+export const MAX_TRIAL_RUN_FIRST_OF_EACH_LIST = 50;
+
+/** The answers a run can be refused with (see `employee-run-started`). */
+export const EmployeeRunRefusalSchema = z.enum(["run-under-way", "not-yours", "no-job-here", "cannot-run"]);
+
+/**
+ * The answer to `employee-run-now` or `employee-trial-run` (see "Employee builder"), by its `id`:
+ * the run started as `run` (a trial run's `run` is its own `id`), or `refused`: `run-under-way`, a
+ * run of the employee is under way; `not-yours`, `by` isn't this runner's person; `no-job-here`,
+ * this computer has no job file for it (to `employee-run-now` only); or `cannot-run`, with the
+ * check's first problem with this computer's tools in `says`. Exactly one of `run` and `refused`.
+ */
+export const EmployeeRunStartedMessageSchema = z
+  .object({
+    type: z.literal("employee-run-started"),
+    v: Version,
+    id: z.uuid(),
+    employee: EmployeeIdSchema,
+    run: RunId.optional(),
+    refused: EmployeeRunRefusalSchema.optional(),
+    says: Detail.optional(),
+  })
+  .superRefine((message, context) => {
+    if ((message.run === undefined) === (message.refused === undefined)) context.addIssue({ code: "custom", path: ["run"], message: "run or refused: one of the two" });
+    if (message.says !== undefined && message.refused === undefined) context.addIssue({ code: "custom", path: ["says"], message: "only with refused" });
+    if (message.refused === "cannot-run" && message.says === undefined) context.addIssue({ code: "custom", path: ["says"], message: "the check's first problem, with cannot-run" });
+  });
+
+/** Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. */
+const WhichOfEachList = z.array(z.object({ forEach: FlowchartIdSchema, n: z.number().int().nonnegative() })).max(10);
+
+/**
+ * One line of a run's record: one step, run once (see "Employee builder").
+ * - `of`: which one of each list it ran for, outermost first, `n` counting from 0 in the list's
+ *   order. A for each's line for its item k ends with its own `{ forEach, n: k }` and gives its
+ *   `each` variable's value; its `done` line has no entry for itself. Every line on that item's path
+ *   carries the same entry.
+ * - `startedAt`, and `endedAt` unless the line `waits`: a review step's first line, while its path
+ *   waits; its second has `endedAt` and `wayOut`, when it is answered or its time passes.
+ * - `tookIn` and `gaveOut`: the values it was given and gave, each cut to
+ *   MAX_RUN_RECORD_VALUE_LENGTH or withheld by the secret check on its computer.
+ * - `wayOut` it took; `tries` it took; `failed`, why, in Isoplan's words, secret-checked.
+ * - `onlyShown`: a trial run's step that did nothing outside; `tookIn` is what it would have sent.
+ * - `cutShortByARestart`: the runner stopped while this step ran, so it has no `wayOut`; a later line
+ *   for the same step and `of` is it run again.
+ */
+export const RunRecordStepSchema = z
+  .object({
+    step: FlowchartIdSchema,
+    of: WhichOfEachList.optional(),
+    startedAt: Time,
+    endedAt: Time.optional(),
+    waits: z.literal(true).optional(),
+    tookIn: z.array(RunRecordValueSchema).max(MAX_STEP_VARIABLES * 2),
+    gaveOut: z.array(RunRecordValueSchema).max(MAX_STEP_VARIABLES * 2),
+    wayOut: FlowchartIdSchema.optional(),
+    tries: z.number().int().positive().max(MAX_STEP_TRIES).optional(),
+    failed: Detail.optional(),
+    onlyShown: z.literal(true).optional(),
+    cutShortByARestart: z.literal(true).optional(),
+  })
+  .superRefine((line, context) => {
+    if ((line.endedAt === undefined) !== (line.waits === true)) context.addIssue({ code: "custom", path: ["endedAt"], message: "when the line ended: on every line but one that waits" });
+    if (line.wayOut !== undefined && (line.waits || line.cutShortByARestart)) context.addIssue({ code: "custom", path: ["wayOut"], message: "none on a line that waits or was cut short by a restart" });
+  });
+
+/** How a run ended, as admins see it: `why` is its owner's alone. */
+const runEndedAsAdminsSeeIt = {
+  at: Time,
+  how: z.enum(["ran", "failed", "stopped", "missed", "held-back"]),
+  limit: JobLimitSchema.optional(),
+  nextRunAt: Time.optional(),
+};
+
+const limitOnlyWhenStopped = (ended: { how: string; limit?: unknown }, context: z.RefinementCtx) => {
+  if (ended.limit !== undefined && ended.how !== "stopped") context.addIssue({ code: "custom", path: ["limit"], message: "only on a stopped run" });
+};
+
+const RunEnded = z.object({ ...runEndedAsAdminsSeeIt, why: Detail.optional() }).superRefine(limitOnlyWhenStopped);
+
+/**
+ * One piece of the record of run `run` of a builder-made employee (see "Employee builder"), at most
+ * MAX_RUN_RECORD_PIECE_LENGTH characters of JSON. Pieces are numbered `n` from 0; each never changes
+ * once sent, each line goes in exactly one, and the runner keeps each until
+ * `employee-run-record-received` names it.
+ * - Piece 0 goes as the run starts, or is due for one that never started. After that the runner
+ *   sends a piece with the lines that ended since the last, at each step's end or at most every
+ *   `recordPieceSeconds` (runner.json) while lines wait, and starts a new piece before a line would
+ *   take one past its cap.
+ * - Exactly one of `save` (the save it ran) and `trial` (a trial run: `run` is its id).
+ * - Only piece 0 has `scheduledFor` and `started`. A run that started has `started` there; one due by
+ *   its schedule has `scheduledFor`, a trial run never. A run that never started (`missed`,
+ *   `held-back`) is piece 0 alone with `scheduledFor`, no `started`, no steps, and `ended`.
+ * - `ended` says the run is over; later pieces still come for paths that waited. `limit` only on a
+ *   stopped run. A run restarted part-way resumes (see `cutShortByARestart`) or ends `failed`.
+ * - Admins see only `run`, `trial`, `scheduledFor`, `started` and `ended`'s `at`, `how`, `limit` and
+ *   `nextRunAt`; the rest is the owner's alone.
+ * - Before a piece leaves, every value and every `failed` is secret-checked on the computer, and a
+ *   match is replaced by `withheld` or by a line naming that computer's log.
+ */
+export const EmployeeRunRecordMessageSchema = z
+  .object({
+    type: z.literal("employee-run-record"),
+    v: Version,
+    employee: EmployeeIdSchema,
+    run: RunId,
+    trial: z.literal(true).optional(),
+    save: EmployeeSaveIdSchema.optional(),
+    n: z.number().int().nonnegative(),
+    scheduledFor: Time.optional(),
+    started: z.object({ at: Time, by: z.enum(["schedule", "person"]) }).optional(),
+    steps: z.array(RunRecordStepSchema).max(200),
+    ended: RunEnded.optional(),
+  })
+  .superRefine((piece, context) => {
+    if ((piece.save === undefined) === (piece.trial === undefined)) context.addIssue({ code: "custom", path: ["save"], message: "save or trial: one of the two" });
+    const neverStarted = piece.ended?.how === "missed" || piece.ended?.how === "held-back";
+    if (piece.n > 0) {
+      if (piece.scheduledFor !== undefined) context.addIssue({ code: "custom", path: ["scheduledFor"], message: "only on piece 0" });
+      if (piece.started !== undefined) context.addIssue({ code: "custom", path: ["started"], message: "only on piece 0" });
+      if (neverStarted) context.addIssue({ code: "custom", path: ["n"], message: "a run that never started is piece 0 alone" });
+    } else {
+      if (neverStarted && piece.started !== undefined) context.addIssue({ code: "custom", path: ["started"], message: "none on a run that never started" });
+      if (!neverStarted && piece.started === undefined) context.addIssue({ code: "custom", path: ["started"], message: "on piece 0 of a run that started" });
+      if (neverStarted && piece.steps.length > 0) context.addIssue({ code: "custom", path: ["steps"], message: "none on a run that never started" });
+      if (piece.trial) {
+        if (piece.scheduledFor !== undefined) context.addIssue({ code: "custom", path: ["scheduledFor"], message: "none on a trial run" });
+        if (neverStarted) context.addIssue({ code: "custom", path: ["ended", "how"], message: "a trial run is never missed or held back" });
+        else if (piece.started?.by === "schedule") context.addIssue({ code: "custom", path: ["started", "by"], message: "a person starts a trial run" });
+      } else if ((neverStarted || piece.started?.by === "schedule") !== (piece.scheduledFor !== undefined)) {
+        context.addIssue({ code: "custom", path: ["scheduledFor"], message: "on piece 0 of a run due by its schedule, and only then" });
+      }
+    }
+    if (JSON.stringify(piece).length > MAX_RUN_RECORD_PIECE_LENGTH) context.addIssue({ code: "custom", path: [], message: `at most ${MAX_RUN_RECORD_PIECE_LENGTH} characters of JSON` });
+  });
+
+/** The most review steps whose paths wait on one computer, as `employee-reviews-still-waiting` lists them. */
+export const MAX_REVIEWS_WAITING = 1000;
+
+/**
+ * A variable as what waits at a review step shows it: its `name`, `type` and a one-of's `options` as
+ * the job had them when the run started, and its `value` where this path has set one (absent: not
+ * set on this path), which fits its type.
+ */
+const ShownVariable = z
+  .object({
+    variable: FlowchartIdSchema,
+    name: FlowchartVariableSchema.shape.name,
+    type: FlowchartVariableSchema.shape.type,
+    options: FlowchartVariableSchema.shape.options,
+    value: FlowchartValueSchema.optional(),
+  })
+  .superRefine((shown, context) => {
+    if (shown.options !== undefined && shown.type !== "one-of") context.addIssue({ code: "custom", path: ["options"], message: "only a one-of variable has choices" });
+    const why = shown.value === undefined ? null : whyAValueDoesNotFit(shown, shown.value);
+    if (why !== null) context.addIssue({ code: "custom", path: ["value"], message: why });
+  });
+
+/**
+ * What waits at review step `step` of run `run` for its owner (see "Employee builder"), flowchart
+ * jobs only, by the runner's `id` for it: the step's `title`, `of` (which one of each list, as a
+ * run's record has it), `as` a draft or a question, the variables it `shows` and those it lets its
+ * owner change (`canChange`, each among `shows`), its own answers (`waysOut`, never `no-answer`,
+ * each marked `asksForACorrection` where it asks for one), and `expiresAt`, when its time passes
+ * and the path takes `no-answer`. With the step's title, the card reads and edits without the job, which a later
+ * save may change.
+ * - Exactly one of `save` and `trial`; a trial run's goes to the builder page, never the floor.
+ * - Secret-checked on the computer first: a match fails that path and nothing is sent. Its values
+ *   are whole, so a review step whose message would pass MAX_RUN_MESSAGE_LENGTH fails its path in
+ *   words.
+ * - Sent again until `employee-review-waiting-received` names its id.
+ * - While one `as: "draft"` from the last run waits, no new run starts, unless the job's schedule
+ *   says `startsARunWhileADraftWaits`. A question holds none back.
+ */
+export const EmployeeReviewWaitingMessageSchema = z
+  .object({
+    type: z.literal("employee-review-waiting"),
+    v: Version,
+    id: z.uuid(),
+    employee: EmployeeIdSchema,
+    run: RunId,
+    trial: z.literal(true).optional(),
+    save: EmployeeSaveIdSchema.optional(),
+    step: FlowchartIdSchema,
+    title: everyStepHolds.title,
+    of: WhichOfEachList.optional(),
+    as: z.enum(["draft", "question"]),
+    shows: z.array(ShownVariable).max(MAX_STEP_VARIABLES),
+    canChange: z.array(FlowchartIdSchema).max(MAX_STEP_VARIABLES),
+    waysOut: z
+      .array(z.object({ id: FlowchartIdSchema, label: FlowchartWayOutSchema.shape.label, asksForACorrection: z.literal(true).optional() }))
+      .min(1)
+      .max(MAX_WAYS_OUT - 1),
+    expiresAt: Time,
+  })
+  .superRefine((message, context) => {
+    if ((message.save === undefined) === (message.trial === undefined)) context.addIssue({ code: "custom", path: ["save"], message: "save or trial: one of the two" });
+    const shown = message.shows.map((variable) => variable.variable);
+    checkEachOnce((i) => ["shows", i, "variable"], shown, context);
+    checkEachOnce((i) => ["canChange", i], message.canChange, context);
+    message.canChange.forEach((variable, i) => {
+      if (!shown.includes(variable)) context.addIssue({ code: "custom", path: ["canChange", i], message: "among shows" });
+    });
+    checkEachOnce((i) => ["waysOut", i, "id"], message.waysOut.map((wayOut) => wayOut.id), context);
+    message.waysOut.forEach((wayOut, i) => {
+      if (wayOut.id === WAY_OUT.noAnswer) context.addIssue({ code: "custom", path: ["waysOut", i, "id"], message: "its own answers only, never no-answer" });
+    });
+    fitsInOneMessage(message, context);
+  });
+
+/**
+ * Every review step's `id` that waits on this computer (see "Employee builder"), each once: the whole
+ * list on each link and on each change. The office drops what it holds for this computer that isn't
+ * listed.
+ */
+export const EmployeeReviewsStillWaitingMessageSchema = z
+  .object({
+    type: z.literal("employee-reviews-still-waiting"),
+    v: Version,
+    ids: z.array(z.uuid()).max(MAX_REVIEWS_WAITING),
+  })
+  .superRefine((message, context) => checkEachOnce((i) => ["ids", i], message.ids, context));
+
+/**
+ * The answer to `employee-review-answered` (see "Employee builder"), by its `id`: applied; applied
+ * `tooLate`, its time had passed and the path took `no-answer`; or `refused`: `unknown`, this computer
+ * has nothing waiting by that id; `not-yours`, `by` isn't this runner's person; or `does-not-fit`, a
+ * change that doesn't fit its variable or a way out the step doesn't have, with why in `says`, so
+ * the floor shows it and the office stops sending it. `says` exactly with `does-not-fit`.
+ */
+export const EmployeeReviewAnswerAppliedMessageSchema = z
+  .object({
+    type: z.literal("employee-review-answer-applied"),
+    v: Version,
+    id: z.uuid(),
+    employee: EmployeeIdSchema,
+    tooLate: z.literal(true).optional(),
+    refused: z.enum(["unknown", "not-yours", "does-not-fit"]).optional(),
+    says: Detail.optional(),
+  })
+  .superRefine((message, context) => {
+    if (message.tooLate && message.refused !== undefined) context.addIssue({ code: "custom", path: ["tooLate"], message: "tooLate or refused, never both" });
+    if ((message.refused === "does-not-fit") !== (message.says !== undefined)) context.addIssue({ code: "custom", path: ["says"], message: "why, with does-not-fit and only then" });
+  });
+
+/**
+ * A run's request to its employee's storage on the office (see "Employee builder"), by its `id`,
+ * answered `employee-storage-answer`. It names exactly one of `key` (a get, set or remove step's,
+ * joined) and `learnedBy` (what that step learned: a space of its own, which no key reaches).
+ * - With `key`: `op` `get` and `remove` carry no value; `set` carries `value`; `add` a number
+ *   `value`, added to the one kept as one act on the office; `keptForDays` only on `set` and `add`.
+ *   A trial run only gets: the runner keeps its set, add and remove for that trial run.
+ * - With `learnedBy`: `get`, or `set` with `learned` and `ifRevision`, the revision it read, so a
+ *   change made meanwhile is refused `changed-meanwhile`. It is written for real in a trial run too.
+ * - The runner checks `key` and `value` against the secret patterns, and `learned` against the
+ *   secret and personal-data patterns: on a match nothing is sent and the step fails in words naming
+ *   this computer's log. While a pattern file can't be read nothing is sent, and the step fails
+ *   after `storageWaitSeconds`. A joined key past MAX_STORAGE_KEY_LENGTH, or a request past
+ *   MAX_RUN_MESSAGE_LENGTH, fails the step in words before anything is sent.
+ */
+export const EmployeeStorageRequestMessageSchema = z
+  .object({
+    type: z.literal("employee-storage-request"),
+    v: Version,
+    id: z.uuid(),
+    employee: EmployeeIdSchema,
+    run: RunId,
+    trial: z.literal(true).optional(),
+    op: z.enum(["get", "set", "add", "remove"]),
+    key: z.string().min(1).max(MAX_STORAGE_KEY_LENGTH).optional(),
+    learnedBy: FlowchartIdSchema.optional(),
+    value: FlowchartValueSchema.optional(),
+    learned: WhatAStepLearnedSchema.optional(),
+    ifRevision: z.number().int().nonnegative().optional(),
+    keptForDays: z.number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
+  })
+  .superRefine((request, context) => {
+    const issue = (path: string, message: string) => context.addIssue({ code: "custom", path: [path], message });
+    if ((request.key === undefined) === (request.learnedBy === undefined)) issue("key", "key or learnedBy: one of the two");
+    if (request.key !== undefined) {
+      if (request.op === "set" && request.value === undefined) issue("value", "the value a set keeps");
+      if (request.op === "add" && typeof request.value !== "number") issue("value", "the number an add adds");
+      if ((request.op === "get" || request.op === "remove") && request.value !== undefined) issue("value", `none on a ${request.op}`);
+      if (request.keptForDays !== undefined && request.op !== "set" && request.op !== "add") issue("keptForDays", "only on a set or an add");
+      if (request.trial && request.op !== "get") issue("op", "a trial run only gets by key");
+      if (request.learned !== undefined) issue("learned", "only with learnedBy");
+      if (request.ifRevision !== undefined) issue("ifRevision", "only with learnedBy");
+    }
+    if (request.learnedBy !== undefined) {
+      if (request.op !== "get" && request.op !== "set") issue("op", "get or set what a step learned");
+      if (request.op === "set" && request.learned === undefined) issue("learned", "what the step learned, on a set");
+      if (request.op === "set" && request.ifRevision === undefined) issue("ifRevision", "the revision it read, on a set");
+      if (request.op !== "set" && request.learned !== undefined) issue("learned", "only on a set");
+      if (request.op !== "set" && request.ifRevision !== undefined) issue("ifRevision", "only on a set");
+      if (request.value !== undefined) issue("value", "only with key");
+      if (request.keptForDays !== undefined) issue("keptForDays", "only with key");
+    }
+    fitsInOneMessage(request, context);
+  });
+
+/**
+ * The answer to `employee-builder-session-start`, by its `id` (see "Employee builder"): the builder's
+ * session started as `session`, or `refused`, why not in words. Exactly one of the two. From then on
+ * `drive` `instruct`, `stop`, `interrupt`, `output`, `answer` and `release`, and the `driven`
+ * messages, work by `session` as for any driven session, with no project.
+ */
+export const EmployeeBuilderSessionStartedMessageSchema = z
+  .object({
+    type: z.literal("employee-builder-session-started"),
+    v: Version,
+    id: DriveId,
+    employee: EmployeeIdSchema,
+    session: DrivenSessionId.optional(),
+    refused: Detail.optional(),
+  })
+  .superRefine((message, context) => {
+    if ((message.session === undefined) === (message.refused === undefined)) context.addIssue({ code: "custom", path: ["session"], message: "session or refused: one of the two" });
+  });
+
+/**
+ * How the work of a builder's session started from an employee creation suggestion's click ended (see
+ * "Employee builder", isoplan-app#458), by the start's `id`, once: `saved`; `left-unsaved-changes`,
+ * the job can't run yet, so the employee is off with unsaved changes and no save; or `failed`, with
+ * `why` in words. The one thing an owner is told that only the computer knows: the office makes
+ * every other notice from what it already has.
+ */
+export const EmployeeCreationSuggestionBuildEndedMessageSchema = z.object({
+  type: z.literal("employee-creation-suggestion-build-ended"),
+  v: Version,
+  id: DriveId,
+  employee: EmployeeIdSchema,
+  how: z.enum(["saved", "left-unsaved-changes", "failed"]),
+  why: Detail.optional(),
+});
+
+/** One person's unsaved changes to a job, by the number the office gives each version of them. */
+const Rev = z.number().int().nonnegative();
+
+/** The most job templates `list-job-templates` lists. */
+export const MAX_JOB_TEMPLATES = 50;
+/** The most stages a job template has, and `say-stage` lists. */
+export const MAX_JOB_TEMPLATE_STAGES = 20;
+/** The most offices `list-employees` names. */
+export const MAX_OFFICES = 100;
+
+/**
+ * What an employee builder's agent asks with one of its tools (see `employee-builder-request`), by
+ * `tool`:
+ * - `list-employees`: the employees the person may change, and the offices they may make one in.
+ * - `make-employee`: a new employee named `name` in office `office`.
+ * - `list-job-templates`: the job templates the office has.
+ * - `start-from-job-template`: replace the person's unsaved changes at `rev` with job template
+ *   `template`'s flowchart.
+ * - `read-job`: the job as the person has it.
+ * - `change-job`: apply `operation` to the person's unsaved changes at `rev`.
+ * - `check-job`: the check, with the tools of the computer the employee runs on.
+ * - `list-tools`: the tools connected on that computer.
+ * - `save`: save the person's unsaved changes, `over` the latest save when they started from an
+ *   older one.
+ * - `set-on`: turn the employee on or off.
+ * - `start-trial-run`: a trial run of the unsaved changes, through each list's first
+ *   `firstOfEachList`, with what each AI and tool step does (absent: whatAStepDoesInATrialRun).
+ * - `run-now`: run the saved job now.
+ * - `read-run-record`: run `run`'s record (absent: the latest), piece `n` (absent: 0).
+ * - `say-stage`: the whole list of a job template's stages as the agent has it now, for the person
+ *   to see beside the conversation.
+ */
+export const EmployeeBuilderAskSchema = z.discriminatedUnion("tool", [
+  z.object({ tool: z.literal("list-employees") }),
+  z.object({ tool: z.literal("make-employee"), name: FlowchartJobSettingsSchema.shape.name, office: z.string().min(1).max(100) }),
+  z.object({ tool: z.literal("list-job-templates") }),
+  z.object({ tool: z.literal("start-from-job-template"), rev: Rev, template: FlowchartIdSchema }),
+  z.object({ tool: z.literal("read-job") }),
+  z.object({ tool: z.literal("change-job"), rev: Rev, operation: FlowchartJobOperationSchema }),
+  z.object({ tool: z.literal("check-job") }),
+  z.object({ tool: z.literal("list-tools") }),
+  z.object({ tool: z.literal("save"), over: EmployeeSaveIdSchema.optional() }),
+  z.object({ tool: z.literal("set-on"), on: z.boolean() }),
+  z.object({
+    tool: z.literal("start-trial-run"),
+    firstOfEachList: z.number().int().min(1).max(MAX_TRIAL_RUN_FIRST_OF_EACH_LIST).optional(),
+    stepsInTrialRun: z.record(FlowchartIdSchema, z.enum(IN_A_TRIAL_RUN)).optional(),
+  }),
+  z.object({ tool: z.literal("run-now") }),
+  z.object({ tool: z.literal("read-run-record"), run: RunId.optional(), n: z.number().int().nonnegative().optional() }),
+  z.object({
+    tool: z.literal("say-stage"),
+    stages: z.array(z.object({ stage: JobTemplateStageSchema.shape.stage, state: z.enum(["on", "settled"]), says: Detail.optional() })).max(MAX_JOB_TEMPLATE_STAGES),
+  }),
+]);
+
+/** The asks that name no employee: every other ask is about the employee its request names. */
+const ASKS_ABOUT_NO_EMPLOYEE = ["list-employees", "make-employee", "list-job-templates"];
+
+/**
+ * An employee builder's agent's ask with one of its tools (see "Employee builder",
+ * EmployeeBuilderAskSchema), by the runner's `id` for it, answered `employee-builder-answer`. The
+ * tools are served from the runner's local MCP endpoint, and the office knows who asks from the
+ * runner's link: that runner's person. `session`: the session that asked, so the office marks what
+ * its agent changed. `employee`: the employee it is about, on every ask but `list-employees`,
+ * `make-employee` and `list-job-templates`. Each tool runs only when the person tells the agent to.
+ * Before it leaves, the runner secret-checks every text in `change-job`'s operation, `make-employee`'s
+ * name and `say-stage`'s stages: on a match nothing is sent, and the tool tells the agent in words
+ * which field matched.
+ */
+export const EmployeeBuilderRequestMessageSchema = z
+  .object({
+    type: z.literal("employee-builder-request"),
+    v: Version,
+    id: z.uuid(),
+    session: DrivenSessionId.optional(),
+    employee: EmployeeIdSchema.optional(),
+    ask: EmployeeBuilderAskSchema,
+  })
+  .superRefine((message, context) => {
+    if (message.employee === undefined && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({ code: "custom", path: ["employee"], message: `the employee ${message.ask.tool} is about` });
+    fitsInOneMessage(message, context);
+  });
+
 export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   RunnerHelloMessageSchema,
@@ -1848,6 +2406,18 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   EmployeeCreationSuggestionMessageSchema,
   EmployeeCreationSuggestionJobMessageSchema,
   MakingAnEmployeeMessageSchema,
+  EmployeeJobAppliedMessageSchema,
+  ConnectedToolsMessageSchema,
+  ComputerJobDefaultsMessageSchema,
+  EmployeeRunStartedMessageSchema,
+  EmployeeRunRecordMessageSchema,
+  EmployeeReviewWaitingMessageSchema,
+  EmployeeReviewsStillWaitingMessageSchema,
+  EmployeeReviewAnswerAppliedMessageSchema,
+  EmployeeStorageRequestMessageSchema,
+  EmployeeBuilderSessionStartedMessageSchema,
+  EmployeeCreationSuggestionBuildEndedMessageSchema,
+  EmployeeBuilderRequestMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -2322,6 +2892,8 @@ export const ServerExpertCreationSuggestionEndedMessageSchema = z.discriminatedU
  * whose hello said it; the first directory on a connection decides it for that connection.
  * `employees` (isoplan-app#341): this server takes employees and sends the messages of "Employees",
  * said only to a runner whose hello said it, and decided for a connection by its first directory too.
+ * `employeeBuilder` (isoplan-app#449): this server takes builder-made employees and sends the
+ * messages of "Employee builder", said and decided the same way.
  */
 export const ExpertDirectoryMessageSchema = z
   .object({
@@ -2335,6 +2907,7 @@ export const ExpertDirectoryMessageSchema = z
     }),
     sharesWhatExpertInstancesLearn: z.literal(true).optional(),
     employees: z.literal(true).optional(),
+    employeeBuilder: z.literal(true).optional(),
   })
   .superRefine((message, context) => checkEachKeyOnce("experts", message.experts, context));
 
@@ -2819,6 +3392,310 @@ export const MakeAnEmployeeMessageSchema = z
     if (message.definition.job === undefined) context.addIssue({ code: "custom", path: ["definition", "job"], message: "the employee's job" });
   });
 
+// Employee builder: office server to runner (the family's rules are with its runner's messages).
+
+/**
+ * Every builder-made employee of this server that runs on this computer, saved or not (see "Employee
+ * builder"), each once: on each link and on each change. The runner removes the job file and the
+ * folder of every builder-made employee of this server that isn't listed, a never-saved one's trial
+ * run state included, so a computer that was offline at a removal heals itself.
+ */
+export const EmployeesOnThisComputerMessageSchema = z
+  .object({
+    type: z.literal("employees-on-this-computer"),
+    v: Version,
+    employees: z.array(EmployeeIdSchema).max(MAX_EMPLOYEES),
+  })
+  .superRefine((message, context) => checkEachOnce((i) => ["employees", i], message.employees, context));
+
+/**
+ * The saved job of the builder-made employee `employee` (see "Employee builder"), for the computer it
+ * runs on to write as its job file: the save `save`, whether it is `on`, and the `job`. On each save,
+ * each change of on or off, and each link; the same save and `on` again is the same message. `key`
+ * is the same on every one for an employee: the office works it out once from the name the employee
+ * was made with, and a save that renames the job keeps it. A runner refuses one whose key differs
+ * from the one it holds for that employee. Answered `employee-job-applied`.
+ */
+export const EmployeeJobMessageSchema = z
+  .object({
+    type: z.literal("employee-job"),
+    v: Version,
+    employee: EmployeeIdSchema,
+    key: ExpertNameSchema,
+    save: EmployeeSaveIdSchema,
+    on: z.boolean(),
+    job: FlowchartJobSchema,
+  })
+  .superRefine(fitsInOneMessage);
+
+/**
+ * Asks the computer of builder-made employee `employee` to run its saved job now, for its owner
+ * `by` (see "Employee builder"), by the office's `id` for the ask. Answered `employee-run-started`.
+ */
+export const EmployeeRunNowMessageSchema = z.object({
+  type: z.literal("employee-run-now"),
+  v: Version,
+  id: z.uuid(),
+  employee: EmployeeIdSchema,
+  by: Account,
+});
+
+/**
+ * Asks the computer of builder-made employee `employee` for a trial run of `job`, the unsaved changes
+ * of `by` (see "Employee builder"; CONTEXT.md: Trial run). `id` is the trial run's own id, made by
+ * the office, and its record's `run`. It needs no job file: it runs in the employee's folder by
+ * `key`, which the runner makes if need be, and keeps there what its set and remove steps would have
+ * stored and what waits at its review steps. `stepsInTrialRun` says what each AI and tool step of
+ * `job` does, and names those steps and no other, so none is left to a default on the computer.
+ * Each list's first `firstOfEachList` items are gone through. Answered `employee-run-started`.
+ */
+export const EmployeeTrialRunMessageSchema = z
+  .object({
+    type: z.literal("employee-trial-run"),
+    v: Version,
+    id: RunId,
+    employee: EmployeeIdSchema,
+    key: ExpertNameSchema,
+    by: Account,
+    job: FlowchartJobSchema,
+    stepsInTrialRun: z.record(FlowchartIdSchema, z.enum(IN_A_TRIAL_RUN)),
+    firstOfEachList: z.number().int().min(1).max(MAX_TRIAL_RUN_FIRST_OF_EACH_LIST),
+  })
+  .superRefine((message, context) => {
+    const aiAndToolSteps = message.job.steps.filter((step) => step.kind === "ai" || step.kind === "tool").map((step) => step.id);
+    for (const step of aiAndToolSteps) {
+      if (!(step in message.stepsInTrialRun)) context.addIssue({ code: "custom", path: ["stepsInTrialRun", step], message: "what this AI or tool step does in the trial run" });
+    }
+    for (const step of Object.keys(message.stepsInTrialRun)) {
+      if (!aiAndToolSteps.includes(step)) context.addIssue({ code: "custom", path: ["stepsInTrialRun", step], message: "only the job's AI and tool steps" });
+    }
+    fitsInOneMessage(message, context);
+  });
+
+/** Tells the runner the office has piece `n` of run `run`'s record, so it stops keeping it (see `employee-run-record`). */
+export const EmployeeRunRecordReceivedMessageSchema = z.object({
+  type: z.literal("employee-run-record-received"),
+  v: Version,
+  employee: EmployeeIdSchema,
+  run: RunId,
+  n: z.number().int().nonnegative(),
+});
+
+/**
+ * The answer to `employee-review-waiting`, by its `id` (see "Employee builder"): received, or
+ * `refused`: `employee-gone`, the office no longer has the employee; or `not-this-computer`, it runs
+ * on another computer.
+ */
+export const EmployeeReviewWaitingReceivedMessageSchema = z.object({
+  type: z.literal("employee-review-waiting-received"),
+  v: Version,
+  id: z.uuid(),
+  refused: z.enum(["employee-gone", "not-this-computer"]).optional(),
+});
+
+/**
+ * An owner's answer to what waits at a review step, by its `id` (see "Employee builder"): the way out
+ * `by` picked (one of the step's own answers, never `no-answer`), what they `changed`, only among its
+ * `canChange` variables and each checked by the office first with whyAValueDoesNotFit, and their
+ * `correction` where the answer asks for one. At most MAX_RUN_MESSAGE_LENGTH: the floor refuses a
+ * change that would pass it, in words. Sent at once, and again after each connection's first
+ * directory, until `employee-review-answer-applied` names it.
+ */
+export const EmployeeReviewAnsweredMessageSchema = z
+  .object({
+    type: z.literal("employee-review-answered"),
+    v: Version,
+    id: z.uuid(),
+    employee: EmployeeIdSchema,
+    wayOut: FlowchartIdSchema,
+    changed: z.record(FlowchartIdSchema, FlowchartValueSchema).optional(),
+    correction: z.string().trim().min(1).max(MAX_CORRECTION_LENGTH).optional(),
+    by: Account,
+    at: Time,
+  })
+  .superRefine((message, context) => {
+    if (message.wayOut === WAY_OUT.noAnswer) context.addIssue({ code: "custom", path: ["wayOut"], message: "one of the step's own answers, never no-answer" });
+    fitsInOneMessage(message, context);
+  });
+
+/**
+ * The answer to `employee-storage-request`, by its `id` (see "Employee builder"): `found` and the
+ * `value` kept under a key (an add's new number, found or not), or what a step learned (`learned`,
+ * found or not) with its `revision` (0 when nothing is kept; every change bumps it, an edit on the
+ * floor included); or `refused`: `full`, the employee's storage is full (a set or add); `not-a-number`,
+ * an add found something else kept; `changed-meanwhile`, what the step learned has a revision other
+ * than `ifRevision`, so the runner reads it again and works the correction in once more;
+ * `employee-gone`; or `not-this-computer`. A refusal carries nothing else.
+ */
+export const EmployeeStorageAnswerMessageSchema = z
+  .object({
+    type: z.literal("employee-storage-answer"),
+    v: Version,
+    id: z.uuid(),
+    found: z.literal(true).optional(),
+    value: FlowchartValueSchema.optional(),
+    learned: WhatAStepLearnedSchema.optional(),
+    revision: z.number().int().nonnegative().optional(),
+    refused: z.enum(["full", "not-a-number", "changed-meanwhile", "employee-gone", "not-this-computer"]).optional(),
+  })
+  .superRefine((answer, context) => {
+    if (answer.refused !== undefined) {
+      for (const field of ["found", "value", "learned", "revision"] as const) {
+        if (answer[field] !== undefined) context.addIssue({ code: "custom", path: [field], message: "a refusal carries nothing else" });
+      }
+    }
+    fitsInOneMessage(answer, context);
+  });
+
+/**
+ * Starts an employee builder's session for `employee` on the computer of the person who asked, `by`
+ * (see "Employee builder"), by the office's `id` for the start. It runs in a folder of Isoplan's own,
+ * in no repo, and only `by` sees it. `instruction`: what they typed. `employeeCreationSuggestion`: the
+ * employee creation suggestion whose click started it; how its work ends comes back once as
+ * `employee-creation-suggestion-build-ended`. A job template's stages reach the agent through
+ * `start-from-job-template`, so none rides here. Answered `employee-builder-session-started`.
+ */
+export const EmployeeBuilderSessionStartMessageSchema = z.object({
+  type: z.literal("employee-builder-session-start"),
+  v: Version,
+  id: DriveId,
+  employee: EmployeeIdSchema,
+  by: Account,
+  instruction: Instruction.optional(),
+  employeeCreationSuggestion: EmployeeCreationSuggestionId.optional(),
+});
+
+/** An office, as the office server names it. */
+const Office = z.object({ id: z.string().min(1).max(100), name: z.string().min(1).max(100) });
+/** The latest save of a job: which, who saved it and when. */
+const LatestSave = z.object({ save: EmployeeSaveIdSchema, by: Account, at: Time });
+const Problems = z.array(FlowchartJobProblemSchema).max(MAX_FLOWCHART_JOB_PROBLEMS);
+
+/**
+ * What a tool of an employee builder's agent gives back (see `employee-builder-answer`), by `tool`,
+ * one for each ask of EmployeeBuilderAskSchema. Everything is what the person who asked may see in the
+ * builder.
+ * - `list-employees`: those they may change, in every office of this server, and the offices they
+ *   may make one in.
+ * - `make-employee`: the new employee, its `key`, and `rev` of the person's unsaved changes. The
+ *   office makes it off, with no save, owned by the person, on their computer, with
+ *   newFlowchartJob(name) as their unsaved changes at `rev` 0.
+ * - `list-job-templates`: each job template's id, name and what it does.
+ * - `start-from-job-template`: `rev` of the person's unsaved changes, now the job template's
+ *   flowchart with every field a stage `fills` cleared; its `stages`; and the check's `problems`,
+ *   which name each cleared field until its stage settles it.
+ * - `read-job`: `rev` and the `job` (the person's unsaved changes, else the latest save), whether it
+ *   is `on`, `basedOn` (the save their unsaved changes started from), the `latest` save, the check's
+ *   `problems`, and the `defaults` of the computer the employee runs on, when the office has them.
+ * - `change-job`: the new `rev`, the steps it `changed`, and the check's `problems`.
+ * - `check-job`: the check's `problems`, with the tools of the computer the employee runs on.
+ * - `list-tools`: the tools connected on that computer.
+ * - `save`: the new save.
+ * - `set-on`: whether it is on now.
+ * - `start-trial-run` and `run-now`: the run.
+ * - `read-run-record`: `run`, what admins see (no `why`), and `ownerOnly`, only to its owner: the
+ *   save it ran, `ended.why`, and piece `n`'s lines (`more`: later pieces exist).
+ * - `say-stage`: nothing. The office keeps the latest list in memory while the session lasts, and
+ *   shows it only to the person who started the session.
+ */
+export const EmployeeBuilderAnswerSchema = z.discriminatedUnion("tool", [
+  z.object({
+    tool: z.literal("list-employees"),
+    employees: z
+      .array(z.object({ employee: EmployeeIdSchema, key: ExpertNameSchema, name: FlowchartJobSettingsSchema.shape.name, office: Office, on: z.boolean() }))
+      .max(MAX_EMPLOYEES),
+    offices: z.array(Office).max(MAX_OFFICES),
+  }),
+  z.object({ tool: z.literal("make-employee"), employee: EmployeeIdSchema, key: ExpertNameSchema, rev: Rev }),
+  z.object({
+    tool: z.literal("list-job-templates"),
+    templates: z
+      .array(z.object({ template: FlowchartIdSchema, name: FlowchartJobSettingsSchema.shape.name, whatItDoes: FlowchartJobSettingsSchema.shape.whatItDoes }))
+      .max(MAX_JOB_TEMPLATES),
+  }),
+  z.object({ tool: z.literal("start-from-job-template"), rev: Rev, stages: z.array(JobTemplateStageSchema).max(MAX_JOB_TEMPLATE_STAGES), problems: Problems }),
+  z.object({
+    tool: z.literal("read-job"),
+    rev: Rev,
+    job: FlowchartJobSchema,
+    on: z.boolean(),
+    basedOn: EmployeeSaveIdSchema.optional(),
+    latest: LatestSave.optional(),
+    problems: Problems,
+    defaults: ComputerJobDefaultsSchema.optional(),
+  }),
+  z.object({ tool: z.literal("change-job"), rev: Rev, changed: z.array(FlowchartIdSchema).max(MAX_FLOWCHART_STEPS), problems: Problems }),
+  z.object({ tool: z.literal("check-job"), problems: Problems }),
+  z.object({ tool: z.literal("list-tools"), tools: z.array(ConnectedToolSchema).max(MAX_CONNECTED_TOOLS) }),
+  z.object({ tool: z.literal("save"), save: EmployeeSaveIdSchema }),
+  z.object({ tool: z.literal("set-on"), on: z.boolean() }),
+  z.object({ tool: z.literal("start-trial-run"), run: RunId }),
+  z.object({ tool: z.literal("run-now"), run: RunId }),
+  z.object({
+    tool: z.literal("read-run-record"),
+    run: z.object({
+      run: RunId,
+      trial: z.literal(true).optional(),
+      scheduledFor: Time.optional(),
+      started: z.object({ at: Time, by: z.enum(["schedule", "person"]) }).optional(),
+      ended: z.object(runEndedAsAdminsSeeIt).superRefine(limitOnlyWhenStopped).optional(),
+    }),
+    ownerOnly: z
+      .object({
+        save: EmployeeSaveIdSchema.optional(),
+        why: Detail.optional(),
+        n: z.number().int().nonnegative(),
+        steps: z.array(RunRecordStepSchema).max(200),
+        more: z.literal(true).optional(),
+      })
+      .optional(),
+  }),
+  z.object({ tool: z.literal("say-stage") }),
+]);
+
+/**
+ * Why the office refused an employee builder's ask, in words (`says`):
+ * - `not-yours`: the person may not do this, as an admin's agent may not start a trial run;
+ * - `employee-gone`; `cannot`: in words, such as a key that is taken, a job template the office
+ *   doesn't have, or the applier's refusal of an operation;
+ * - `stale`, with the current `rev`: the ask's `rev` isn't the latest;
+ * - `cannot-run`, with the check's `problems` where the office has them: the job can't run;
+ * - `run-under-way`; `computer-not-linked`: the computer the employee runs on isn't linked;
+ * - `saved-since`, with the `latest` save: the person's unsaved changes started from an older save
+ *   and `over` doesn't name the latest, so nothing is overwritten unseen.
+ */
+export const EmployeeBuilderRefusalSchema = z
+  .object({
+    reason: z.enum(["not-yours", "employee-gone", "stale", "cannot", "cannot-run", "run-under-way", "computer-not-linked", "saved-since"]),
+    says: Detail,
+    rev: Rev.optional(),
+    problems: Problems.optional(),
+    latest: LatestSave.optional(),
+  })
+  .superRefine((refused, context) => {
+    if ((refused.reason === "stale") !== (refused.rev !== undefined)) context.addIssue({ code: "custom", path: ["rev"], message: "the current rev, with stale and only then" });
+    if ((refused.reason === "saved-since") !== (refused.latest !== undefined)) context.addIssue({ code: "custom", path: ["latest"], message: "the latest save, with saved-since and only then" });
+    if (refused.problems !== undefined && refused.reason !== "cannot-run") context.addIssue({ code: "custom", path: ["problems"], message: "only with cannot-run" });
+  });
+
+/**
+ * The answer to `employee-builder-request`, by its `id` (see "Employee builder"): the tool's
+ * `answer` (EmployeeBuilderAnswerSchema) or `refused` (EmployeeBuilderRefusalSchema). Exactly one of
+ * the two, and at most MAX_RUN_MESSAGE_LENGTH characters of JSON.
+ */
+export const EmployeeBuilderAnswerMessageSchema = z
+  .object({
+    type: z.literal("employee-builder-answer"),
+    v: Version,
+    id: z.uuid(),
+    answer: EmployeeBuilderAnswerSchema.optional(),
+    refused: EmployeeBuilderRefusalSchema.optional(),
+  })
+  .superRefine((message, context) => {
+    if ((message.answer === undefined) === (message.refused === undefined)) context.addIssue({ code: "custom", path: ["answer"], message: "answer or refused: one of the two" });
+    fitsInOneMessage(message, context);
+  });
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -2863,6 +3740,16 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   EmployeeCreationSuggestionEndedMessageSchema,
   EmployeeCreationSuggestionJobWantedMessageSchema,
   MakeAnEmployeeMessageSchema,
+  EmployeesOnThisComputerMessageSchema,
+  EmployeeJobMessageSchema,
+  EmployeeRunNowMessageSchema,
+  EmployeeTrialRunMessageSchema,
+  EmployeeRunRecordReceivedMessageSchema,
+  EmployeeReviewWaitingReceivedMessageSchema,
+  EmployeeReviewAnsweredMessageSchema,
+  EmployeeStorageAnswerMessageSchema,
+  EmployeeBuilderSessionStartMessageSchema,
+  EmployeeBuilderAnswerMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;
@@ -2989,6 +3876,34 @@ export type DraftOfficeWideExpertCreationSuggestionMessage = z.infer<typeof Draf
 export type ExpertCreationSuggestionDismissalsMessage = z.infer<typeof ExpertCreationSuggestionDismissalsMessageSchema>;
 export type ExpertCreationSuggestionDismissal = ExpertCreationSuggestionDismissalsMessage["dismissals"][number];
 export type ServerExpertCreationSuggestionEndedMessage = z.infer<typeof ServerExpertCreationSuggestionEndedMessageSchema>;
+export type EmployeeJobAppliedMessage = z.infer<typeof EmployeeJobAppliedMessageSchema>;
+export type ConnectedToolsMessage = z.infer<typeof ConnectedToolsMessageSchema>;
+export type ComputerJobDefaultsMessage = z.infer<typeof ComputerJobDefaultsMessageSchema>;
+export type EmployeesOnThisComputerMessage = z.infer<typeof EmployeesOnThisComputerMessageSchema>;
+export type EmployeeJobMessage = z.infer<typeof EmployeeJobMessageSchema>;
+export type EmployeeRunRefusal = z.infer<typeof EmployeeRunRefusalSchema>;
+export type RunRecordStep = z.infer<typeof RunRecordStepSchema>;
+export type EmployeeRunNowMessage = z.infer<typeof EmployeeRunNowMessageSchema>;
+export type EmployeeTrialRunMessage = z.infer<typeof EmployeeTrialRunMessageSchema>;
+export type EmployeeRunStartedMessage = z.infer<typeof EmployeeRunStartedMessageSchema>;
+export type EmployeeRunRecordMessage = z.infer<typeof EmployeeRunRecordMessageSchema>;
+export type EmployeeRunRecordReceivedMessage = z.infer<typeof EmployeeRunRecordReceivedMessageSchema>;
+export type EmployeeReviewWaitingMessage = z.infer<typeof EmployeeReviewWaitingMessageSchema>;
+export type EmployeeReviewWaitingReceivedMessage = z.infer<typeof EmployeeReviewWaitingReceivedMessageSchema>;
+export type EmployeeReviewsStillWaitingMessage = z.infer<typeof EmployeeReviewsStillWaitingMessageSchema>;
+export type EmployeeReviewAnsweredMessage = z.infer<typeof EmployeeReviewAnsweredMessageSchema>;
+export type EmployeeReviewAnswerAppliedMessage = z.infer<typeof EmployeeReviewAnswerAppliedMessageSchema>;
+export type EmployeeStorageRequestMessage = z.infer<typeof EmployeeStorageRequestMessageSchema>;
+export type EmployeeStorageAnswerMessage = z.infer<typeof EmployeeStorageAnswerMessageSchema>;
+export type ComputerJobDefaults = z.infer<typeof ComputerJobDefaultsSchema>;
+export type EmployeeBuilderSessionStartMessage = z.infer<typeof EmployeeBuilderSessionStartMessageSchema>;
+export type EmployeeBuilderSessionStartedMessage = z.infer<typeof EmployeeBuilderSessionStartedMessageSchema>;
+export type EmployeeCreationSuggestionBuildEndedMessage = z.infer<typeof EmployeeCreationSuggestionBuildEndedMessageSchema>;
+export type EmployeeBuilderAsk = z.infer<typeof EmployeeBuilderAskSchema>;
+export type EmployeeBuilderRequestMessage = z.infer<typeof EmployeeBuilderRequestMessageSchema>;
+export type EmployeeBuilderAnswer = z.infer<typeof EmployeeBuilderAnswerSchema>;
+export type EmployeeBuilderRefusal = z.infer<typeof EmployeeBuilderRefusalSchema>;
+export type EmployeeBuilderAnswerMessage = z.infer<typeof EmployeeBuilderAnswerMessageSchema>;
 /**
  * The reasons the floor shows for a refused drive request: a runner's, and `offline`, the server's
  * own, for a request it refused at once because the owner's runner isn't linked (nothing is queued).
