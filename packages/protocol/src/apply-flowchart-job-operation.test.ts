@@ -86,6 +86,14 @@ test("a tool step turned into a review step keeps its id and the arrows into it,
   expect(arrows(stepOf(result.job, "ask")).approve).toBe("find");
 });
 
+test("change-step turns an AI step's running commands and writing files on, and off by leaving it out", () => {
+  const { waysOut: _, ...ai } = { ...newFlowchartStep("ai", "find"), title: "Find companies", brief: "Find them." } as AiStep;
+  const on = applied({ op: "change-step", step: { ...ai, runsCommandsAndWritesFiles: true } }).job;
+  expect(stepOf(on, "find")).toMatchObject({ kind: "ai", runsCommandsAndWritesFiles: true });
+  const off = applyFlowchartJobOperation(on, { op: "change-step", step: ai });
+  expect(off.ok && "runsCommandsAndWritesFiles" in stepOf(off.job, "find")).toBe(false);
+});
+
 test("remove-step clears every arrow into it, and a feedback step's improves keeps its id", () => {
   const result = applied({ op: "remove-step", step: "find" });
   expect(result.job.steps.map((step) => step.id)).toEqual(["start", "ask", "learn"]);

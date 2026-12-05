@@ -37,10 +37,12 @@ import {
   MAX_LIST_ITEMS,
   MAX_REPO_FOLDERS,
   MAX_ROOM_SESSIONS,
+  MAX_REVIEW_WAITS_FOR_HOURS,
   MAX_RUN_MESSAGE_LENGTH,
   MAX_RUN_RECORD_PIECE_LENGTH,
   MAX_RUN_RECORD_VALUE_LENGTH,
   MAX_STEP_BRIEF_LENGTH,
+  MAX_STEP_TRIES,
   MAX_STORAGE_KEY_LENGTH,
   MAX_VARIABLE_TEXT_LENGTH,
   MAX_SUMMARY_LENGTH,
@@ -2039,6 +2041,12 @@ describe("employee builder", () => {
     }
   });
 
+  test("a computer's default tries and review wait keep to the bounds of a step's own", () => {
+    expect(parseDataLayerMessage({ ...valid["computer-job-defaults"], stepTries: MAX_STEP_TRIES, reviewWaitsForHours: MAX_REVIEW_WAITS_FOR_HOURS }).ok).toBe(true);
+    refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], stepTries: MAX_STEP_TRIES + 1 }), "stepTries");
+    refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], reviewWaitsForHours: MAX_REVIEW_WAITS_FOR_HOURS + 1 }), "reviewWaitsForHours");
+  });
+
   test("an employee-job carrying a job of the greatest length parses, and one character more is refused at the job", () => {
     const job = newFlowchartJob("Outreach");
     const length = () => JSON.stringify(job).length;
@@ -2107,6 +2115,12 @@ describe("employee builder", () => {
     refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...open, waits: true, wayOut: "approve" }] }), "steps[0].wayOut");
     refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, cutShortByARestart: true }] }), "steps[0].wayOut");
     expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...open, endedAt: later, cutShortByARestart: true }] })).toMatchObject({ ok: true });
+  });
+
+  test("a line and what waits name every for each around them, however deep the check lets a job nest them", () => {
+    const of = Array.from({ length: 20 }, (_, i) => ({ forEach: `for-each-${i}`, n: 0 }));
+    expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, of }] })).toMatchObject({ ok: true });
+    expect(parseDataLayerMessage({ ...reviewWaiting, of })).toMatchObject({ ok: true });
   });
 
   test("a record's value is cut to MAX_RUN_RECORD_VALUE_LENGTH characters of JSON, and a piece is at most MAX_RUN_RECORD_PIECE_LENGTH", () => {

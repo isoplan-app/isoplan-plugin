@@ -35,7 +35,9 @@ const on = (stepId: string, field: string, says: string): FlowchartJobProblem =>
 const ofTheJob = (field: string, says: string): FlowchartJobProblem => ({ says, field });
 
 const cannotUse = (T: string, X: string) =>
-  `"${T}" can't use ${X}. A step can use your own connected tools, your skills, web search, web pages, reading files and subagents, never running commands, writing files or Isoplan's own tools.`;
+  `"${T}" can't use ${X}. A step can use your own connected tools, your skills, web search, web pages, reading files and subagents, never Isoplan's own tools.`;
+const turnOn = (T: string, X: string) =>
+  `"${T}" can't list ${X} among its tools. To let it run commands and write files, turn on "Run commands and write files on this computer" under Advanced, and take it out of its tools.`;
 const switchOn = (variable: string, ...labels: string[]) =>
   step("switch", "switch", { variable, waysOut: labels.map((label, i) => ({ id: `w${i}`, label, to: null })) });
 
@@ -63,7 +65,13 @@ test.each<[string, FlowchartJob, FlowchartJobProblem, (readonly { name: string }
   ["7 a variable the job no longer has", jobOf([give("gone")]), on("give", "outputs.0", `"Give" uses a variable the job no longer has.`)],
   ["8 a variable no step gives", jobOf([step("ai", "use", { brief: "Use it.", inputs: ["email"] })]), on("use", "inputs.0", `"AI step" takes "Email", which no step gives.`)],
   ["9 an AI step with no brief", jobOf([step("ai", "blank")]), on("blank", "brief", `"AI step" needs a brief: what it should do.`)],
-  ["10 a tool no step may use", jobOf([step("ai", "give", { title: "Give", brief: "Go.", tools: ["Bash"] })]), on("give", "tools.0", cannotUse("Give", "Running commands"))],
+  ["10 a tool no step may use", jobOf([step("ai", "give", { title: "Give", brief: "Go.", tools: ["mcp__isoplan__ask_expert"] })]), on("give", "tools.0", cannotUse("Give", "ask expert (Isoplan)"))],
+  ["10 a tool that runs commands, listed by an AI step", jobOf([step("ai", "give", { title: "Give", brief: "Go.", tools: ["Bash"] })]), on("give", "tools.0", turnOn("Give", "Running commands"))],
+  [
+    "10 a tool that writes files, listed by an AI step that already runs commands and writes files",
+    jobOf([step("ai", "give", { title: "Give", brief: "Go.", tools: ["Edit"], runsCommandsAndWritesFiles: true })]),
+    on("give", "tools.0", `"Give" can already run commands and write files, so take Editing files out of its tools.`),
+  ],
   [
     "11 a tool that isn't connected on the computer",
     jobOf([step("ai", "give", { title: "Give", brief: "Go.", tools: ["mcp__claude_ai_Gmail__send_message"] })]),
@@ -102,6 +110,12 @@ test.each<[string, FlowchartJob, FlowchartJobProblem, (readonly { name: string }
     "19 a review step that lets a variable be changed without showing it",
     jobOf([step("review", "ask", { canChange: ["email"] }), step("ai", "use", { brief: "Use it.", inputs: ["email"] })]),
     on("ask", "canChange.0", `"Review step" lets "Email" be changed without showing it.`),
+  ],
+  ["19 a review step that shows a variable twice", jobOf([give("email"), step("review", "ask", { shows: ["email", "email"] })]), on("ask", "shows.1", `"Review step" lists "Email" twice.`)],
+  [
+    "19 a review step that lets a variable be changed twice",
+    jobOf([step("review", "ask", { shows: ["email"], canChange: ["email", "email"] })]),
+    on("ask", "canChange.1", `"Review step" lists "Email" twice.`),
   ],
   ["20 a review step with no answer", jobOf([step("review", "ask", { waysOut: [], correctionOn: [] })]), on("ask", "waysOut", `"Review step" needs at least one answer its owner can pick.`)],
   [
@@ -223,6 +237,10 @@ test("a job that sends with no review step, and a review step that shows nothing
 
 test("a review step that shows and can change a variable no other step gives is not a problem", () => {
   expect(checkFlowchartJob(jobOf([step("review", "ask", { shows: ["email"], canChange: ["email"] })]))).toEqual([]);
+});
+
+test("an AI step that runs commands and writes files by its setting is not a problem", () => {
+  expect(checkFlowchartJob(jobOf([step("ai", "build", { brief: "Build it.", runsCommandsAndWritesFiles: true })]))).toEqual([]);
 });
 
 test("a half-made step no arrow reaches is never checked", () => {

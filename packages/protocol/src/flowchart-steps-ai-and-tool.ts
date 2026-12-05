@@ -20,6 +20,11 @@ export const MAX_STEP_EXPERTS = 20;
 export const MAX_STEP_EXPERT_KEY_LENGTH = 63;
 /** The longest name of a tool step's input. */
 export const MAX_TOOL_INPUT_NAME_LENGTH = 100;
+/**
+ * Claude Code's built-in tools that run commands or write files. An AI step never lists them: it
+ * gets them only by its `runsCommandsAndWritesFiles` setting.
+ */
+export const TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES = ["Bash", "PowerShell", "Write", "Edit", "NotebookEdit"] as const;
 
 /**
  * An AI step's repo: one with a remote, never a folder on one computer (`local:`, in any case).
@@ -33,7 +38,9 @@ const ToolName = z.string().min(1).max(MAX_STEP_TOOL_NAME_LENGTH);
  * A step that does its work with AI. Its `brief` ("" while half-made), its `inputs` and the
  * `outputs` it gives; the `tools` it may use, as Claude Code names them; the `experts` it may ask,
  * by key; its own `rules` and `examples`, beside the job's; `repo`, the code it works on (absent:
- * none); `inTrialRun` (absent: as whatAStepDoesInATrialRun says); `tries` (absent: its computer's
+ * none); `runsCommandsAndWritesFiles`, "Run commands and write files on this computer", under
+ * Advanced (absent: it doesn't, and is never given TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
+ * `inTrialRun` (absent: as whatAStepDoesInATrialRun says); `tries` (absent: its computer's
  * `stepTries`). It fails after its last try: by its `failed` way out if it has one, giving why in
  * `givesWhyItFailed`, else that path ends.
  */
@@ -48,6 +55,7 @@ export const AiStepSchema = z.object({
   rules: RulesSchema,
   examples: ExamplesSchema,
   repo: RepoSchema.optional(),
+  runsCommandsAndWritesFiles: z.literal(true).optional(),
   inTrialRun: z.enum(IN_A_TRIAL_RUN).optional(),
   tries: StepTriesSchema.optional(),
   givesWhyItFailed: FlowchartIdSchema.optional(),

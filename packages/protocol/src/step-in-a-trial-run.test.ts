@@ -25,3 +25,8 @@ test("a step only shows when it uses something not known to only read", () => {
   expect(whatAStepDoesInATrialRun(tool({ tool: send }), tools)).toBe("only-show");
   expect(whatAStepDoesInATrialRun(tool({ tool: search }), [])).toBe("only-show");
 });
+
+test("an AI step that runs commands and writes files only shows, unless its own setting says otherwise", () => {
+  expect(whatAStepDoesInATrialRun(ai({ tools: ["WebFetch"], runsCommandsAndWritesFiles: true }), tools)).toBe("only-show");
+  expect(whatAStepDoesInATrialRun(ai({ runsCommandsAndWritesFiles: true, inTrialRun: "do-it" }), tools)).toBe("do-it");
+});

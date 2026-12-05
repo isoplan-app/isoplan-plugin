@@ -6115,6 +6115,17 @@ const IN_A_TRIAL_RUN = ["do-it", "only-show"];
 /** The longest brief of an AI step. */
 const MAX_STEP_BRIEF_LENGTH = 8e3;
 /**
+* Claude Code's built-in tools that run commands or write files. An AI step never lists them: it
+* gets them only by its `runsCommandsAndWritesFiles` setting.
+*/
+const TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES = [
+	"Bash",
+	"PowerShell",
+	"Write",
+	"Edit",
+	"NotebookEdit"
+];
+/**
 * An AI step's repo: one with a remote, never a folder on one computer (`local:`, in any case).
 * Whether the office takes it is the office server's to check at Save.
 */
@@ -6124,7 +6135,9 @@ const ToolName$1 = string().min(1).max(200);
 * A step that does its work with AI. Its `brief` ("" while half-made), its `inputs` and the
 * `outputs` it gives; the `tools` it may use, as Claude Code names them; the `experts` it may ask,
 * by key; its own `rules` and `examples`, beside the job's; `repo`, the code it works on (absent:
-* none); `inTrialRun` (absent: as whatAStepDoesInATrialRun says); `tries` (absent: its computer's
+* none); `runsCommandsAndWritesFiles`, "Run commands and write files on this computer", under
+* Advanced (absent: it doesn't, and is never given TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
+* `inTrialRun` (absent: as whatAStepDoesInATrialRun says); `tries` (absent: its computer's
 * `stepTries`). It fails after its last try: by its `failed` way out if it has one, giving why in
 * `givesWhyItFailed`, else that path ends.
 */
@@ -6139,6 +6152,7 @@ const AiStepSchema = object({
 	rules: RulesSchema,
 	examples: ExamplesSchema,
 	repo: RepoSchema.optional(),
+	runsCommandsAndWritesFiles: literal(true).optional(),
 	inTrialRun: _enum(IN_A_TRIAL_RUN).optional(),
 	tries: StepTriesSchema.optional(),
 	givesWhyItFailed: FlowchartIdSchema.optional()
@@ -8519,15 +8533,16 @@ const ConnectedToolsMessageSchema = object({
 * The defaults a computer gives a builder-made employee's job, from its runner.json: limits a job
 * leaves out (`runMinutes`, `dayMinutes`, `runTokens`, `dayTokens`), the tries of a step that leaves
 * them out (`stepTries`) and the hours a review step waits when it says none (`reviewWaitsForHours`),
-* so the builder shows each as a number.
+* so the builder shows each as a number. The last two keep to the bounds of a step's own `tries`
+* and `waitsForHours`, since they stand in for them.
 */
 const ComputerJobDefaultsSchema = object({
 	runMinutes: number().int().positive(),
 	dayMinutes: number().int().positive(),
 	runTokens: number().int().positive(),
 	dayTokens: number().int().positive(),
-	stepTries: number().int().positive(),
-	reviewWaitsForHours: number().int().positive()
+	stepTries: StepTriesSchema,
+	reviewWaitsForHours: number().int().min(1).max(720)
 });
 /**
 * This computer's defaults for a builder-made employee's job (see "Employee builder",
@@ -8578,11 +8593,14 @@ const EmployeeRunStartedMessageSchema = object({
 		message: "the check's first problem, with cannot-run"
 	});
 });
-/** Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. */
+/**
+* Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. Each entry
+* is a different for each of the job, so no job that passes the check nests deeper than its steps.
+*/
 const WhichOfEachList = array(object({
 	forEach: FlowchartIdSchema,
 	n: number().int().nonnegative()
-})).max(10);
+})).max(200);
 /**
 * One line of a run's record: one step, run once (see "Employee builder").
 * - `of`: which one of each list it ran for, outermost first, `n` counting from 0 in the list's
@@ -8853,6 +8871,8 @@ const EmployeeReviewWaitingMessageSchema = object({
 * Every review step's `id` that waits on this computer (see "Employee builder"), each once: the whole
 * list on each link and on each change. The office drops what it holds for this computer that isn't
 * listed.
+* - At most MAX_REVIEWS_WAITING wait on one computer, across all its employees: a path that reaches
+*   a review step while that many wait fails in words, and nothing is sent for it.
 */
 const EmployeeReviewsStillWaitingMessageSchema = object({
 	type: literal("employee-reviews-still-waiting"),
@@ -10674,6 +10694,7 @@ function parse(schema, value) {
 	};
 }
 new Set(JOB_BUILT_IN_TOOLS);
+new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
 Object.fromEntries([
 	StartStepSchema,
 	AiStepSchema,

@@ -2,6 +2,7 @@ import { expertNameInWords, named, problemOn, quoted, type CheckContext } from "
 import { WAY_OUT } from "./flowchart-ids.js";
 import type { FlowchartJobProblem } from "./flowchart-job-problem.js";
 import type { FlowchartStep } from "./flowchart-steps.js";
+import { TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES } from "./flowchart-steps-ai-and-tool.js";
 import { ExpertNameSchema, JOB_BUILT_IN_TOOLS, JobToolSchema } from "./messages.js";
 import { toolNameInWords } from "./tool-name-in-words.js";
 
@@ -9,10 +10,17 @@ import { toolNameInWords } from "./tool-name-in-words.js";
 // experts, and its ways out.
 
 const BUILT_IN: ReadonlySet<string> = new Set(JOB_BUILT_IN_TOOLS);
+const RUN_COMMANDS_OR_WRITE_FILES: ReadonlySet<string> = new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
 
-/** The words for a tool no step may use (JobToolSchema refuses it). */
+/** The words for a tool no step may list (JobToolSchema refuses it). */
 const cannotUse = (T: string, tool: string) =>
-  `${T} can't use ${named(toolNameInWords(tool))}. A step can use your own connected tools, your skills, web search, web pages, reading files and subagents, never running commands, writing files or Isoplan's own tools.`;
+  `${T} can't use ${named(toolNameInWords(tool))}. A step can use your own connected tools, your skills, web search, web pages, reading files and subagents, never Isoplan's own tools.`;
+
+/** The words for an AI step that lists a tool that runs commands or writes files: its setting is the one way in. */
+const turnOnRunCommandsAndWriteFiles = (T: string, tool: string, alreadyOn: boolean) =>
+  alreadyOn
+    ? `${T} can already run commands and write files, so take ${named(toolNameInWords(tool))} out of its tools.`
+    : `${T} can't list ${named(toolNameInWords(tool))} among its tools. To let it run commands and write files, turn on "Run commands and write files on this computer" under Advanced, and take it out of its tools.`;
 
 /** The problems with `step`'s own fields, in no set order: checkFlowchartJob puts them in its fields' order. */
 export function stepFieldProblems(context: CheckContext, step: FlowchartStep): FlowchartJobProblem[] {
@@ -38,6 +46,7 @@ export function stepFieldProblems(context: CheckContext, step: FlowchartStep): F
       const tools = new Set<string>();
       step.tools.forEach((tool, i) => {
         if (tools.has(tool)) add(`tools.${i}`, `${T} lists ${named(toolNameInWords(tool))} twice.`);
+        else if (RUN_COMMANDS_OR_WRITE_FILES.has(tool)) add(`tools.${i}`, turnOnRunCommandsAndWriteFiles(T, tool, step.runsCommandsAndWritesFiles === true));
         else checkTool(`tools.${i}`, tool);
         tools.add(tool);
       });
@@ -61,9 +70,19 @@ export function stepFieldProblems(context: CheckContext, step: FlowchartStep): F
       break;
     }
     case "review": {
+      // EmployeeReviewWaitingMessageSchema names each variable once in `shows` and in `canChange`.
+      const shown = new Set<string>();
+      step.shows.forEach((id, i) => {
+        const V = variableName(id);
+        if (V !== undefined && shown.has(id)) add(`shows.${i}`, `${T} lists ${quoted(V)} twice.`);
+        shown.add(id);
+      });
+      const changeable = new Set<string>();
       step.canChange.forEach((id, i) => {
         const V = variableName(id);
-        if (V !== undefined && !step.shows.includes(id)) add(`canChange.${i}`, `${T} lets ${quoted(V)} be changed without showing it.`);
+        if (V !== undefined && changeable.has(id)) add(`canChange.${i}`, `${T} lists ${quoted(V)} twice.`);
+        else if (V !== undefined && !step.shows.includes(id)) add(`canChange.${i}`, `${T} lets ${quoted(V)} be changed without showing it.`);
+        changeable.add(id);
       });
       const answers = step.waysOut.filter((wayOut) => wayOut.id !== WAY_OUT.noAnswer);
       if (answers.length === 0) add("waysOut", `${T} needs at least one answer its owner can pick.`);

@@ -8,7 +8,9 @@
     "WebSearch": "Web search",
     "WebFetch": "Web pages",
     "Bash": "Running commands",
+    "PowerShell": "Running commands in PowerShell",
     "Write": "Writing files",
-    "Edit": "Editing files"
+    "Edit": "Editing files",
+    "NotebookEdit": "Editing notebooks"
   }
 }

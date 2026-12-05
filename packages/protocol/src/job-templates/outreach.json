@@ -26,7 +26,7 @@
     { "id": "subject", "name": "Subject", "type": "text" },
     { "id": "email", "name": "Email", "type": "text" },
     { "id": "template", "name": "Template", "type": "one-of", "options": ["A", "B", "C"] },
-    { "id": "last-template", "name": "Last template sent", "type": "one-of", "options": ["A", "B", "C"] },
+    { "id": "last-template", "name": "Last template used", "type": "one-of", "options": ["A", "B", "C"] },
     { "id": "what-was-changed", "name": "What was changed", "type": "text" },
     { "id": "correction", "name": "Correction", "type": "text" },
     { "id": "companies-waiting", "name": "Companies waiting", "type": "list" },
@@ -70,7 +70,7 @@
       "kind": "ai",
       "title": "Find agencies in the next place",
       "section": "new-companies",
-      "brief": "My places, in order: Leeds, Sheffield, York, Hull. Take the one after Place reached, or the first when it is empty. Search for web agencies there and leave out any already in my CRM. Give each agency as its web address, the place you searched, and whether it is the last on my list.",
+      "brief": "My places, in order: Leeds, Sheffield, York, Hull. Take the one after Place reached, or the first when it is empty. Search for web agencies there and leave out any already in my CRM. Give each agency once, as its domain alone, in lowercase and without www, such as fernhill-digital.example, with the place you searched and whether it is the last on my list.",
       "inputs": ["place-reached"],
       "outputs": ["agencies", "place", "last-place"],
       "tools": ["WebSearch", "WebFetch", "mcp__attio__search-records"],
@@ -279,14 +279,27 @@
       "kind": "ai",
       "title": "Write the email",
       "section": "new-companies",
-      "brief": "Write it the way I'd say it, with the template after Last template sent: B after A, C after B, A after C, and A when it is empty. End with the grey line on how you found their details, from the page it is on.",
+      "brief": "Write it the way I'd say it, with the template after Last template used: B after A, C after B, A after C, and A when it is empty. End with the grey line on how you found their details, from the page it is on.",
       "inputs": ["this-agency", "person", "opening-sentence", "its-link", "page-it-is-on", "last-template"],
       "outputs": ["subject", "email", "template"],
       "tools": [],
       "experts": [],
       "rules": [],
       "examples": [],
-      "waysOut": [{ "id": "next", "label": "", "to": "review-the-email" }]
+      "waysOut": [{ "id": "next", "label": "", "to": "remember-the-template" }]
+    },
+    {
+      "id": "remember-the-template",
+      "kind": "set",
+      "title": "Remember the template used",
+      "section": "new-companies",
+      "key": [{ "text": "last-template" }],
+      "value": { "variable": "template" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "review-the-email" },
+        { "id": "failed", "label": "if it fails", "to": "review-the-email" }
+      ]
     },
     {
       "id": "review-the-email",
@@ -320,16 +333,6 @@
         { "name": "body", "from": { "variable": "email" } }
       ],
       "outputs": [],
-      "waysOut": [{ "id": "next", "label": "", "to": "remember-the-template" }]
-    },
-    {
-      "id": "remember-the-template",
-      "kind": "set",
-      "title": "Remember the template sent",
-      "section": "new-companies",
-      "key": [{ "text": "last-template" }],
-      "value": { "variable": "template" },
-      "how": "replace",
       "waysOut": [{ "id": "next", "label": "", "to": "record-it-in-attio" }]
     },
     {
@@ -398,7 +401,7 @@
       "kind": "ai",
       "title": "List the companies still waiting",
       "section": "what-came-back",
-      "brief": "From my CRM, list every company whose stage is Contacted. Go through every page of results, not only the first. Give each company as its web address.",
+      "brief": "From my CRM, list every company whose stage is Contacted. Go through every page of results, not only the first. Give each company once, as its domain alone, in lowercase and without www, such as fernhill-digital.example.",
       "inputs": [],
       "outputs": ["companies-waiting"],
       "tools": ["mcp__attio__list-records"],
@@ -596,7 +599,7 @@
       "kind": "ai",
       "title": "Find the named person's address",
       "section": "what-came-back",
-      "brief": "Find where this person's own address at this company appears somewhere public. Never guess an address. Give the company's web address, their name, the address and the page it is on.",
+      "brief": "Find where this person's own address at this company appears somewhere public. Never guess an address. Give the company as its domain alone, in lowercase and without www, such as fernhill-digital.example, then their name, the address and the page it is on.",
       "inputs": ["this-company", "who-it-names"],
       "outputs": ["this-agency", "person", "address", "page-it-is-on", "address-found"],
       "tools": ["WebSearch", "WebFetch"],
@@ -626,7 +629,10 @@
       "key": [{ "text": "set-aside:" }, { "variable": "this-company" }],
       "value": { "fixed": "left" },
       "how": "replace",
-      "waysOut": [{ "id": "next", "label": "", "to": "mark-it-lost" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "mark-it-lost" },
+        { "id": "failed", "label": "if it fails", "to": "mark-it-lost" }
+      ]
     },
     {
       "id": "follow-up-not-sent-yet",
@@ -760,7 +766,10 @@
       "key": [{ "text": "set-aside:" }, { "variable": "this-company" }],
       "value": { "fixed": "skipped" },
       "how": "replace",
-      "waysOut": [{ "id": "next", "label": "", "to": "mark-it-no-reply" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "mark-it-no-reply" },
+        { "id": "failed", "label": "if it fails", "to": "mark-it-no-reply" }
+      ]
     },
     {
       "id": "ten-working-days-since-the-follow-up",

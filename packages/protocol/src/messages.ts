@@ -27,8 +27,9 @@ import { FlowchartIdSchema, WAY_OUT } from "./flowchart-ids.js";
 import { FlowchartJobSchema, FlowchartJobSettingsSchema, MAX_FLOWCHART_STEPS } from "./flowchart-job.js";
 import { FlowchartJobOperationSchema } from "./flowchart-job-operations.js";
 import { FlowchartJobProblemSchema, MAX_FLOWCHART_JOB_PROBLEMS } from "./flowchart-job-problem.js";
-import { everyStepHolds, FlowchartWayOutSchema, MAX_STEP_TRIES, MAX_STEP_VARIABLES, MAX_WAYS_OUT } from "./flowchart-step-parts.js";
+import { everyStepHolds, FlowchartWayOutSchema, MAX_STEP_TRIES, MAX_STEP_VARIABLES, MAX_WAYS_OUT, StepTriesSchema } from "./flowchart-step-parts.js";
 import { IN_A_TRIAL_RUN } from "./flowchart-steps-ai-and-tool.js";
+import { MAX_REVIEW_WAITS_FOR_HOURS } from "./flowchart-steps-review-and-feedback.js";
 import { MAX_KEPT_FOR_DAYS, MAX_STORAGE_KEY_LENGTH } from "./flowchart-steps-storage.js";
 import { FlowchartValueSchema, FlowchartVariableSchema, whyAValueDoesNotFit } from "./flowchart-values.js";
 
@@ -1916,15 +1917,16 @@ export const ConnectedToolsMessageSchema = z
  * The defaults a computer gives a builder-made employee's job, from its runner.json: limits a job
  * leaves out (`runMinutes`, `dayMinutes`, `runTokens`, `dayTokens`), the tries of a step that leaves
  * them out (`stepTries`) and the hours a review step waits when it says none (`reviewWaitsForHours`),
- * so the builder shows each as a number.
+ * so the builder shows each as a number. The last two keep to the bounds of a step's own `tries`
+ * and `waitsForHours`, since they stand in for them.
  */
 export const ComputerJobDefaultsSchema = z.object({
   runMinutes: z.number().int().positive(),
   dayMinutes: z.number().int().positive(),
   runTokens: z.number().int().positive(),
   dayTokens: z.number().int().positive(),
-  stepTries: z.number().int().positive(),
-  reviewWaitsForHours: z.number().int().positive(),
+  stepTries: StepTriesSchema,
+  reviewWaitsForHours: z.number().int().min(1).max(MAX_REVIEW_WAITS_FOR_HOURS),
 });
 
 /**
@@ -1967,8 +1969,11 @@ export const EmployeeRunStartedMessageSchema = z
     if (message.refused === "cannot-run" && message.says === undefined) context.addIssue({ code: "custom", path: ["says"], message: "the check's first problem, with cannot-run" });
   });
 
-/** Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. */
-const WhichOfEachList = z.array(z.object({ forEach: FlowchartIdSchema, n: z.number().int().nonnegative() })).max(10);
+/**
+ * Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. Each entry
+ * is a different for each of the job, so no job that passes the check nests deeper than its steps.
+ */
+const WhichOfEachList = z.array(z.object({ forEach: FlowchartIdSchema, n: z.number().int().nonnegative() })).max(MAX_FLOWCHART_STEPS);
 
 /**
  * One line of a run's record: one step, run once (see "Employee builder").
@@ -2153,6 +2158,8 @@ export const EmployeeReviewWaitingMessageSchema = z
  * Every review step's `id` that waits on this computer (see "Employee builder"), each once: the whole
  * list on each link and on each change. The office drops what it holds for this computer that isn't
  * listed.
+ * - At most MAX_REVIEWS_WAITING wait on one computer, across all its employees: a path that reaches
+ *   a review step while that many wait fails in words, and nothing is sent for it.
  */
 export const EmployeeReviewsStillWaitingMessageSchema = z
   .object({
