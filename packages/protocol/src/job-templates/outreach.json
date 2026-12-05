@@ -15,6 +15,7 @@
     { "id": "set-aside-before", "name": "Set aside before", "type": "yes-or-no" },
     { "id": "set-aside-as", "name": "Set aside as", "type": "text" },
     { "id": "asked-before", "name": "Asked before", "type": "yes-or-no" },
+    { "id": "draft-waiting", "name": "Draft waiting", "type": "yes-or-no" },
     { "id": "qualifies", "name": "Qualifies", "type": "yes-or-no" },
     { "id": "why", "name": "Why", "type": "text" },
     { "id": "person", "name": "Person", "type": "text" },
@@ -63,7 +64,10 @@
       "section": "new-companies",
       "key": [{ "text": "place-reached" }],
       "givesTheValue": "place-reached",
-      "waysOut": [{ "id": "next", "label": "", "to": "find-agencies" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "find-agencies" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
     },
     {
       "id": "find-agencies",
@@ -78,7 +82,10 @@
       "rules": [],
       "examples": [],
       "inTrialRun": "do-it",
-      "waysOut": [{ "id": "next", "label": "", "to": "last-place-on-the-list" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "last-place-on-the-list" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
     },
     {
       "id": "last-place-on-the-list",
@@ -99,7 +106,10 @@
       "title": "Start the list again next time",
       "section": "new-companies",
       "key": [{ "text": "place-reached" }],
-      "waysOut": [{ "id": "next", "label": "", "to": "for-each-agency" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "for-each-agency" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
     },
     {
       "id": "set-place-reached",
@@ -109,7 +119,10 @@
       "key": [{ "text": "place-reached" }],
       "value": { "variable": "place" },
       "how": "replace",
-      "waysOut": [{ "id": "next", "label": "", "to": "for-each-agency" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "for-each-agency" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
     },
     {
       "id": "for-each-agency",
@@ -172,6 +185,28 @@
       "title": "Not set aside before?",
       "section": "new-companies",
       "variable": "set-aside-before",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "get-draft-waiting" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "get-draft-waiting",
+      "kind": "get",
+      "title": "A draft for it waiting?",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "givesWhetherFound": "draft-waiting",
+      "waysOut": [{ "id": "next", "label": "", "to": "no-draft-waiting" }]
+    },
+    {
+      "id": "no-draft-waiting",
+      "kind": "if-else",
+      "title": "No draft waiting?",
+      "section": "new-companies",
+      "variable": "draft-waiting",
       "test": "is",
       "with": { "fixed": false },
       "waysOut": [
@@ -297,6 +332,20 @@
       "value": { "variable": "template" },
       "how": "replace",
       "waysOut": [
+        { "id": "next", "label": "", "to": "set-draft-waiting" },
+        { "id": "failed", "label": "if it fails", "to": "set-draft-waiting" }
+      ]
+    },
+    {
+      "id": "set-draft-waiting",
+      "kind": "set",
+      "title": "Remember a draft for it waits",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "waiting" },
+      "how": "replace",
+      "keptForDays": 3,
+      "waysOut": [
         { "id": "next", "label": "", "to": "review-the-email" },
         { "id": "failed", "label": "if it fails", "to": "review-the-email" }
       ]
@@ -317,8 +366,16 @@
         { "id": "approve", "label": "Approve", "to": "send-it-from-gmail" },
         { "id": "reject", "label": "Reject, with a correction", "to": "learn-from-the-correction" },
         { "id": "skip", "label": "Skip", "to": "set-aside-skipped" },
-        { "id": "no-answer", "label": "no answer in time", "to": null }
+        { "id": "no-answer", "label": "no answer in time", "to": "remove-draft-waiting" }
       ]
+    },
+    {
+      "id": "remove-draft-waiting",
+      "kind": "remove",
+      "title": "Let the next run write it again",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
     },
     {
       "id": "send-it-from-gmail",
@@ -333,6 +390,7 @@
         { "name": "body", "from": { "variable": "email" } }
       ],
       "outputs": [],
+      "tries": 1,
       "waysOut": [{ "id": "next", "label": "", "to": "record-it-in-attio" }]
     },
     {
@@ -349,7 +407,38 @@
         { "name": "values.stage", "from": { "fixed": "Contacted" } }
       ],
       "outputs": [],
-      "waysOut": [{ "id": "next", "label": "", "to": "approved-as-written" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "approved-as-written" },
+        { "id": "failed", "label": "if it fails", "to": "set-aside-sent" }
+      ]
+    },
+    {
+      "id": "set-aside-sent",
+      "kind": "set",
+      "title": "Set it aside: sent",
+      "section": "new-companies",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "sent" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "ask-to-add-it-to-the-crm" },
+        { "id": "failed", "label": "if it fails", "to": "ask-to-add-it-to-the-crm" }
+      ]
+    },
+    {
+      "id": "ask-to-add-it-to-the-crm",
+      "kind": "review",
+      "title": "Ask: add it to the CRM yourself?",
+      "section": "new-companies",
+      "as": "question",
+      "waitsForHours": 48,
+      "shows": ["this-agency", "person", "address", "subject"],
+      "canChange": [],
+      "correctionOn": [],
+      "waysOut": [
+        { "id": "added-it", "label": "Added it", "to": "approved-as-written" },
+        { "id": "no-answer", "label": "no answer in time", "to": "approved-as-written" }
+      ]
     },
     {
       "id": "approved-as-written",
@@ -382,8 +471,8 @@
       "whatWasCorrected": ["subject", "email"],
       "improves": ["write-the-email"],
       "waysOut": [
-        { "id": "next", "label": "", "to": "write-the-email" },
-        { "id": "failed", "label": "if it fails", "to": "write-the-email" }
+        { "id": "next", "label": "", "to": "get-last-template" },
+        { "id": "failed", "label": "if it fails", "to": "get-last-template" }
       ]
     },
     {
@@ -401,7 +490,7 @@
       "kind": "ai",
       "title": "List the companies still waiting",
       "section": "what-came-back",
-      "brief": "From my CRM, list every company whose stage is Contacted. Go through every page of results, not only the first. Give each company once, as its domain alone, in lowercase and without www, such as fernhill-digital.example.",
+      "brief": "From my CRM, list the companies whose stage is Contacted, the ones I first emailed longest ago first, at most 500. Go through every page of results, not only the first. Give each company once, as its domain alone, in lowercase and without www, such as fernhill-digital.example.",
       "inputs": [],
       "outputs": ["companies-waiting"],
       "tools": ["mcp__attio__list-records"],
@@ -561,7 +650,10 @@
       "key": [{ "text": "asked:" }, { "variable": "this-company" }],
       "value": { "fixed": "asked" },
       "how": "replace",
-      "waysOut": [{ "id": "next", "label": "", "to": "ask-about-the-named-person" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "ask-about-the-named-person" },
+        { "id": "failed", "label": "if it fails", "to": "put-it-on-hold" }
+      ]
     },
     {
       "id": "put-it-on-hold",
@@ -656,6 +748,28 @@
       "test": "is-at-least",
       "with": { "fixed": 4 },
       "waysOut": [
+        { "id": "true", "label": "true", "to": "get-follow-up-draft-waiting" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "get-follow-up-draft-waiting",
+      "kind": "get",
+      "title": "A draft for it waiting?",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "givesWhetherFound": "draft-waiting",
+      "waysOut": [{ "id": "next", "label": "", "to": "no-follow-up-draft-waiting" }]
+    },
+    {
+      "id": "no-follow-up-draft-waiting",
+      "kind": "if-else",
+      "title": "No draft waiting?",
+      "section": "what-came-back",
+      "variable": "draft-waiting",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
         { "id": "true", "label": "true", "to": "write-the-follow-up" },
         { "id": "else", "label": "else", "to": null }
       ]
@@ -672,7 +786,21 @@
       "experts": [],
       "rules": [],
       "examples": [],
-      "waysOut": [{ "id": "next", "label": "", "to": "review-the-follow-up" }]
+      "waysOut": [{ "id": "next", "label": "", "to": "set-follow-up-draft-waiting" }]
+    },
+    {
+      "id": "set-follow-up-draft-waiting",
+      "kind": "set",
+      "title": "Remember a draft for it waits",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "value": { "fixed": "waiting" },
+      "how": "replace",
+      "keptForDays": 3,
+      "waysOut": [
+        { "id": "next", "label": "", "to": "review-the-follow-up" },
+        { "id": "failed", "label": "if it fails", "to": "review-the-follow-up" }
+      ]
     },
     {
       "id": "review-the-follow-up",
@@ -690,8 +818,16 @@
         { "id": "approve", "label": "Approve", "to": "send-the-follow-up" },
         { "id": "reject", "label": "Reject, with a correction", "to": "learn-from-the-follow-up-correction" },
         { "id": "skip", "label": "Skip", "to": "set-aside-skipped-follow-up" },
-        { "id": "no-answer", "label": "no answer in time", "to": null }
+        { "id": "no-answer", "label": "no answer in time", "to": "remove-follow-up-draft-waiting" }
       ]
+    },
+    {
+      "id": "remove-follow-up-draft-waiting",
+      "kind": "remove",
+      "title": "Let the next run write it again",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
     },
     {
       "id": "send-the-follow-up",
@@ -705,6 +841,7 @@
         { "name": "body", "from": { "variable": "follow-up" } }
       ],
       "outputs": [],
+      "tries": 1,
       "waysOut": [{ "id": "next", "label": "", "to": "record-the-follow-up" }]
     },
     {
@@ -721,7 +858,25 @@
         { "name": "content", "from": { "variable": "follow-up" } }
       ],
       "outputs": [],
-      "waysOut": [{ "id": "next", "label": "", "to": "follow-up-approved-as-written" }]
+      "waysOut": [
+        { "id": "next", "label": "", "to": "follow-up-approved-as-written" },
+        { "id": "failed", "label": "if it fails", "to": "ask-to-add-the-follow-up-to-the-crm" }
+      ]
+    },
+    {
+      "id": "ask-to-add-the-follow-up-to-the-crm",
+      "kind": "review",
+      "title": "Ask: add the follow-up to the CRM yourself?",
+      "section": "what-came-back",
+      "as": "question",
+      "waitsForHours": 48,
+      "shows": ["this-company", "follow-up"],
+      "canChange": [],
+      "correctionOn": [],
+      "waysOut": [
+        { "id": "added-it", "label": "Added it", "to": "follow-up-approved-as-written" },
+        { "id": "no-answer", "label": "no answer in time", "to": "follow-up-approved-as-written" }
+      ]
     },
     {
       "id": "follow-up-approved-as-written",
