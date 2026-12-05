@@ -1,0 +1,958 @@
+{
+  "name": "Outreach",
+  "whatItDoes": "Finds web agencies, writes each a first email for you to approve, and follows up on the ones that don't reply.",
+  "schedule": { "every": "weekday", "at": "06:00" },
+  "rules": [],
+  "examples": [],
+  "variables": [
+    { "id": "place-reached", "name": "Place reached", "type": "text" },
+    { "id": "agencies", "name": "Agencies", "type": "list" },
+    { "id": "place", "name": "Place", "type": "text" },
+    { "id": "last-place", "name": "Last place on the list", "type": "yes-or-no" },
+    { "id": "this-agency", "name": "This agency", "type": "text" },
+    { "id": "companies-checked", "name": "Companies checked", "type": "number" },
+    { "id": "emails-ready", "name": "Emails ready", "type": "number" },
+    { "id": "set-aside-before", "name": "Set aside before", "type": "yes-or-no" },
+    { "id": "set-aside-as", "name": "Set aside as", "type": "text" },
+    { "id": "asked-before", "name": "Asked before", "type": "yes-or-no" },
+    { "id": "draft-waiting", "name": "Draft waiting", "type": "yes-or-no" },
+    { "id": "qualifies", "name": "Qualifies", "type": "yes-or-no" },
+    { "id": "why", "name": "Why", "type": "text" },
+    { "id": "person", "name": "Person", "type": "text" },
+    { "id": "address", "name": "Address", "type": "text" },
+    { "id": "page-it-is-on", "name": "Page it is on", "type": "text" },
+    { "id": "address-found", "name": "Address found", "type": "yes-or-no" },
+    { "id": "opening-sentence", "name": "Opening sentence", "type": "text" },
+    { "id": "its-link", "name": "Its link", "type": "text" },
+    { "id": "subject", "name": "Subject", "type": "text" },
+    { "id": "email", "name": "Email", "type": "text" },
+    { "id": "template", "name": "Template", "type": "one-of", "options": ["A", "B", "C"] },
+    { "id": "last-template", "name": "Last template used", "type": "one-of", "options": ["A", "B", "C"] },
+    { "id": "what-was-changed", "name": "What was changed", "type": "text" },
+    { "id": "correction", "name": "Correction", "type": "text" },
+    { "id": "companies-waiting", "name": "Companies waiting", "type": "list" },
+    { "id": "this-company", "name": "This company", "type": "text" },
+    { "id": "its-crm-record", "name": "Its record in the CRM", "type": "text" },
+    { "id": "thread", "name": "Thread", "type": "text" },
+    { "id": "latest-email", "name": "Latest email in the thread", "type": "text" },
+    { "id": "what-came-back", "name": "What came back", "type": "one-of", "options": ["bounced", "auto-reply", "a person replied", "nothing"] },
+    { "id": "working-days-since", "name": "Working days since", "type": "number" },
+    { "id": "follow-up-sent", "name": "Follow-up sent", "type": "yes-or-no" },
+    { "id": "working-days-since-the-follow-up", "name": "Working days since the follow-up", "type": "number" },
+    { "id": "auto-reply-says", "name": "Auto-reply says", "type": "one-of", "options": ["left", "away for months", "names someone else", "something else"] },
+    { "id": "who-it-names", "name": "Who it names", "type": "text" },
+    { "id": "follow-up", "name": "Follow-up", "type": "text" },
+    { "id": "follow-up-what-was-changed", "name": "What was changed in the follow-up", "type": "text" },
+    { "id": "follow-up-correction", "name": "Correction to the follow-up", "type": "text" }
+  ],
+  "sections": [
+    { "id": "new-companies", "title": "New companies" },
+    { "id": "what-came-back", "title": "What came back" }
+  ],
+  "steps": [
+    {
+      "id": "start",
+      "kind": "start",
+      "title": "Start",
+      "section": "new-companies",
+      "waysOut": [{ "id": "next", "label": "", "to": "get-place-reached" }]
+    },
+    {
+      "id": "get-place-reached",
+      "kind": "get",
+      "title": "Where did we get to?",
+      "section": "new-companies",
+      "key": [{ "text": "place-reached" }],
+      "givesTheValue": "place-reached",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "find-agencies" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "find-agencies",
+      "kind": "ai",
+      "title": "Find agencies in the next place",
+      "section": "new-companies",
+      "brief": "My places, in order: Leeds, Sheffield, York, Hull. Take the one after Place reached, or the first when it is empty. Search for web agencies there and leave out any already in my CRM. Give each agency once, as its domain alone, in lowercase and without www, such as fernhill-digital.example, with the place you searched and whether it is the last on my list.",
+      "inputs": ["place-reached"],
+      "outputs": ["agencies", "place", "last-place"],
+      "tools": ["WebSearch", "WebFetch", "mcp__attio__search-records"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "inTrialRun": "do-it",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "last-place-on-the-list" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "last-place-on-the-list",
+      "kind": "if-else",
+      "title": "Last place on the list?",
+      "section": "new-companies",
+      "variable": "last-place",
+      "test": "is",
+      "with": { "fixed": true },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "remove-place-reached" },
+        { "id": "else", "label": "else", "to": "set-place-reached" }
+      ]
+    },
+    {
+      "id": "remove-place-reached",
+      "kind": "remove",
+      "title": "Start the list again next time",
+      "section": "new-companies",
+      "key": [{ "text": "place-reached" }],
+      "waysOut": [
+        { "id": "next", "label": "", "to": "for-each-agency" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "set-place-reached",
+      "kind": "set",
+      "title": "Remember the place",
+      "section": "new-companies",
+      "key": [{ "text": "place-reached" }],
+      "value": { "variable": "place" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "for-each-agency" },
+        { "id": "failed", "label": "if it fails", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "for-each-agency",
+      "kind": "for-each",
+      "title": "For each agency",
+      "section": "new-companies",
+      "list": "agencies",
+      "each": "this-agency",
+      "waysOut": [
+        { "id": "each", "label": "each one", "to": "count-companies-checked" },
+        { "id": "done", "label": "when done", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "count-companies-checked",
+      "kind": "counter",
+      "title": "Count: companies checked",
+      "section": "new-companies",
+      "counts": "companies-checked",
+      "waysOut": [{ "id": "next", "label": "", "to": "checked-at-most-100" }]
+    },
+    {
+      "id": "checked-at-most-100",
+      "kind": "if-else",
+      "title": "Companies checked at most 100?",
+      "section": "new-companies",
+      "variable": "companies-checked",
+      "test": "is-at-most",
+      "with": { "fixed": 100 },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "emails-ready-under-20" },
+        { "id": "else", "label": "else", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "emails-ready-under-20",
+      "kind": "if-else",
+      "title": "Emails ready under 20?",
+      "section": "new-companies",
+      "variable": "emails-ready",
+      "test": "is-less-than",
+      "with": { "fixed": 20 },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "get-set-aside" },
+        { "id": "else", "label": "else", "to": "list-companies-waiting" }
+      ]
+    },
+    {
+      "id": "get-set-aside",
+      "kind": "get",
+      "title": "Set aside before?",
+      "section": "new-companies",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-agency" }],
+      "givesWhetherFound": "set-aside-before",
+      "waysOut": [{ "id": "next", "label": "", "to": "not-set-aside-before" }]
+    },
+    {
+      "id": "not-set-aside-before",
+      "kind": "if-else",
+      "title": "Not set aside before?",
+      "section": "new-companies",
+      "variable": "set-aside-before",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "get-draft-waiting" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "get-draft-waiting",
+      "kind": "get",
+      "title": "A draft for it waiting?",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "givesWhetherFound": "draft-waiting",
+      "waysOut": [{ "id": "next", "label": "", "to": "no-draft-waiting" }]
+    },
+    {
+      "id": "no-draft-waiting",
+      "kind": "if-else",
+      "title": "No draft waiting?",
+      "section": "new-companies",
+      "variable": "draft-waiting",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "does-it-qualify" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "does-it-qualify",
+      "kind": "ai",
+      "title": "Does it qualify?",
+      "section": "new-companies",
+      "brief": "Read this agency's site against my rules for who qualifies. Not an agency, closed, part of a large firm, or clearly one person: it doesn't.",
+      "inputs": ["this-agency"],
+      "outputs": ["qualifies", "why"],
+      "tools": ["WebFetch"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "qualifies-check" }]
+    },
+    {
+      "id": "qualifies-check",
+      "kind": "if-else",
+      "title": "Qualifies?",
+      "section": "new-companies",
+      "variable": "qualifies",
+      "test": "is",
+      "with": { "fixed": true },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "find-a-named-person" },
+        { "id": "else", "label": "else", "to": "set-aside-dropped" }
+      ]
+    },
+    {
+      "id": "find-a-named-person",
+      "kind": "ai",
+      "title": "Find a named person with a published address",
+      "section": "new-companies",
+      "brief": "Look for a technical lead, then a founder, then anyone named, whose own address appears somewhere public. Never guess an address and never use a general inbox.",
+      "inputs": ["this-agency"],
+      "outputs": ["person", "address", "page-it-is-on", "address-found"],
+      "tools": ["WebSearch", "WebFetch"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "address-found-check" }]
+    },
+    {
+      "id": "address-found-check",
+      "kind": "if-else",
+      "title": "Address found?",
+      "section": "new-companies",
+      "variable": "address-found",
+      "test": "is",
+      "with": { "fixed": true },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "count-emails-ready" },
+        { "id": "else", "label": "else", "to": "set-aside-dropped" }
+      ]
+    },
+    {
+      "id": "set-aside-dropped",
+      "kind": "set",
+      "title": "Set it aside: dropped",
+      "section": "new-companies",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "dropped" },
+      "how": "replace",
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "count-emails-ready",
+      "kind": "counter",
+      "title": "Count: emails ready",
+      "section": "new-companies",
+      "counts": "emails-ready",
+      "waysOut": [{ "id": "next", "label": "", "to": "find-what-caught-our-eye" }]
+    },
+    {
+      "id": "find-what-caught-our-eye",
+      "kind": "ai",
+      "title": "Find what caught our eye",
+      "section": "new-companies",
+      "brief": "Find one fact I can check: a platform they name, or their own post about AI. Assume nothing about their work.",
+      "inputs": ["this-agency"],
+      "outputs": ["opening-sentence", "its-link"],
+      "tools": ["WebFetch"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "get-last-template" }]
+    },
+    {
+      "id": "get-last-template",
+      "kind": "get",
+      "title": "Which template went last?",
+      "section": "new-companies",
+      "key": [{ "text": "last-template" }],
+      "givesTheValue": "last-template",
+      "waysOut": [{ "id": "next", "label": "", "to": "write-the-email" }]
+    },
+    {
+      "id": "write-the-email",
+      "kind": "ai",
+      "title": "Write the email",
+      "section": "new-companies",
+      "brief": "Write it the way I'd say it, with the template after Last template used: B after A, C after B, A after C, and A when it is empty. End with the grey line on how you found their details, from the page it is on.",
+      "inputs": ["this-agency", "person", "opening-sentence", "its-link", "page-it-is-on", "last-template"],
+      "outputs": ["subject", "email", "template"],
+      "tools": [],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "remember-the-template" }]
+    },
+    {
+      "id": "remember-the-template",
+      "kind": "set",
+      "title": "Remember the template used",
+      "section": "new-companies",
+      "key": [{ "text": "last-template" }],
+      "value": { "variable": "template" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "set-draft-waiting" },
+        { "id": "failed", "label": "if it fails", "to": "set-draft-waiting" }
+      ]
+    },
+    {
+      "id": "set-draft-waiting",
+      "kind": "set",
+      "title": "Remember a draft for it waits",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "waiting" },
+      "how": "replace",
+      "keptForDays": 3,
+      "waysOut": [
+        { "id": "next", "label": "", "to": "review-the-email" },
+        { "id": "failed", "label": "if it fails", "to": "review-the-email" }
+      ]
+    },
+    {
+      "id": "review-the-email",
+      "kind": "review",
+      "title": "Review: the email",
+      "section": "new-companies",
+      "as": "draft",
+      "waitsForHours": 48,
+      "shows": ["this-agency", "person", "address", "page-it-is-on", "opening-sentence", "subject", "email"],
+      "canChange": ["address", "subject", "email"],
+      "correctionOn": ["reject"],
+      "givesWhatWasChanged": "what-was-changed",
+      "givesTheCorrection": "correction",
+      "waysOut": [
+        { "id": "approve", "label": "Approve", "to": "send-it-from-gmail" },
+        { "id": "reject", "label": "Reject, with a correction", "to": "learn-from-the-correction" },
+        { "id": "skip", "label": "Skip", "to": "set-aside-skipped" },
+        { "id": "no-answer", "label": "no answer in time", "to": "remove-draft-waiting" }
+      ]
+    },
+    {
+      "id": "remove-draft-waiting",
+      "kind": "remove",
+      "title": "Let the next run write it again",
+      "section": "new-companies",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-agency" }],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "send-it-from-gmail",
+      "kind": "tool",
+      "title": "Send it from Gmail",
+      "section": "new-companies",
+      "tool": "mcp__claude_ai_Gmail__send_message",
+      "needs": "send an email",
+      "inputs": [
+        { "name": "to", "from": { "variable": "address" } },
+        { "name": "subject", "from": { "variable": "subject" } },
+        { "name": "body", "from": { "variable": "email" } }
+      ],
+      "outputs": [],
+      "tries": 1,
+      "waysOut": [{ "id": "next", "label": "", "to": "record-it-in-attio" }]
+    },
+    {
+      "id": "record-it-in-attio",
+      "kind": "tool",
+      "title": "Record it in the CRM",
+      "section": "new-companies",
+      "tool": "mcp__attio__upsert-record",
+      "needs": "add a company to your CRM, or update it if it is there",
+      "inputs": [
+        { "name": "object", "from": { "fixed": "companies" } },
+        { "name": "matching_attribute", "from": { "fixed": "domains" } },
+        { "name": "values.domains", "from": { "variable": "this-agency" } },
+        { "name": "values.stage", "from": { "fixed": "Contacted" } }
+      ],
+      "outputs": [],
+      "waysOut": [
+        { "id": "next", "label": "", "to": "approved-as-written" },
+        { "id": "failed", "label": "if it fails", "to": "set-aside-sent" }
+      ]
+    },
+    {
+      "id": "set-aside-sent",
+      "kind": "set",
+      "title": "Set it aside: sent",
+      "section": "new-companies",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "sent" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "ask-to-add-it-to-the-crm" },
+        { "id": "failed", "label": "if it fails", "to": "ask-to-add-it-to-the-crm" }
+      ]
+    },
+    {
+      "id": "ask-to-add-it-to-the-crm",
+      "kind": "review",
+      "title": "Ask: add it to the CRM yourself?",
+      "section": "new-companies",
+      "as": "question",
+      "waitsForHours": 48,
+      "shows": ["this-agency", "person", "address", "subject"],
+      "canChange": [],
+      "correctionOn": [],
+      "waysOut": [
+        { "id": "added-it", "label": "Added it", "to": "approved-as-written" },
+        { "id": "no-answer", "label": "no answer in time", "to": "approved-as-written" }
+      ]
+    },
+    {
+      "id": "approved-as-written",
+      "kind": "if-else",
+      "title": "Approved as written?",
+      "section": "new-companies",
+      "variable": "what-was-changed",
+      "test": "is-empty",
+      "waysOut": [
+        { "id": "true", "label": "true", "to": null },
+        { "id": "else", "label": "else", "to": "learn-from-the-change" }
+      ]
+    },
+    {
+      "id": "learn-from-the-change",
+      "kind": "feedback",
+      "title": "Learn from the change",
+      "section": "new-companies",
+      "correction": "what-was-changed",
+      "whatWasCorrected": ["address", "subject", "email"],
+      "improves": ["write-the-email"],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "learn-from-the-correction",
+      "kind": "feedback",
+      "title": "Learn from the correction",
+      "section": "new-companies",
+      "correction": "correction",
+      "whatWasCorrected": ["subject", "email"],
+      "improves": ["write-the-email"],
+      "waysOut": [
+        { "id": "next", "label": "", "to": "get-last-template" },
+        { "id": "failed", "label": "if it fails", "to": "get-last-template" }
+      ]
+    },
+    {
+      "id": "set-aside-skipped",
+      "kind": "set",
+      "title": "Set it aside: skipped",
+      "section": "new-companies",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-agency" }],
+      "value": { "fixed": "skipped" },
+      "how": "replace",
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "list-companies-waiting",
+      "kind": "ai",
+      "title": "List the companies still waiting",
+      "section": "what-came-back",
+      "brief": "From my CRM, list the companies whose stage is Contacted, the ones I first emailed longest ago first, at most 500. Go through every page of results, not only the first. Give each company once, as its domain alone, in lowercase and without www, such as fernhill-digital.example.",
+      "inputs": [],
+      "outputs": ["companies-waiting"],
+      "tools": ["mcp__attio__list-records"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "inTrialRun": "do-it",
+      "waysOut": [{ "id": "next", "label": "", "to": "for-each-company-waiting" }]
+    },
+    {
+      "id": "for-each-company-waiting",
+      "kind": "for-each",
+      "title": "For each company waiting",
+      "section": "what-came-back",
+      "list": "companies-waiting",
+      "each": "this-company",
+      "waysOut": [
+        { "id": "each", "label": "each one", "to": "check-the-thread" },
+        { "id": "done", "label": "when done", "to": null }
+      ]
+    },
+    {
+      "id": "check-the-thread",
+      "kind": "ai",
+      "title": "Check the thread",
+      "section": "what-came-back",
+      "brief": "Find my latest email thread with this company in Gmail, the one I started most recently, and its record in my CRM. Say what came back in that thread: bounced, an auto-reply, a person replied, or nothing. Give its record's id, the thread as text, the id of the thread's latest email, the working days since my first email in it, whether I sent a follow-up in it, and the working days since that follow-up.",
+      "inputs": ["this-company"],
+      "outputs": ["its-crm-record", "thread", "latest-email", "what-came-back", "working-days-since", "follow-up-sent", "working-days-since-the-follow-up"],
+      "tools": ["mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__get_thread", "mcp__attio__search-records"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "inTrialRun": "do-it",
+      "waysOut": [{ "id": "next", "label": "", "to": "get-set-aside-while-waiting" }]
+    },
+    {
+      "id": "get-set-aside-while-waiting",
+      "kind": "get",
+      "title": "Why was it set aside?",
+      "section": "what-came-back",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-company" }],
+      "givesTheValue": "set-aside-as",
+      "waysOut": [{ "id": "next", "label": "", "to": "set-aside-while-waiting" }]
+    },
+    {
+      "id": "set-aside-while-waiting",
+      "kind": "if-else",
+      "title": "Skipped before?",
+      "section": "what-came-back",
+      "variable": "set-aside-as",
+      "test": "is",
+      "with": { "fixed": "skipped" },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "mark-it-lost" },
+        { "id": "else", "label": "else", "to": "what-came-back-switch" }
+      ]
+    },
+    {
+      "id": "what-came-back-switch",
+      "kind": "switch",
+      "title": "What came back",
+      "section": "what-came-back",
+      "variable": "what-came-back",
+      "waysOut": [
+        { "id": "bounced", "label": "bounced", "to": "mark-it-lost" },
+        { "id": "auto-reply", "label": "auto-reply", "to": "read-the-auto-reply" },
+        { "id": "a-person-replied", "label": "a person replied", "to": "mark-it-replied" },
+        { "id": "nothing", "label": "nothing", "to": "follow-up-not-sent-yet" },
+        { "id": "otherwise", "label": "otherwise", "to": null }
+      ]
+    },
+    {
+      "id": "mark-it-lost",
+      "kind": "tool",
+      "title": "Mark it Lost in the CRM",
+      "section": "what-came-back",
+      "tool": "mcp__attio__update-record",
+      "needs": "change a company's stage in your CRM",
+      "inputs": [
+        { "name": "object", "from": { "fixed": "companies" } },
+        { "name": "record_id", "from": { "variable": "its-crm-record" } },
+        { "name": "values.stage", "from": { "fixed": "Lost" } }
+      ],
+      "outputs": [],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "mark-it-replied",
+      "kind": "tool",
+      "title": "Mark it Replied in the CRM",
+      "section": "what-came-back",
+      "tool": "mcp__attio__update-record",
+      "needs": "change a company's stage in your CRM",
+      "inputs": [
+        { "name": "object", "from": { "fixed": "companies" } },
+        { "name": "record_id", "from": { "variable": "its-crm-record" } },
+        { "name": "values.stage", "from": { "fixed": "Replied" } }
+      ],
+      "outputs": [],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "read-the-auto-reply",
+      "kind": "ai",
+      "title": "Read the auto-reply",
+      "section": "what-came-back",
+      "brief": "Read the auto-reply in this thread and say which kind it is: they left, they are away for months, it names someone else to write to, or something else. If it names someone, give their name.",
+      "inputs": ["this-company", "thread"],
+      "outputs": ["auto-reply-says", "who-it-names"],
+      "tools": [],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "auto-reply-switch" }]
+    },
+    {
+      "id": "auto-reply-switch",
+      "kind": "switch",
+      "title": "Auto-reply says",
+      "section": "what-came-back",
+      "variable": "auto-reply-says",
+      "waysOut": [
+        { "id": "left", "label": "left", "to": "mark-it-lost" },
+        { "id": "away-for-months", "label": "away for months", "to": "put-it-on-hold" },
+        { "id": "names-someone-else", "label": "names someone else", "to": "get-asked-before" },
+        { "id": "otherwise", "label": "otherwise", "to": "follow-up-not-sent-yet" }
+      ]
+    },
+    {
+      "id": "get-asked-before",
+      "kind": "get",
+      "title": "Asked about it before?",
+      "section": "what-came-back",
+      "key": [{ "text": "asked:" }, { "variable": "this-company" }],
+      "givesWhetherFound": "asked-before",
+      "waysOut": [{ "id": "next", "label": "", "to": "not-asked-before" }]
+    },
+    {
+      "id": "not-asked-before",
+      "kind": "if-else",
+      "title": "Not asked before?",
+      "section": "what-came-back",
+      "variable": "asked-before",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "remember-it-was-asked" },
+        { "id": "else", "label": "else", "to": "put-it-on-hold" }
+      ]
+    },
+    {
+      "id": "remember-it-was-asked",
+      "kind": "set",
+      "title": "Remember it was asked",
+      "section": "what-came-back",
+      "key": [{ "text": "asked:" }, { "variable": "this-company" }],
+      "value": { "fixed": "asked" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "ask-about-the-named-person" },
+        { "id": "failed", "label": "if it fails", "to": "put-it-on-hold" }
+      ]
+    },
+    {
+      "id": "put-it-on-hold",
+      "kind": "tool",
+      "title": "Put it On hold in the CRM",
+      "section": "what-came-back",
+      "tool": "mcp__attio__update-record",
+      "needs": "change a company's stage in your CRM",
+      "inputs": [
+        { "name": "object", "from": { "fixed": "companies" } },
+        { "name": "record_id", "from": { "variable": "its-crm-record" } },
+        { "name": "values.stage", "from": { "fixed": "On hold" } }
+      ],
+      "outputs": [],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "ask-about-the-named-person",
+      "kind": "review",
+      "title": "Ask: email the person it names?",
+      "section": "what-came-back",
+      "as": "question",
+      "waitsForHours": 48,
+      "shows": ["this-company", "who-it-names"],
+      "canChange": [],
+      "correctionOn": [],
+      "waysOut": [
+        { "id": "write-to-them", "label": "Write to them", "to": "find-the-named-persons-address" },
+        { "id": "leave-it", "label": "Leave it", "to": "set-aside-left" },
+        { "id": "no-answer", "label": "no answer in time", "to": "put-it-on-hold" }
+      ]
+    },
+    {
+      "id": "find-the-named-persons-address",
+      "kind": "ai",
+      "title": "Find the named person's address",
+      "section": "what-came-back",
+      "brief": "Find where this person's own address at this company appears somewhere public. Never guess an address. Give the company as its domain alone, in lowercase and without www, such as fernhill-digital.example, then their name, the address and the page it is on.",
+      "inputs": ["this-company", "who-it-names"],
+      "outputs": ["this-agency", "person", "address", "page-it-is-on", "address-found"],
+      "tools": ["WebSearch", "WebFetch"],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "named-address-found" }]
+    },
+    {
+      "id": "named-address-found",
+      "kind": "if-else",
+      "title": "Address found?",
+      "section": "what-came-back",
+      "variable": "address-found",
+      "test": "is",
+      "with": { "fixed": true },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "find-what-caught-our-eye" },
+        { "id": "else", "label": "else", "to": "put-it-on-hold" }
+      ]
+    },
+    {
+      "id": "set-aside-left",
+      "kind": "set",
+      "title": "Set it aside: left",
+      "section": "what-came-back",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-company" }],
+      "value": { "fixed": "left" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "mark-it-lost" },
+        { "id": "failed", "label": "if it fails", "to": "mark-it-lost" }
+      ]
+    },
+    {
+      "id": "follow-up-not-sent-yet",
+      "kind": "if-else",
+      "title": "No follow-up yet?",
+      "section": "what-came-back",
+      "variable": "follow-up-sent",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "four-working-days-gone" },
+        { "id": "else", "label": "else", "to": "ten-working-days-since-the-follow-up" }
+      ]
+    },
+    {
+      "id": "four-working-days-gone",
+      "kind": "if-else",
+      "title": "Four working days gone?",
+      "section": "what-came-back",
+      "variable": "working-days-since",
+      "test": "is-at-least",
+      "with": { "fixed": 4 },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "get-follow-up-draft-waiting" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "get-follow-up-draft-waiting",
+      "kind": "get",
+      "title": "A draft for it waiting?",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "givesWhetherFound": "draft-waiting",
+      "waysOut": [{ "id": "next", "label": "", "to": "no-follow-up-draft-waiting" }]
+    },
+    {
+      "id": "no-follow-up-draft-waiting",
+      "kind": "if-else",
+      "title": "No draft waiting?",
+      "section": "what-came-back",
+      "variable": "draft-waiting",
+      "test": "is",
+      "with": { "fixed": false },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "write-the-follow-up" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "write-the-follow-up",
+      "kind": "ai",
+      "title": "Write the follow-up",
+      "section": "what-came-back",
+      "brief": "My own follow-up wording, as a reply in the same thread. Only the middle changes.",
+      "inputs": ["this-company", "thread"],
+      "outputs": ["follow-up"],
+      "tools": [],
+      "experts": [],
+      "rules": [],
+      "examples": [],
+      "waysOut": [{ "id": "next", "label": "", "to": "set-follow-up-draft-waiting" }]
+    },
+    {
+      "id": "set-follow-up-draft-waiting",
+      "kind": "set",
+      "title": "Remember a draft for it waits",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "value": { "fixed": "waiting" },
+      "how": "replace",
+      "keptForDays": 3,
+      "waysOut": [
+        { "id": "next", "label": "", "to": "review-the-follow-up" },
+        { "id": "failed", "label": "if it fails", "to": "review-the-follow-up" }
+      ]
+    },
+    {
+      "id": "review-the-follow-up",
+      "kind": "review",
+      "title": "Review: the follow-up",
+      "section": "what-came-back",
+      "as": "draft",
+      "waitsForHours": 48,
+      "shows": ["this-company", "follow-up"],
+      "canChange": ["follow-up"],
+      "correctionOn": ["reject"],
+      "givesWhatWasChanged": "follow-up-what-was-changed",
+      "givesTheCorrection": "follow-up-correction",
+      "waysOut": [
+        { "id": "approve", "label": "Approve", "to": "send-the-follow-up" },
+        { "id": "reject", "label": "Reject, with a correction", "to": "learn-from-the-follow-up-correction" },
+        { "id": "skip", "label": "Skip", "to": "set-aside-skipped-follow-up" },
+        { "id": "no-answer", "label": "no answer in time", "to": "remove-follow-up-draft-waiting" }
+      ]
+    },
+    {
+      "id": "remove-follow-up-draft-waiting",
+      "kind": "remove",
+      "title": "Let the next run write it again",
+      "section": "what-came-back",
+      "key": [{ "text": "draft-waiting:" }, { "variable": "this-company" }],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "send-the-follow-up",
+      "kind": "tool",
+      "title": "Send it as a reply in the thread",
+      "section": "what-came-back",
+      "tool": "mcp__claude_ai_Gmail__reply",
+      "needs": "reply in an email thread",
+      "inputs": [
+        { "name": "messageId", "from": { "variable": "latest-email" } },
+        { "name": "body", "from": { "variable": "follow-up" } }
+      ],
+      "outputs": [],
+      "tries": 1,
+      "waysOut": [{ "id": "next", "label": "", "to": "record-the-follow-up" }]
+    },
+    {
+      "id": "record-the-follow-up",
+      "kind": "tool",
+      "title": "Record the follow-up in the CRM",
+      "section": "what-came-back",
+      "tool": "mcp__attio__create-note",
+      "needs": "add a line to a company in your CRM",
+      "inputs": [
+        { "name": "parent_object", "from": { "fixed": "companies" } },
+        { "name": "parent_record_id", "from": { "variable": "its-crm-record" } },
+        { "name": "title", "from": { "fixed": "Follow-up sent" } },
+        { "name": "content", "from": { "variable": "follow-up" } }
+      ],
+      "outputs": [],
+      "waysOut": [
+        { "id": "next", "label": "", "to": "follow-up-approved-as-written" },
+        { "id": "failed", "label": "if it fails", "to": "ask-to-add-the-follow-up-to-the-crm" }
+      ]
+    },
+    {
+      "id": "ask-to-add-the-follow-up-to-the-crm",
+      "kind": "review",
+      "title": "Ask: add the follow-up to the CRM yourself?",
+      "section": "what-came-back",
+      "as": "question",
+      "waitsForHours": 48,
+      "shows": ["this-company", "follow-up"],
+      "canChange": [],
+      "correctionOn": [],
+      "waysOut": [
+        { "id": "added-it", "label": "Added it", "to": "follow-up-approved-as-written" },
+        { "id": "no-answer", "label": "no answer in time", "to": "follow-up-approved-as-written" }
+      ]
+    },
+    {
+      "id": "follow-up-approved-as-written",
+      "kind": "if-else",
+      "title": "Follow-up approved as written?",
+      "section": "what-came-back",
+      "variable": "follow-up-what-was-changed",
+      "test": "is-empty",
+      "waysOut": [
+        { "id": "true", "label": "true", "to": null },
+        { "id": "else", "label": "else", "to": "learn-from-the-follow-up-change" }
+      ]
+    },
+    {
+      "id": "learn-from-the-follow-up-change",
+      "kind": "feedback",
+      "title": "Learn from the change to the follow-up",
+      "section": "what-came-back",
+      "correction": "follow-up-what-was-changed",
+      "whatWasCorrected": ["follow-up"],
+      "improves": ["write-the-follow-up"],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    },
+    {
+      "id": "learn-from-the-follow-up-correction",
+      "kind": "feedback",
+      "title": "Learn from the correction to the follow-up",
+      "section": "what-came-back",
+      "correction": "follow-up-correction",
+      "whatWasCorrected": ["follow-up"],
+      "improves": ["write-the-follow-up"],
+      "waysOut": [
+        { "id": "next", "label": "", "to": "write-the-follow-up" },
+        { "id": "failed", "label": "if it fails", "to": "write-the-follow-up" }
+      ]
+    },
+    {
+      "id": "set-aside-skipped-follow-up",
+      "kind": "set",
+      "title": "Set it aside: skipped",
+      "section": "what-came-back",
+      "key": [{ "text": "set-aside:" }, { "variable": "this-company" }],
+      "value": { "fixed": "skipped" },
+      "how": "replace",
+      "waysOut": [
+        { "id": "next", "label": "", "to": "mark-it-no-reply" },
+        { "id": "failed", "label": "if it fails", "to": "mark-it-no-reply" }
+      ]
+    },
+    {
+      "id": "ten-working-days-since-the-follow-up",
+      "kind": "if-else",
+      "title": "Ten working days since the follow-up?",
+      "section": "what-came-back",
+      "variable": "working-days-since-the-follow-up",
+      "test": "is-at-least",
+      "with": { "fixed": 10 },
+      "waysOut": [
+        { "id": "true", "label": "true", "to": "mark-it-no-reply" },
+        { "id": "else", "label": "else", "to": null }
+      ]
+    },
+    {
+      "id": "mark-it-no-reply",
+      "kind": "tool",
+      "title": "Mark it No reply in the CRM",
+      "section": "what-came-back",
+      "tool": "mcp__attio__update-record",
+      "needs": "change a company's stage in your CRM",
+      "inputs": [
+        { "name": "object", "from": { "fixed": "companies" } },
+        { "name": "record_id", "from": { "variable": "its-crm-record" } },
+        { "name": "values.stage", "from": { "fixed": "No reply" } }
+      ],
+      "outputs": [],
+      "waysOut": [{ "id": "next", "label": "", "to": null }]
+    }
+  ]
+}

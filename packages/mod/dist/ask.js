@@ -5597,6 +5597,51 @@ function datetime(params) {
 	return /* @__PURE__ */ _isoDateTime(ZodISODateTime, params);
 }
 //#endregion
+//#region ../protocol/src/flowchart-ids.ts
+/** A step's, way out's, variable's or section's id: made once by whoever adds it, never changed, never reused. */
+const FlowchartIdSchema = string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes, at most 63");
+const LowercaseUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const isLowercaseUuid = (id) => LowercaseUuid.test(id);
+/**
+* The id of a step, variable or section an operation adds: a lowercase UUID, so no removed one's id
+* comes back. Readable ids (`write-the-email`) appear only in job template files.
+*/
+const NewFlowchartIdSchema = FlowchartIdSchema.refine(isLowercaseUuid, "a lowercase UUID");
+/** The way-out ids a kind of step fixes. */
+const WAY_OUT = {
+	next: "next",
+	failed: "failed",
+	true: "true",
+	else: "else",
+	each: "each",
+	done: "done",
+	otherwise: "otherwise",
+	noAnswer: "no-answer"
+};
+/** The longest rule. */
+const MAX_FLOWCHART_RULE_LENGTH = 1e3;
+/** The longest example: text, never a path. */
+const MAX_FLOWCHART_EXAMPLE_LENGTH = 4e3;
+/** One way out of a step. `to` null: no arrow, so a path that takes this way out ends there. */
+const FlowchartWayOutSchema = object({
+	id: FlowchartIdSchema,
+	label: string().max(100),
+	to: FlowchartIdSchema.nullable()
+});
+/** What every step holds: its id, its title as people read it, its section, and its ways out. A step keeps no place: the page lays the flowchart out. */
+const everyStepHolds = {
+	id: FlowchartIdSchema,
+	title: string().trim().min(1).max(120),
+	section: FlowchartIdSchema.optional(),
+	waysOut: array(FlowchartWayOutSchema).max(21)
+};
+const RulesSchema = array(string().trim().min(1).max(MAX_FLOWCHART_RULE_LENGTH)).max(50);
+const ExamplesSchema = array(string().trim().min(1).max(MAX_FLOWCHART_EXAMPLE_LENGTH)).max(20);
+/** How many times an AI, tool or feedback step is tried before it fails. */
+const StepTriesSchema = number().int().min(1).max(5);
+/** A list of the job's variables, as a step's field names them. */
+const StepVariablesSchema = array(FlowchartIdSchema).max(30);
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
@@ -5941,6 +5986,663 @@ const FactRemoveSchema = object({
 	questionOutcomes: record(string().min(1), _enum(["answered", "abandoned"])).optional(),
 	workflows: array(string().min(1)).optional()
 });
+//#endregion
+//#region ../protocol/src/flowchart-values.ts
+/** What a variable holds: text, a number, yes or no, one of a list of choices, or a list of texts. */
+const FLOWCHART_VARIABLE_TYPES = [
+	"text",
+	"number",
+	"yes-or-no",
+	"one-of",
+	"list"
+];
+/** The longest text a variable holds in a run. */
+const MAX_VARIABLE_TEXT_LENGTH = 2e4;
+/** The longest item of a list. */
+const MAX_LIST_ITEM_LENGTH = 1e3;
+/** The longest text a job fixes as a step's value. */
+const MAX_FIXED_VALUE_LENGTH = 2e3;
+/** A variable of a job: its name as people read it, its type, and a one-of's choices (`options`, on a one-of only). */
+const FlowchartVariableSchema = object({
+	id: FlowchartIdSchema,
+	name: string().trim().min(1).max(60),
+	type: _enum(FLOWCHART_VARIABLE_TYPES),
+	options: array(string().trim().min(1).max(100)).max(20).optional()
+}).refine((variable) => variable.options === void 0 || variable.type === "one-of", {
+	path: ["options"],
+	message: "only a one-of variable has choices"
+});
+/** What a variable holds in a run: text; a number; yes or no as a boolean; one of a list as its option's text; a list as texts. */
+const FlowchartValueSchema = union([
+	string().max(MAX_VARIABLE_TEXT_LENGTH),
+	number().finite(),
+	boolean(),
+	array(string().max(MAX_LIST_ITEM_LENGTH)).max(500)
+]);
+/** A value a job fixes for a step, such as the 20 an if/else compares with. */
+const FlowchartFixedValueSchema = union([
+	string().max(MAX_FIXED_VALUE_LENGTH),
+	number().finite(),
+	boolean()
+]);
+/** A value a step is given: a variable's, or one fixed in the job. */
+const ValueFromSchema = union([object({ variable: FlowchartIdSchema }), object({ fixed: FlowchartFixedValueSchema })]);
+/**
+* Null when `value` fits `variable`'s type (a one-of: one of its options), else why not, in words.
+* Used by the runner (an AI step's outputs, an owner's change at a review step), the server (an
+* owner's change at a review step, from what waits there) and the page.
+*/
+function whyAValueDoesNotFit(variable, value) {
+	const name = `"${variable.name}"`;
+	switch (variable.type) {
+		case "text":
+			if (typeof value !== "string") return `${name} holds text.`;
+			if (value.length > 2e4) return `${name} holds at most ${MAX_VARIABLE_TEXT_LENGTH.toLocaleString("en")} characters.`;
+			return null;
+		case "number": return typeof value === "number" && Number.isFinite(value) ? null : `${name} holds a number.`;
+		case "yes-or-no": return typeof value === "boolean" ? null : `${name} holds yes or no.`;
+		case "one-of": {
+			const options = variable.options ?? [];
+			if (options.length === 0) return `${name} has no choices yet.`;
+			return typeof value === "string" && options.includes(value) ? null : `${name} holds one of: ${options.join(", ")}.`;
+		}
+		case "list":
+			if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return `${name} holds a list of texts.`;
+			if (value.length > 500) return `${name} holds at most 500 items.`;
+			if (value.some((item) => item.length > 1e3)) return `Each item of ${name} holds at most ${MAX_LIST_ITEM_LENGTH.toLocaleString("en")} characters.`;
+			return null;
+	}
+}
+//#endregion
+//#region ../protocol/src/flowchart-steps-ai-and-tool.ts
+/** What an AI or tool step does in a trial run (#423): do it, or only show what it would do. */
+const IN_A_TRIAL_RUN = ["do-it", "only-show"];
+/** The longest brief of an AI step. */
+const MAX_STEP_BRIEF_LENGTH = 8e3;
+/**
+* Claude Code's built-in tools that run commands or write files. An AI step never lists them: it
+* gets them only by its `runsCommandsAndWritesFiles` setting.
+*/
+const TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES = [
+	"Bash",
+	"PowerShell",
+	"Write",
+	"Edit",
+	"NotebookEdit"
+];
+/**
+* An AI step's repo: one with a remote, never a folder on one computer (`local:`, in any case).
+* Whether the office takes it is the office server's to check at Save.
+*/
+const RepoSchema = ProjectSchema.refine((repo) => !repo.id.toLowerCase().startsWith("local:"), "a repo with a remote, never a folder on one computer");
+const ToolName$1 = string().min(1).max(200);
+/**
+* A step that does its work with AI. Its `brief` ("" while half-made), its `inputs` and the
+* `outputs` it gives; the `tools` it may use, as Claude Code names them; the `experts` it may ask,
+* by key; its own `rules` and `examples`, beside the job's; `repo`, the code it works on (absent:
+* none); `runsCommandsAndWritesFiles`, "Run commands and write files on this computer", under
+* Advanced (absent: it doesn't, and is never given TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
+* `inTrialRun` (absent: as whatAStepDoesInATrialRun says); `tries` (absent: its computer's
+* `stepTries`). It fails after its last try: by its `failed` way out if it has one, giving why in
+* `givesWhyItFailed`, else that path ends.
+*/
+const AiStepSchema = object({
+	...everyStepHolds,
+	kind: literal("ai"),
+	brief: string().max(MAX_STEP_BRIEF_LENGTH),
+	inputs: StepVariablesSchema,
+	outputs: StepVariablesSchema,
+	tools: array(ToolName$1).max(50),
+	experts: array(string().min(1).max(63)).max(20),
+	rules: RulesSchema,
+	examples: ExamplesSchema,
+	repo: RepoSchema.optional(),
+	runsCommandsAndWritesFiles: literal(true).optional(),
+	inTrialRun: _enum(IN_A_TRIAL_RUN).optional(),
+	tries: StepTriesSchema.optional(),
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+/** One input of a tool step: named as the tool names it, with a dotted name for a field inside an object input (`values.stage`, `filter.op`). */
+const ToolStepInputSchema = object({
+	name: string().trim().min(1).max(100),
+	from: ValueFromSchema.optional()
+});
+/**
+* A step that uses `tool` once. `needs`: what a job template says the step needs, such as "send an
+* email" (#420). The runner builds the tool's input from `inputs`, a text given where the tool takes
+* a list going as a list of one, and reads `outputs` from what the tool gives back. `inTrialRun`,
+* `tries`, `failed` and `givesWhyItFailed` as an AI step's.
+*/
+const ToolStepSchema = object({
+	...everyStepHolds,
+	kind: literal("tool"),
+	tool: ToolName$1.optional(),
+	needs: string().min(1).max(200).optional(),
+	inputs: array(ToolStepInputSchema).max(30),
+	outputs: StepVariablesSchema,
+	inTrialRun: _enum(IN_A_TRIAL_RUN).optional(),
+	tries: StepTriesSchema.optional(),
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+//#endregion
+//#region ../protocol/src/flowchart-steps-logic.ts
+/** How an if/else tests its variable. */
+const IF_ELSE_TESTS = [
+	"is",
+	"is-not",
+	"is-more-than",
+	"is-less-than",
+	"is-at-most",
+	"is-at-least",
+	"is-empty"
+];
+/** Where a run starts. Its panel shows the job's `schedule`. A job has exactly one, and no arrow goes into it. */
+const StartStepSchema = object({
+	...everyStepHolds,
+	kind: literal("start")
+});
+/**
+* Takes `true` when `variable test with` holds, and `else` otherwise. `is-empty` needs no `with`. A
+* yes-or-no is tested against a fixed `true` or `false`.
+*/
+const IfElseStepSchema = object({
+	...everyStepHolds,
+	kind: literal("if-else"),
+	variable: FlowchartIdSchema.optional(),
+	test: _enum(IF_ELSE_TESTS),
+	with: ValueFromSchema.optional()
+});
+/**
+* Takes the first of its own ways out whose `label` equals `variable`'s value as text (a yes or no
+* as `yes` or `no`), else `otherwise`. Its labels are data: the page edits them as the values matched.
+*/
+const SwitchStepSchema = object({
+	...everyStepHolds,
+	kind: literal("switch"),
+	variable: FlowchartIdSchema.optional()
+});
+/**
+* Gives `each` one of `list` at a time, in the list's order, by its `each` way out. That one is over
+* when its path ends, waits at a review step, or comes back to this for each; it then gives the
+* next. When the list is done, it goes on by `done`. A path given one leaves it early when it
+* reaches the step its `done` arrow leads to: it then gives no more and doesn't take `done` again,
+* and the path goes on from that step. A path inside nested for eaches that reaches an outer one's
+* `done` step leaves it and every for each it entered inside it. A path that waits keeps its place
+* in each for each it is in, and carries on from its answer.
+*
+* A run holds one set of variables, and each one given carries on with them, so a counter counts
+* across the list. A path that waits at a review step keeps a copy of the variables as they were
+* then: it carries on from its answer with that copy and the answer's changes, and what it sets after
+* that is its own, not the run's.
+*/
+const ForEachStepSchema = object({
+	...everyStepHolds,
+	kind: literal("for-each"),
+	list: FlowchartIdSchema.optional(),
+	each: FlowchartIdSchema.optional()
+});
+/** Adds one to `counts`, which is 0 when a run starts. */
+const CounterStepSchema = object({
+	...everyStepHolds,
+	kind: literal("counter"),
+	counts: FlowchartIdSchema.optional()
+});
+/**
+* A step where a job waits for its owner, with the run's variables: `as` a draft or a question; it
+* shows them `shows`, and lets them change `canChange`, each of which takes what they changed (so a
+* review step gives the variables it lets them change, and may show one not set yet). They answer
+* with one of its own ways out; `givesTheAnswer` is the label of the answer taken;
+* `givesWhatWasChanged` is text naming each changed variable as it was and as it is ("" when nothing
+* changed); `givesTheCorrection` is the correction given on an answer in `correctionOn`. It waits
+* `waitsForHours` (absent: its computer's `reviewWaitsForHours`), and when that passes with no
+* answer it takes `no-answer`, which every review step has.
+*/
+const ReviewStepSchema = object({
+	...everyStepHolds,
+	kind: literal("review"),
+	as: _enum(["draft", "question"]),
+	shows: StepVariablesSchema,
+	canChange: StepVariablesSchema,
+	correctionOn: array(FlowchartIdSchema).max(20),
+	waitsForHours: number().int().min(1).max(720).optional(),
+	givesTheAnswer: FlowchartIdSchema.optional(),
+	givesWhatWasChanged: FlowchartIdSchema.optional(),
+	givesTheCorrection: FlowchartIdSchema.optional()
+});
+/**
+* A step that works `correction`, with the values of `whatWasCorrected`, into what each AI step in
+* `improves` learned, with AI on its owner's computer. It is tried `tries` times (absent: its
+* computer's `stepTries`), and fails as a get, set or remove does too: by its `failed` way out if it
+* has one, giving why in `givesWhyItFailed`, else that path ends.
+*/
+const FeedbackStepSchema = object({
+	...everyStepHolds,
+	kind: literal("feedback"),
+	correction: FlowchartIdSchema.optional(),
+	whatWasCorrected: StepVariablesSchema,
+	improves: array(FlowchartIdSchema).max(20),
+	tries: StepTriesSchema.optional(),
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+/** The longest key, joined. */
+const MAX_STORAGE_KEY_LENGTH = 2e3;
+/** The most days a set keeps its value. */
+const MAX_KEPT_FOR_DAYS = 3650;
+const Key = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
+/**
+* Sets `givesTheValue` to the value kept under its key. When nothing is kept there, the variable
+* takes its type's empty value ("", 0, no, an empty list), and a one-of is left unset.
+* `givesWhetherFound` is yes or no.
+*/
+const GetStepSchema = object({
+	...everyStepHolds,
+	kind: literal("get"),
+	key: Key,
+	givesTheValue: FlowchartIdSchema.optional(),
+	givesWhetherFound: FlowchartIdSchema.optional(),
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+/**
+* Keeps `value` under its key, for `keptForDays` (absent: until removed). `how: "add"` adds a number
+* to the one kept, which counts as 0 when absent, as one act on the office.
+*/
+const SetStepSchema = object({
+	...everyStepHolds,
+	kind: literal("set"),
+	key: Key,
+	value: ValueFromSchema.optional(),
+	how: _enum(["replace", "add"]),
+	keptForDays: number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+/** Removes what is kept under its key. */
+const RemoveStepSchema = object({
+	...everyStepHolds,
+	kind: literal("remove"),
+	key: Key,
+	givesWhyItFailed: FlowchartIdSchema.optional()
+});
+//#endregion
+//#region ../protocol/src/flowchart-steps.ts
+const FIXED_WAY_OUT_IDS$1 = new Set(Object.values(WAY_OUT));
+const FIXED_LABEL = {
+	next: "",
+	failed: "if it fails",
+	true: "true",
+	else: "else",
+	each: "each one",
+	done: "when done",
+	otherwise: "otherwise",
+	"no-answer": "no answer in time"
+};
+const optionalWaysOut = { waysOut: array(FlowchartWayOutSchema).max(21).optional() };
+/** A step as an operation carries it: the twelve kinds with `waysOut` optional and no ways-out rule, so an agent can send a step without writing its kind's ways out. */
+const FlowchartStepInputSchema = discriminatedUnion("kind", [
+	StartStepSchema.extend(optionalWaysOut),
+	AiStepSchema.extend(optionalWaysOut),
+	ToolStepSchema.extend(optionalWaysOut),
+	ReviewStepSchema.extend(optionalWaysOut),
+	IfElseStepSchema.extend(optionalWaysOut),
+	SwitchStepSchema.extend(optionalWaysOut),
+	ForEachStepSchema.extend(optionalWaysOut),
+	CounterStepSchema.extend(optionalWaysOut),
+	FeedbackStepSchema.extend(optionalWaysOut),
+	GetStepSchema.extend(optionalWaysOut),
+	SetStepSchema.extend(optionalWaysOut),
+	RemoveStepSchema.extend(optionalWaysOut)
+]);
+const sameAs = (waysOut, ids) => waysOut.length === ids.length && ids.every((id, i) => waysOut[i]?.id === id && waysOut[i]?.label === FIXED_LABEL[id]);
+/** Whether `waysOut` are some of a switch's or review step's own, then `last`. */
+const ownThen = (waysOut, last) => sameAs(waysOut.slice(-1), [last]) && waysOut.slice(0, -1).every((wayOut) => !FIXED_WAY_OUT_IDS$1.has(wayOut.id));
+/** Null when a step's ways out are its kind's, else what they must be. */
+function whatItsWaysOutMustBe(step) {
+	const { waysOut } = step;
+	switch (step.kind) {
+		case "start":
+		case "counter": return sameAs(waysOut, [WAY_OUT.next]) ? null : "one way out: next, with no label";
+		case "if-else": return sameAs(waysOut, [WAY_OUT.true, WAY_OUT.else]) ? null : "true, \"true\", then else, \"else\"";
+		case "for-each": return sameAs(waysOut, [WAY_OUT.each, WAY_OUT.done]) ? null : "each, \"each one\", then done, \"when done\"";
+		case "switch": return ownThen(waysOut, WAY_OUT.otherwise) ? null : "its own, none with a fixed way out's id, then otherwise, \"otherwise\"";
+		case "review": return ownThen(waysOut, WAY_OUT.noAnswer) ? null : "its answers, none with a fixed way out's id, then no-answer, \"no answer in time\"";
+		default: return sameAs(waysOut, [WAY_OUT.next]) || sameAs(waysOut, [WAY_OUT.next, WAY_OUT.failed]) ? null : "next, with no label, then failed, \"if it fails\", or nothing more";
+	}
+}
+function waysOutOfItsKind(step, context) {
+	const seen = /* @__PURE__ */ new Set();
+	step.waysOut.forEach((wayOut, i) => {
+		if (seen.has(wayOut.id)) context.addIssue({
+			code: "custom",
+			path: [
+				"waysOut",
+				i,
+				"id"
+			],
+			message: "each way out's id is used once"
+		});
+		seen.add(wayOut.id);
+	});
+	const mustBe = whatItsWaysOutMustBe(step);
+	if (mustBe !== null) context.addIssue({
+		code: "custom",
+		path: ["waysOut"],
+		message: `a ${step.kind} step's ways out: ${mustBe}`
+	});
+	if ("givesWhyItFailed" in step && step.givesWhyItFailed !== void 0 && !seen.has(WAY_OUT.failed)) context.addIssue({
+		code: "custom",
+		path: ["givesWhyItFailed"],
+		message: "only a step with a way out for failing gives why it failed"
+	});
+}
+/** A step of a job, of one of the twelve kinds, with its kind's ways out. */
+const FlowchartStepSchema = discriminatedUnion("kind", [
+	StartStepSchema,
+	AiStepSchema,
+	ToolStepSchema,
+	ReviewStepSchema,
+	IfElseStepSchema,
+	SwitchStepSchema,
+	ForEachStepSchema,
+	CounterStepSchema,
+	FeedbackStepSchema,
+	GetStepSchema,
+	SetStepSchema,
+	RemoveStepSchema
+]).superRefine(waysOutOfItsKind);
+WAY_OUT.next, WAY_OUT.next, WAY_OUT.true, WAY_OUT.else, WAY_OUT.each, WAY_OUT.done, WAY_OUT.otherwise, WAY_OUT.noAnswer, WAY_OUT.next, WAY_OUT.failed, WAY_OUT.next, WAY_OUT.failed, WAY_OUT.next, WAY_OUT.failed, WAY_OUT.next, WAY_OUT.failed, WAY_OUT.next, WAY_OUT.failed, WAY_OUT.next, WAY_OUT.failed;
+/** The longest "what it does". */
+const MAX_WHAT_IT_DOES_LENGTH = 1e3;
+/** Characters of a job's JSON, so a message carrying one fits the largest message. */
+const MAX_FLOWCHART_JOB_LENGTH = 4e5;
+/**
+* When a job runs, as its start step's panel shows it: `every` day, weekday or week, `at` a time,
+* `on` a weekly job's day, in `timeZone` (absent: its computer's). Kept loose so a half-typed time
+* parses; the check holds it to JobScheduleSchema. `missedRunWindowMinutes`: how late a missed run
+* still runs (absent: half the gap to the next scheduled time, as for JobSchema).
+* `startsARunWhileADraftWaits` (absent: no new run starts while something of `as: "draft"` from the
+* last run still waits at a review step; a question doesn't hold one back, #421).
+*/
+const FlowchartScheduleSchema = object({
+	every: _enum([
+		"day",
+		"weekday",
+		"week"
+	]),
+	at: string().max(5),
+	on: string().max(9).optional(),
+	timeZone: string().max(100).optional(),
+	missedRunWindowMinutes: number().int().positive().max(10080).optional(),
+	startsARunWhileADraftWaits: literal(true).optional()
+});
+/** A job's limits, each absent being its computer's: minutes and tokens per run and per rolling 24 hours. */
+const FlowchartLimitsSchema = object({
+	runMinutes: number().int().positive().max(1440),
+	dayMinutes: number().int().positive().max(1440),
+	runTokens: number().int().positive(),
+	dayTokens: number().int().positive()
+}).partial();
+/** A named group of steps, which changes nothing about what a run does (CONTEXT.md: Section). */
+const FlowchartSectionSchema = object({
+	id: FlowchartIdSchema,
+	title: string().trim().min(1).max(60)
+});
+const settings = {
+	name: string().trim().min(1).max(60),
+	whatItDoes: string().trim().max(MAX_WHAT_IT_DOES_LENGTH),
+	schedule: FlowchartScheduleSchema,
+	/** Every AI step knows them. */
+	rules: RulesSchema,
+	/** Text, never a path. Every AI step knows them. */
+	examples: ExamplesSchema,
+	limits: FlowchartLimitsSchema.optional()
+};
+/** A job's own settings: its name, what it does, its schedule, the rules and examples every AI step knows, and its limits. */
+const FlowchartJobSettingsSchema = object(settings);
+/** Adds an issue at `[list, i, "id"]` for each item whose id an earlier one used. */
+const eachIdOnce = (list, items, context) => {
+	const seen = /* @__PURE__ */ new Set();
+	items.forEach((item, i) => {
+		if (seen.has(item.id)) context.addIssue({
+			code: "custom",
+			path: [
+				list,
+				i,
+				"id"
+			],
+			message: `each of the job's ${list} has an id of its own`
+		});
+		seen.add(item.id);
+	});
+};
+/** What no job, saved or not, ever holds. */
+function structure(job, context) {
+	eachIdOnce("steps", job.steps, context);
+	eachIdOnce("variables", job.variables, context);
+	eachIdOnce("sections", job.sections, context);
+	const starts = job.steps.flatMap((step, i) => step.kind === "start" ? [i] : []);
+	if (starts.length === 0) context.addIssue({
+		code: "custom",
+		path: ["steps"],
+		message: "a job has one start step"
+	});
+	for (const i of starts.slice(1)) context.addIssue({
+		code: "custom",
+		path: [
+			"steps",
+			i,
+			"kind"
+		],
+		message: "a job has one start step"
+	});
+	const stepIds = new Set(job.steps.map((step) => step.id));
+	const startIds = new Set(starts.map((i) => job.steps[i]?.id));
+	const sectionIds = new Set(job.sections.map((section) => section.id));
+	job.steps.forEach((step, i) => {
+		if (step.section !== void 0 && !sectionIds.has(step.section)) context.addIssue({
+			code: "custom",
+			path: [
+				"steps",
+				i,
+				"section"
+			],
+			message: "a section of the job"
+		});
+		step.waysOut.forEach((wayOut, j) => {
+			if (wayOut.to === null) return;
+			if (!stepIds.has(wayOut.to)) context.addIssue({
+				code: "custom",
+				path: [
+					"steps",
+					i,
+					"waysOut",
+					j,
+					"to"
+				],
+				message: "a step of the job"
+			});
+			else if (startIds.has(wayOut.to)) context.addIssue({
+				code: "custom",
+				path: [
+					"steps",
+					i,
+					"waysOut",
+					j,
+					"to"
+				],
+				message: "no arrow goes into the start"
+			});
+		});
+	});
+	if (JSON.stringify(job).length > 4e5) context.addIssue({
+		code: "custom",
+		path: [],
+		message: `at most ${MAX_FLOWCHART_JOB_LENGTH} characters of JSON`
+	});
+}
+/**
+* A job as a flowchart: its settings, its `variables`, its `sections` and its `steps`, exactly one
+* of them the start. Each step, variable and section id is used once in its list; every arrow names
+* a step of the job, never the start; every step's section is one of the job's. A variable a step
+* names, and the steps a feedback step improves, may be gone: the check names them, so nothing a
+* person wrote is cleared without their seeing it.
+*/
+const FlowchartJobSchema = object({
+	...settings,
+	variables: array(FlowchartVariableSchema).max(300),
+	sections: array(FlowchartSectionSchema).max(30),
+	steps: array(FlowchartStepSchema).min(1).max(200)
+}).superRefine(structure);
+//#endregion
+//#region ../protocol/src/flowchart-job-operations.ts
+const isNew = (item) => NewFlowchartIdSchema.safeParse(item.id).success;
+const aNewId = {
+	path: ["id"],
+	message: "a lowercase UUID"
+};
+const FlowchartJobOperationSchema = discriminatedUnion("op", [
+	object({
+		op: literal("add-step"),
+		step: FlowchartStepInputSchema.refine(isNew, aNewId),
+		from: object({
+			step: FlowchartIdSchema,
+			wayOut: FlowchartIdSchema
+		}).optional()
+	}),
+	object({
+		op: literal("change-step"),
+		step: FlowchartStepInputSchema
+	}),
+	object({
+		op: literal("remove-step"),
+		step: FlowchartIdSchema
+	}),
+	object({
+		op: literal("join-way-out"),
+		step: FlowchartIdSchema,
+		wayOut: FlowchartIdSchema,
+		to: FlowchartIdSchema
+	}),
+	object({
+		op: literal("unjoin-way-out"),
+		step: FlowchartIdSchema,
+		wayOut: FlowchartIdSchema
+	}),
+	object({
+		op: literal("add-variable"),
+		variable: FlowchartVariableSchema.refine(isNew, aNewId)
+	}),
+	object({
+		op: literal("change-variable"),
+		variable: FlowchartVariableSchema
+	}),
+	object({
+		op: literal("remove-variable"),
+		variable: FlowchartIdSchema
+	}),
+	object({
+		op: literal("add-section"),
+		section: FlowchartSectionSchema.refine(isNew, aNewId)
+	}),
+	object({
+		op: literal("rename-section"),
+		section: FlowchartIdSchema,
+		title: FlowchartSectionSchema.shape.title
+	}),
+	object({
+		op: literal("remove-section"),
+		section: FlowchartIdSchema
+	}),
+	object({
+		op: literal("change-job-settings"),
+		settings: FlowchartJobSettingsSchema.partial()
+	})
+]);
+object({
+	rev: number().int().nonnegative(),
+	operation: FlowchartJobOperationSchema
+});
+new Set(Object.values(WAY_OUT));
+//#endregion
+//#region ../protocol/src/connected-tool.ts
+/** The most tools one computer's list holds. */
+const MAX_CONNECTED_TOOLS = 1e3;
+/**
+* One tool connected on a computer, as Claude Code names it (`mcp__<server>__<tool>`,
+* `Skill(<name>)`, a built-in); `from`: its server or connector; `onlyReads`: only where known. A
+* person reads its name through toolNameInWords.
+*/
+const ConnectedToolSchema = object({
+	name: string().min(1).max(200),
+	from: string().trim().min(1).max(200).optional(),
+	onlyReads: literal(true).optional()
+});
+//#endregion
+//#region ../protocol/src/employee-builder-parts.ts
+/** A builder-made employee, by the id the office server made for it. */
+const EmployeeIdSchema = uuid();
+/** One save of a builder-made employee's job, by the id the office server made at that save. */
+const EmployeeSaveIdSchema = uuid();
+/** What a step learned (#430), kept in its employee's storage under that step's id. */
+const WhatAStepLearnedSchema = object({
+	rules: RulesSchema,
+	examples: ExamplesSchema
+});
+/**
+* Characters of JSON in one message of the family. A UTF-16 unit is at most 3 bytes of UTF-8, so any
+* message within it is under the office server's 4 MiB frame.
+*/
+const MAX_RUN_MESSAGE_LENGTH = 1e6;
+/** Characters of JSON in one piece of a run's record, so a `read-run-record` answer carrying one piece's lines stays within MAX_RUN_MESSAGE_LENGTH. */
+const MAX_RUN_RECORD_PIECE_LENGTH = 9e5;
+/** Characters of JSON one value in a record may take: the runner cuts a longer one to fit and marks it `cut`. */
+const MAX_RUN_RECORD_VALUE_LENGTH = 4e3;
+/**
+* A value as a run's record shows it: a variable's, or a tool input's by `name`. `cut`: the runner
+* cut it to fit MAX_RUN_RECORD_VALUE_LENGTH characters of JSON. `withheld`: the secret check matched
+* it, and `value` is left out.
+*/
+const RunRecordValueSchema = object({
+	name: string().min(1).max(100),
+	variable: FlowchartIdSchema.optional(),
+	value: FlowchartValueSchema.optional(),
+	cut: literal(true).optional(),
+	withheld: literal(true).optional()
+}).superRefine((shown, context) => {
+	if (shown.value !== void 0 && JSON.stringify(shown.value).length > 4e3) context.addIssue({
+		code: "custom",
+		path: ["value"],
+		message: `at most ${MAX_RUN_RECORD_VALUE_LENGTH} characters of JSON: cut to fit`
+	});
+	if (shown.withheld && shown.value !== void 0) context.addIssue({
+		code: "custom",
+		path: ["value"],
+		message: "a withheld value is left out"
+	});
+});
+/**
+* One stage of a job template (#420), as the office server reads it from the job template's file:
+* what must be settled, how the agent should help, and each field its answer fills (`step` absent: a
+* job setting, such as `rules`).
+*/
+const JobTemplateStageSchema = object({
+	stage: string().trim().min(1).max(100),
+	mustSettle: string().trim().min(1).max(4e3),
+	howToHelp: string().trim().min(1).max(4e3),
+	fills: array(object({
+		step: FlowchartIdSchema.optional(),
+		field: string().min(1).max(100)
+	})).max(50)
+});
+/**
+* One thing that keeps a job from running, in words that name the step by its title. `step`: the
+* step it is on, absent for the job's own. `field`: a dotted path from the step, or from the job when
+* there is no step (`brief`, `tools.1`, `inputs.0.from`, `with`, `waysOut.reject`, `schedule.at`,
+* `variables.template.options`).
+*/
+const FlowchartJobProblemSchema = object({
+	says: string().min(1).max(500),
+	step: FlowchartIdSchema.optional(),
+	field: string().min(1).max(100).optional()
+});
 const Version = literal(1);
 const Seq = number().int().nonnegative();
 const Account = object({
@@ -6063,7 +6765,14 @@ const StartModeSchema = _enum([
 	"orca",
 	"desktop"
 ]);
-/** The first message on a connection: who is reporting, from where, about which session. */
+/**
+* The first message on a connection: who is reporting, from where, about which session.
+* `employee` (see "Employee builder"): the session is an employee builder's, run in a folder of
+* Isoplan's own in no repo, for the builder-made employee it names. Its `project` then names no
+* folder: `{ id: "local:<machine>/employee-builder/<employee>", name: <the employee's key> }`. A
+* server that reads `employee` routes the session by office, employee and person, and neither keeps
+* nor shows `project`. A server from before drops `employee`, and refuses that project `not-wanted`.
+*/
 const HelloMessageSchema = object({
 	type: literal("hello"),
 	v: Version,
@@ -6072,7 +6781,20 @@ const HelloMessageSchema = object({
 	machine: Machine,
 	session: string().min(1),
 	project: ProjectSchema,
-	token: Token
+	token: Token,
+	employee: EmployeeIdSchema.optional()
+}).superRefine((hello, context) => {
+	if (hello.employee === void 0) return;
+	if (/^local:([^/]+)\/employee-builder\/(.+)$/.exec(hello.project.id)?.[2] !== hello.employee) context.addIssue({
+		code: "custom",
+		path: ["project", "id"],
+		message: "an employee builder's session names no folder: local:<machine>/employee-builder/<employee>"
+	});
+	if (!ExpertNameSchema.safeParse(hello.project.name).success) context.addIssue({
+		code: "custom",
+		path: ["project", "name"],
+		message: "an employee builder's session is named by its employee's key"
+	});
 });
 /**
 * The first message on a runner's link: the one link per machine that answers requests for its rooms.
@@ -6120,6 +6842,10 @@ const HelloMessageSchema = object({
 * says how their runs go, sends their drafts, takes their owner's decisions and says how finishing
 * an approved draft goes, suggests making an employee, and makes one from the floor, in the
 * messages of "Employees". The server sends none of them to a runner that didn't say it.
+* `employeeBuilder` (isoplan-app#449): this runner runs builder-made employees, whose jobs are
+* flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
+* it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
+* runner that didn't say it.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6137,7 +6863,8 @@ const RunnerHelloMessageSchema = object({
 	expertInstances: literal(true).optional(),
 	sharesWhatExpertInstancesLearn: literal(true).optional(),
 	taskStarts: literal(true).optional(),
-	employees: literal(true).optional()
+	employees: literal(true).optional(),
+	employeeBuilder: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -7493,6 +8220,818 @@ const DrivenRefusedSchema = discriminatedUnion("reason", [
 		detail: Detail
 	})
 ]);
+/**
+* What a runner says of the driven sessions it holds (protocol 0.5.0), sent only by a runner that said
+* `drive`. `started`, `output` (for an output request or a release) and `handed-back` answer a `drive`
+* request by its `id`, and `refused` is sent in place of any answer; the rest are the sessions' own
+* events, in the order they happened. A turn is named by the instruction that started it (`turn`): a
+* start's first instruction by the start's `id`, and a driven take's first turn by the handoff
+* message's `session`, the bare uuid. A driven take is answered by `taken`, as every take is (its
+* failures say why no session opened), and then by `held` with why `started`. A turn that ends with no
+* reply text sends no `reply`.
+*
+* Every `driven` message is live-only: it goes only while the runner's link is up and never waits in
+* the link's reply outbox, so a long turn can't push the replies to the server's requests out of it,
+* and a prompt that has timed out isn't shown again. The runner sends none on a connection until the
+* server's first `drive-policy` on it has come, so a server from before driven sessions, which sends
+* no drive-policy, is never sent one. With that first drive-policy, `holding` says where each session
+* stands, and right after it the runner sends `prompt` again for each prompt still waiting, with the
+* same `prompt` id and `expires`, so one raised while the link was down, or before the server
+* restarted, can still be answered. A later drive-policy on the same connection sends neither again.
+*
+* The runner keeps every field within its limit (the MAX_* constants), cutting what it doesn't pick
+* itself, such as a tool name, to fit: the server refuses a message over any limit and closes the
+* runner's link.
+*
+* Nothing from a session leaves the machine without the runner's secret scan. A reply or output it
+* matched has a `text` that only says so, and `withheld.id` for the owner to release it (drive
+* `release`); a tool summary it matched isn't sent, and a prompt description it matched only says so,
+* both marked `withheld`.
+*/
+const DrivenMessageSchema = discriminatedUnion("kind", [
+	object({
+		...driven,
+		kind: literal("started"),
+		id: DriveId,
+		session: DrivenSessionId,
+		room: Room,
+		permissions: DrivePermissionsSchema
+	}),
+	object({
+		...driven,
+		kind: literal("turn-started"),
+		session: DrivenSessionId,
+		turn: DriveId
+	}),
+	object({
+		...driven,
+		kind: literal("tool"),
+		session: DrivenSessionId,
+		turn: DriveId,
+		tool: ToolName,
+		summary: string().min(1).max(500).optional(),
+		withheld: literal(true).optional()
+	}).superRefine((message, context) => {
+		if (message.withheld && message.summary !== void 0) context.addIssue({
+			code: "custom",
+			path: ["summary"],
+			message: "no summary when the secret scan withheld it"
+		});
+	}),
+	object({
+		...driven,
+		kind: literal("reply"),
+		session: DrivenSessionId,
+		turn: DriveId,
+		text: string().min(1).max(MAX_REPLY_LENGTH),
+		cut: Cut,
+		withheld: Withheld
+	}),
+	object({
+		...driven,
+		kind: literal("turn-ended"),
+		session: DrivenSessionId,
+		turn: DriveId,
+		outcome: _enum([
+			"done",
+			"failed",
+			"stopped"
+		])
+	}),
+	object({
+		...driven,
+		kind: literal("opened"),
+		id: DriveId,
+		session: DrivenSessionId,
+		room: Room,
+		mode: StartModeSchema,
+		note: Detail.optional()
+	}),
+	object({
+		...driven,
+		kind: literal("error"),
+		session: DrivenSessionId,
+		turn: DriveId.optional(),
+		text: Detail
+	}),
+	object({
+		...driven,
+		kind: literal("output"),
+		id: DriveId,
+		session: DrivenSessionId,
+		turn: DriveId.optional(),
+		text: string().max(MAX_OUTPUT_LENGTH),
+		cut: Cut,
+		withheld: Withheld
+	}),
+	object({
+		...driven,
+		kind: literal("prompt"),
+		session: DrivenSessionId,
+		turn: DriveId.optional(),
+		prompt: DriveId,
+		tool: ToolName,
+		description: string().min(1).max(MAX_PROMPT_LENGTH),
+		withheld: literal(true).optional(),
+		expires: datetime({ offset: true })
+	}),
+	object({
+		...driven,
+		kind: literal("prompt-ended"),
+		session: DrivenSessionId,
+		prompt: DriveId,
+		outcome: _enum([
+			"allowed",
+			"denied",
+			"timed-out",
+			"cancelled"
+		]),
+		id: DriveId.optional()
+	}),
+	object({
+		...driven,
+		kind: literal("held"),
+		session: DrivenSessionId,
+		room: Room,
+		why: _enum([
+			"started",
+			"reopened",
+			"restored"
+		]),
+		permissions: DrivePermissionsSchema
+	}),
+	object({
+		...driven,
+		kind: literal("released"),
+		session: DrivenSessionId,
+		why: _enum([
+			"stopped",
+			"handed-back",
+			"idle-closed",
+			"crashed",
+			"removed"
+		]),
+		id: DriveId.optional()
+	}),
+	object({
+		...driven,
+		kind: literal("handed-back"),
+		id: DriveId,
+		session: DrivenSessionId,
+		command: string().min(1).max(500),
+		folder: Folder
+	}),
+	DrivenRefusedSchema,
+	object({
+		...driven,
+		kind: literal("claude"),
+		claude: ClaudeCliSchema,
+		doing: _enum(["installing", "signing-in"]).optional(),
+		progress: Detail.optional(),
+		url: url({ protocol: /^https$/ }).max(MAX_SIGN_IN_URL_LENGTH).optional(),
+		failed: Detail.optional(),
+		id: DriveId.optional()
+	}),
+	object({
+		...driven,
+		kind: literal("holding"),
+		sessions: array(object({
+			session: DrivenSessionId,
+			room: Room,
+			held: boolean(),
+			permissions: DrivePermissionsSchema,
+			turn: DriveId.optional()
+		})).max(200)
+	}),
+	object({
+		...driven,
+		kind: literal("folders"),
+		repos: array(object({
+			project: string().min(1),
+			folders: array(Folder).min(1).max(5),
+			branches: array(BranchName).max(100).optional()
+		})).max(100)
+	})
+]);
+/** Adds an issue when the message is longer than MAX_RUN_MESSAGE_LENGTH characters of JSON. */
+const fitsInOneMessage = (message, context) => {
+	if (JSON.stringify(message).length > 1e6) context.addIssue({
+		code: "custom",
+		path: [],
+		message: `at most ${MAX_RUN_MESSAGE_LENGTH} characters of JSON`
+	});
+};
+/**
+* The answer to `employee-job` (see "Employee builder"), once the job file of save `save` is written
+* on this computer: `on`, as the file now has it, and `nextRunAt` when it is on and scheduled; or
+* `refused`, why not in words: the check's first problem with this computer's tools, a key that
+* differs from the one this computer holds for the employee, a card-made employee or an expert with
+* that key here, or the disk. Exactly one of `on` and `refused`.
+*/
+const EmployeeJobAppliedMessageSchema = object({
+	type: literal("employee-job-applied"),
+	v: Version,
+	employee: EmployeeIdSchema,
+	save: EmployeeSaveIdSchema,
+	on: boolean().optional(),
+	nextRunAt: Time.optional(),
+	refused: Detail.optional()
+}).superRefine((message, context) => {
+	if (message.on === void 0 === (message.refused === void 0)) context.addIssue({
+		code: "custom",
+		path: ["on"],
+		message: "on or refused: one of the two"
+	});
+	if (message.nextRunAt !== void 0 && message.on !== true) context.addIssue({
+		code: "custom",
+		path: ["nextRunAt"],
+		message: "only for a job that is on"
+	});
+});
+/**
+* The tools connected on this computer (see "Employee builder", isoplan-app ADR 0004), the whole list
+* each time: after the first directory on a connection and on each change. Each name once, and
+* JOB_BUILT_IN_TOOLS among them. Each entry is secret-checked whole, `name` and `from`, and one with
+* any match is left out.
+*/
+const ConnectedToolsMessageSchema = object({
+	type: literal("connected-tools"),
+	v: Version,
+	tools: array(ConnectedToolSchema).max(MAX_CONNECTED_TOOLS)
+}).superRefine((message, context) => {
+	const names = message.tools.map((tool) => tool.name);
+	checkEachOnce((i) => [
+		"tools",
+		i,
+		"name"
+	], names, context);
+	const missing = JOB_BUILT_IN_TOOLS.filter((tool) => !names.includes(tool));
+	if (missing.length > 0) context.addIssue({
+		code: "custom",
+		path: ["tools"],
+		message: `the built-in tools among them: ${missing.join(", ")}`
+	});
+});
+/**
+* The defaults a computer gives a builder-made employee's job, from its runner.json: limits a job
+* leaves out (`runMinutes`, `dayMinutes`, `runTokens`, `dayTokens`), the tries of a step that leaves
+* them out (`stepTries`) and the hours a review step waits when it says none (`reviewWaitsForHours`),
+* so the builder shows each as a number. The last two keep to the bounds of a step's own `tries`
+* and `waitsForHours`, since they stand in for them.
+*/
+const ComputerJobDefaultsSchema = object({
+	runMinutes: number().int().positive(),
+	dayMinutes: number().int().positive(),
+	runTokens: number().int().positive(),
+	dayTokens: number().int().positive(),
+	stepTries: StepTriesSchema,
+	reviewWaitsForHours: number().int().min(1).max(720)
+});
+/**
+* This computer's defaults for a builder-made employee's job (see "Employee builder",
+* ComputerJobDefaultsSchema). Sent after the first directory on a connection and when runner.json
+* changes.
+*/
+const ComputerJobDefaultsMessageSchema = object({
+	type: literal("computer-job-defaults"),
+	v: Version,
+	...ComputerJobDefaultsSchema.shape
+});
+/** The answers a run can be refused with (see `employee-run-started`). */
+const EmployeeRunRefusalSchema = _enum([
+	"run-under-way",
+	"not-yours",
+	"no-job-here",
+	"cannot-run"
+]);
+/**
+* The answer to `employee-run-now` or `employee-trial-run` (see "Employee builder"), by its `id`:
+* the run started as `run` (a trial run's `run` is its own `id`), or `refused`: `run-under-way`, a
+* run of the employee is under way; `not-yours`, `by` isn't this runner's person; `no-job-here`,
+* this computer has no job file for it (to `employee-run-now` only); or `cannot-run`, with the
+* check's first problem with this computer's tools in `says`. Exactly one of `run` and `refused`.
+*/
+const EmployeeRunStartedMessageSchema = object({
+	type: literal("employee-run-started"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	run: RunId.optional(),
+	refused: EmployeeRunRefusalSchema.optional(),
+	says: Detail.optional()
+}).superRefine((message, context) => {
+	if (message.run === void 0 === (message.refused === void 0)) context.addIssue({
+		code: "custom",
+		path: ["run"],
+		message: "run or refused: one of the two"
+	});
+	if (message.says !== void 0 && message.refused === void 0) context.addIssue({
+		code: "custom",
+		path: ["says"],
+		message: "only with refused"
+	});
+	if (message.refused === "cannot-run" && message.says === void 0) context.addIssue({
+		code: "custom",
+		path: ["says"],
+		message: "the check's first problem, with cannot-run"
+	});
+});
+/**
+* Which one of each list a line of a run is on (see RunRecordStepSchema), outermost first. Each entry
+* is a different for each of the job, so no job that passes the check nests deeper than its steps.
+*/
+const WhichOfEachList = array(object({
+	forEach: FlowchartIdSchema,
+	n: number().int().nonnegative()
+})).max(200);
+/**
+* One line of a run's record: one step, run once (see "Employee builder").
+* - `of`: which one of each list it ran for, outermost first, `n` counting from 0 in the list's
+*   order. A for each's line for its item k ends with its own `{ forEach, n: k }` and gives its
+*   `each` variable's value; its `done` line has no entry for itself. Every line on that item's path
+*   carries the same entry.
+* - `startedAt`, and `endedAt` unless the line `waits`: a review step's first line, while its path
+*   waits; its second has `endedAt` and `wayOut`, when it is answered or its time passes.
+* - `tookIn` and `gaveOut`: the values it was given and gave, each cut to
+*   MAX_RUN_RECORD_VALUE_LENGTH or withheld by the secret check on its computer.
+* - `wayOut` it took; `tries` it took; `failed`, why, in Isoplan's words, secret-checked.
+* - `onlyShown`: a trial run's step that did nothing outside; `tookIn` is what it would have sent.
+* - `cutShortByARestart`: the runner stopped while this step ran, so it has no `wayOut`; a later line
+*   for the same step and `of` is it run again.
+*/
+const RunRecordStepSchema = object({
+	step: FlowchartIdSchema,
+	of: WhichOfEachList.optional(),
+	startedAt: Time,
+	endedAt: Time.optional(),
+	waits: literal(true).optional(),
+	tookIn: array(RunRecordValueSchema).max(60),
+	gaveOut: array(RunRecordValueSchema).max(60),
+	wayOut: FlowchartIdSchema.optional(),
+	tries: number().int().positive().max(5).optional(),
+	failed: Detail.optional(),
+	onlyShown: literal(true).optional(),
+	cutShortByARestart: literal(true).optional()
+}).superRefine((line, context) => {
+	if (line.endedAt === void 0 !== (line.waits === true)) context.addIssue({
+		code: "custom",
+		path: ["endedAt"],
+		message: "when the line ended: on every line but one that waits"
+	});
+	if (line.wayOut !== void 0 && (line.waits || line.cutShortByARestart)) context.addIssue({
+		code: "custom",
+		path: ["wayOut"],
+		message: "none on a line that waits or was cut short by a restart"
+	});
+});
+/** How a run ended, as admins see it: `why` is its owner's alone. */
+const runEndedAsAdminsSeeIt = {
+	at: Time,
+	how: _enum([
+		"ran",
+		"failed",
+		"stopped",
+		"missed",
+		"held-back"
+	]),
+	limit: JobLimitSchema.optional(),
+	nextRunAt: Time.optional()
+};
+const limitOnlyWhenStopped = (ended, context) => {
+	if (ended.limit !== void 0 && ended.how !== "stopped") context.addIssue({
+		code: "custom",
+		path: ["limit"],
+		message: "only on a stopped run"
+	});
+};
+const RunEnded = object({
+	...runEndedAsAdminsSeeIt,
+	why: Detail.optional()
+}).superRefine(limitOnlyWhenStopped);
+/**
+* One piece of the record of run `run` of a builder-made employee (see "Employee builder"), at most
+* MAX_RUN_RECORD_PIECE_LENGTH characters of JSON. Pieces are numbered `n` from 0; each never changes
+* once sent, each line goes in exactly one, and the runner keeps each until
+* `employee-run-record-received` names it.
+* - Piece 0 goes as the run starts, or is due for one that never started. After that the runner
+*   sends a piece with the lines that ended since the last, at each step's end or at most every
+*   `recordPieceSeconds` (runner.json) while lines wait, and starts a new piece before a line would
+*   take one past its cap.
+* - Exactly one of `save` (the save it ran) and `trial` (a trial run: `run` is its id).
+* - Only piece 0 has `scheduledFor` and `started`. A run that started has `started` there; one due by
+*   its schedule has `scheduledFor`, a trial run never. A run that never started (`missed`,
+*   `held-back`) is piece 0 alone with `scheduledFor`, no `started`, no steps, and `ended`.
+* - `ended` says the run is over; later pieces still come for paths that waited. `limit` only on a
+*   stopped run. A run restarted part-way resumes (see `cutShortByARestart`) or ends `failed`.
+* - Admins see only `run`, `trial`, `scheduledFor`, `started` and `ended`'s `at`, `how`, `limit` and
+*   `nextRunAt`; the rest is the owner's alone.
+* - Before a piece leaves, every value and every `failed` is secret-checked on the computer, and a
+*   match is replaced by `withheld` or by a line naming that computer's log.
+*/
+const EmployeeRunRecordMessageSchema = object({
+	type: literal("employee-run-record"),
+	v: Version,
+	employee: EmployeeIdSchema,
+	run: RunId,
+	trial: literal(true).optional(),
+	save: EmployeeSaveIdSchema.optional(),
+	n: number().int().nonnegative(),
+	scheduledFor: Time.optional(),
+	started: object({
+		at: Time,
+		by: _enum(["schedule", "person"])
+	}).optional(),
+	steps: array(RunRecordStepSchema).max(200),
+	ended: RunEnded.optional()
+}).superRefine((piece, context) => {
+	if (piece.save === void 0 === (piece.trial === void 0)) context.addIssue({
+		code: "custom",
+		path: ["save"],
+		message: "save or trial: one of the two"
+	});
+	const neverStarted = piece.ended?.how === "missed" || piece.ended?.how === "held-back";
+	if (piece.n > 0) {
+		if (piece.scheduledFor !== void 0) context.addIssue({
+			code: "custom",
+			path: ["scheduledFor"],
+			message: "only on piece 0"
+		});
+		if (piece.started !== void 0) context.addIssue({
+			code: "custom",
+			path: ["started"],
+			message: "only on piece 0"
+		});
+		if (neverStarted) context.addIssue({
+			code: "custom",
+			path: ["n"],
+			message: "a run that never started is piece 0 alone"
+		});
+	} else {
+		if (neverStarted && piece.started !== void 0) context.addIssue({
+			code: "custom",
+			path: ["started"],
+			message: "none on a run that never started"
+		});
+		if (!neverStarted && piece.started === void 0) context.addIssue({
+			code: "custom",
+			path: ["started"],
+			message: "on piece 0 of a run that started"
+		});
+		if (neverStarted && piece.steps.length > 0) context.addIssue({
+			code: "custom",
+			path: ["steps"],
+			message: "none on a run that never started"
+		});
+		if (piece.trial) {
+			if (piece.scheduledFor !== void 0) context.addIssue({
+				code: "custom",
+				path: ["scheduledFor"],
+				message: "none on a trial run"
+			});
+			if (neverStarted) context.addIssue({
+				code: "custom",
+				path: ["ended", "how"],
+				message: "a trial run is never missed or held back"
+			});
+			else if (piece.started?.by === "schedule") context.addIssue({
+				code: "custom",
+				path: ["started", "by"],
+				message: "a person starts a trial run"
+			});
+		} else if ((neverStarted || piece.started?.by === "schedule") !== (piece.scheduledFor !== void 0)) context.addIssue({
+			code: "custom",
+			path: ["scheduledFor"],
+			message: "on piece 0 of a run due by its schedule, and only then"
+		});
+	}
+	if (JSON.stringify(piece).length > 9e5) context.addIssue({
+		code: "custom",
+		path: [],
+		message: `at most ${MAX_RUN_RECORD_PIECE_LENGTH} characters of JSON`
+	});
+});
+/** The most review steps whose paths wait on one computer, as `employee-reviews-still-waiting` lists them. */
+const MAX_REVIEWS_WAITING = 1e3;
+/**
+* A variable as what waits at a review step shows it: its `name`, `type` and a one-of's `options` as
+* the job had them when the run started, and its `value` where this path has set one (absent: not
+* set on this path), which fits its type.
+*/
+const ShownVariable = object({
+	variable: FlowchartIdSchema,
+	name: FlowchartVariableSchema.shape.name,
+	type: FlowchartVariableSchema.shape.type,
+	options: FlowchartVariableSchema.shape.options,
+	value: FlowchartValueSchema.optional()
+}).superRefine((shown, context) => {
+	if (shown.options !== void 0 && shown.type !== "one-of") context.addIssue({
+		code: "custom",
+		path: ["options"],
+		message: "only a one-of variable has choices"
+	});
+	const why = shown.value === void 0 ? null : whyAValueDoesNotFit(shown, shown.value);
+	if (why !== null) context.addIssue({
+		code: "custom",
+		path: ["value"],
+		message: why
+	});
+});
+/**
+* What waits at review step `step` of run `run` for its owner (see "Employee builder"), flowchart
+* jobs only, by the runner's `id` for it: the step's `title`, `of` (which one of each list, as a
+* run's record has it), `as` a draft or a question, the variables it `shows` and those it lets its
+* owner change (`canChange`, each among `shows`), its own answers (`waysOut`, never `no-answer`,
+* each marked `asksForACorrection` where it asks for one), and `expiresAt`, when its time passes
+* and the path takes `no-answer`. With the step's title, the card reads and edits without the job, which a later
+* save may change.
+* - Exactly one of `save` and `trial`; a trial run's goes to the builder page, never the floor.
+* - Secret-checked on the computer first: a match fails that path and nothing is sent. Its values
+*   are whole, so a review step whose message would pass MAX_RUN_MESSAGE_LENGTH fails its path in
+*   words.
+* - Sent again until `employee-review-waiting-received` names its id.
+* - While one `as: "draft"` from the last run waits, no new run starts, unless the job's schedule
+*   says `startsARunWhileADraftWaits`. A question holds none back.
+*/
+const EmployeeReviewWaitingMessageSchema = object({
+	type: literal("employee-review-waiting"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	run: RunId,
+	trial: literal(true).optional(),
+	save: EmployeeSaveIdSchema.optional(),
+	step: FlowchartIdSchema,
+	title: everyStepHolds.title,
+	of: WhichOfEachList.optional(),
+	as: _enum(["draft", "question"]),
+	shows: array(ShownVariable).max(30),
+	canChange: array(FlowchartIdSchema).max(30),
+	waysOut: array(object({
+		id: FlowchartIdSchema,
+		label: FlowchartWayOutSchema.shape.label,
+		asksForACorrection: literal(true).optional()
+	})).min(1).max(20),
+	expiresAt: Time
+}).superRefine((message, context) => {
+	if (message.save === void 0 === (message.trial === void 0)) context.addIssue({
+		code: "custom",
+		path: ["save"],
+		message: "save or trial: one of the two"
+	});
+	const shown = message.shows.map((variable) => variable.variable);
+	checkEachOnce((i) => [
+		"shows",
+		i,
+		"variable"
+	], shown, context);
+	checkEachOnce((i) => ["canChange", i], message.canChange, context);
+	message.canChange.forEach((variable, i) => {
+		if (!shown.includes(variable)) context.addIssue({
+			code: "custom",
+			path: ["canChange", i],
+			message: "among shows"
+		});
+	});
+	checkEachOnce((i) => [
+		"waysOut",
+		i,
+		"id"
+	], message.waysOut.map((wayOut) => wayOut.id), context);
+	message.waysOut.forEach((wayOut, i) => {
+		if (wayOut.id === WAY_OUT.noAnswer) context.addIssue({
+			code: "custom",
+			path: [
+				"waysOut",
+				i,
+				"id"
+			],
+			message: "its own answers only, never no-answer"
+		});
+	});
+	fitsInOneMessage(message, context);
+});
+/**
+* Every review step's `id` that waits on this computer (see "Employee builder"), each once: the whole
+* list on each link and on each change. The office drops what it holds for this computer that isn't
+* listed.
+* - At most MAX_REVIEWS_WAITING wait on one computer, across all its employees: a path that reaches
+*   a review step while that many wait fails in words, and nothing is sent for it.
+*/
+const EmployeeReviewsStillWaitingMessageSchema = object({
+	type: literal("employee-reviews-still-waiting"),
+	v: Version,
+	ids: array(uuid()).max(MAX_REVIEWS_WAITING)
+}).superRefine((message, context) => checkEachOnce((i) => ["ids", i], message.ids, context));
+/**
+* The answer to `employee-review-answered` (see "Employee builder"), by its `id`: applied; applied
+* `tooLate`, its time had passed and the path took `no-answer`; or `refused`: `unknown`, this computer
+* has nothing waiting by that id; `not-yours`, `by` isn't this runner's person; or `does-not-fit`, a
+* change that doesn't fit its variable or a way out the step doesn't have, with why in `says`, so
+* the floor shows it and the office stops sending it. `says` exactly with `does-not-fit`.
+*/
+const EmployeeReviewAnswerAppliedMessageSchema = object({
+	type: literal("employee-review-answer-applied"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	tooLate: literal(true).optional(),
+	refused: _enum([
+		"unknown",
+		"not-yours",
+		"does-not-fit"
+	]).optional(),
+	says: Detail.optional()
+}).superRefine((message, context) => {
+	if (message.tooLate && message.refused !== void 0) context.addIssue({
+		code: "custom",
+		path: ["tooLate"],
+		message: "tooLate or refused, never both"
+	});
+	if (message.refused === "does-not-fit" !== (message.says !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["says"],
+		message: "why, with does-not-fit and only then"
+	});
+});
+/**
+* A run's request to its employee's storage on the office (see "Employee builder"), by its `id`,
+* answered `employee-storage-answer`. It names exactly one of `key` (a get, set or remove step's,
+* joined) and `learnedBy` (what that step learned: a space of its own, which no key reaches).
+* - With `key`: `op` `get` and `remove` carry no value; `set` carries `value`; `add` a number
+*   `value`, added to the one kept as one act on the office; `keptForDays` only on `set` and `add`.
+*   A trial run only gets: the runner keeps its set, add and remove for that trial run.
+* - With `learnedBy`: `get`, or `set` with `learned` and `ifRevision`, the revision it read, so a
+*   change made meanwhile is refused `changed-meanwhile`. It is written for real in a trial run too.
+* - The runner checks `key` and `value` against the secret patterns, and `learned` against the
+*   secret and personal-data patterns: on a match nothing is sent and the step fails in words naming
+*   this computer's log. While a pattern file can't be read nothing is sent, and the step fails
+*   after `storageWaitSeconds`. A joined key past MAX_STORAGE_KEY_LENGTH, or a request past
+*   MAX_RUN_MESSAGE_LENGTH, fails the step in words before anything is sent.
+*/
+const EmployeeStorageRequestMessageSchema = object({
+	type: literal("employee-storage-request"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	run: RunId,
+	trial: literal(true).optional(),
+	op: _enum([
+		"get",
+		"set",
+		"add",
+		"remove"
+	]),
+	key: string().min(1).max(MAX_STORAGE_KEY_LENGTH).optional(),
+	learnedBy: FlowchartIdSchema.optional(),
+	value: FlowchartValueSchema.optional(),
+	learned: WhatAStepLearnedSchema.optional(),
+	ifRevision: number().int().nonnegative().optional(),
+	keptForDays: number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional()
+}).superRefine((request, context) => {
+	const issue = (path, message) => context.addIssue({
+		code: "custom",
+		path: [path],
+		message
+	});
+	if (request.key === void 0 === (request.learnedBy === void 0)) issue("key", "key or learnedBy: one of the two");
+	if (request.key !== void 0) {
+		if (request.op === "set" && request.value === void 0) issue("value", "the value a set keeps");
+		if (request.op === "add" && typeof request.value !== "number") issue("value", "the number an add adds");
+		if ((request.op === "get" || request.op === "remove") && request.value !== void 0) issue("value", `none on a ${request.op}`);
+		if (request.keptForDays !== void 0 && request.op !== "set" && request.op !== "add") issue("keptForDays", "only on a set or an add");
+		if (request.trial && request.op !== "get") issue("op", "a trial run only gets by key");
+		if (request.learned !== void 0) issue("learned", "only with learnedBy");
+		if (request.ifRevision !== void 0) issue("ifRevision", "only with learnedBy");
+	}
+	if (request.learnedBy !== void 0) {
+		if (request.op !== "get" && request.op !== "set") issue("op", "get or set what a step learned");
+		if (request.op === "set" && request.learned === void 0) issue("learned", "what the step learned, on a set");
+		if (request.op === "set" && request.ifRevision === void 0) issue("ifRevision", "the revision it read, on a set");
+		if (request.op !== "set" && request.learned !== void 0) issue("learned", "only on a set");
+		if (request.op !== "set" && request.ifRevision !== void 0) issue("ifRevision", "only on a set");
+		if (request.value !== void 0) issue("value", "only with key");
+		if (request.keptForDays !== void 0) issue("keptForDays", "only with key");
+	}
+	fitsInOneMessage(request, context);
+});
+/**
+* The answer to `employee-builder-session-start`, by its `id` (see "Employee builder"): the builder's
+* session started as `session`, or `refused`, why not in words. Exactly one of the two. From then on
+* `drive` `instruct`, `stop`, `interrupt`, `output`, `answer` and `release`, and the `driven`
+* messages, work by `session` as for any driven session, with no project.
+*/
+const EmployeeBuilderSessionStartedMessageSchema = object({
+	type: literal("employee-builder-session-started"),
+	v: Version,
+	id: DriveId,
+	employee: EmployeeIdSchema,
+	session: DrivenSessionId.optional(),
+	refused: Detail.optional()
+}).superRefine((message, context) => {
+	if (message.session === void 0 === (message.refused === void 0)) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "session or refused: one of the two"
+	});
+});
+/**
+* How the work of a builder's session started from an employee creation suggestion's click ended (see
+* "Employee builder", isoplan-app#458), by the start's `id`, once: `saved`; `left-unsaved-changes`,
+* the job can't run yet, so the employee is off with unsaved changes and no save; or `failed`, with
+* `why` in words. The one thing an owner is told that only the computer knows: the office makes
+* every other notice from what it already has.
+*/
+const EmployeeCreationSuggestionBuildEndedMessageSchema = object({
+	type: literal("employee-creation-suggestion-build-ended"),
+	v: Version,
+	id: DriveId,
+	employee: EmployeeIdSchema,
+	how: _enum([
+		"saved",
+		"left-unsaved-changes",
+		"failed"
+	]),
+	why: Detail.optional()
+});
+/** One person's unsaved changes to a job, by the number the office gives each version of them. */
+const Rev = number().int().nonnegative();
+/**
+* What an employee builder's agent asks with one of its tools (see `employee-builder-request`), by
+* `tool`:
+* - `list-employees`: the employees the person may change, and the offices they may make one in.
+* - `make-employee`: a new employee named `name` in office `office`.
+* - `list-job-templates`: the job templates the office has.
+* - `start-from-job-template`: replace the person's unsaved changes at `rev` with job template
+*   `template`'s flowchart.
+* - `read-job`: the job as the person has it.
+* - `change-job`: apply `operation` to the person's unsaved changes at `rev`.
+* - `check-job`: the check, with the tools of the computer the employee runs on.
+* - `list-tools`: the tools connected on that computer.
+* - `save`: save the person's unsaved changes, `over` the latest save when they started from an
+*   older one.
+* - `set-on`: turn the employee on or off.
+* - `start-trial-run`: a trial run of the unsaved changes, through each list's first
+*   `firstOfEachList`, with what each AI and tool step does (absent: whatAStepDoesInATrialRun).
+* - `run-now`: run the saved job now.
+* - `read-run-record`: run `run`'s record (absent: the latest), piece `n` (absent: 0).
+* - `say-stage`: the whole list of a job template's stages as the agent has it now, for the person
+*   to see beside the conversation.
+*/
+const EmployeeBuilderAskSchema = discriminatedUnion("tool", [
+	object({ tool: literal("list-employees") }),
+	object({
+		tool: literal("make-employee"),
+		name: FlowchartJobSettingsSchema.shape.name,
+		office: string().min(1).max(100)
+	}),
+	object({ tool: literal("list-job-templates") }),
+	object({
+		tool: literal("start-from-job-template"),
+		rev: Rev,
+		template: FlowchartIdSchema
+	}),
+	object({ tool: literal("read-job") }),
+	object({
+		tool: literal("change-job"),
+		rev: Rev,
+		operation: FlowchartJobOperationSchema
+	}),
+	object({ tool: literal("check-job") }),
+	object({ tool: literal("list-tools") }),
+	object({
+		tool: literal("save"),
+		over: EmployeeSaveIdSchema.optional()
+	}),
+	object({
+		tool: literal("set-on"),
+		on: boolean()
+	}),
+	object({
+		tool: literal("start-trial-run"),
+		firstOfEachList: number().int().min(1).max(50).optional(),
+		stepsInTrialRun: record(FlowchartIdSchema, _enum(IN_A_TRIAL_RUN)).optional()
+	}),
+	object({ tool: literal("run-now") }),
+	object({
+		tool: literal("read-run-record"),
+		run: RunId.optional(),
+		n: number().int().nonnegative().optional()
+	}),
+	object({
+		tool: literal("say-stage"),
+		stages: array(object({
+			stage: JobTemplateStageSchema.shape.stage,
+			state: _enum(["on", "settled"]),
+			says: Detail.optional()
+		})).max(20)
+	})
+]);
+/** The asks that name no employee: every other ask is about the employee its request names. */
+const ASKS_ABOUT_NO_EMPLOYEE = [
+	"list-employees",
+	"make-employee",
+	"list-job-templates"
+];
 discriminatedUnion("type", [
 	HelloMessageSchema,
 	RunnerHelloMessageSchema,
@@ -7507,171 +9046,7 @@ discriminatedUnion("type", [
 	AskRoomMessageSchema,
 	AskCheckMessageSchema,
 	AskedAckMessageSchema,
-	discriminatedUnion("kind", [
-		object({
-			...driven,
-			kind: literal("started"),
-			id: DriveId,
-			session: DrivenSessionId,
-			room: Room,
-			permissions: DrivePermissionsSchema
-		}),
-		object({
-			...driven,
-			kind: literal("turn-started"),
-			session: DrivenSessionId,
-			turn: DriveId
-		}),
-		object({
-			...driven,
-			kind: literal("tool"),
-			session: DrivenSessionId,
-			turn: DriveId,
-			tool: ToolName,
-			summary: string().min(1).max(500).optional(),
-			withheld: literal(true).optional()
-		}).superRefine((message, context) => {
-			if (message.withheld && message.summary !== void 0) context.addIssue({
-				code: "custom",
-				path: ["summary"],
-				message: "no summary when the secret scan withheld it"
-			});
-		}),
-		object({
-			...driven,
-			kind: literal("reply"),
-			session: DrivenSessionId,
-			turn: DriveId,
-			text: string().min(1).max(MAX_REPLY_LENGTH),
-			cut: Cut,
-			withheld: Withheld
-		}),
-		object({
-			...driven,
-			kind: literal("turn-ended"),
-			session: DrivenSessionId,
-			turn: DriveId,
-			outcome: _enum([
-				"done",
-				"failed",
-				"stopped"
-			])
-		}),
-		object({
-			...driven,
-			kind: literal("opened"),
-			id: DriveId,
-			session: DrivenSessionId,
-			room: Room,
-			mode: StartModeSchema,
-			note: Detail.optional()
-		}),
-		object({
-			...driven,
-			kind: literal("error"),
-			session: DrivenSessionId,
-			turn: DriveId.optional(),
-			text: Detail
-		}),
-		object({
-			...driven,
-			kind: literal("output"),
-			id: DriveId,
-			session: DrivenSessionId,
-			turn: DriveId.optional(),
-			text: string().max(MAX_OUTPUT_LENGTH),
-			cut: Cut,
-			withheld: Withheld
-		}),
-		object({
-			...driven,
-			kind: literal("prompt"),
-			session: DrivenSessionId,
-			turn: DriveId.optional(),
-			prompt: DriveId,
-			tool: ToolName,
-			description: string().min(1).max(MAX_PROMPT_LENGTH),
-			withheld: literal(true).optional(),
-			expires: datetime({ offset: true })
-		}),
-		object({
-			...driven,
-			kind: literal("prompt-ended"),
-			session: DrivenSessionId,
-			prompt: DriveId,
-			outcome: _enum([
-				"allowed",
-				"denied",
-				"timed-out",
-				"cancelled"
-			]),
-			id: DriveId.optional()
-		}),
-		object({
-			...driven,
-			kind: literal("held"),
-			session: DrivenSessionId,
-			room: Room,
-			why: _enum([
-				"started",
-				"reopened",
-				"restored"
-			]),
-			permissions: DrivePermissionsSchema
-		}),
-		object({
-			...driven,
-			kind: literal("released"),
-			session: DrivenSessionId,
-			why: _enum([
-				"stopped",
-				"handed-back",
-				"idle-closed",
-				"crashed",
-				"removed"
-			]),
-			id: DriveId.optional()
-		}),
-		object({
-			...driven,
-			kind: literal("handed-back"),
-			id: DriveId,
-			session: DrivenSessionId,
-			command: string().min(1).max(500),
-			folder: Folder
-		}),
-		DrivenRefusedSchema,
-		object({
-			...driven,
-			kind: literal("claude"),
-			claude: ClaudeCliSchema,
-			doing: _enum(["installing", "signing-in"]).optional(),
-			progress: Detail.optional(),
-			url: url({ protocol: /^https$/ }).max(MAX_SIGN_IN_URL_LENGTH).optional(),
-			failed: Detail.optional(),
-			id: DriveId.optional()
-		}),
-		object({
-			...driven,
-			kind: literal("holding"),
-			sessions: array(object({
-				session: DrivenSessionId,
-				room: Room,
-				held: boolean(),
-				permissions: DrivePermissionsSchema,
-				turn: DriveId.optional()
-			})).max(200)
-		}),
-		object({
-			...driven,
-			kind: literal("folders"),
-			repos: array(object({
-				project: string().min(1),
-				folders: array(Folder).min(1).max(5),
-				branches: array(BranchName).max(100).optional()
-			})).max(100)
-		})
-	]),
+	DrivenMessageSchema,
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -7704,7 +9079,33 @@ discriminatedUnion("type", [
 	EmployeeDraftAfterApprovalMessageSchema,
 	EmployeeCreationSuggestionMessageSchema,
 	EmployeeCreationSuggestionJobMessageSchema,
-	MakingAnEmployeeMessageSchema
+	MakingAnEmployeeMessageSchema,
+	EmployeeJobAppliedMessageSchema,
+	ConnectedToolsMessageSchema,
+	ComputerJobDefaultsMessageSchema,
+	EmployeeRunStartedMessageSchema,
+	EmployeeRunRecordMessageSchema,
+	EmployeeReviewWaitingMessageSchema,
+	EmployeeReviewsStillWaitingMessageSchema,
+	EmployeeReviewAnswerAppliedMessageSchema,
+	EmployeeStorageRequestMessageSchema,
+	EmployeeBuilderSessionStartedMessageSchema,
+	EmployeeCreationSuggestionBuildEndedMessageSchema,
+	object({
+		type: literal("employee-builder-request"),
+		v: Version,
+		id: uuid(),
+		session: DrivenSessionId.optional(),
+		employee: EmployeeIdSchema.optional(),
+		ask: EmployeeBuilderAskSchema
+	}).superRefine((message, context) => {
+		if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
+			code: "custom",
+			path: ["employee"],
+			message: `the employee ${message.ask.tool} is about`
+		});
+		fitsInOneMessage(message, context);
+	})
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -8205,6 +9606,8 @@ const ServerExpertCreationSuggestionEndedMessageSchema = discriminatedUnion("why
 * whose hello said it; the first directory on a connection decides it for that connection.
 * `employees` (isoplan-app#341): this server takes employees and sends the messages of "Employees",
 * said only to a runner whose hello said it, and decided for a connection by its first directory too.
+* `employeeBuilder` (isoplan-app#449): this server takes builder-made employees and sends the
+* messages of "Employee builder", said and decided the same way.
 */
 const ExpertDirectoryMessageSchema = object({
 	type: literal("expert-directory"),
@@ -8216,7 +9619,8 @@ const ExpertDirectoryMessageSchema = object({
 		maxAgeHours: number().positive()
 	}),
 	sharesWhatExpertInstancesLearn: literal(true).optional(),
-	employees: literal(true).optional()
+	employees: literal(true).optional(),
+	employeeBuilder: literal(true).optional()
 }).superRefine((message, context) => checkEachKeyOnce("experts", message.experts, context));
 /**
 * The expert record `expertRecordId` at `revision`, with its definition (protocol 0.17.0): in answer
@@ -8733,6 +10137,416 @@ const employeeCreationSuggestionEnded = {
 	v: Version,
 	id: EmployeeCreationSuggestionId
 };
+/**
+* How the employee creation suggestion `id` ended (isoplan-app#341): `made`, an employee was made
+* from it; `dismissed` by its person on the floor, `until` a time, after which the same job may be
+* suggested again, or `forever` ("Don't suggest this again"), exactly one of the two; `expired`; or
+* `refused`, the server keeps no record of it from this runner. Sent to the runner that sent it when
+* it ends, and on each link for every suggestion of that computer that ended in the last 30 days.
+*/
+const EmployeeCreationSuggestionEndedMessageSchema = discriminatedUnion("why", [object({
+	...employeeCreationSuggestionEnded,
+	why: literal("dismissed"),
+	until: Time.optional(),
+	forever: literal(true).optional()
+}).superRefine((message, context) => {
+	if (message.until === void 0 === (message.forever === void 0)) context.addIssue({
+		code: "custom",
+		path: ["until"],
+		message: "a dismissal lasts until a time, or forever: one of the two"
+	});
+}), object({
+	...employeeCreationSuggestionEnded,
+	why: _enum([
+		"made",
+		"expired",
+		"refused"
+	])
+})]);
+/**
+* The person `by` opened the employee creation suggestion `id` on the floor (isoplan-app#341): send
+* the job written from their sessions, `employee-creation-suggestion-job` under `request`. `by` is
+* the account that runner said hello as, which it checks is its own person, sending nothing
+* otherwise. Nothing is queued: the server refuses the browser at once when that runner isn't linked.
+*/
+const EmployeeCreationSuggestionJobWantedMessageSchema = object({
+	type: literal("employee-creation-suggestion-job-wanted"),
+	v: Version,
+	request: RequestId,
+	id: EmployeeCreationSuggestionId,
+	by: Account
+});
+/**
+* The person `by` pressed Make employee on the floor, choosing this computer (isoplan-app#341): make
+* the employee `definition` says, which has a `job`, from the employee creation suggestion
+* `employeeCreationSuggestionId` when it came from one. `by` is the account that runner said hello
+* as, which it checks is its own person, making nothing otherwise. The runner writes the job file,
+* publishes it, grounds it and starts its first run, answering `making-an-employee` under `request`
+* at each state. Nothing is queued: the server refuses at once when that runner isn't linked.
+*/
+const MakeAnEmployeeMessageSchema = object({
+	type: literal("make-an-employee"),
+	v: Version,
+	request: RequestId,
+	by: Account,
+	employeeCreationSuggestionId: EmployeeCreationSuggestionId.optional(),
+	definition: ExpertDefinitionSchema
+}).superRefine((message, context) => {
+	if (message.definition.job === void 0) context.addIssue({
+		code: "custom",
+		path: ["definition", "job"],
+		message: "the employee's job"
+	});
+});
+/**
+* Every builder-made employee of this server that runs on this computer, saved or not (see "Employee
+* builder"), each once: on each link and on each change. The runner removes the job file and the
+* folder of every builder-made employee of this server that isn't listed, a never-saved one's trial
+* run state included, so a computer that was offline at a removal heals itself.
+*/
+const EmployeesOnThisComputerMessageSchema = object({
+	type: literal("employees-on-this-computer"),
+	v: Version,
+	employees: array(EmployeeIdSchema).max(100)
+}).superRefine((message, context) => checkEachOnce((i) => ["employees", i], message.employees, context));
+/**
+* The saved job of the builder-made employee `employee` (see "Employee builder"), for the computer it
+* runs on to write as its job file: the save `save`, whether it is `on`, and the `job`. On each save,
+* each change of on or off, and each link; the same save and `on` again is the same message. `key`
+* is the same on every one for an employee: the office works it out once from the name the employee
+* was made with, and a save that renames the job keeps it. A runner refuses one whose key differs
+* from the one it holds for that employee. Answered `employee-job-applied`.
+*/
+const EmployeeJobMessageSchema = object({
+	type: literal("employee-job"),
+	v: Version,
+	employee: EmployeeIdSchema,
+	key: ExpertNameSchema,
+	save: EmployeeSaveIdSchema,
+	on: boolean(),
+	job: FlowchartJobSchema
+}).superRefine(fitsInOneMessage);
+/**
+* Asks the computer of builder-made employee `employee` to run its saved job now, for its owner
+* `by` (see "Employee builder"), by the office's `id` for the ask. Answered `employee-run-started`.
+*/
+const EmployeeRunNowMessageSchema = object({
+	type: literal("employee-run-now"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	by: Account
+});
+/**
+* Asks the computer of builder-made employee `employee` for a trial run of `job`, the unsaved changes
+* of `by` (see "Employee builder"; CONTEXT.md: Trial run). `id` is the trial run's own id, made by
+* the office, and its record's `run`. It needs no job file: it runs in the employee's folder by
+* `key`, which the runner makes if need be, and keeps there what its set and remove steps would have
+* stored and what waits at its review steps. `stepsInTrialRun` says what each AI and tool step of
+* `job` does, and names those steps and no other, so none is left to a default on the computer.
+* Each list's first `firstOfEachList` items are gone through. Answered `employee-run-started`.
+*/
+const EmployeeTrialRunMessageSchema = object({
+	type: literal("employee-trial-run"),
+	v: Version,
+	id: RunId,
+	employee: EmployeeIdSchema,
+	key: ExpertNameSchema,
+	by: Account,
+	job: FlowchartJobSchema,
+	stepsInTrialRun: record(FlowchartIdSchema, _enum(IN_A_TRIAL_RUN)),
+	firstOfEachList: number().int().min(1).max(50)
+}).superRefine((message, context) => {
+	const aiAndToolSteps = message.job.steps.filter((step) => step.kind === "ai" || step.kind === "tool").map((step) => step.id);
+	for (const step of aiAndToolSteps) if (!(step in message.stepsInTrialRun)) context.addIssue({
+		code: "custom",
+		path: ["stepsInTrialRun", step],
+		message: "what this AI or tool step does in the trial run"
+	});
+	for (const step of Object.keys(message.stepsInTrialRun)) if (!aiAndToolSteps.includes(step)) context.addIssue({
+		code: "custom",
+		path: ["stepsInTrialRun", step],
+		message: "only the job's AI and tool steps"
+	});
+	fitsInOneMessage(message, context);
+});
+/** Tells the runner the office has piece `n` of run `run`'s record, so it stops keeping it (see `employee-run-record`). */
+const EmployeeRunRecordReceivedMessageSchema = object({
+	type: literal("employee-run-record-received"),
+	v: Version,
+	employee: EmployeeIdSchema,
+	run: RunId,
+	n: number().int().nonnegative()
+});
+/**
+* The answer to `employee-review-waiting`, by its `id` (see "Employee builder"): received, or
+* `refused`: `employee-gone`, the office no longer has the employee; or `not-this-computer`, it runs
+* on another computer.
+*/
+const EmployeeReviewWaitingReceivedMessageSchema = object({
+	type: literal("employee-review-waiting-received"),
+	v: Version,
+	id: uuid(),
+	refused: _enum(["employee-gone", "not-this-computer"]).optional()
+});
+/**
+* An owner's answer to what waits at a review step, by its `id` (see "Employee builder"): the way out
+* `by` picked (one of the step's own answers, never `no-answer`), what they `changed`, only among its
+* `canChange` variables and each checked by the office first with whyAValueDoesNotFit, and their
+* `correction` where the answer asks for one. At most MAX_RUN_MESSAGE_LENGTH: the floor refuses a
+* change that would pass it, in words. Sent at once, and again after each connection's first
+* directory, until `employee-review-answer-applied` names it.
+*/
+const EmployeeReviewAnsweredMessageSchema = object({
+	type: literal("employee-review-answered"),
+	v: Version,
+	id: uuid(),
+	employee: EmployeeIdSchema,
+	wayOut: FlowchartIdSchema,
+	changed: record(FlowchartIdSchema, FlowchartValueSchema).optional(),
+	correction: string().trim().min(1).max(MAX_CORRECTION_LENGTH).optional(),
+	by: Account,
+	at: Time
+}).superRefine((message, context) => {
+	if (message.wayOut === WAY_OUT.noAnswer) context.addIssue({
+		code: "custom",
+		path: ["wayOut"],
+		message: "one of the step's own answers, never no-answer"
+	});
+	fitsInOneMessage(message, context);
+});
+/**
+* The answer to `employee-storage-request`, by its `id` (see "Employee builder"): `found` and the
+* `value` kept under a key (an add's new number, found or not), or what a step learned (`learned`,
+* found or not) with its `revision` (0 when nothing is kept; every change bumps it, an edit on the
+* floor included); or `refused`: `full`, the employee's storage is full (a set or add); `not-a-number`,
+* an add found something else kept; `changed-meanwhile`, what the step learned has a revision other
+* than `ifRevision`, so the runner reads it again and works the correction in once more;
+* `employee-gone`; or `not-this-computer`. A refusal carries nothing else.
+*/
+const EmployeeStorageAnswerMessageSchema = object({
+	type: literal("employee-storage-answer"),
+	v: Version,
+	id: uuid(),
+	found: literal(true).optional(),
+	value: FlowchartValueSchema.optional(),
+	learned: WhatAStepLearnedSchema.optional(),
+	revision: number().int().nonnegative().optional(),
+	refused: _enum([
+		"full",
+		"not-a-number",
+		"changed-meanwhile",
+		"employee-gone",
+		"not-this-computer"
+	]).optional()
+}).superRefine((answer, context) => {
+	if (answer.refused !== void 0) {
+		for (const field of [
+			"found",
+			"value",
+			"learned",
+			"revision"
+		]) if (answer[field] !== void 0) context.addIssue({
+			code: "custom",
+			path: [field],
+			message: "a refusal carries nothing else"
+		});
+	}
+	fitsInOneMessage(answer, context);
+});
+/**
+* Starts an employee builder's session for `employee` on the computer of the person who asked, `by`
+* (see "Employee builder"), by the office's `id` for the start. It runs in a folder of Isoplan's own,
+* in no repo, and only `by` sees it. `instruction`: what they typed. `employeeCreationSuggestion`: the
+* employee creation suggestion whose click started it; how its work ends comes back once as
+* `employee-creation-suggestion-build-ended`. A job template's stages reach the agent through
+* `start-from-job-template`, so none rides here. Answered `employee-builder-session-started`.
+*/
+const EmployeeBuilderSessionStartMessageSchema = object({
+	type: literal("employee-builder-session-start"),
+	v: Version,
+	id: DriveId,
+	employee: EmployeeIdSchema,
+	by: Account,
+	instruction: Instruction.optional(),
+	employeeCreationSuggestion: EmployeeCreationSuggestionId.optional()
+});
+/** An office, as the office server names it. */
+const Office = object({
+	id: string().min(1).max(100),
+	name: string().min(1).max(100)
+});
+/** The latest save of a job: which, who saved it and when. */
+const LatestSave = object({
+	save: EmployeeSaveIdSchema,
+	by: Account,
+	at: Time
+});
+const Problems = array(FlowchartJobProblemSchema).max(500);
+/**
+* What a tool of an employee builder's agent gives back (see `employee-builder-answer`), by `tool`,
+* one for each ask of EmployeeBuilderAskSchema. Everything is what the person who asked may see in the
+* builder.
+* - `list-employees`: those they may change, in every office of this server, and the offices they
+*   may make one in.
+* - `make-employee`: the new employee, its `key`, and `rev` of the person's unsaved changes. The
+*   office makes it off, with no save, owned by the person, on their computer, with
+*   newFlowchartJob(name) as their unsaved changes at `rev` 0.
+* - `list-job-templates`: each job template's id, name and what it does.
+* - `start-from-job-template`: `rev` of the person's unsaved changes, now the job template's
+*   flowchart with every field a stage `fills` cleared; its `stages`; and the check's `problems`,
+*   which name each cleared field until its stage settles it.
+* - `read-job`: `rev` and the `job` (the person's unsaved changes, else the latest save), whether it
+*   is `on`, `basedOn` (the save their unsaved changes started from), the `latest` save, the check's
+*   `problems`, and the `defaults` of the computer the employee runs on, when the office has them.
+* - `change-job`: the new `rev`, the steps it `changed`, and the check's `problems`.
+* - `check-job`: the check's `problems`, with the tools of the computer the employee runs on.
+* - `list-tools`: the tools connected on that computer.
+* - `save`: the new save.
+* - `set-on`: whether it is on now.
+* - `start-trial-run` and `run-now`: the run.
+* - `read-run-record`: `run`, what admins see (no `why`), and `ownerOnly`, only to its owner: the
+*   save it ran, `ended.why`, and piece `n`'s lines (`more`: later pieces exist).
+* - `say-stage`: nothing. The office keeps the latest list in memory while the session lasts, and
+*   shows it only to the person who started the session.
+*/
+const EmployeeBuilderAnswerSchema = discriminatedUnion("tool", [
+	object({
+		tool: literal("list-employees"),
+		employees: array(object({
+			employee: EmployeeIdSchema,
+			key: ExpertNameSchema,
+			name: FlowchartJobSettingsSchema.shape.name,
+			office: Office,
+			on: boolean()
+		})).max(100),
+		offices: array(Office).max(100)
+	}),
+	object({
+		tool: literal("make-employee"),
+		employee: EmployeeIdSchema,
+		key: ExpertNameSchema,
+		rev: Rev
+	}),
+	object({
+		tool: literal("list-job-templates"),
+		templates: array(object({
+			template: FlowchartIdSchema,
+			name: FlowchartJobSettingsSchema.shape.name,
+			whatItDoes: FlowchartJobSettingsSchema.shape.whatItDoes
+		})).max(50)
+	}),
+	object({
+		tool: literal("start-from-job-template"),
+		rev: Rev,
+		stages: array(JobTemplateStageSchema).max(20),
+		problems: Problems
+	}),
+	object({
+		tool: literal("read-job"),
+		rev: Rev,
+		job: FlowchartJobSchema,
+		on: boolean(),
+		basedOn: EmployeeSaveIdSchema.optional(),
+		latest: LatestSave.optional(),
+		problems: Problems,
+		defaults: ComputerJobDefaultsSchema.optional()
+	}),
+	object({
+		tool: literal("change-job"),
+		rev: Rev,
+		changed: array(FlowchartIdSchema).max(200),
+		problems: Problems
+	}),
+	object({
+		tool: literal("check-job"),
+		problems: Problems
+	}),
+	object({
+		tool: literal("list-tools"),
+		tools: array(ConnectedToolSchema).max(MAX_CONNECTED_TOOLS)
+	}),
+	object({
+		tool: literal("save"),
+		save: EmployeeSaveIdSchema
+	}),
+	object({
+		tool: literal("set-on"),
+		on: boolean()
+	}),
+	object({
+		tool: literal("start-trial-run"),
+		run: RunId
+	}),
+	object({
+		tool: literal("run-now"),
+		run: RunId
+	}),
+	object({
+		tool: literal("read-run-record"),
+		run: object({
+			run: RunId,
+			trial: literal(true).optional(),
+			scheduledFor: Time.optional(),
+			started: object({
+				at: Time,
+				by: _enum(["schedule", "person"])
+			}).optional(),
+			ended: object(runEndedAsAdminsSeeIt).superRefine(limitOnlyWhenStopped).optional()
+		}),
+		ownerOnly: object({
+			save: EmployeeSaveIdSchema.optional(),
+			why: Detail.optional(),
+			n: number().int().nonnegative(),
+			steps: array(RunRecordStepSchema).max(200),
+			more: literal(true).optional()
+		}).optional()
+	}),
+	object({ tool: literal("say-stage") })
+]);
+/**
+* Why the office refused an employee builder's ask, in words (`says`):
+* - `not-yours`: the person may not do this, as an admin's agent may not start a trial run;
+* - `employee-gone`; `cannot`: in words, such as a key that is taken, a job template the office
+*   doesn't have, or the applier's refusal of an operation;
+* - `stale`, with the current `rev`: the ask's `rev` isn't the latest;
+* - `cannot-run`, with the check's `problems` where the office has them: the job can't run;
+* - `run-under-way`; `computer-not-linked`: the computer the employee runs on isn't linked;
+* - `saved-since`, with the `latest` save: the person's unsaved changes started from an older save
+*   and `over` doesn't name the latest, so nothing is overwritten unseen.
+*/
+const EmployeeBuilderRefusalSchema = object({
+	reason: _enum([
+		"not-yours",
+		"employee-gone",
+		"stale",
+		"cannot",
+		"cannot-run",
+		"run-under-way",
+		"computer-not-linked",
+		"saved-since"
+	]),
+	says: Detail,
+	rev: Rev.optional(),
+	problems: Problems.optional(),
+	latest: LatestSave.optional()
+}).superRefine((refused, context) => {
+	if (refused.reason === "stale" !== (refused.rev !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["rev"],
+		message: "the current rev, with stale and only then"
+	});
+	if (refused.reason === "saved-since" !== (refused.latest !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["latest"],
+		message: "the latest save, with saved-since and only then"
+	});
+	if (refused.problems !== void 0 && refused.reason !== "cannot-run") context.addIssue({
+		code: "custom",
+		path: ["problems"],
+		message: "only with cannot-run"
+	});
+});
 discriminatedUnion("type", [
 	RepairMessageSchema,
 	WelcomeMessageSchema,
@@ -8774,47 +10588,51 @@ discriminatedUnion("type", [
 	GateMessageSchema,
 	EmployeeDraftsReceivedMessageSchema,
 	EmployeeDraftDecidedMessageSchema,
-	discriminatedUnion("why", [object({
-		...employeeCreationSuggestionEnded,
-		why: literal("dismissed"),
-		until: Time.optional(),
-		forever: literal(true).optional()
-	}).superRefine((message, context) => {
-		if (message.until === void 0 === (message.forever === void 0)) context.addIssue({
-			code: "custom",
-			path: ["until"],
-			message: "a dismissal lasts until a time, or forever: one of the two"
-		});
-	}), object({
-		...employeeCreationSuggestionEnded,
-		why: _enum([
-			"made",
-			"expired",
-			"refused"
-		])
-	})]),
+	EmployeeCreationSuggestionEndedMessageSchema,
+	EmployeeCreationSuggestionJobWantedMessageSchema,
+	MakeAnEmployeeMessageSchema,
+	EmployeesOnThisComputerMessageSchema,
+	EmployeeJobMessageSchema,
+	EmployeeRunNowMessageSchema,
+	EmployeeTrialRunMessageSchema,
+	EmployeeRunRecordReceivedMessageSchema,
+	EmployeeReviewWaitingReceivedMessageSchema,
+	EmployeeReviewAnsweredMessageSchema,
+	EmployeeStorageAnswerMessageSchema,
+	EmployeeBuilderSessionStartMessageSchema,
 	object({
-		type: literal("employee-creation-suggestion-job-wanted"),
+		type: literal("employee-builder-answer"),
 		v: Version,
-		request: RequestId,
-		id: EmployeeCreationSuggestionId,
-		by: Account
-	}),
-	object({
-		type: literal("make-an-employee"),
-		v: Version,
-		request: RequestId,
-		by: Account,
-		employeeCreationSuggestionId: EmployeeCreationSuggestionId.optional(),
-		definition: ExpertDefinitionSchema
+		id: uuid(),
+		answer: EmployeeBuilderAnswerSchema.optional(),
+		refused: EmployeeBuilderRefusalSchema.optional()
 	}).superRefine((message, context) => {
-		if (message.definition.job === void 0) context.addIssue({
+		if (message.answer === void 0 === (message.refused === void 0)) context.addIssue({
 			code: "custom",
-			path: ["definition", "job"],
-			message: "the employee's job"
+			path: ["answer"],
+			message: "answer or refused: one of the two"
 		});
+		fitsInOneMessage(message, context);
 	})
 ]);
+new Set(JOB_BUILT_IN_TOOLS);
+new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
+Object.fromEntries([
+	StartStepSchema,
+	AiStepSchema,
+	ToolStepSchema,
+	ReviewStepSchema,
+	IfElseStepSchema,
+	SwitchStepSchema,
+	ForEachStepSchema,
+	CounterStepSchema,
+	FeedbackStepSchema,
+	GetStepSchema,
+	SetStepSchema,
+	RemoveStepSchema
+].map((schema) => [schema.shape.kind.value, Object.keys(schema.shape)]));
+Object.keys(ToolStepInputSchema.shape);
+new Set(JOB_BUILT_IN_TOOLS);
 //#endregion
 //#region src/data-layer/git.ts
 function isAbsolute(p) {

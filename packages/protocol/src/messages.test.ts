@@ -3,6 +3,7 @@ import {
   arrivalEntryId,
   employeeDisplayName,
   expertDisplayName,
+  JOB_BUILT_IN_TOOLS,
   MAX_AREA_PATH_LENGTH,
   MAX_AREA_PATHS,
   MAX_BRANCH_LENGTH,
@@ -18,6 +19,7 @@ import {
   MAX_EXPERT_SUBJECT_LENGTH,
   MAX_EXPERTS,
   MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON,
+  MAX_FLOWCHART_JOB_LENGTH,
   MAX_FOLDER_LENGTH,
   MAX_FOLDER_REPOS,
   MAX_HOLDING,
@@ -31,8 +33,18 @@ import {
   MAX_REPLY_LENGTH,
   MAX_REPORT_LENGTH,
   MAX_REPO_BRANCHES,
+  MAX_LIST_ITEM_LENGTH,
+  MAX_LIST_ITEMS,
   MAX_REPO_FOLDERS,
   MAX_ROOM_SESSIONS,
+  MAX_REVIEW_WAITS_FOR_HOURS,
+  MAX_RUN_MESSAGE_LENGTH,
+  MAX_RUN_RECORD_PIECE_LENGTH,
+  MAX_RUN_RECORD_VALUE_LENGTH,
+  MAX_STEP_BRIEF_LENGTH,
+  MAX_STEP_TRIES,
+  MAX_STORAGE_KEY_LENGTH,
+  MAX_VARIABLE_TEXT_LENGTH,
   MAX_SUMMARY_LENGTH,
   MAX_TASK_LENGTH,
   MAX_TOOL_NAME_LENGTH,
@@ -44,6 +56,8 @@ import {
   MAX_WORKFLOW_PHASE_DETAIL_LENGTH,
   MAX_WORKFLOW_PHASE_TITLE_LENGTH,
   MAX_WORKFLOW_PHASES,
+  newFlowchartJob,
+  newFlowchartStep,
   parseDataLayerMessage,
   parseOfficeServerMessage,
   PROTOCOL_VERSION,
@@ -234,6 +248,47 @@ const decided = { type: "employee-draft-decided", v, key: "adams-outreach", expe
 const decisionApplied = { type: "employee-draft-decision-applied", v, key: "adams-outreach", expertRecordId: outreachRecordId, draft: draftId };
 const afterApproval = { type: "employee-draft-after-approval", v, key: "adams-outreach", expertRecordId: outreachRecordId, draft: draftId };
 const suggestionJob = { type: "employee-creation-suggestion-job", v, request: "job-x-0123456789", id: suggestionId };
+const builderEmployee = "0d3e5f7a-9b1c-4d2e-8f3a-5b7c9d1e3f5a";
+const builderSave = "6e8f0a2b-4c6d-4e8f-9a1b-3c5d7e9f1a2b";
+const builderJob = newFlowchartJob("Outreach");
+const builderSessionProject = { id: `local:sevengill/employee-builder/${builderEmployee}`, name: "adams-outreach" };
+const jobApplied = { type: "employee-job-applied", v, employee: builderEmployee, save: builderSave };
+const connectedTools = [...JOB_BUILT_IN_TOOLS.map((name) => ({ name, onlyReads: true as const })), { name: "mcp__attio__search-records", from: "attio" }, { name: "Skill(outreach)" }];
+const builderRun = "1f3a5c7e-9b0d-4e2f-8a4c-6e8a0c2e4f6b";
+const builderAsk = "c3e5a7b9-1d2f-4a6b-8c0e-2a4c6e8f0b1d";
+const later = "2026-10-20T09:04:00.000Z";
+const trialJob = { ...newFlowchartJob("Outreach"), steps: [...newFlowchartJob("Outreach").steps, newFlowchartStep("ai", "write-the-email"), newFlowchartStep("tool", "find-agencies"), newFlowchartStep("review", "check-the-email")] };
+const trialRun = { type: "employee-trial-run", v, id: builderRun, employee: builderEmployee, key: "adams-outreach", by: adam, job: trialJob, stepsInTrialRun: { "write-the-email": "do-it", "find-agencies": "only-show" }, firstOfEachList: 2 };
+const recordLine = { step: "write-the-email", of: [{ forEach: "for-each-agency", n: 0 }], startedAt: at, endedAt: later, tookIn: [{ name: "Agency", variable: "agency", value: "Northgate Studio" }], gaveOut: [{ name: "Email", variable: "email", value: "Hi Ana, ..." }, { name: "Token", variable: "token", withheld: true }], wayOut: "next" };
+const recordPiece = { type: "employee-run-record", v, employee: builderEmployee, run: builderRun, save: builderSave, n: 0, scheduledFor: at, started: { at, by: "schedule" }, steps: [recordLine] };
+const reviewWaiting = {
+  type: "employee-review-waiting",
+  v,
+  id: builderAsk,
+  employee: builderEmployee,
+  run: builderRun,
+  save: builderSave,
+  step: "check-the-email",
+  title: "Check the email",
+  of: [{ forEach: "for-each-agency", n: 0 }],
+  as: "draft",
+  shows: [
+    { variable: "email", name: "Email", type: "text", value: "Hi Ana, ..." },
+    { variable: "template", name: "Template", type: "one-of", options: ["Short", "Long"] },
+  ],
+  canChange: ["email"],
+  waysOut: [{ id: "approve", label: "Approve" }, { id: "reject", label: "Reject", asksForACorrection: true }],
+  expiresAt: "2026-10-22T09:00:00.000Z",
+};
+const storageRequest = { type: "employee-storage-request", v, id: builderAsk, employee: builderEmployee, run: builderRun };
+const learned = { rules: ["Name the agency's own town."], examples: [] };
+const builderStart = "builder-start-0123456789";
+const builderRequest = { type: "employee-builder-request", v, id: builderAsk, session: driving, employee: builderEmployee };
+const builderAnswer = { type: "employee-builder-answer", v, id: builderAsk };
+const latestSave = { save: builderSave, by: sam, at };
+const renameSection = { op: "rename-section", section: "new-companies", title: "New companies" };
+const computerJobDefaults = { runMinutes: 30, dayMinutes: 90, runTokens: 3000000, dayTokens: 8000000, stepTries: 2, reviewWaitsForHours: 48 };
+const jobProblem = { says: "\"Find agencies\" needs a tool.", step: "find-agencies", field: "tool" };
 
 const taskFact: TaskFact = {
   id: "t-2",
@@ -484,6 +539,38 @@ const valid = {
   "employee-creation-suggestion-ended dismissed for good": { type: "employee-creation-suggestion-ended", v, id: suggestionId, why: "dismissed", forever: true },
   "employee-creation-suggestion-job-wanted": { type: "employee-creation-suggestion-job-wanted", v, request: "job-x-0123456789", id: suggestionId, by: adam },
   "make-an-employee": { type: "make-an-employee", v, request: "make-x-0123456790", by: adam, employeeCreationSuggestionId: suggestionId, definition: employeeDefinition },
+  "hello of an employee builder's session": { type: "hello", v, source: "claude-code", account: adam, machine: { name: "sevengill" }, session: "claude-code:s7", project: builderSessionProject, employee: builderEmployee },
+  "runner that runs builder-made employees": { type: "runner", v, account: adam, machine: { name: "sevengill" }, drive: true, expertInstances: true, employees: true, employeeBuilder: true },
+  "expert-directory that takes builder-made employees": { type: "expert-directory", v, experts: [], asking, employees: true, employeeBuilder: true },
+  "employees-on-this-computer": { type: "employees-on-this-computer", v, employees: [builderEmployee] },
+  "employee-job": { type: "employee-job", v, employee: builderEmployee, key: "adams-outreach", save: builderSave, on: true, job: builderJob },
+  "employee-job-applied": { ...jobApplied, on: true, nextRunAt: "2026-10-21T09:00:00.000Z" },
+  "employee-job-applied refused": { ...jobApplied, refused: "\"Find agencies\" can't use Bash." },
+  "connected-tools": { type: "connected-tools", v, tools: connectedTools },
+  "computer-job-defaults": { type: "computer-job-defaults", v, runMinutes: 30, dayMinutes: 90, runTokens: 3000000, dayTokens: 8000000, stepTries: 2, reviewWaitsForHours: 48 },
+  "employee-run-now": { type: "employee-run-now", v, id: builderAsk, employee: builderEmployee, by: adam },
+  "employee-trial-run": trialRun,
+  "employee-run-started": { type: "employee-run-started", v, id: builderAsk, employee: builderEmployee, run: builderRun },
+  "employee-run-started refused": { type: "employee-run-started", v, id: builderAsk, employee: builderEmployee, refused: "cannot-run", says: "\"Find agencies\" uses Attio, which isn't connected on this computer." },
+  "employee-run-record": recordPiece,
+  "employee-run-record of a missed run": { type: "employee-run-record", v, employee: builderEmployee, run: builderRun, save: builderSave, n: 0, scheduledFor: at, steps: [], ended: { at: later, how: "missed", nextRunAt: "2026-10-21T09:00:00.000Z" } },
+  "employee-run-record-received": { type: "employee-run-record-received", v, employee: builderEmployee, run: builderRun, n: 0 },
+  "employee-review-waiting": reviewWaiting,
+  "employee-review-waiting-received": { type: "employee-review-waiting-received", v, id: builderAsk },
+  "employee-reviews-still-waiting": { type: "employee-reviews-still-waiting", v, ids: [builderAsk] },
+  "employee-review-answered": { type: "employee-review-answered", v, id: builderAsk, employee: builderEmployee, wayOut: "reject", changed: { email: "Hi Ana, I'm Adam." }, correction: "Name the agency's town.", by: adam, at },
+  "employee-review-answer-applied": { type: "employee-review-answer-applied", v, id: builderAsk, employee: builderEmployee, refused: "does-not-fit", says: "\"Template\" holds one of: Short, Long." },
+  "employee-storage-request set": { ...storageRequest, op: "set", key: "contacted/northgate-studio", value: true, keptForDays: 90 },
+  "employee-storage-request set what a step learned": { ...storageRequest, trial: true, op: "set", learnedBy: "write-the-email", learned, ifRevision: 3 },
+  "employee-storage-answer": { type: "employee-storage-answer", v, id: builderAsk, found: true, value: 4 },
+  "employee-storage-answer refused": { type: "employee-storage-answer", v, id: builderAsk, refused: "changed-meanwhile" },
+  "employee-builder-session-start": { type: "employee-builder-session-start", v, id: builderStart, employee: builderEmployee, by: adam, instruction: "Make me an employee that drafts outreach emails to agencies.", employeeCreationSuggestion: suggestionId },
+  "employee-builder-session-started": { type: "employee-builder-session-started", v, id: builderStart, employee: builderEmployee, session: driving },
+  "employee-creation-suggestion-build-ended": { type: "employee-creation-suggestion-build-ended", v, id: builderStart, employee: builderEmployee, how: "failed", why: "The computer went offline." },
+  "employee-builder-request": { ...builderRequest, ask: { tool: "change-job", rev: 3, operation: renameSection } },
+  "employee-builder-request make-employee": { type: "employee-builder-request", v, id: builderAsk, session: driving, ask: { tool: "make-employee", name: "Outreach", office: "studio" } },
+  "employee-builder-answer": { ...builderAnswer, answer: { tool: "read-job", rev: 3, job: builderJob, on: false, basedOn: builderSave, latest: latestSave, problems: [jobProblem], defaults: computerJobDefaults } },
+  "employee-builder-answer refused": { ...builderAnswer, refused: { reason: "saved-since", says: "Sam saved this job since you started changing it.", latest: latestSave } },
 };
 
 const parsers = {
@@ -696,6 +783,38 @@ const parsers = {
   "employee-creation-suggestion-ended dismissed for good": parseOfficeServerMessage,
   "employee-creation-suggestion-job-wanted": parseOfficeServerMessage,
   "make-an-employee": parseOfficeServerMessage,
+  "hello of an employee builder's session": parseDataLayerMessage,
+  "runner that runs builder-made employees": parseDataLayerMessage,
+  "expert-directory that takes builder-made employees": parseOfficeServerMessage,
+  "employees-on-this-computer": parseOfficeServerMessage,
+  "employee-job": parseOfficeServerMessage,
+  "employee-job-applied": parseDataLayerMessage,
+  "employee-job-applied refused": parseDataLayerMessage,
+  "connected-tools": parseDataLayerMessage,
+  "computer-job-defaults": parseDataLayerMessage,
+  "employee-run-now": parseOfficeServerMessage,
+  "employee-trial-run": parseOfficeServerMessage,
+  "employee-run-started": parseDataLayerMessage,
+  "employee-run-started refused": parseDataLayerMessage,
+  "employee-run-record": parseDataLayerMessage,
+  "employee-run-record of a missed run": parseDataLayerMessage,
+  "employee-run-record-received": parseOfficeServerMessage,
+  "employee-review-waiting": parseDataLayerMessage,
+  "employee-review-waiting-received": parseOfficeServerMessage,
+  "employee-reviews-still-waiting": parseDataLayerMessage,
+  "employee-review-answered": parseOfficeServerMessage,
+  "employee-review-answer-applied": parseDataLayerMessage,
+  "employee-storage-request set": parseDataLayerMessage,
+  "employee-storage-request set what a step learned": parseDataLayerMessage,
+  "employee-storage-answer": parseOfficeServerMessage,
+  "employee-storage-answer refused": parseOfficeServerMessage,
+  "employee-builder-session-start": parseOfficeServerMessage,
+  "employee-builder-session-started": parseDataLayerMessage,
+  "employee-creation-suggestion-build-ended": parseDataLayerMessage,
+  "employee-builder-request": parseDataLayerMessage,
+  "employee-builder-request make-employee": parseDataLayerMessage,
+  "employee-builder-answer": parseOfficeServerMessage,
+  "employee-builder-answer refused": parseOfficeServerMessage,
 } satisfies Record<keyof typeof valid, (value: unknown) => ParseResult<unknown>>;
 
 // Each message with one field made wrong, and the path the error should name.
@@ -909,6 +1028,38 @@ const broken: Record<keyof typeof valid, [unknown, string]> = {
   "employee-creation-suggestion-ended dismissed for good": [{ ...valid["employee-creation-suggestion-ended dismissed for good"], forever: false }, "forever"],
   "employee-creation-suggestion-job-wanted": [{ ...valid["employee-creation-suggestion-job-wanted"], id: "suggestion 7" }, "id"],
   "make-an-employee": [{ ...valid["make-an-employee"], definition: expertDefinition }, "definition.job"],
+  "hello of an employee builder's session": [{ ...valid["hello of an employee builder's session"], project: { id: "local:sevengill/C:/Users/adam/builder", name: "builder" } }, "project.id"],
+  "runner that runs builder-made employees": [{ ...valid["runner that runs builder-made employees"], employeeBuilder: false }, "employeeBuilder"],
+  "expert-directory that takes builder-made employees": [{ ...valid["expert-directory that takes builder-made employees"], employeeBuilder: false }, "employeeBuilder"],
+  "employees-on-this-computer": [{ ...valid["employees-on-this-computer"], employees: ["adams-outreach"] }, "employees[0]"],
+  "employee-job": [{ ...valid["employee-job"], key: "Adams Outreach" }, "key"],
+  "employee-job-applied": [{ ...valid["employee-job-applied"], save: "save-1" }, "save"],
+  "employee-job-applied refused": [{ ...valid["employee-job-applied refused"], refused: "" }, "refused"],
+  "connected-tools": [{ ...valid["connected-tools"], tools: [{ name: "mcp__attio__list-records", from: "  " }, ...connectedTools] }, "tools[0].from"],
+  "computer-job-defaults": [{ ...valid["computer-job-defaults"], stepTries: 0 }, "stepTries"],
+  "employee-run-now": [{ ...valid["employee-run-now"], by: { id: "" } }, "by.id"],
+  "employee-trial-run": [{ ...trialRun, firstOfEachList: 51 }, "firstOfEachList"],
+  "employee-run-started": [{ ...valid["employee-run-started"], run: "run-1" }, "run"],
+  "employee-run-started refused": [{ ...valid["employee-run-started refused"], refused: "busy" }, "refused"],
+  "employee-run-record": [{ ...recordPiece, steps: [{ ...recordLine, tries: 6 }] }, "steps[0].tries"],
+  "employee-run-record of a missed run": [{ ...valid["employee-run-record of a missed run"], ended: { at: later, how: "skipped" } }, "ended.how"],
+  "employee-run-record-received": [{ ...valid["employee-run-record-received"], n: -1 }, "n"],
+  "employee-review-waiting": [{ ...reviewWaiting, as: "email" }, "as"],
+  "employee-review-waiting-received": [{ ...valid["employee-review-waiting-received"], refused: "gone" }, "refused"],
+  "employee-reviews-still-waiting": [{ ...valid["employee-reviews-still-waiting"], ids: [builderAsk, builderAsk] }, "ids[1]"],
+  "employee-review-answered": [{ ...valid["employee-review-answered"], correction: "  " }, "correction"],
+  "employee-review-answer-applied": [{ ...valid["employee-review-answer-applied"], tooLate: false }, "tooLate"],
+  "employee-storage-request set": [{ ...valid["employee-storage-request set"], keptForDays: 0 }, "keptForDays"],
+  "employee-storage-request set what a step learned": [{ ...valid["employee-storage-request set what a step learned"], learned: { rules: [""], examples: [] } }, "learned.rules[0]"],
+  "employee-storage-answer": [{ ...valid["employee-storage-answer"], revision: -1 }, "revision"],
+  "employee-storage-answer refused": [{ ...valid["employee-storage-answer refused"], refused: "locked" }, "refused"],
+  "employee-builder-session-start": [{ ...valid["employee-builder-session-start"], instruction: "  " }, "instruction"],
+  "employee-builder-session-started": [{ ...valid["employee-builder-session-started"], session: "" }, "session"],
+  "employee-creation-suggestion-build-ended": [{ ...valid["employee-creation-suggestion-build-ended"], how: "abandoned" }, "how"],
+  "employee-builder-request": [{ ...builderRequest, ask: { tool: "change-job", rev: -1, operation: renameSection } }, "ask.rev"],
+  "employee-builder-request make-employee": [{ ...valid["employee-builder-request make-employee"], ask: { tool: "make-employee", name: "  ", office: "studio" } }, "ask.name"],
+  "employee-builder-answer": [{ ...builderAnswer, answer: { ...valid["employee-builder-answer"].answer, rev: 1.5 } }, "answer.rev"],
+  "employee-builder-answer refused": [{ ...builderAnswer, refused: { ...valid["employee-builder-answer refused"].refused, reason: "busy" } }, "refused.reason"],
 };
 
 describe.each(Object.keys(valid) as (keyof typeof valid)[])("%s", (type) => {
@@ -1833,5 +1984,294 @@ describe("expert creation suggestions", () => {
     expect(expertDisplayName("pairing-tokens")).toBe("Pairing Tokens Expert");
     expect(expertDisplayName("adr-0004")).toBe("Adr 0004 Expert");
     expect(expertDisplayName("floor--view-")).toBe("Floor View Expert");
+  });
+});
+
+describe("employee builder", () => {
+  const refused = (result: ParseResult<unknown>, path: string) => {
+    expect(result).toMatchObject({ ok: false, kind: "invalid" });
+    expect(!result.ok && result.error).toContain(path);
+  };
+
+  test("the flag parses only as true, on a runner's hello and on the directory", () => {
+    const runner = valid["runner that runs builder-made employees"];
+    const directory = valid["expert-directory that takes builder-made employees"];
+    for (const flag of [false, "yes", 1]) {
+      refused(parseDataLayerMessage({ ...runner, employeeBuilder: flag }), "employeeBuilder");
+      refused(parseOfficeServerMessage({ ...directory, employeeBuilder: flag }), "employeeBuilder");
+    }
+    const { employeeBuilder: _, ...released } = runner;
+    expect(parseDataLayerMessage(released)).toEqual({ ok: true, message: released });
+  });
+
+  test("a flowchart job never rides in expert-definition: JobSchema refuses it", () => {
+    refused(parseDataLayerMessage({ type: "expert-definition", v, definition: { ...employeeDefinition, job: builderJob } }), "definition.job");
+  });
+
+  test("an employee builder's session names its employee, and its project names no folder: local:<machine>/employee-builder/<employee>, named by the employee's key", () => {
+    const hello = valid["hello of an employee builder's session"];
+    refused(parseDataLayerMessage({ ...hello, project: { ...builderSessionProject, id: `local:sevengill/employee-builder/${builderSave}` } }), "project.id");
+    refused(parseDataLayerMessage({ ...hello, project: { ...builderSessionProject, id: `local:sevengill/C:/Users/adam/employee-builder/${builderEmployee}` } }), "project.id");
+    refused(parseDataLayerMessage({ ...hello, project: { ...builderSessionProject, name: "C:/Users/adam/builder" } }), "project.name");
+    refused(parseDataLayerMessage({ ...hello, employee: "adams-outreach" }), "employee");
+  });
+
+  test("a computer's employees are each listed once, and an empty list means none run there", () => {
+    expect(parseOfficeServerMessage({ ...valid["employees-on-this-computer"], employees: [] })).toMatchObject({ ok: true });
+    refused(parseOfficeServerMessage({ ...valid["employees-on-this-computer"], employees: [builderEmployee, builderEmployee] }), "employees[1]");
+  });
+
+  test("a job's answer is on, with when it next runs only when on, or refused in words: exactly one of on and refused", () => {
+    expect(parseDataLayerMessage({ ...jobApplied, on: false })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage(jobApplied), "on");
+    refused(parseDataLayerMessage({ ...jobApplied, on: true, refused: "The disk is full." }), "on");
+    refused(parseDataLayerMessage({ ...jobApplied, on: false, nextRunAt: at }), "nextRunAt");
+    refused(parseDataLayerMessage({ ...jobApplied, refused: "The disk is full.", nextRunAt: at }), "nextRunAt");
+  });
+
+  test("a computer's connected tools name each tool once, with every built-in among them", () => {
+    refused(parseDataLayerMessage({ type: "connected-tools", v, tools: [...connectedTools, { name: "Skill(outreach)", from: "claude-skills" }] }), `tools[${connectedTools.length}].name`);
+    refused(parseDataLayerMessage({ type: "connected-tools", v, tools: connectedTools.filter((tool) => tool.name !== "WebFetch") }), "tools");
+  });
+
+  test("each default of a computer is a positive whole number", () => {
+    for (const field of ["runMinutes", "dayMinutes", "runTokens", "dayTokens", "stepTries", "reviewWaitsForHours"]) {
+      refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], [field]: 1.5 }), field);
+      refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], [field]: undefined }), field);
+    }
+  });
+
+  test("a computer's default tries and review wait keep to the bounds of a step's own", () => {
+    expect(parseDataLayerMessage({ ...valid["computer-job-defaults"], stepTries: MAX_STEP_TRIES, reviewWaitsForHours: MAX_REVIEW_WAITS_FOR_HOURS }).ok).toBe(true);
+    refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], stepTries: MAX_STEP_TRIES + 1 }), "stepTries");
+    refused(parseDataLayerMessage({ ...valid["computer-job-defaults"], reviewWaitsForHours: MAX_REVIEW_WAITS_FOR_HOURS + 1 }), "reviewWaitsForHours");
+  });
+
+  test("an employee-job carrying a job of the greatest length parses, and one character more is refused at the job", () => {
+    const job = newFlowchartJob("Outreach");
+    const length = () => JSON.stringify(job).length;
+    for (let i = 0; length() < MAX_FLOWCHART_JOB_LENGTH; i++) {
+      const step = newFlowchartStep("ai", `long-${i}`);
+      job.steps.push(step);
+      const room = MAX_FLOWCHART_JOB_LENGTH - length();
+      if (room < 0) {
+        job.steps.pop();
+        job.whatItDoes = "x".repeat(MAX_FLOWCHART_JOB_LENGTH - length());
+      } else if (step.kind === "ai") step.brief = "x".repeat(Math.min(room, MAX_STEP_BRIEF_LENGTH));
+    }
+    expect(length()).toBe(MAX_FLOWCHART_JOB_LENGTH);
+    expect(parseOfficeServerMessage({ ...valid["employee-job"], job })).toMatchObject({ ok: true });
+    refused(parseOfficeServerMessage({ ...valid["employee-job"], job: { ...job, whatItDoes: `${job.whatItDoes}x` } }), "job");
+  });
+
+  test("a run's answer is the run it started or refused: exactly one of the two, says only with a refusal, and the check's problem with cannot-run", () => {
+    const started = valid["employee-run-started"];
+    const { run: _, ...neither } = started;
+    refused(parseDataLayerMessage(neither), "run");
+    refused(parseDataLayerMessage({ ...started, refused: "not-yours" }), "run");
+    refused(parseDataLayerMessage({ ...started, says: "Started." }), "says");
+    refused(parseDataLayerMessage({ ...neither, refused: "cannot-run" }), "says");
+    expect(parseDataLayerMessage({ ...neither, refused: "run-under-way" })).toMatchObject({ ok: true });
+  });
+
+  test("a trial run says what each AI and tool step of its job does, and names no other step", () => {
+    const { "find-agencies": _, ...missing } = trialRun.stepsInTrialRun;
+    refused(parseOfficeServerMessage({ ...trialRun, stepsInTrialRun: missing }), 'stepsInTrialRun["find-agencies"]');
+    refused(parseOfficeServerMessage({ ...trialRun, stepsInTrialRun: { ...trialRun.stepsInTrialRun, "check-the-email": "do-it" } }), 'stepsInTrialRun["check-the-email"]');
+    refused(parseOfficeServerMessage({ ...trialRun, stepsInTrialRun: { ...trialRun.stepsInTrialRun, "send-it": "do-it" } }), 'stepsInTrialRun["send-it"]');
+  });
+
+  test("a record is a save's or a trial run's, one of the two; only piece 0 has scheduledFor and started; a run due by its schedule has scheduledFor, and one that never started is piece 0 alone", () => {
+    const { save: _, ...neither } = recordPiece;
+    refused(parseDataLayerMessage(neither), "save");
+    refused(parseDataLayerMessage({ ...recordPiece, trial: true }), "save");
+    expect(parseDataLayerMessage({ ...recordPiece, n: 1, scheduledFor: undefined, started: undefined })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, n: 1, started: undefined }), "scheduledFor");
+    refused(parseDataLayerMessage({ ...recordPiece, n: 1, scheduledFor: undefined }), "started");
+    refused(parseDataLayerMessage({ ...recordPiece, started: undefined }), "started");
+    refused(parseDataLayerMessage({ ...recordPiece, scheduledFor: undefined }), "scheduledFor");
+    expect(parseDataLayerMessage({ ...recordPiece, scheduledFor: undefined, started: { at, by: "person" } })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, started: { at, by: "person" } }), "scheduledFor");
+    const trial = { ...neither, trial: true, scheduledFor: undefined, started: { at, by: "person" } };
+    expect(parseDataLayerMessage(trial)).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...trial, scheduledFor: at }), "scheduledFor");
+    const missed = valid["employee-run-record of a missed run"];
+    refused(parseDataLayerMessage({ ...missed, scheduledFor: undefined }), "scheduledFor");
+    refused(parseDataLayerMessage({ ...missed, started: { at, by: "schedule" } }), "started");
+    refused(parseDataLayerMessage({ ...missed, steps: [recordLine] }), "steps");
+    refused(parseDataLayerMessage({ ...missed, n: 1, scheduledFor: undefined }), "n");
+  });
+
+  test("only a stopped run names a limit", () => {
+    expect(parseDataLayerMessage({ ...recordPiece, ended: { at: later, how: "stopped", limit: "run-tokens" } })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, ended: { at: later, how: "ran", limit: "run-tokens" } }), "ended.limit");
+  });
+
+  test("a line has endedAt unless it waits, and no way out while it waits or when a restart cut it short", () => {
+    const { endedAt: _, wayOut: __, ...open } = recordLine;
+    refused(parseDataLayerMessage({ ...recordPiece, steps: [open] }), "steps[0].endedAt");
+    expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...open, waits: true }] })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, waits: true }] }), "steps[0].endedAt");
+    refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...open, waits: true, wayOut: "approve" }] }), "steps[0].wayOut");
+    refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, cutShortByARestart: true }] }), "steps[0].wayOut");
+    expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...open, endedAt: later, cutShortByARestart: true }] })).toMatchObject({ ok: true });
+  });
+
+  test("a line and what waits name every for each around them, however deep the check lets a job nest them", () => {
+    const of = Array.from({ length: 20 }, (_, i) => ({ forEach: `for-each-${i}`, n: 0 }));
+    expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, of }] })).toMatchObject({ ok: true });
+    expect(parseDataLayerMessage({ ...reviewWaiting, of })).toMatchObject({ ok: true });
+  });
+
+  test("a record's value is cut to MAX_RUN_RECORD_VALUE_LENGTH characters of JSON, and a piece is at most MAX_RUN_RECORD_PIECE_LENGTH", () => {
+    const value = (length: number) => ({ name: "Email", value: "x".repeat(length - 2) });
+    expect(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, gaveOut: [value(MAX_RUN_RECORD_VALUE_LENGTH)] }] })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, steps: [{ ...recordLine, gaveOut: [value(MAX_RUN_RECORD_VALUE_LENGTH + 1)] }] }), "steps[0].gaveOut[0].value");
+    const fullLine = { ...recordLine, tookIn: Array.from({ length: 60 }, () => value(MAX_RUN_RECORD_VALUE_LENGTH)) };
+    const lines = Math.ceil(MAX_RUN_RECORD_PIECE_LENGTH / JSON.stringify(fullLine).length);
+    expect(parseDataLayerMessage({ ...recordPiece, steps: Array(lines - 1).fill(fullLine) })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...recordPiece, steps: Array(lines).fill(fullLine) }), `${MAX_RUN_RECORD_PIECE_LENGTH} characters`);
+  });
+
+  test("what waits is a save's or a trial run's, lets change only what it shows, each once, offers only its own answers, and shows values that fit", () => {
+    const { save: _, ...neither } = reviewWaiting;
+    refused(parseDataLayerMessage(neither), "save");
+    expect(parseDataLayerMessage({ ...neither, trial: true })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...reviewWaiting, canChange: ["email", "subject"] }), "canChange[1]");
+    refused(parseDataLayerMessage({ ...reviewWaiting, shows: [...reviewWaiting.shows, reviewWaiting.shows[0]] }), "shows[2].variable");
+    refused(parseDataLayerMessage({ ...reviewWaiting, waysOut: [...reviewWaiting.waysOut, { id: "no-answer", label: "No answer" }] }), "waysOut[2].id");
+    refused(parseDataLayerMessage({ ...reviewWaiting, waysOut: [] }), "waysOut");
+    refused(parseDataLayerMessage({ ...reviewWaiting, shows: [reviewWaiting.shows[0], { ...reviewWaiting.shows[1], value: "Medium" }] }), "shows[1].value");
+    refused(parseDataLayerMessage({ ...reviewWaiting, shows: [{ ...reviewWaiting.shows[0], options: ["A"] }, reviewWaiting.shows[1]] }), "shows[0].options");
+  });
+
+  test("what waits arrives whole: a message past MAX_RUN_MESSAGE_LENGTH is refused", () => {
+    const longestList = Array.from({ length: MAX_LIST_ITEMS }, () => "x".repeat(MAX_LIST_ITEM_LENGTH));
+    const shows = Array.from({ length: Math.ceil(MAX_RUN_MESSAGE_LENGTH / (MAX_LIST_ITEMS * MAX_LIST_ITEM_LENGTH)) + 1 }, (_, i) => ({ variable: `v-${i}`, name: `V ${i}`, type: "list", value: longestList }));
+    refused(parseDataLayerMessage({ ...reviewWaiting, shows, canChange: [] }), `${MAX_RUN_MESSAGE_LENGTH} characters`);
+  });
+
+  test("an owner's answer is one of the step's own, never no-answer; its applied answer says why exactly with does-not-fit", () => {
+    refused(parseOfficeServerMessage({ ...valid["employee-review-answered"], wayOut: "no-answer" }), "wayOut");
+    const applied = { type: "employee-review-answer-applied", v, id: builderAsk, employee: builderEmployee };
+    expect(parseDataLayerMessage(applied)).toMatchObject({ ok: true });
+    expect(parseDataLayerMessage({ ...applied, tooLate: true })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...applied, refused: "does-not-fit" }), "says");
+    refused(parseDataLayerMessage({ ...applied, refused: "unknown", says: "Gone." }), "says");
+    refused(parseDataLayerMessage({ ...applied, tooLate: true, refused: "unknown" }), "tooLate");
+  });
+
+  test("a storage request names a key or what a step learned, one of the two, each with the ops and fields that belong to it", () => {
+    const byKey = { ...storageRequest, key: "contacted/northgate-studio" };
+    for (const ok of [
+      { ...byKey, op: "get" },
+      { ...byKey, op: "remove" },
+      { ...byKey, op: "add", value: 1, keptForDays: 30 },
+      { ...byKey, op: "get", trial: true },
+      { ...storageRequest, op: "get", learnedBy: "write-the-email" },
+    ]) {
+      expect(parseDataLayerMessage(ok)).toMatchObject({ ok: true });
+    }
+    refused(parseDataLayerMessage({ ...storageRequest, op: "get" }), "key");
+    refused(parseDataLayerMessage({ ...byKey, op: "get", learnedBy: "write-the-email" }), "key");
+    refused(parseDataLayerMessage({ ...byKey, op: "set" }), "value");
+    refused(parseDataLayerMessage({ ...byKey, op: "add", value: "1" }), "value");
+    refused(parseDataLayerMessage({ ...byKey, op: "get", value: 1 }), "value");
+    refused(parseDataLayerMessage({ ...byKey, op: "remove", keptForDays: 30 }), "keptForDays");
+    refused(parseDataLayerMessage({ ...byKey, op: "set", value: 1, trial: true }), "op");
+    refused(parseDataLayerMessage({ ...byKey, op: "set", value: 1, learned }), "learned");
+    refused(parseDataLayerMessage({ ...byKey, op: "set", value: 1, ifRevision: 0 }), "ifRevision");
+    const byStep = { ...storageRequest, learnedBy: "write-the-email" };
+    refused(parseDataLayerMessage({ ...byStep, op: "set", learned }), "ifRevision");
+    refused(parseDataLayerMessage({ ...byStep, op: "set", ifRevision: 0 }), "learned");
+    refused(parseDataLayerMessage({ ...byStep, op: "add", value: 1 }), "op");
+    refused(parseDataLayerMessage({ ...byStep, op: "get", ifRevision: 0 }), "ifRevision");
+    refused(parseDataLayerMessage({ ...byStep, op: "set", learned, ifRevision: 0, value: 1 }), "value");
+  });
+
+  test("a storage key is at most MAX_STORAGE_KEY_LENGTH characters", () => {
+    const get = { ...storageRequest, op: "get" };
+    expect(parseDataLayerMessage({ ...get, key: "k".repeat(MAX_STORAGE_KEY_LENGTH) })).toMatchObject({ ok: true });
+    refused(parseDataLayerMessage({ ...get, key: "k".repeat(MAX_STORAGE_KEY_LENGTH + 1) }), "key");
+  });
+
+  test("a storage answer's refusal carries nothing else, and what a step learned comes with its revision", () => {
+    refused(parseOfficeServerMessage({ ...valid["employee-storage-answer refused"], revision: 4 }), "revision");
+    expect(parseOfficeServerMessage({ type: "employee-storage-answer", v, id: builderAsk, found: true, learned, revision: 4 })).toMatchObject({ ok: true });
+  });
+
+  test("a builder's session started or was refused in words: exactly one of the two", () => {
+    const { session: _, ...neither } = valid["employee-builder-session-started"];
+    refused(parseDataLayerMessage(neither), "session");
+    refused(parseDataLayerMessage({ ...neither, session: driving, refused: "Claude Code isn't signed in on this computer." }), "session");
+    expect(parseDataLayerMessage({ ...neither, refused: "Claude Code isn't signed in on this computer." })).toMatchObject({ ok: true });
+  });
+
+  test("every builder ask names its employee, but list-employees, make-employee and list-job-templates", () => {
+    const asks = [
+      { tool: "list-employees" },
+      { tool: "make-employee", name: "Outreach", office: "studio" },
+      { tool: "list-job-templates" },
+      { tool: "start-from-job-template", rev: 0, template: "outreach" },
+      { tool: "read-job" },
+      { tool: "change-job", rev: 3, operation: renameSection },
+      { tool: "check-job" },
+      { tool: "list-tools" },
+      { tool: "save", over: builderSave },
+      { tool: "set-on", on: true },
+      { tool: "start-trial-run", firstOfEachList: 2, stepsInTrialRun: { "find-agencies": "only-show" } },
+      { tool: "run-now" },
+      { tool: "read-run-record", run: builderRun, n: 1 },
+      { tool: "say-stage", stages: [{ stage: "Tools", state: "settled" }, { stage: "Rules", state: "on", says: "Which towns does it write to?" }] },
+    ];
+    const { employee: _, ...aboutNoEmployee } = builderRequest;
+    for (const ask of asks) {
+      expect(parseDataLayerMessage({ ...builderRequest, ask })).toEqual({ ok: true, message: { ...builderRequest, ask } });
+      if (["list-employees", "make-employee", "list-job-templates"].includes(ask.tool)) expect(parseDataLayerMessage({ ...aboutNoEmployee, ask })).toMatchObject({ ok: true });
+      else refused(parseDataLayerMessage({ ...aboutNoEmployee, ask }), "employee");
+    }
+  });
+
+  test("a builder's answer is the tool's answer or a refusal, one of the two; a refusal carries rev exactly when stale, the latest save exactly when saved-since, and problems only when cannot-run", () => {
+    const answers = [
+      { tool: "list-employees", employees: [{ employee: builderEmployee, key: "adams-outreach", name: "Outreach", office: { id: "studio", name: "Studio" }, on: true }], offices: [{ id: "studio", name: "Studio" }] },
+      { tool: "make-employee", employee: builderEmployee, key: "adams-outreach", rev: 0 },
+      { tool: "list-job-templates", templates: [{ template: "outreach", name: "Outreach", whatItDoes: "Finds agencies and drafts a first email to each." }] },
+      { tool: "start-from-job-template", rev: 1, stages: [{ stage: "Tools", mustSettle: "Where companies are kept.", howToHelp: "Ask which CRM they use.", fills: [{ step: "find-agencies", field: "tool" }] }], problems: [jobProblem] },
+      { tool: "change-job", rev: 4, changed: ["find-agencies"], problems: [] },
+      { tool: "check-job", problems: [jobProblem] },
+      { tool: "list-tools", tools: connectedTools },
+      { tool: "save", save: builderSave },
+      { tool: "set-on", on: false },
+      { tool: "start-trial-run", run: builderRun },
+      { tool: "run-now", run: builderRun },
+      { tool: "say-stage" },
+    ];
+    for (const answer of answers) expect(parseOfficeServerMessage({ ...builderAnswer, answer })).toEqual({ ok: true, message: { ...builderAnswer, answer } });
+    refused(parseOfficeServerMessage(builderAnswer), "answer");
+    refused(parseOfficeServerMessage({ ...valid["employee-builder-answer refused"], answer: answers[0] }), "answer");
+    const refusal = (reason: string, more: object = {}) => ({ ...builderAnswer, refused: { reason, says: "Not now.", ...more } });
+    expect(parseOfficeServerMessage(refusal("stale", { rev: 5 }))).toMatchObject({ ok: true });
+    refused(parseOfficeServerMessage(refusal("stale")), "refused.rev");
+    refused(parseOfficeServerMessage(refusal("cannot", { rev: 5 })), "refused.rev");
+    refused(parseOfficeServerMessage(refusal("saved-since")), "refused.latest");
+    refused(parseOfficeServerMessage(refusal("not-yours", { latest: latestSave })), "refused.latest");
+    expect(parseOfficeServerMessage(refusal("cannot-run", { problems: [jobProblem] }))).toMatchObject({ ok: true });
+    refused(parseOfficeServerMessage(refusal("cannot", { problems: [jobProblem] })), "refused.problems");
+  });
+
+  test("a read-run-record answer shows admins no why: one put in run.ended is dropped, only ownerOnly carries it, and one piece's lines fit", () => {
+    const run = { run: builderRun, scheduledFor: at, started: { at, by: "schedule" }, ended: { at: later, how: "failed", nextRunAt: "2026-10-21T09:00:00.000Z" } };
+    const ownerOnly = { save: builderSave, why: "Attio didn't answer.", n: 0, steps: [recordLine] };
+    const answer = { ...builderAnswer, answer: { tool: "read-run-record", run, ownerOnly } };
+    expect(parseOfficeServerMessage(answer)).toEqual({ ok: true, message: answer });
+    const withWhy = { ...answer, answer: { tool: "read-run-record", run: { ...run, ended: { ...run.ended, why: "Attio didn't answer." } } } };
+    expect(parseOfficeServerMessage(withWhy)).toEqual({ ok: true, message: { ...answer, answer: { tool: "read-run-record", run } } });
+    const value = { name: "Email", value: "x".repeat(MAX_RUN_RECORD_VALUE_LENGTH - 2) };
+    const fullLine = { ...recordLine, tookIn: Array(60).fill(value) };
+    const steps = Array(Math.ceil(MAX_RUN_RECORD_PIECE_LENGTH / JSON.stringify(fullLine).length) - 1).fill(fullLine);
+    expect(parseDataLayerMessage({ ...recordPiece, steps })).toMatchObject({ ok: true });
+    expect(JSON.stringify(steps).length).toBeGreaterThan(MAX_RUN_RECORD_PIECE_LENGTH * 0.7);
+    expect(parseOfficeServerMessage({ ...answer, answer: { tool: "read-run-record", run, ownerOnly: { ...ownerOnly, steps, more: true } } })).toMatchObject({ ok: true });
   });
 });

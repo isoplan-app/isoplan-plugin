@@ -10,6 +10,9 @@
     "skipLibCheck": true,
     "declaration": true,
     "sourceMap": true,
+    // The protocol ships labelled JSON files (tool-names-in-words.json) that its modules import, and
+    // mod typechecks the protocol's source through `paths`, so this is set here and not only there.
+    "resolveJsonModule": true,
     // The workspace uses the protocol's source, not its dist/, so a fresh checkout typechecks and
     // bundles with no build first: tsc, rolldown (packages/mod/build.mjs) and Bun all read this.
     "paths": {

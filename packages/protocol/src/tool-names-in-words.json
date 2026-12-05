@@ -1,0 +1,16 @@
+{
+  "about": "The words a person reads for each of Claude Code's built-in tools, in place of its code name. Read by toolNameInWords (tool-name-in-words.ts). Change the words here; a tool not listed shows as Claude Code names it.",
+  "words": {
+    "Read": "Reading files",
+    "Grep": "Searching files",
+    "Glob": "Finding files",
+    "Agent": "Subagents",
+    "WebSearch": "Web search",
+    "WebFetch": "Web pages",
+    "Bash": "Running commands",
+    "PowerShell": "Running commands in PowerShell",
+    "Write": "Writing files",
+    "Edit": "Editing files",
+    "NotebookEdit": "Editing notebooks"
+  }
+}
