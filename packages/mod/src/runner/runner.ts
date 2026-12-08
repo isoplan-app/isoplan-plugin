@@ -43,12 +43,16 @@
 // sends it now, or after the next hello) and the server hadn't dropped it, nor the runner given it
 // up: a take as a driven session opens only then, and frees its place otherwise (session.ts). owner-answer requests go to the live session, not
 // the runner (#50). A focus request (Focus this session, for a handoff this machine took into Orca)
-// goes to `focus`, and is answered with a focus reply, or refused `unavailable` saying why.
+// goes to `focus`, and is answered with a focus reply, or refused `unavailable` saying why. A
+// take-in-session request (Accept on a handover's page, isoplan-app#466) goes to `takeInSession`, and
+// is answered with its reply, `notHere` when the session isn't on this machine, or refused
+// `unavailable` saying why.
 // Experts' questions never come here: each computer answers its own sessions' from its own instance
 // of the expert (expert-questions-asked-here.ts, isoplan-app#340).
 
 import { PROTOCOL_VERSION, type HandoffMessage, type HandoffRepo, type RefusalMessage, type ReplyMessage, type RequestMessage, type TakenMessage } from "@isoplan/protocol";
 import type { ServerAsk } from "../data-layer/link.js";
+import type { TakeInSessionResult } from "./take-in-session.js";
 import type { Answerer, FailureKind, Lead } from "./answerer.js";
 import { estimate, overCap, type Cap, type CapSettings, type Ledger } from "./caps.js";
 import { untrackedLine } from "../handoff/git.js";
@@ -100,6 +104,8 @@ export interface RunnerOptions {
   onTaken?: (message: HandoffMessage, taken: TakenMessage | null, opens: boolean) => void;
   /** Brings a handoff's session to the front in Orca: null when it is, else why not. Without it, focus requests are refused. */
   focus?: (handoff: string) => Promise<string | null>;
+  /** Submits a handover's take as a session's next turn (take-in-session.ts). Without it, take-in-session requests are refused. */
+  takeInSession?: (session: string, code: string) => Promise<TakeInSessionResult>;
   /** The fork slots, shared by every office's runner on the machine; without it, this runner's own. */
   forks?: ForkSlots;
   now?: () => number;
@@ -151,7 +157,7 @@ const FAILED: Record<FailureKind, string> = {
 // Ids of replies dropped from the held set, remembered so a release for one says so.
 const REMEMBER_DROPPED = 200;
 
-export function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, forks = createForkSlots(), now = Date.now }: RunnerOptions): Runner {
+export function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, takeInSession, forks = createForkSlots(), now = Date.now }: RunnerOptions): Runner {
   const rooms = new Map<string, Promise<void>>(); // each room's last queued request
   const running = new Set<string>(); // ids queued or running
   const finished = new Map<string, Outgoing>(); // id → what was last sent for it
@@ -379,6 +385,16 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
       }
       if (message.kind === "owner-answer" || message.kind === "owner-message") {
         send(unavailable(message.id, `an owner's ${message.kind === "owner-answer" ? "answer" : "message"} goes to the live session, not the runner`));
+        return;
+      }
+      if (message.kind === "take-in-session") {
+        const { id, session, code } = message;
+        if (!takeInSession) send(unavailable(id, "this plugin version can't take a handover from its page"));
+        else
+          void takeInSession(session, code).then(
+            (r) => send("problem" in r ? unavailable(id, r.problem) : { type: "reply", v: PROTOCOL_VERSION, id, kind: "take-in-session", ...("notHere" in r ? { notHere: true as const } : r.queued ? { queued: true as const } : {}) }),
+            (err: unknown) => (log(`couldn't take a handover in session ${session}: ${(err as Error)?.stack ?? String(err)}`), send(unavailable(id, "the runner failed"))),
+          );
         return;
       }
       if (message.kind === "focus") {

@@ -25,6 +25,10 @@ test("config: a missing, null or wrong-typed user value falls back to the defaul
   expect(await withUser("{ broken")).toEqual(defaults);
 });
 
+test("config: a file that starts with a byte order mark is read all the same (isoplan-app#466)", async () => {
+  expect((await withUser(`${String.fromCharCode(0xfeff)}${JSON.stringify({ idleMinutes: 45 })}`)).idleMinutes).toBe(45);
+});
+
 test("config: the server is the person's when it is wss://, or ws:// to this machine only", async () => {
   expect((await withUser({ server: "wss://office.example.com/data-layer" })).server).toBe("wss://office.example.com/data-layer");
   for (const local of ["ws://localhost:4747/data-layer", "ws://[::1]:4747/data-layer", "ws://127.0.0.1:9000/x"]) {
@@ -100,4 +104,10 @@ test("settings: a block is overridden key by key, each key that doesn't fit keep
   expect(await loadSettings(nodeIo(), mod, user)).toEqual({ maxForks: 2, expertCreationSuggestions: { tokens: 50000, minutes: 10, draftModel: "haiku" } });
   fs.writeFileSync(user, JSON.stringify({ expertCreationSuggestions: "off" }));
   expect(await loadSettings(nodeIo(), mod, user)).toEqual({ maxForks: 2, expertCreationSuggestions: { tokens: 30000, minutes: 10, draftModel: "haiku" } });
+});
+
+test("config: sessionSharing is the office's default (null) until the person chooses true or false (isoplan-app#466)", async () => {
+  expect(defaults.sessionSharing).toBeNull();
+  expect((await withUser({ sessionSharing: false })).sessionSharing).toBe(false);
+  expect((await withUser({ sessionSharing: "off" })).sessionSharing).toBeNull();
 });

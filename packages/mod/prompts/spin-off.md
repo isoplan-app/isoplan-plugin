@@ -2,8 +2,17 @@ Write the handoff brief now, for {{to}}, who is starting a new task of its own. 
 
 {{task}}
 
-Write the brief for that task, not a summary of all of this work. Cover what the task needs to know from this conversation; where the code, branches, worktrees, issues and decisions it touches are, and why those decisions were made; what this work is still changing that the task could run into; and the questions worth asking this session as the task goes on. Leave out what the task doesn't need. Name untracked files by what they are for, never their contents, and never mention files git ignores. Write "unknown" wherever this conversation doesn't say.
+Write the brief for that task, not a summary of this work. Keep it to short pointers, about 10 lines at most: {{to}} investigates the code for itself.
+
+Give only what the task needs:
+- The goal of the task, as it relates to this work.
+- Where the code, branches, worktrees, files and issues it touches are, and what this work is still changing there.
+- What the person decided or agreed that bears on it.
+- What you verified in this session that bears on it, stated plainly as facts, such as "card refunds live in refunds/ and pass their tests: no need to check them". A dead end you confirmed is a fact too.
+- What is still open.
+
+Leave out your own opinions, theories, hypotheses and diagnoses. Name untracked files by what they are for, never their contents, and never mention files git ignores. Write "unknown" wherever this conversation doesn't say.
 
 The tracked changes go over in a commit on the handoff's own branch; untracked files stay behind. {{untracked}}
 
-End the brief with this line, as it is: "If something here is unclear, ask this session with the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins); it answers from the original conversation."
+End the brief with this line, as it is: "Investigate the code yourself first, then confirm or correct what you find with this session, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything; it answers from the original conversation."

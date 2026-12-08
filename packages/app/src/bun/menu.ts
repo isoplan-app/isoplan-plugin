@@ -13,6 +13,8 @@ export interface MenuInput {
   status: RunnerStatus | null;
   now: number;
   unreachableMs: number;
+  /** Session sharing on this computer (isoplan-app#466): the person's own choice, whether every office requires it, and whether some do. */
+  sharing?: { on: boolean; required: boolean; some: boolean };
 }
 
 const HEADLINE: Record<EngineState, string> = {
@@ -96,12 +98,23 @@ export function trayMenu(input: MenuInput): MenuItem[] {
     { type: "divider" },
     { type: "normal", label: "Offices", submenu: officeLines(input).map((label) => ({ type: "normal", label, enabled: false })) },
     { type: "normal", label: "Sessions", submenu: sessionItems(input) },
+    ...sharingItems(input),
     { type: "normal", label: waiting ? `Pair this computer… (${waiting} waiting)` : "Open pairing…", action: "pairing" },
     // The window of what's running on this computer (running.ts), only from a click.
     { type: "normal", label: "Show what's running…", action: "running" },
     { type: "divider" },
     { type: "normal", label: "Quit Isoplan", action: "quit" },
   ];
+}
+
+// Share sessions with the office: a click turns the person's own choice the other way in config.json
+// (action "sharing"), unless every office requires it on. When only some do, it says so: their
+// sessions are shared whatever the choice. Off, a session sends nothing until it is handed over.
+function sharingItems({ sharing }: MenuInput): MenuItem[] {
+  if (!sharing) return [];
+  if (sharing.required) return [{ type: "normal", label: "Sessions are shared: the office requires it", enabled: false }];
+  const some = sharing.some ? " (some offices require it)" : "";
+  return [{ type: "normal", label: sharing.on ? `Sessions are shared · stop sharing${some}` : `Sessions aren't shared · share them${some}`, action: "sharing" }];
 }
 
 /** The links to pair this computer that haven't expired: what the pairing window lists. */

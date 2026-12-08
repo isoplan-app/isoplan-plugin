@@ -247,6 +247,24 @@ test("link: a runner's link passes drive requests and drive-policy to onDrive, t
   expect(types(s.got)).toEqual(["runner", "driven", "runner"]);
 });
 
+test("link: a runner's hello is asked again at every connect, and each message it can't read is told by the type it names (isoplan-app#466)", async () => {
+  const s = await server();
+  let sharing: boolean | null = null;
+  const unreadable: string[] = [];
+  const taken: string[] = [];
+  const said = (): RunnerHelloMessage => ({ type: "runner", v: PROTOCOL_VERSION, account: hello.account, machine: hello.machine, sessionSharing: sharing });
+  link(s.url, { hello: said, onSharing: (m) => void taken.push(m.type), onUnreadable: (type) => void unreadable.push(type) });
+  await until(() => s.got.length === 1);
+  s.sockets[0]!.send(JSON.stringify({ type: "session-sharing", v: PROTOCOL_VERSION, default: true, required: false }));
+  s.sockets[0]!.send(JSON.stringify({ type: "session-sharing", v: PROTOCOL_VERSION, default: "yes", required: false }));
+  await until(() => unreadable.length === 1);
+  expect([taken, unreadable]).toEqual([["session-sharing"], ["session-sharing"]]);
+  sharing = false;
+  s.sockets[0]!.terminate();
+  await until(() => s.got.length === 2);
+  expect(s.got.map((m) => m.sessionSharing)).toEqual([null, false]);
+});
+
 test("link: a session's link passes the experts it may ask on as a line; a runner's passes the expert directory to onExpertRecordMessages, and sends its instance states only while up", async () => {
   const s = await server();
   const { link: session, lines } = link(s.url, { minIntervalMs: 0 });

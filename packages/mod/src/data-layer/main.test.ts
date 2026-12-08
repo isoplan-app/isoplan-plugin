@@ -389,6 +389,30 @@ function versions(server = "ws://127.0.0.1:9/data-layer", lines = turn) {
   return { claudeDir, repo, lock, run, hooked, holder: () => (fs.existsSync(lock) ? (JSON.parse(fs.readFileSync(lock, "utf8")).pid as number) : null) };
 }
 
+test("session sharing gates a session per office: held while the office hasn't said, sent once shared, and its link closed when sharing turns off, the status line saying so rather than that the repo isn't taken (isoplan-app#466)", async () => {
+  const o = await office();
+  o.state.repos = ["github.com/team/app"];
+  const v = versions(o.url);
+  let shared: boolean | null = null;
+  const asked: string[][] = [];
+  const r = v.hooked("0.3.0", { sharing: (_office, _config, projects) => (asked.push([...projects]), shared) });
+  await until(() => asked.length > 0);
+  await wait(1500);
+  expect(o.state.connections).toEqual([]);
+  expect(asked.at(-1)).toEqual(["github.com/team/app"]);
+
+  shared = true;
+  await until(() => o.state.connections[0]?.messages.some((m) => m.type === "hello") ?? false);
+  shared = false;
+  await until(() => o.state.connections[0]!.closed);
+  type Status = DataLayerLine & { state?: string; server?: string };
+  const states = () => (r.lines() as Status[]).filter((l) => l.type === "status" && l.server === o.url).map((l) => l.state);
+  expect(states()).toContain("not-shared");
+  expect(states()).not.toContain("not-approved");
+  await wait(1500);
+  expect(o.state.connections).toHaveLength(1);
+});
+
 test("for a hooks module on a copy an update left behind, the runner says so once, installs nothing and checks for nothing; dist/data-layer.js started --detached by an older wake hook ends at once, saying why in the session's log", async () => {
   const v = versions();
   const loaded = v.hooked("0.2.0");
