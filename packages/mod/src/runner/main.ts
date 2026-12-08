@@ -128,6 +128,10 @@ import { createExpertRightsOnThisComputer, type ExpertRightsOnThisComputer } fro
 import { createExperts, expertIgnored, type Experts } from "./experts.js";
 import { createCheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js";
 import { createWhatWasLearnedLink, type WhatWasLearnedLink } from "./what-was-learned-link.js";
+import { createBuilderEmployeeLink, computerJobDefaultsOf, type BuilderEmployeeLink } from "./builder-employee-link.js";
+import { createBuilderEmployeeRuns } from "./builder-employee-runs.js";
+import { createBuilderEmployees } from "./builder-employees.js";
+import { createConnectedToolsHere } from "./connected-tools-here.js";
 import { createEmployeeLink, type EmployeeLink } from "./employee-link.js";
 import { createEmployeeTies } from "./employee-ties.js";
 import { createEmployeeTools } from "./employee-tools.js";
@@ -890,6 +894,59 @@ async function worker(): Promise<number> {
       opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x))),
     });
   }
+  // This computer's builder-made employees (builder-employees.ts, isoplan-app#450): their jobs written from each office's saves, over that office's own link.
+  // The tools connected on this computer (connected-tools-here.ts): read once an office that takes builder-made employees links.
+  const connectedTools = createConnectedToolsHere({
+    binary,
+    env: process.env,
+    claudeDir,
+    claudeConfigFile: claudeJson,
+    folder: path.join(isoplanDir, "runner", "connected-tools"),
+    scan: scanText,
+    timeoutMs: async () => (await settings()).employees.connectedToolsTimeoutSeconds * 1000,
+    lookMs: (await settings()).employees.connectedToolsLookSeconds * 1000,
+    log,
+  });
+  const builderEmployees = createBuilderEmployees({
+    employeesDir,
+    expertHasKey,
+    cardMadeHasKey: (key) => employeesOnThisComputer.get(key) !== null,
+    connectedTools: () => connectedTools.settled(),
+    scan: scanText,
+    log,
+  });
+  await builderEmployees.start();
+  const builderEmployeeLinks = new Map<string, BuilderEmployeeLink>();
+  // Their trunks, schedules and runs (builder-employee-runs.ts): what the runner stopped during resumes or ends now.
+  const builderEmployeeRuns = createBuilderEmployeeRuns({
+    employees: builderEmployees,
+    employeesDir,
+    logsDir: path.join(isoplanDir, "logs"),
+    projectsDir: path.join(claudeDir, "projects"),
+    appDir,
+    binary,
+    settings,
+    git,
+    gitTimeoutMs: gitMs,
+    checkoutOf: (server, repo) => checkoutFor(indexOf(server), { id: repo }),
+    tools: employeeTools,
+    account: account.id,
+    expertSubject: (expert) => hosted.running(expert)?.file.subject ?? "not set up on this computer yet",
+    ask: async (server, key, run, expert, question, deadline) => {
+      if (!askForARun) return `Expert ${expert}: Isoplan's runner can't ask it now. Carry on without it.`;
+      const waitMs = Math.min((await settings()).employees.expertAnswerWaitMinutes * 60000, deadline - Date.now() - 120000);
+      return (await askForARun({ employee: key, server, run, expert, question, waitMs })).text;
+    },
+    connectedTools: () => connectedTools.current(),
+    send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+    scan: scanText,
+    track: registry.track,
+    log,
+  });
+  await builderEmployeeRuns.start();
+  answering.forEach((office, index) => {
+    builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: builderEmployees, defaults: async () => computerJobDefaultsOf((await settings()).employees), connectedTools, reviews: builderEmployeeRuns.reviews, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
+  });
   const drive: Driver = createDriver({
     claudeDir,
     account,
@@ -994,6 +1051,7 @@ async function worker(): Promise<number> {
       const records = recordLinks.get(office.server)!;
       const learned = learnedLinks.get(office.server)!;
       const employeeLink = employeeLinks.get(office.server)!;
+      const builderEmployeeLink = builderEmployeeLinks.get(office.server)!;
       log(`the runner's worker ${process.pid} is answering for this machine through ${office.server}`);
       status.opening(office.server);
       return createLink({
@@ -1017,11 +1075,12 @@ async function worker(): Promise<number> {
           records.onOpen();
           learned.onOpen();
           employeeLink.onOpen();
+          builderEmployeeLink.onOpen();
           expertCreationSuggestions.linked(answering.indexOf(office));
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
@@ -1041,15 +1100,16 @@ async function worker(): Promise<number> {
           expertInstances: true,
           sharesWhatExpertInstancesLearn: true,
           employees: true,
+          employeeBuilder: true,
         },
       });
     },
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
     // Nor while it reports sessions: their links, and the pairing they share, would end with it.
-    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
+    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && builderEmployeeRuns.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
     lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
-    // An employee tied to a published record keeps its runner up for its runs.
-    keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || (await settings()).startAtLogin,
+    // An employee tied to a published record, or made in the employee builder, keeps its runner up for its runs.
+    keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
     gone,
     log,
     checkMs: CHECK_MS,
@@ -1061,7 +1121,10 @@ async function worker(): Promise<number> {
   for (const link of recordLinks.values()) link.stop();
   for (const link of learnedLinks.values()) link.stop();
   for (const link of employeeLinks.values()) link.stop();
+  for (const link of builderEmployeeLinks.values()) link.stop();
+  connectedTools.stop();
   employeesOnThisComputer.close();
+  builderEmployeeRuns.close();
   await employeeTools.stop();
   expertQuestions.close();
   outbox.stop();

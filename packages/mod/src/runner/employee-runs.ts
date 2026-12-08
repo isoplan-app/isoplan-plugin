@@ -17,16 +17,16 @@
 // - One try again: a run that failed is tried again once, `tryAgainAfterMinutes` later, if still
 //   inside its window; a second failure isn't.
 // - At start, a run this file names as running whose end wasn't done gets its end (its drafts
-//   scanned and sent), and counts as failed. That end is in the background, as a run is: nothing is
-//   due before it is done.
+//   scanned and sent), and counts as failed, unless its end says how it ended: a builder-made
+//   employee's run is resumed to its end (flowchart-restart.ts). That end is in the background, as a
+//   run is: nothing is due before it is done.
 // - `stop` starts no more runs, and the run under way ends as it would, its end done; `close`, as the
 //   runner stops, leaves the end of the run under way to the next start.
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { EmployeeRunsMessage } from "@isoplan/protocol";
+import type { EmployeeRunsMessage, Job } from "@isoplan/protocol";
 import { missedRunWindowMs, scheduleKey, scheduledAfter, scheduledAtOrBefore } from "./employee-schedule.js";
-import type { EmployeeFile } from "./employee-file.js";
 import type { JobLimit, RunOutcome } from "./employee-run.js";
 import { readJson, writeJson } from "./expert-state.js";
 
@@ -54,7 +54,8 @@ export interface RunsFile {
 
 export interface EmployeeRunsOptions {
   dir: string;
-  file: () => EmployeeFile;
+  /** Its job's schedule and missed-run window: a card-made job file's, or a builder-made employee's (builder-employee-runs.ts). */
+  file: () => { job: Pick<Job, "schedule" | "missedRunWindowMinutes"> };
   /** Tied to a published record, with a generation ready to run. */
   ready: () => Promise<boolean>;
   /** Its drafts waiting for its owner, and the most one run leaves. */
@@ -63,8 +64,8 @@ export interface EmployeeRunsOptions {
   tryAgainAfterMinutes: () => Promise<number>;
   /** `closed`: whether the runner is stopping, so the run leaves its end to the next start. */
   run: (run: string, scheduledFor: number, closed: () => boolean) => Promise<RunOutcome>;
-  /** The end of a run the runner died in. */
-  endLeftover: (run: string) => Promise<{ drafts: number; heldBySecretCheck: number }>;
+  /** The end of a run the runner died in; how it ended when that isn't failed, as a builder-made employee's run resumed to its end says. */
+  endLeftover: (run: string) => Promise<{ drafts: number; heldBySecretCheck: number } & Partial<Pick<RunOutcome, "outcome" | "limit" | "why">>>;
   scan: (text: string) => Promise<string | null>;
   now?: () => number;
   log: (text: string) => void;
@@ -163,12 +164,12 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
   // The end of a run this file names as running: the runner stopped during it.
   async function endLeftover(left: NonNullable<RunsFile["running"]>) {
     o.log(`its run ${left.run} was under way when the runner stopped, so its end is done now`);
-    const counts = await o.endLeftover(left.run);
+    const { outcome = "failed", limit, why: said, ...counts } = await o.endLeftover(left.run);
     if (closed) return;
     const endedAt = now();
-    const tryAgainAt = left.wasTheTryAgain ? null : endedAt + (await o.tryAgainAfterMinutes()) * 60000;
+    const tryAgainAt = left.wasTheTryAgain || outcome !== "failed" ? null : endedAt + (await o.tryAgainAfterMinutes()) * 60000;
     const retries = tryAgainAt !== null && tryAgainAt < windowEnd(left.scheduledFor);
-    end({ run: left.run, scheduledFor: left.scheduledFor, startedAt: left.since, endedAt, outcome: "failed", ...counts, why: "the runner stopped during the run", ...(retries && { tryingAgainAt: tryAgainAt! }), ...(left.wasTheTryAgain && { wasTheTryAgain: true as const }) });
+    end({ run: left.run, scheduledFor: left.scheduledFor, startedAt: left.since, endedAt, outcome, ...(limit && { limit }), ...counts, ...(outcome === "failed" ? { why: said ? await why(said) : "the runner stopped during the run" } : said && { why: await why(said) }), ...(retries && { tryingAgainAt: tryAgainAt! }), ...(left.wasTheTryAgain && { wasTheTryAgain: true as const }) });
     s().running = null;
     s().tryAgain = retries ? { scheduledFor: left.scheduledFor, at: tryAgainAt! } : null;
     await save();

@@ -150,15 +150,37 @@ async function toolsHere(tools: readonly string[], o: JobToolsPlaces, config: Re
   return { ok: true, here };
 }
 
+/** Several lists of a job's tools, by name, as this computer has them. */
+export interface JobToolListsHere {
+  lists: Record<string, JobToolsHere>;
+  /** This computer's claude.ai connectors no list names, by their names. */
+  otherConnectors: string[];
+}
+
+/**
+ * Each of a job's lists of tools as this computer has them, in their order, or the first tool one
+ * lacks, with why: a card-made job's runs' and after approval's, or each AI and tool step's of a
+ * flowchart job. A job with no repo is looked up with its own folder as `o.repo`, which no local
+ * scope or project skill names, so only user scope, connectors and skills are found.
+ */
+export async function toolListsOnThisComputer(lists: Readonly<Record<string, readonly string[]>>, o: JobToolsPlaces): Promise<Found<JobToolListsHere>> {
+  const config = ((await readJson(o.claudeConfigFile)) as Record<string, unknown> | null) ?? {};
+  const here: Record<string, JobToolsHere> = {};
+  for (const [name, tools] of Object.entries(lists)) {
+    const found = await toolsHere(tools, o, config);
+    if (!found.ok) return found;
+    here[name] = found.here;
+  }
+  const named = new Set(Object.values(lists).flatMap((tools) => tools.map((t) => MCP_TOOL.exec(t)?.[1])));
+  return { ok: true, here: { lists: here, otherConnectors: connectorsOf(config).filter((c) => !named.has(mcpNameOf(c))) } };
+}
+
 /** A job's tools, its runs' and after approval's, as this computer has them, or the first it lacks, with why. */
 export async function jobToolsOnThisComputer(job: Pick<Job, "tools" | "afterApproval">, o: JobToolsPlaces): Promise<Found<EmployeeJobToolsHere>> {
-  const config = ((await readJson(o.claudeConfigFile)) as Record<string, unknown> | null) ?? {};
-  const run = await toolsHere(job.tools, o, config);
-  if (!run.ok) return run;
-  const after = job.afterApproval ? await toolsHere(job.afterApproval.tools, o, config) : null;
-  if (after && !after.ok) return after;
-  const named = new Set([...job.tools, ...(job.afterApproval?.tools ?? [])].map((t) => MCP_TOOL.exec(t)?.[1]));
-  return { ok: true, here: { run: run.here, afterApproval: after?.here ?? null, otherConnectors: connectorsOf(config).filter((c) => !named.has(mcpNameOf(c))) } };
+  const found = await toolListsOnThisComputer({ run: job.tools, ...(job.afterApproval && { afterApproval: job.afterApproval.tools }) }, o);
+  if (!found.ok) return found;
+  const { lists, otherConnectors } = found.here;
+  return { ok: true, here: { run: lists.run!, afterApproval: lists.afterApproval ?? null, otherConnectors } };
 }
 
 /** A process's own plugin of its owner's skills, in `dir`: a copy of each skill or command it names; null when there is none to copy. */

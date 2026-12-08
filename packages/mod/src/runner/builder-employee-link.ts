@@ -1,0 +1,163 @@
+// This computer's builder-made employees and one office server (isoplan-app#450): one of these per
+// office in config.json, beside that office's record link (expert-record-link.ts), which hands it
+// the office's messages of the "Employee builder" family in order.
+//
+// - The gate: nothing of the family goes on a connection whose first `expert-directory` didn't say
+//   `employeeBuilder`, and nothing the office sends on one is acted on. No listing is needed first:
+//   a builder-made employee has no expert record.
+// - `computer-job-defaults`: after each connection's first directory, then whenever runner.json's
+//   values change (looked at every `checkMs`).
+// - `connected-tools`: the list of the tools connected on this computer (connected-tools-here.ts),
+//   after each connection's first directory, which also asks for it to be read again, and on each
+//   change.
+// - `employee-job` is applied by the registry (builder-employees.ts) and answered
+//   `employee-job-applied`; `employees-on-this-computer` removes the employees of this office it
+//   doesn't list. An answer the link doesn't take is not kept: the office sends the job again on its
+//   next link.
+// - What waits at a review step (flowchart-step-review.ts): it sends `employee-review-waiting` and
+//   `employee-reviews-still-waiting` through `sendNow`, and both again after each connection's first
+//   directory; `employee-review-waiting-received` and `employee-review-answered` go to it, and each
+//   answer is answered `employee-review-answer-applied`, which, not taken, the office's next sending
+//   of the answer gets again.
+// - Every message is parsed with its protocol schema before it is sent; one that fails is logged and
+//   not sent.
+
+import { ComputerJobDefaultsMessageSchema, ConnectedToolsMessageSchema, EmployeeJobAppliedMessageSchema, EmployeeReviewAnswerAppliedMessageSchema, PROTOCOL_VERSION, type ComputerJobDefaults, type ConnectedTool } from "@isoplan/protocol";
+import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
+import type { BuilderEmployees } from "./builder-employees.js";
+import type { ConnectedToolsHere } from "./connected-tools-here.js";
+import type { EmployeesSettings } from "./employee.js";
+import type { ExpertRecordLink } from "./expert-record-link.js";
+import type { FlowchartReviews } from "./flowchart-step-review.js";
+
+/** This computer's defaults for a builder-made employee's job, from runner.json's `employees` block. */
+export const computerJobDefaultsOf = (s: EmployeesSettings): ComputerJobDefaults => ({
+  runMinutes: s.runMinutes,
+  dayMinutes: s.dayMinutes,
+  runTokens: s.runTokens,
+  dayTokens: s.dayTokens,
+  stepTries: s.stepTries,
+  reviewWaitsForHours: s.reviewWaitsForHours,
+});
+
+export interface BuilderEmployeeLinkOptions {
+  server: string;
+  recordLink: Pick<ExpertRecordLink, "directory" | "onDirectory" | "onEmployeeBuilderMessage">;
+  employees: Pick<BuilderEmployees, "apply" | "listed">;
+  defaults: () => Promise<ComputerJobDefaults>;
+  connectedTools: Pick<ConnectedToolsHere, "refresh" | "current" | "onChange">;
+  /** What waits at review steps on this computer; without it, its messages are logged as not handled. */
+  reviews?: Pick<FlowchartReviews, "linked" | "received" | "answered">;
+  send: (m: RunnerEmployeeBuilderMessage) => boolean;
+  log: (text: string) => void;
+  checkMs: number;
+}
+
+export interface BuilderEmployeeLink {
+  onOpen(): void;
+  onClose(): void;
+  stop(): void;
+  /** Whether this connection carries the family now. */
+  open(): boolean;
+  /** Sends one message of the family now if the gate is open; false when it couldn't. */
+  sendNow(m: RunnerEmployeeBuilderMessage): boolean;
+}
+
+export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): BuilderEmployeeLink {
+  let says: boolean | null = null;
+  let stopped = false;
+  let lastDefaults: string | null = null;
+  let saidBadDefaults: string | null = null;
+  let lastTools: string | null = null;
+
+  const open = () => !stopped && says === true;
+
+  async function sendDefaults() {
+    if (!open()) return;
+    const m = { type: "computer-job-defaults" as const, v: PROTOCOL_VERSION, ...(await o.defaults()) };
+    const text = JSON.stringify(m);
+    if (!open() || text === lastDefaults) return;
+    const parsed = ComputerJobDefaultsMessageSchema.safeParse(m);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      if (saidBadDefaults !== text) o.log(`runner.json's employees.${issue.path.join(".")} doesn't fit the protocol (${issue.message}), so this computer's job defaults aren't sent to ${o.server}`);
+      saidBadDefaults = text;
+      return;
+    }
+    if (o.send(parsed.data)) lastDefaults = text;
+  }
+  const defaults = () => void sendDefaults().catch((err: Error) => o.log(`couldn't send this computer's job defaults to ${o.server}: ${err.message}`));
+
+  // The list as last read, unless this connection has it already.
+  function sendTools(tools: ConnectedTool[] | null) {
+    if (!open() || tools === null) return;
+    const m = { type: "connected-tools" as const, v: PROTOCOL_VERSION, tools };
+    const text = JSON.stringify(m);
+    if (text === lastTools) return;
+    const parsed = ConnectedToolsMessageSchema.safeParse(m);
+    if (!parsed.success) return o.log(`the list of tools connected on this computer doesn't fit the protocol (${parsed.error.issues[0]!.path.join(".")}: ${parsed.error.issues[0]!.message}), so it isn't sent to ${o.server}`);
+    if (o.send(parsed.data)) lastTools = text;
+  }
+  o.connectedTools.onChange(sendTools);
+
+  o.recordLink.onDirectory(() => {
+    if (says !== null) return;
+    says = o.recordLink.directory()?.employeeBuilder === true;
+    defaults();
+    if (!open()) return;
+    sendTools(o.connectedTools.current());
+    void o.connectedTools.refresh().then(sendTools);
+    o.reviews?.linked(o.server);
+  });
+
+  o.recordLink.onEmployeeBuilderMessage((m) => {
+    if (stopped) return;
+    if (!open()) return o.log(`${o.server} sent ${m.type} on a connection whose directory didn't say it takes builder-made employees, so nothing changes`);
+    switch (m.type) {
+      case "employee-job":
+        return void o.employees
+          .apply(o.server, m)
+          .then((answer) => {
+            if (!answer) return;
+            const parsed = EmployeeJobAppliedMessageSchema.safeParse(answer);
+            if (!parsed.success) return o.log(`builder-made employee ${m.key}: the answer to save ${m.save} doesn't fit the protocol (${parsed.error.issues[0]!.path.join(".")}: ${parsed.error.issues[0]!.message}), so it isn't sent`);
+            if (open()) o.send(parsed.data);
+          })
+          .catch((err: Error) => o.log(`builder-made employee ${m.key}: couldn't apply save ${m.save}: ${err.message}`));
+      case "employees-on-this-computer":
+        return void o.employees.listed(o.server, m.employees).catch((err: Error) => o.log(`couldn't remove the builder-made employees ${o.server} no longer lists: ${err.message}`));
+      case "employee-review-waiting-received":
+        return void o.reviews?.received(o.server, m);
+      case "employee-review-answered":
+        if (!o.reviews) return o.log(`${o.server} sent an answer to what waits at a review step, which isn't handled on this computer yet`);
+        return void o.reviews
+          .answered(o.server, m)
+          .then((answer) => {
+            const parsed = EmployeeReviewAnswerAppliedMessageSchema.safeParse(answer);
+            if (!parsed.success) return o.log(`the answer to ${m.id} doesn't fit the protocol (${parsed.error.issues[0]!.path.join(".")}: ${parsed.error.issues[0]!.message}), so it isn't sent`);
+            if (open()) o.send(parsed.data);
+          })
+          .catch((err: Error) => o.log(`couldn't apply an answer to what waits at a review step: ${err.message}`));
+    }
+  });
+
+  const timer = setInterval(defaults, o.checkMs);
+  timer.unref?.();
+
+  const fresh = () => {
+    says = null;
+    lastDefaults = null;
+    lastTools = null;
+  };
+
+  return {
+    onOpen: fresh,
+    onClose: fresh,
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+    open,
+    sendNow: (m) => open() && o.send(m),
+  };
+}

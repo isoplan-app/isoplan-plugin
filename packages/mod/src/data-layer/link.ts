@@ -37,7 +37,10 @@
 // its definitions, records wanted, instance states, wordless question records, set-up offers and
 // failed proofs live as well (runner/expert-record-link.ts); and, sharing what instances learn
 // (protocol 0.18.0, isoplan-app#366), the answers to what it sent, what other instances learned and
-// refused asks, as it sends what its own learned and its asks (runner/what-was-learned-link.ts).
+// refused asks, as it sends what its own learned and its asks (runner/what-was-learned-link.ts); and,
+// running builder-made employees (isoplan-app#450), their saved jobs and the list of them on this
+// computer, and what waits at their review steps, as it sends what it did with each, this computer's
+// job defaults, its connected tools and what waits (runner/builder-employee-link.ts).
 // A session's link passes the experts it may ask (`expert-rights`) on as a line, as `ask-rights`, and
 // whether it may start sessions for its tasks (`lead-rights`, isoplan-app#253), and how a start that
 // waited went once it did (`task` or `task-refused`), and the attempt it works on (`attempt-rights`)
@@ -83,6 +86,16 @@ import {
   type EmployeeCreationSuggestionEndedMessage,
   type EmployeeCreationSuggestionJobWantedMessage,
   type MakeAnEmployeeMessage,
+  type EmployeeJobMessage,
+  type EmployeesOnThisComputerMessage,
+  type EmployeeJobAppliedMessage,
+  type ComputerJobDefaultsMessage,
+  type ConnectedToolsMessage,
+  type EmployeeReviewWaitingMessage,
+  type EmployeeReviewWaitingReceivedMessage,
+  type EmployeeReviewsStillWaitingMessage,
+  type EmployeeReviewAnsweredMessage,
+  type EmployeeReviewAnswerAppliedMessage,
   type ExpertProofFailedMessage,
   type ExpertQuestionMessage,
   type ExpertQuestionsAskedOnYourOtherComputersMessage,
@@ -182,13 +195,19 @@ export type ServerEmployeeMessage = EmployeeDraftsReceivedMessage | EmployeeDraf
 /** What a runner that runs employees sends, live. */
 export type RunnerEmployeeMessage = EmployeeRunsMessage | EmployeeDraftsMessage | EmployeeDraftDecisionAppliedMessage | EmployeeDraftAfterApprovalMessage | EmployeeCreationSuggestionMessage | EmployeeCreationSuggestionJobMessage | MakingAnEmployeeMessage;
 
-/** What the server tells a runner that keeps instances of experts (protocol 0.17.0), what instances learn (0.18.0), and employees, which come after the directory that opens them. */
-export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMessage | ExpertDefinitionResultMessage | ExpertDeletedMessage | SetUpExpertInstanceMessage | ExpertSetUpOfferEndedMessage | ExpertQuestionsAskedOnYourOtherComputersMessage | ExpertInstanceLearnedReceivedMessage | ExpertLearnedSinceMessage | ExpertLearnedWantedAfterRefusedMessage | ServerEmployeeMessage;
+/** What the server tells a runner that runs builder-made employees (isoplan-app#450), so far. */
+export type ServerEmployeeBuilderMessage = EmployeeJobMessage | EmployeesOnThisComputerMessage | EmployeeReviewWaitingReceivedMessage | EmployeeReviewAnsweredMessage;
 
-/** What a runner that keeps instances of experts sends, live, and one that runs employees. */
-export type RunnerExpertRecordMessage = ExpertDefinitionMessage | ExpertRecordWantedMessage | ExpertInstanceStatesMessage | ExpertQuestionMessage | ExpertSetUpOfferedMessage | ExpertProofFailedMessage | ExpertInstanceLearnedMessage | ExpertLearnedWantedAfterMessage | RunnerEmployeeMessage;
+/** What a runner that runs builder-made employees sends, live, so far. */
+export type RunnerEmployeeBuilderMessage = EmployeeJobAppliedMessage | ComputerJobDefaultsMessage | ConnectedToolsMessage | EmployeeReviewWaitingMessage | EmployeeReviewsStillWaitingMessage | EmployeeReviewAnswerAppliedMessage;
 
-const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee"]);
+/** What the server tells a runner that keeps instances of experts (protocol 0.17.0), what instances learn (0.18.0), employees and builder-made employees, which come after the directory that opens them. */
+export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMessage | ExpertDefinitionResultMessage | ExpertDeletedMessage | SetUpExpertInstanceMessage | ExpertSetUpOfferEndedMessage | ExpertQuestionsAskedOnYourOtherComputersMessage | ExpertInstanceLearnedReceivedMessage | ExpertLearnedSinceMessage | ExpertLearnedWantedAfterRefusedMessage | ServerEmployeeMessage | ServerEmployeeBuilderMessage;
+
+/** What a runner that keeps instances of experts sends, live, and one that runs employees or builder-made employees. */
+export type RunnerExpertRecordMessage = ExpertDefinitionMessage | ExpertRecordWantedMessage | ExpertInstanceStatesMessage | ExpertQuestionMessage | ExpertSetUpOfferedMessage | ExpertProofFailedMessage | ExpertInstanceLearnedMessage | ExpertLearnedWantedAfterMessage | RunnerEmployeeMessage | RunnerEmployeeBuilderMessage;
+
+const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee", "employee-job", "employees-on-this-computer", "employee-review-waiting-received", "employee-review-answered"]);
 
 export interface Link {
   /** The session's facts now; what differs from what the server has goes out when the pace allows. */

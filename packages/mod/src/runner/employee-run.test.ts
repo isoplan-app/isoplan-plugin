@@ -66,6 +66,21 @@ test("the trunk's turns and a run are given the job's tools and only those, the 
   expect(await runAt(s, "2026-11-30T09:01:00Z")).toMatchObject({ outcome: "failed", why: expect.stringContaining("mcp__isoplan__leave_draft isn't offered") });
 });
 
+test("a card-made job's grounding and runs keep their command lines byte for byte, in its read clone, so its trunks grounded before still read from the cache", async () => {
+  const s = await started([{ kind: "fork", text: "Today's run", reply: "done" }], { job: { tools: ["Read", "Grep"], afterApproval: { brief: "Send it from my mail.", tools: ["WebFetch"] } } });
+  expect((await runAt(s)).outcome).toBe("ran");
+  const starts = s.claude().filter((x) => x.argv);
+  const trunk = starts.find((x) => x.kind === "trunk")!;
+  const run = starts.find((x) => x.kind === "fork")!;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const config = expect.stringMatching(/[\\/]employees[\\/]adams-outreach[\\/]mcp[\\/][0-9a-f-]{36}\.json$/);
+  const tools = (allowed: string) => ["--tools", "Read,Grep,WebFetch", "--disallowedTools", "Bash,PowerShell,Edit,Write,NotebookEdit,WebSearch,Glob,Agent", "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--mcp-config", config, "--strict-mcp-config", "--allowedTools", allowed, "--permission-mode", "dontAsk", "--autocompact", "1000000", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+  expect(trunk.argv).toEqual(["-p", "--session-id", trunk.trunk, "--model", "sonnet", ...tools("mcp__isoplan__ask_expert,mcp__isoplan__leave_draft")]);
+  expect(run.argv).toEqual(["-p", "--resume", trunk.trunk, "--fork-session", "--no-session-persistence", "--resume-session-at", expect.stringMatching(uuid), "--model", "claude-sonnet-5-5", ...tools("mcp__isoplan__ask_expert,mcp__isoplan__leave_draft,Read,Grep")]);
+  const read = fs.realpathSync(path.join(s.dir, "read"));
+  expect([trunk, run].map((x) => fs.realpathSync(x.cwd!))).toEqual([read, read]);
+});
+
 test("an approved draft of a job that says what happens after approval: a fork of its trunk, given the job's tools and allowed only after approval's, with the draft as its owner changed it; finished, or failed with why, a tool it may not use there included", async () => {
   const s = await started(
     [

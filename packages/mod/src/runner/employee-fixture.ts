@@ -45,7 +45,7 @@ const log = (x) => fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(x) + "
 const out = (x) => process.stdout.write(JSON.stringify(x) + "\\n");
 const transcript = path.join(process.env.FAKE_PROJECTS, "fake", trunk + ".jsonl");
 const save = (type, text) => kind !== "fork" && (fs.mkdirSync(path.dirname(transcript), { recursive: true }), fs.appendFileSync(transcript, JSON.stringify({ type, uuid: randomUUID(), ...(text !== undefined && { message: { content: [{ type: "text", text }] } }) }) + "\\n"));
-log({ kind, trunk, argv, env: { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT } });
+log({ kind, trunk, argv, cwd: process.cwd(), env: { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT } });
 let id = 0;
 const rpc = async (method, params) => {
   const res = await fetch(config.url, { method: "POST", headers: { ...config.headers, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) });
@@ -109,7 +109,7 @@ export interface EmployeeRule {
   /** Each tool call's context grows by this. */
   contextStep?: number;
   reads?: string[];
-  calls?: { tool: "ask_expert" | "leave_draft"; arguments: Record<string, unknown> }[];
+  calls?: { tool: "ask_expert" | "leave_draft" | "give_outputs"; arguments: Record<string, unknown> }[];
   callDelayMs?: number;
   /** Tools it uses itself, by name, after its calls. */
   uses?: string[];
@@ -234,7 +234,7 @@ export async function setUpEmployee(o: EmployeeSetUp = {}) {
   employees.setProject("adams-outreach", "git.example.invalid/acme/docs");
   await employees.start();
   const e = () => employees.get("adams-outreach")!;
-  const claude = () => fs.readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { kind: string; trunk: string; argv?: string[]; env?: Record<string, string>; turn?: number; text?: string; call?: string; result?: string; error?: string });
+  const claude = () => fs.readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as { kind: string; trunk: string; argv?: string[]; cwd?: string; env?: Record<string, string>; turn?: number; text?: string; call?: string; result?: string; error?: string });
   const results = () => claude().filter((x) => x.call).map((x) => x.result!);
   const ready = () => until(async () => e().trunk?.state().state === "ready", 60000, "the employee grounded");
   const decided = (decision: "approved" | "rejected" | "skipped", draft: string, more: Record<string, unknown> = {}) =>
