@@ -387,6 +387,21 @@ test("runner: a focus request goes to focus, and is answered with a focus reply,
   expect(t.asks).toEqual([]);
 });
 
+test("runner: a take-in-session request goes to takeInSession, and is answered with its reply, notHere, or refused saying why (isoplan-app#466)", async () => {
+  const here = "0b9f3c1e-2d4a-4e8b-9c7d-5a6b7c8d9e0f";
+  const elsewhere = "1b9f3c1e-2d4a-4e8b-9c7d-5a6b7c8d9e0f";
+  const t = await setup({ takeInSession: async (session, code) => (session === elsewhere ? { notHere: true } : code === "K4P9-2QXA" ? { taken: true, queued: true } : { problem: "This handover isn't waiting for you any more." }) });
+  t.runner.take({ type: "request", v: PROTOCOL_VERSION, id: "t1", kind: "take-in-session", session: here, code: "K4P9-2QXA" });
+  t.runner.take({ type: "request", v: PROTOCOL_VERSION, id: "t2", kind: "take-in-session", session: elsewhere, code: "K4P9-2QXA" });
+  t.runner.take({ type: "request", v: PROTOCOL_VERSION, id: "t3", kind: "take-in-session", session: here, code: "ABCD-EFGH" });
+  await t.sentN(3);
+  expect(t.sent).toEqual([
+    { type: "reply", v: PROTOCOL_VERSION, id: "t1", kind: "take-in-session", queued: true },
+    { type: "reply", v: PROTOCOL_VERSION, id: "t2", kind: "take-in-session", notHere: true },
+    { type: "refusal", v: PROTOCOL_VERSION, id: "t3", reason: "unavailable", detail: "This handover isn't waiting for you any more." },
+  ]);
+});
+
 test("runner: without the handoff's push, a brief is refused before the fork runs", async () => {
   const t = await setup();
   t.runner.take(brief("b1"));

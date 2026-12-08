@@ -1,0 +1,236 @@
+// Session sharing on this machine (isoplan-app#466, ADR 0015), and the person's handovers each office
+// tells the runner of.
+//
+// Whether a session goes to an office server: yes when it requires it, for all its offices or the one
+// whose repo the session is in (`requiredRepos`), else as config.json's `sessionSharing` says, set from
+// the tray menu or the floor, else the server's default from its plan, which its `session-sharing`
+// gives. The last word of each server is kept in runner/sharing.json, so a session that starts before
+// the runner's link is up isn't sent to one that doesn't want it shared. Until a server has said,
+// nothing is sent to it (`shares` is null, and report-session.ts holds the session): one that takes
+// session sharing sends `session-sharing` first after the runner's hello. A server is taken for one
+// from before only when that is clear: no `session-sharing` came within OLD_SERVER_MS of a hello,
+// whatever else it sent. Then it gets sessions as before, unless config.json says off, and its word
+// kept in sharing.json goes (it was downgraded, say). A `session-sharing` this runner can't read
+// proves nothing: it is logged, and the server's last word stands, or without one, sessions stay
+// held. Off, the runner reports nothing of the session, not even its hello (reporting.ts,
+// report-session.ts): a handover from it goes on the command's own link, and the runner still
+// answers questions about it.
+//
+// An office's `handovers` says which handovers wait for this person, which they made, and which they
+// took. The waiting ones go to every session's hooks module, for its status line, each saying whether
+// that session's folder is in the handover's repo and, when it is, the link to the office's page that
+// takes it there with one click (isoplan-app#466; isWaiting checks Accept's code); a session that
+// handed work over stays askable while its handover is open and for handoverAskableDays after it is
+// taken; and a session that took one hears its ask rights through here, since an unshared one has no
+// link of its own to hear them on.
+
+import path from "node:path";
+import fs from "node:fs/promises";
+import { PROTOCOL_VERSION, type AskRightsMessage, type HandoversMessage, type SessionSharingMessage } from "@isoplan/protocol";
+import type { DataLayerLine } from "../lines.js";
+import { handoverPageLink } from "./take-in-session.js";
+
+const DAY = 24 * 60 * 60 * 1000;
+
+export interface SessionSharing {
+  /** An office's word: its default and requirement, or its handovers. A `set` is written to config.json. */
+  take(server: string, message: SessionSharingMessage | HandoversMessage): void;
+  /** The runner's link to `server` said its hello: it has OLD_SERVER_MS to say session-sharing. */
+  linked(server: string): void;
+  /** `server` sent a message of `type` that couldn't be read. */
+  unreadable(server: string, type: string): void;
+  /** The runner's link to `server` dropped. */
+  unlinked(server: string): void;
+  /**
+   * Whether a session in a repo of `projects` (ids, any case) goes to `server` now, with config.json's
+   * `sessionSharing` as it is; with no `projects`, whether any session might. Null until the server has said.
+   */
+  shares(server: string, chosen: boolean | null, projects?: readonly string[]): boolean | null;
+  /** Until when the session (its bare id) is askable for a handover made from it: Infinity while one is open, null for none. */
+  askableUntil(session: string, askableDays: number): number | null;
+  /** A hooks module connected: its lines from the offices' last words. */
+  rehooked(session: string): void;
+  /** Whether an office says the handover with take code `code` waits for this person. */
+  isWaiting(code: string): boolean;
+  /** The repos the waiting handover with take code `code` checks out, as its office says; null when it doesn't say. */
+  reposOf(code: string): { path: string; remote: string }[] | null;
+}
+
+export interface SessionSharingOptions {
+  /** runner/sharing.json. */
+  file: string;
+  /** The hooks modules connected now, by bare session id, each with its folder and how to send it a line. */
+  hooked(): Hooks[];
+  /** The projects a session in `cwd` may report as, by id in lower case (data-layer/home.ts candidatesOf). */
+  projectsOf(cwd: string): Promise<string[]>;
+  /** Writes config.json's `sessionSharing`. */
+  choose(on: boolean): Promise<void>;
+  log(text: string): void;
+  /** How long a server has after the runner's hello to say session-sharing; OLD_SERVER_MS when left out. */
+  oldServerMs?: number;
+}
+
+/** How long after the runner's hello a server that hasn't said session-sharing is taken for one from before it, whatever else it said. */
+export const OLD_SERVER_MS = 5000;
+
+type Kept = Record<string, { default: boolean; required: boolean; requiredRepos?: string[] }>;
+type Hooks = { session: string; cwd: string; send(line: DataLayerLine): void };
+
+const bare = (session: string) => session.replace(/^claude-code:/, "");
+// A take code as the office compares them: upper case, without its dash.
+const codeKey = (code: string) => code.replace("-", "").toUpperCase();
+
+export async function openSessionSharing(o: SessionSharingOptions): Promise<SessionSharing> {
+  const kept: Kept = ((await readJson(o.file)) as Kept | null) ?? {};
+  const handovers = new Map<string, HandoversMessage>();
+  // The servers from before session sharing this run linked to, and the wait for each to say.
+  const old = new Set<string>();
+  const waits = new Map<string, ReturnType<typeof setTimeout>>();
+  const stopWaiting = (server: string) => (clearTimeout(waits.get(server)), waits.delete(server));
+  const isOld = (server: string) => {
+    waits.delete(server);
+    // What it said before, it no longer says.
+    if (kept[server]) {
+      delete kept[server];
+      void save();
+    }
+    if (old.has(server)) return;
+    old.add(server);
+    o.log(`${server} didn't say session-sharing within ${o.oldServerMs ?? OLD_SERVER_MS} ms of the runner's hello, so it is taken for a server from before session sharing, and gets sessions as before unless config.json says off`);
+  };
+  // One write at a time, in order, each of `kept` as it is then.
+  let saving: Promise<void> = Promise.resolve();
+  const save = () =>
+    (saving = saving.then(() =>
+      writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err: Error) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)),
+    ));
+  const waitingLine = async (server: string, session: string, cwd: string): Promise<DataLayerLine> => {
+    const waiting = handovers.get(server)?.waiting ?? [];
+    const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
+    return {
+      type: "handovers-waiting",
+      server,
+      waiting: waiting.map((w) => {
+        const here = projects.includes(w.project.toLowerCase());
+        const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
+        return { from: w.from, code: w.code, repo: w.project.split("/").pop() || w.project, here, ...(link && { link }) };
+      }),
+    };
+  };
+  const rights = (server: string, session: string): DataLayerLine[] =>
+    (handovers.get(server)?.took ?? []).filter((t) => bare(t.session) === session).map((t) => ({ type: "ask-rights", v: PROTOCOL_VERSION, room: t.room, owner: t.owner, granted: t.granted, server }) satisfies AskRightsMessage & { server: string });
+  // The last waiting line asked for each session and office: one worked out later than a newer one is never sent.
+  const latest = new Map<string, number>();
+  let asked = 0;
+  const tell = (session: Hooks, server: string) => {
+    for (const line of rights(server, session.session)) session.send(line);
+    const key = `${session.session}\n${server}`;
+    const n = ++asked;
+    latest.set(key, n);
+    void waitingLine(server, session.session, session.cwd).then((line) => latest.get(key) === n && session.send(line));
+  };
+  return {
+    take(server, message) {
+      if (message.type === "handovers") {
+        handovers.set(server, message);
+        for (const session of o.hooked()) tell(session, server);
+        return;
+      }
+      stopWaiting(server);
+      old.delete(server);
+      const before = kept[server];
+      const requiredRepos = (message.requiredRepos ?? []).map((r) => r.toLowerCase()).sort();
+      if (before?.default !== message.default || before.required !== message.required || (before.requiredRepos ?? []).join("\n") !== requiredRepos.join("\n")) {
+        kept[server] = { default: message.default, required: message.required, ...(requiredRepos.length && { requiredRepos }) };
+        void save();
+      }
+      if (message.set !== undefined) void o.choose(message.set).then(() => o.log(`session sharing turned ${message.set ? "on" : "off"} on this computer from the floor`), (err: Error) => o.log(`session sharing couldn't be written to config.json: ${err.message}`));
+    },
+    linked(server) {
+      if (waits.has(server)) return;
+      const wait = setTimeout(() => isOld(server), o.oldServerMs ?? OLD_SERVER_MS);
+      wait.unref?.();
+      waits.set(server, wait);
+    },
+    unreadable(server, type) {
+      if (type !== "session-sharing") return;
+      // It does say session-sharing, in words this runner can't read: not from before, and nothing is known of what it wants.
+      stopWaiting(server);
+      old.delete(server);
+      o.log(`${server} sent a session-sharing this runner can't read, so sessions it hasn't said it takes stay held: update the Isoplan plugin`);
+    },
+    unlinked(server) {
+      stopWaiting(server);
+    },
+    shares(server, chosen, projects) {
+      const office = kept[server];
+      if (!office) return old.has(server) ? (chosen ?? true) : null;
+      const required = office.requiredRepos ?? [];
+      const requiredHere = projects ? projects.some((p) => required.includes(p.toLowerCase())) : required.length > 0;
+      return office.required || requiredHere || (chosen ?? office.default);
+    },
+    askableUntil(session, askableDays) {
+      let until: number | null = null;
+      for (const message of handovers.values())
+        for (const given of message.given) {
+          if (bare(given.session) !== session) continue;
+          const end = given.open ? Infinity : given.takenAt ? Date.parse(given.takenAt) + askableDays * DAY : null;
+          if (end !== null && (until === null || end > until)) until = end;
+        }
+      return until;
+    },
+    rehooked(session) {
+      const hooks = o.hooked().find((h) => h.session === session);
+      if (hooks) for (const server of handovers.keys()) tell(hooks, server);
+    },
+    isWaiting(code) {
+      for (const message of handovers.values()) if (message.waiting.some((w) => codeKey(w.code) === codeKey(code))) return true;
+      return false;
+    },
+    reposOf(code) {
+      for (const message of handovers.values()) for (const w of message.waiting) if (codeKey(w.code) === codeKey(code)) return w.repos ?? null;
+      return null;
+    },
+  };
+}
+
+// JSON from `file`, which may start with a byte order mark (as Windows PowerShell writes); null when missing or broken.
+const readJson = (file: string): Promise<unknown> => fs.readFile(file, "utf8").then((text) => JSON.parse(text.replace(/^\uFEFF/, "")) as unknown, () => null);
+
+let temps = 0;
+
+/** Writes `text` to `file` whole or not at all: to a file beside it, then renamed over it. */
+async function writeAtomically(file: string, text: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${++temps}.tmp`;
+  try {
+    await fs.writeFile(temp, text);
+    await fs.rename(temp, file);
+  } catch (err) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+/** Writes `sessionSharing` into the config.json at `file`, keeping everything else in it. */
+export async function writeSessionSharing(file: string, on: boolean): Promise<void> {
+  const text = await fs.readFile(file, "utf8").catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? "{}" : Promise.reject(err)));
+  const config = JSON.parse(text.replace(/^\uFEFF/, "")) as Record<string, unknown>;
+  config.sessionSharing = on;
+  await writeAtomically(file, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/**
+ * Session sharing on this computer, for the tray menu: the person's own choice (`on`), as config.json
+ * in `isoplanDir` says, else as the offices' defaults say (on when one shares by default, or none has
+ * said); whether every office requires it on (`required`); and, when they differ, whether some do
+ * (`some`), for all their repos or some.
+ */
+export async function sharingNow(isoplanDir: string): Promise<{ on: boolean; required: boolean; some: boolean }> {
+  const chosen = ((await readJson(path.join(isoplanDir, "config.json"))) as { sessionSharing?: unknown } | null)?.sessionSharing;
+  const offices = Object.values(((await readJson(path.join(isoplanDir, "runner", "sharing.json"))) as Kept | null) ?? {});
+  const required = offices.length > 0 && offices.every((o) => o.required);
+  const some = !required && offices.some((o) => o.required || !!o.requiredRepos?.length);
+  const fallback = offices.length === 0 || offices.some((o) => o.default);
+  return { on: typeof chosen === "boolean" ? chosen : fallback, required, some };
+}

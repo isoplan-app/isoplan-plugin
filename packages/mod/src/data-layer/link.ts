@@ -59,6 +59,9 @@ import {
   type DriveMessage,
   type DrivenMessage,
   type DrivePolicyMessage,
+  type HandoversMessage,
+  type SessionSharingChoiceMessage,
+  type SessionSharingMessage,
   type ExpertCreationProgressMessage,
   type ExpertCreationSuggestionMessage,
   type ExpertDefinitionMessage,
@@ -120,7 +123,8 @@ const OUTBOX_MAX_AGE_MS = 3600000;
 
 export interface LinkOptions {
   url: string;
-  hello: HelloMessage | RunnerHelloMessage;
+  /** Said at every connect; a function is asked again each time, so a reconnect says what holds now. */
+  hello: HelloMessage | RunnerHelloMessage | (() => HelloMessage | RunnerHelloMessage);
   emit: (line: DataLayerLine) => void;
   /** The least time between two messages of facts; a repair's full doesn't wait. */
   minIntervalMs?: number;
@@ -140,12 +144,16 @@ export interface LinkOptions {
   onMessage?: (message: ServerAsk) => void;
   /** Takes the server's drive requests and drive-policy; without it they are logged as not handled. */
   onDrive?: (message: DriveMessage | DrivePolicyMessage) => void;
+  /** Takes the server's session-sharing and handovers (isoplan-app#466), for a runner that said `sessionSharing`; without it, logged as not handled. */
+  onSharing?: (message: SessionSharingMessage | HandoversMessage) => void;
   /** Takes the server's expert record messages; without it, logged as not handled. */
   onExpertRecordMessages?: (message: ServerExpertRecordMessage) => void;
   /** Takes the server's expert creation suggestion messages; without it, logged as not handled. */
   onExpertCreationSuggestionMessages?: (message: ServerExpertCreationSuggestionMessage) => void;
   /** Told after every hello, once what waited in the outbox has gone. */
   onOpen?: () => void;
+  /** Told the type of each message the server sent that this data layer can't read, when it names one (isoplan-app#466: a session-sharing that doesn't parse still says the server takes it). */
+  onUnreadable?: (type: string) => void;
   /** Told each time the connection drops or is closed, before any reconnect. */
   onClose?: () => void;
   /**
@@ -196,7 +204,7 @@ export interface Link {
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
   /** A driven message, an expert record message or an expert creation suggestion's, sent now if the link is up; false when it is down, and the message is dropped. */
-  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage): boolean;
+  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
    * server too old to send one, which would read another repo's files as the session's own (#74).
@@ -218,9 +226,11 @@ export function createLink({
   onPairingEnded,
   onMessage,
   onDrive,
+  onSharing,
   onExpertRecordMessages,
   onExpertCreationSuggestionMessages,
   onOpen,
+  onUnreadable,
   onClose,
   filter = (facts) => facts,
   answered,
@@ -313,7 +323,8 @@ export function createLink({
       seq = 0;
       projects = null;
       stable = setTimeout(() => (refusals = 0), STABLE_MS);
-      send(token ? { ...hello, token } : hello);
+      const said = typeof hello === "function" ? hello() : hello;
+      send(token ? { ...said, token } : said);
       for (const { message, at } of outbox.splice(0)) if (Date.now() - at < OUTBOX_MAX_AGE_MS) send(message);
       sendFull();
       emit({ type: "status", server: url, state: "connected" });
@@ -423,6 +434,8 @@ export function createLink({
     const parsed = parseOfficeServerMessage(value);
     if (!parsed.ok) {
       emit({ type: "log", text: `the office server sent a message this data layer can't read (${parsed.kind}): ${parsed.error}` });
+      const type = (value as { type?: unknown } | null)?.type;
+      if (typeof type === "string") onUnreadable?.(type);
       return;
     }
     const message = parsed.message;
@@ -457,6 +470,8 @@ export function createLink({
       onMessage(message);
     } else if (onDrive && (message.type === "drive" || message.type === "drive-policy")) {
       onDrive(message);
+    } else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) {
+      onSharing(message);
     } else if (onExpertRecordMessages && SERVER_EXPERT_RECORD_TYPES.has(message.type)) {
       onExpertRecordMessages(message as ServerExpertRecordMessage);
     } else if (onExpertCreationSuggestionMessages && (message.type === "expert-creation-suggestion-dismissals" || message.type === "draft-office-wide-expert-creation-suggestion" || message.type === "create-expert-from-suggestion" || message.type === "expert-creation-suggestion-ended")) {

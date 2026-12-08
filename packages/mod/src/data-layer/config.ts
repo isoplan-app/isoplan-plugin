@@ -42,6 +42,14 @@ export interface Config {
   factsWaitSeconds: number;
   /** How often a session's hooks module tries the runner's pipe again while it can't be reached (src/pipe/client.ts). */
   runnerRetrySeconds: number;
+  /**
+   * Whether this machine's sessions go into the office (session sharing, isoplan-app#466): true or
+   * false, set from the tray menu or the floor; null takes the office's default from its plan. An
+   * office that requires it shares them whatever this says.
+   */
+  sessionSharing: boolean | null;
+  /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
+  handoverAskableDays: number;
 }
 
 export interface ConfigIo {
@@ -141,6 +149,8 @@ const ZERO_OFF = new Set(["lightsOffHours", "updateCheckHours"]);
 
 function fits(key: string, value: unknown, fallback: unknown): boolean {
   if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+  // Its default is null, the office's: the person's choice is true or false.
+  if (key === "sessionSharing") return value === null || typeof value === "boolean";
   if (typeof fallback === "number") {
     if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && (value as number) > 0;
     if (ZERO_OFF.has(key) && value === 0) return true;
@@ -175,7 +185,9 @@ function isWebSocketUrl(value: string): boolean {
 async function readJson(io: ConfigIo, p: string, optional = false): Promise<Record<string, unknown>> {
   if (optional && !(await io.stat(p))) return {};
   try {
-    const value: unknown = JSON.parse(await io.read(p));
+    // A byte order mark, as Windows PowerShell's Set-Content -Encoding utf8 writes, isn't JSON.
+    const text = await io.read(p);
+    const value: unknown = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   } catch (err) {
     // A broken override must not take the data layer down; a broken mod default is a bug to see.

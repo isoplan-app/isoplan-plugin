@@ -73,8 +73,8 @@ test("the commands say hello only as a repo on a fresh copy of the list: from a 
   list(file, [id(path.join(ws, "web"))], now);
   expect(await commandHome(ws, io, at)).toEqual({ home: expect.objectContaining({ id: id(path.join(ws, "web")) }) });
   list(file, ["github.com/team/other"], now);
-  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("No repo in this folder is one the office") });
-  expect(await commandHome(path.join(ws, "api"), io, at)).toEqual({ refused: expect.stringContaining("This repo isn't one the office") });
+  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("No repo in this folder is one the office"), unlisted: true });
+  expect(await commandHome(path.join(ws, "api"), io, at)).toEqual({ refused: expect.stringContaining("This repo isn't one the office"), unlisted: true });
   // A copy past its maximum age approves nothing.
   list(file, [id(path.join(ws, "web"))], now - 16 * MINUTE);
   expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("older than 15 minutes") });

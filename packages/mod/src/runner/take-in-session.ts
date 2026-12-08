@@ -1,0 +1,95 @@
+// Taking a handover in a fresh session with one click (isoplan-app#466). A brand-new session in the
+// handover's repo shows a link to the office's handover page in its status line (hooks/register.ts):
+// https://<office>/handover?id=<handover>&session=<session id>&key=<key>. The key is the HMAC of the
+// session id under the handover's link secret, which only its receiver's runners are sent (the
+// `handovers` message), so the link opens the page, and takes the handover there, for that session
+// alone. Accept on the page has the office send each of the receiver's runners a take-in-session
+// request; the runner whose pipe has that session submits `/isoplan:take <code>` as its next turn, as
+// it passes on a message the owner sends from the floor: an owner-message line to the session's hooks
+// module, which writes in the file the line names whether it went in (data-layer/owner-messages.ts).
+// It refuses a code or session of the wrong shape, a code no office says waits for this person, a
+// session whose Claude Code can't take a turn from a plugin, and a folder where a repo the handover
+// checks out has uncommitted changes to tracked files, so the page can say why. The take itself
+// checks the rest.
+
+import { createHmac, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { takenFrom } from "../data-layer/owner-messages.js";
+import { floorUrl } from "../lead/text.js";
+import type { MessageTaken } from "../lines.js";
+import type { Hooked } from "../pipe/server.js";
+
+/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
+export const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
+/** A Claude Code session id. */
+export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The link to the office's page for the handover `id`, for `session` (a bare id), or null when the session id isn't one. */
+export function handoverPageLink(server: string, id: string, session: string, linkSecret: string): string | null {
+  if (!SESSION_ID.test(session)) return null;
+  const key = createHmac("sha256", linkSecret).update(session).digest("base64url");
+  return `${floorUrl(server)}handover?${new URLSearchParams({ id, session, key })}`;
+}
+
+/** What came of a take: in, or waiting for the running turn; the session isn't on this machine; or why not. */
+export type TakeInSessionResult = { taken: true; queued?: true } | { notHere: true } | { problem: string };
+
+export interface TakeInSessionOptions {
+  /** The session's registered hooks module, or null. */
+  hooked(session: string): Hooked | null;
+  /** Where the hooks modules write whether they took the take. */
+  dir: string;
+  /** Whether an office says the handover with this take code waits for this person (session-sharing.ts). */
+  isWaiting(code: string): boolean;
+  /** Why the handover with take code `code` shouldn't be taken in the folder (handoff/take.ts uncommittedFor), or null. */
+  uncommitted(cwd: string, code: string): Promise<string | null>;
+  log(text: string): void;
+  /** How long the hooks module has to say, in ms. */
+  waitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const NOT_TAKEN: Record<Extract<MessageTaken, { taken: false }>["reason"], string> = {
+  "no-submit": "This session's Claude Code can't take a turn from Isoplan",
+  ended: "That session has ended, or carried on as a new one",
+  dropped: "Claude Code didn't let the take into the session",
+};
+
+/** Submits `/isoplan:take <code>` as the next turn of `session`, when it is open on this machine. */
+export function createTakeInSession(o: TakeInSessionOptions): (session: string, code: string) => Promise<TakeInSessionResult> {
+  return async (session, code) => {
+    if (!SESSION_ID.test(session) || !TAKE_CODE.test(code)) return { problem: "The link's session or code isn't one Isoplan makes." };
+    const hooked = o.hooked(session);
+    if (!hooked) return { notHere: true };
+    const command = `/isoplan:take ${code}`;
+    if (!hooked.messages) return { problem: `${NOT_TAKEN["no-submit"]}: type ${command} in it.` };
+    if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
+    const uncommitted = await o.uncommitted(hooked.cwd, code);
+    if (uncommitted) return { problem: uncommitted };
+    const file = path.join(o.dir, `${randomUUID()}.json`);
+    await fs.mkdir(o.dir, { recursive: true });
+    try {
+      hooked.send({ type: "owner-message", session, text: command, file });
+      const taken = await takenFrom(file, readOnce, o.sleep, o.waitMs);
+      if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
+      if (!taken.taken) return { problem: `${NOT_TAKEN[taken.reason]}: type ${command} in it.` };
+      o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
+      return taken.queued ? { taken: true, queued: true } : { taken: true };
+    } finally {
+      await fs.rm(file, { force: true }).catch(() => {});
+    }
+  };
+}
+
+// The file's JSON text, which goes once it is read; null while it isn't there or doesn't parse yet.
+async function readOnce(file: string): Promise<string | null> {
+  const text = await fs.readFile(file, "utf8").catch(() => null);
+  try {
+    JSON.parse(text ?? "");
+  } catch {
+    return null;
+  }
+  await fs.rm(file, { force: true }).catch(() => {});
+  return text;
+}

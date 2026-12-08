@@ -168,6 +168,25 @@ test("hooks: the status line names each office by its label, leaving out one tha
   ]);
 });
 
+test("hooks: a handover waiting for this person, in another repo, says to start a new session there, shared session or not, until it is taken (isoplan-app#466)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([
+    { type: "handovers-waiting", server: office, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] },
+    { type: "handovers-waiting", server: office, waiting: [] },
+  ]);
+  await stopped(h);
+  expect(h.status.slice(0, 2)).toEqual(["Isoplan: Handover from Ada: start a new session in shop to take it", undefined]);
+});
+
+test("hooks: a brand-new session in the handover's repo shows the link to its page, until its first turn (isoplan-app#466)", async () => {
+  const office = "wss://office.example/data-layer";
+  const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
+  const h = await start([{ type: "handovers-waiting", server: office, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }] }], { stays: true, version: { version: "2.1.320" }, submit: async () => ({}) });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe(`Isoplan: Handover from Ada · take it: ${link}`));
+  await hooks["turn.start"]!(h.$, { turnId: "turn-1" }, async () => ({}));
+  expect(h.status.at(-1)).toBe("Isoplan: Handover from Ada: start a new session in shop to take it");
+});
+
 test("hooks: in a repo the office doesn't take, Isoplan shows nothing: no status line and nothing in the transcript", async () => {
   const server = "ws://127.0.0.1:4747/data-layer";
   const h = await start([

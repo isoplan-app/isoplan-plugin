@@ -561,6 +561,7 @@ export function takePrompt(id: string, brief: string, setupLog: string | null, f
     ...opening,
     ...(setupLog ? [`The worktree's setup script failed; the end of its output is in ${setupLog}.`] : []),
     ...(failedRepos.length ? [`These repos in this folder couldn't be put on the handoff's branch, so check them first: ${failedRepos.join(", ")}.`] : []),
+    "Then investigate the code yourself, and confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins).",
     task ? "Then say what you take the task to be and what you would do first, and wait for me before changing anything." : "Then say where things stand and what you would do next, and wait for me before changing anything.",
   ].join(" ");
 }
@@ -985,6 +986,64 @@ async function resolved(run: RunGit, cwd: string, ref: string, timeoutMs: number
 }
 
 /**
+ * Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): the repo it is in has uncommitted
+ * changes to tracked files. Untracked files don't count: switching branches leaves them be. Null
+ * when it has none, or `cwd` isn't in a repo. For an office that doesn't say which repos the
+ * handover checks out; uncommittedFor when it does.
+ */
+export async function uncommittedHere(run: RunGit, cwd: string, timeoutMs: number): Promise<string | null> {
+  return uncommittedIn(run, cwd, timeoutMs, false);
+}
+
+/**
+ * Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): a repo the handover checks out
+ * there (checkoutHere) has uncommitted changes to tracked files: the folder's own repo, when the
+ * handover has one, and each of its repos under the folder that is there already. Changes in any
+ * other repo, the folder's own included when the handover doesn't check it out, don't count, nor do
+ * untracked files. Asked once the code is looked up, before anything changes and before the office
+ * marks the code used, so the handover still waits.
+ */
+export async function uncommittedFor(run: RunGit, cwd: string, repos: readonly { path: string; remote: string }[], timeoutMs: number, names: RemoteNames | null = null): Promise<string | null> {
+  const subs = repos.filter((r) => r.path !== ".");
+  const { at, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+  if (repos.some((r) => r.path === ".") && at) {
+    const own = await uncommittedIn(run, base, timeoutMs, false);
+    if (own) return own;
+  }
+  for (const sub of subs) {
+    if (badPath(sub.path)) continue;
+    const why = await uncommittedIn(run, path.join(base, sub.path), timeoutMs, true);
+    if (why) return why;
+  }
+  return null;
+}
+
+// Uncommitted changes to tracked files in the repo `dir` is in, or, `own`, the repo `dir` is the top
+// of: why the take changes nothing, else null, as for a folder that isn't there or in no such repo.
+async function uncommittedIn(run: RunGit, dir: string, timeoutMs: number, own: boolean): Promise<string | null> {
+  if (!(await fs.stat(dir).then((s) => s.isDirectory(), () => false))) return null;
+  const top = await run(["rev-parse", "--show-toplevel"], { cwd: dir, timeoutMs });
+  if (top.code !== 0 || (own && pathKey(top.stdout.trim()) !== pathKey(dir))) return null;
+  const status = await run(["status", "--porcelain", "--untracked-files=no"], { cwd: dir, timeoutMs });
+  if (status.code !== 0) return `git status failed in ${top.stdout.trim()}, so the handover wasn't taken: ${tail(status.stderr)}`;
+  if (!status.stdout.trim()) return null;
+  return `${top.stdout.trim()} has uncommitted changes to tracked files, so the handover wasn't taken and nothing was changed. Commit or stash them first, then take it again.`;
+}
+
+// Where the shortcut's checkout works: the top of the repo `cwd` is in (`at`), the handoff's repo
+// under the folder that `cwd` is in, if it is in one (`inside`), and the folder its repos are at.
+async function takeFolder<R extends { path: string; remote: string }>(run: RunGit, cwd: string, subs: readonly R[], timeoutMs: number, names: RemoteNames | null): Promise<{ at: string | null; inside: R | undefined; base: string }> {
+  const top = await run(["rev-parse", "--show-toplevel"], { cwd, timeoutMs });
+  const at = top.code === 0 ? top.stdout.trim() : null;
+  let inside: R | undefined;
+  for (const sub of at ? subs : []) {
+    if (pathKey(path.join(aboveOf(at!, sub.path), sub.path)) !== pathKey(at!)) continue;
+    if (await remoteFor(await remotesOf(run, at!, timeoutMs), sub.remote, names)) inside = sub;
+  }
+  return { at, inside, base: inside ? aboveOf(at!, inside.path) : (at ?? cwd) };
+}
+
+/**
  * The shortcut's checkout (/isoplan:take): the handoff's branch in the session's own folder, fetched
  * from the remote there that is the handoff's, with the repo's hooks off. A folder with uncommitted
  * changes to tracked files is left as it is, rather than carrying them over. A local branch of that
@@ -1001,15 +1060,8 @@ async function resolved(run: RunGit, cwd: string, ref: string, timeoutMs: number
 export async function checkoutHere(run: RunGit, cwd: string, handoff: Handoff, folder: string, timeoutMs: number, { cloneFrom = onTheWire, names = null }: { cloneFrom?: (remote: string) => boolean; names?: RemoteNames | null } = {}): Promise<{ failures: Failure[]; remote: string | null; dir: string }> {
   const repo = handoff.repos.find((r) => r.path === ".");
   const subs = byDepth(handoff.repos.filter((r) => r.path !== "."));
+  const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
   const refused = (output: string, remote: string | null = null) => ({ failures: [{ step: "checkout" as const, output: tail(output) }], remote, dir: at ?? cwd });
-  const top = await run(["rev-parse", "--show-toplevel"], { cwd, timeoutMs });
-  const at = top.code === 0 ? top.stdout.trim() : null;
-  let inside: HandoffRepo | undefined;
-  for (const sub of at ? subs : []) {
-    if (pathKey(path.join(aboveOf(at!, sub.path), sub.path)) !== pathKey(at!)) continue;
-    if (await remoteFor(await remotesOf(run, at!, timeoutMs), sub.remote, names)) inside = sub;
-  }
-  const base = inside ? aboveOf(at!, inside.path) : (at ?? cwd);
   let remote: string | null = null;
   if (repo) {
     const own = at ? await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names) : { error: `${cwd} isn't in a git repo.`, remote: null };

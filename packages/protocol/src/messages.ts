@@ -288,6 +288,9 @@ export const HelloMessageSchema = z
  * flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
  * it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
  * runner that didn't say it.
+ * `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
+ * config.json, or null while it takes the office's default. A runner that says it, either way, takes
+ * the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -307,6 +310,7 @@ export const RunnerHelloMessageSchema = z.object({
   taskStarts: z.literal(true).optional(),
   employees: z.literal(true).optional(),
   employeeBuilder: z.literal(true).optional(),
+  sessionSharing: z.boolean().nullable().optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -423,6 +427,9 @@ export const ReplyMessageSchema = z.discriminatedUnion("kind", [
   z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("owner-message"), queued: z.literal(true).optional() }),
   // The handoff's session is in front in Orca now (protocol 0.3.8); one that couldn't be is refused `unavailable`.
   z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("focus") }),
+  // The take went into the session as its next turn (isoplan-app#466), `queued` behind its running
+  // turn; `notHere`: the session isn't open on this machine. One that couldn't is refused `unavailable`.
+  z.object({ type: z.literal("reply"), v: Version, id: RequestId, kind: z.literal("take-in-session"), queued: z.literal(true).optional(), notHere: z.literal(true).optional() }),
 ]);
 
 /**
@@ -2365,6 +2372,17 @@ export const EmployeeBuilderRequestMessageSchema = z
     fitsInOneMessage(message, context);
   });
 
+/**
+ * A runner's session sharing choice now (isoplan-app#466): config.json's `sessionSharing`, true,
+ * false or null for the office's default. Sent when it changes, so the floor's Settings show it;
+ * every hello says it too. Only from a runner whose hello says `sessionSharing`.
+ */
+export const SessionSharingChoiceMessageSchema = z.object({
+  type: z.literal("session-sharing-choice"),
+  v: Version,
+  on: z.boolean().nullable(),
+});
+
 export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   RunnerHelloMessageSchema,
@@ -2380,6 +2398,7 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AskCheckMessageSchema,
   AskedAckMessageSchema,
   DrivenMessageSchema,
+  SessionSharingChoiceMessageSchema,
   AskExpertMessageSchema,
   ExpertCreationSuggestionMessageSchema,
   RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -2537,6 +2556,18 @@ export const RequestMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("focus"),
     handoff: HandoffId,
   }),
+  // The receiver pressed Accept on the handover's page (isoplan-app#466), opened from the status line
+  // of `session`, a bare Claude Code session id: the runner submits `/isoplan:take <code>` as that
+  // session's next turn, if the session is open on its machine. Sent to each of the receiver's runners
+  // whose hello says `sessionSharing`.
+  z.object({
+    type: z.literal("request"),
+    v: Version,
+    id: RequestId,
+    kind: z.literal("take-in-session"),
+    session: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+    code: z.string().min(1).max(20),
+  }),
 ]);
 
 /**
@@ -2598,12 +2629,21 @@ export const HandOverReadyMessageSchema = z.object({
   to: Account,
 });
 
-/** The sender's hand-over reached the room: `to` is the receiver the server found for the name given. */
+/**
+ * The sender's hand-over reached the room: `to` is the receiver the server found for the name given.
+ * `notice` (isoplan-app#466), from a server that sends it: how the receiver is told, or, when the
+ * office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
+ * the link that invites them to join the office, while it is the sender's to pass on (the email
+ * didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
+ * session's transcript.
+ */
 export const HandedOverMessageSchema = z.object({
   type: z.literal("handed-over"),
   v: Version,
   handoff: HandoffId,
   to: Account,
+  notice: z.string().min(1).max(2000).optional(),
+  invite: z.string().min(1).max(2000).optional(),
 });
 
 /**
@@ -2654,6 +2694,60 @@ export const AskRightsMessageSchema = z.object({
   owner: Account,
   granted: z.boolean(),
 });
+
+/**
+ * The handovers of a runner's person (isoplan-app#466), the whole list each time: sent to each of
+ * their runners after its hello, and whenever one of them changes. `waiting`: offered to them by
+ * someone else, not taken yet, with the take code, the giver's name and the project (repo) it is in,
+ * for the status line of their sessions, and `linkSecret`, from which the runner makes the key of
+ * each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
+ * that key opens the page, and takes the handover there, for that session alone, while it waits;
+ * and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
+ * changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+ * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
+ * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
+ * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+ * Sent only to a runner whose hello says `sessionSharing`.
+ */
+export const HandoversMessageSchema = z.object({
+  type: z.literal("handovers"),
+  v: Version,
+  waiting: z
+    .array(
+      z.object({
+        id: HandoffId,
+        from: z.string(),
+        code: z.string().min(1).max(20),
+        project: z.string().min(1).max(500),
+        linkSecret: z.string().min(16).max(200),
+        task: z.boolean(),
+        repos: z.array(HandoffRepoSchema.pick({ path: true, remote: true })).max(100).optional(),
+      }),
+    )
+    .max(500),
+  given: z.array(z.object({ id: HandoffId, session: z.string().min(1), open: z.boolean(), takenAt: z.string().optional() })).max(500),
+  took: z.array(z.object({ id: HandoffId, session: z.string().min(1), room: z.string().min(1), owner: Account, granted: z.boolean() })).max(500),
+});
+
+/**
+ * Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0015): whether
+ * their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
+ * and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
+ * offices, and `required` when every office on the server requires it. Sent to each runner first,
+ * at once after its hello, before anything else, so a runner that hears something else first, or
+ * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
+ * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
+ * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+ */
+export const SessionSharingMessageSchema = z.object({
+  type: z.literal("session-sharing"),
+  v: Version,
+  default: z.boolean(),
+  required: z.boolean(),
+  requiredRepos: z.array(z.string().min(1).max(500)).max(5000).optional(),
+  set: z.boolean().optional(),
+});
+
 
 /**
  * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -3716,6 +3810,8 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   DropMessageSchema,
   AskedMessageSchema,
   AskRightsMessageSchema,
+  HandoversMessageSchema,
+  SessionSharingMessageSchema,
   DriveMessageSchema,
   DrivePolicyMessageSchema,
   ExpertRightsMessageSchema,
@@ -3815,6 +3911,9 @@ export type AskCheckMessage = z.infer<typeof AskCheckMessageSchema>;
 export type AskedMessage = z.infer<typeof AskedMessageSchema>;
 export type AskedAckMessage = z.infer<typeof AskedAckMessageSchema>;
 export type AskRightsMessage = z.infer<typeof AskRightsMessageSchema>;
+export type HandoversMessage = z.infer<typeof HandoversMessageSchema>;
+export type SessionSharingMessage = z.infer<typeof SessionSharingMessageSchema>;
+export type SessionSharingChoiceMessage = z.infer<typeof SessionSharingChoiceMessageSchema>;
 export type OfficeServerMessage = z.infer<typeof OfficeServerMessageSchema>;
 export type WelcomeMessage = z.infer<typeof WelcomeMessageSchema>;
 export type DrivePermissions = z.infer<typeof DrivePermissionsSchema>;
