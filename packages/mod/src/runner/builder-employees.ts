@@ -8,8 +8,8 @@
 //   again is answered again with nothing written.
 // - It is refused in words, the file left as it was, when its key is held here by an expert, an
 //   employee made with the card, or another builder-made employee (from another office server, since
-//   a key is unique on its own), a trial run of one kept here included; when this computer holds the employee under another key; when the
-//   job holds a step this computer can't run yet; or when the check finds a problem, with this
+//   a key is unique on its own), a trial run of one kept here included; when this computer holds the employee under another key; or when
+//   the check finds a problem, with this
 //   computer's connected tools (connected-tools-here.ts) once they are read. A save this computer
 //   already holds from that office isn't checked again: only its `on` is written. Every refusal is
 //   secret-checked first: a match says only that the runner log has it, and while the patterns can't
@@ -22,7 +22,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { checkFlowchartJob, employeeDisplayName, expertDisplayName, JobScheduleSchema, MAX_DETAIL_LENGTH, PROTOCOL_VERSION, type EmployeeId, type ConnectedTool, type EmployeeJobAppliedMessage, type EmployeeJobMessage } from "@isoplan/protocol";
-import { builderEmployeeFilePath, isBuilderEmployeeFileText, parseBuilderEmployeeFile, whyTheJobCantRunHere, writeBuilderEmployeeFile, type BuilderEmployeeFile } from "./builder-employee-file.js";
+import { builderEmployeeFilePath, isBuilderEmployeeFileText, parseBuilderEmployeeFile, writeBuilderEmployeeFile, type BuilderEmployeeFile } from "./builder-employee-file.js";
 import { scheduledAfter } from "./employee-schedule.js";
 import { readJson } from "./expert-state.js";
 import { UNREADABLE } from "./scan.js";
@@ -112,7 +112,7 @@ export function createBuilderEmployees(o: BuilderEmployeesOptions): BuilderEmplo
   }
 
   // Why the job can't run here, in words, or null.
-  const whyNotThisJob = async (m: EmployeeJobMessage): Promise<string | null> => whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, (await o.connectedTools()) ?? undefined)[0]?.says ?? null;
+  const whyNotThisJob = async (m: EmployeeJobMessage): Promise<string | null> => checkFlowchartJob(m.job, (await o.connectedTools()) ?? undefined)[0]?.says ?? null;
 
   // The next scheduled time of a job that is on.
   function nextRunAt(f: BuilderEmployeeFile): string | undefined {

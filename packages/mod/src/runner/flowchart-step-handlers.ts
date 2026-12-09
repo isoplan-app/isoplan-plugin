@@ -1,14 +1,17 @@
 // What runs one step of a flowchart job for the walker (flowchart-walker.ts), by kind: the interface
 // every kind's handler meets, and the table from kind to handler. A for each is the walker's own,
 // since it moves the path itself. Each later kind adds its handler here: AI and tool steps
-// (flowchart-step-ai.ts, flowchart-step-tool.ts), review steps (flowchart-step-review.ts), and get,
-// set, remove and feedback steps (isoplan-app#452).
+// (flowchart-step-ai.ts, flowchart-step-tool.ts), review steps (flowchart-step-review.ts), get, set
+// and remove steps (flowchart-step-storage.ts), and feedback steps (flowchart-step-feedback.ts).
 
 import type { FlowchartJob, FlowchartStep, FlowchartStepKind, ReviewStep, RunRecordValue } from "@isoplan/protocol";
 import type { JobLimit } from "./employee-run.js";
 import { aiStepHandler } from "./flowchart-step-ai.js";
+import type { EmployeeStorageClient } from "./employee-storage-client.js";
+import { feedbackStepHandler } from "./flowchart-step-feedback.js";
 import type { StepForkDeps } from "./flowchart-step-fork.js";
 import { LOGIC_STEP_HANDLERS } from "./flowchart-step-logic.js";
+import { storageStepHandlers } from "./flowchart-step-storage.js";
 import { toolStepHandler } from "./flowchart-step-tool.js";
 import type { FlowchartValues } from "./flowchart-run-state.js";
 
@@ -50,7 +53,13 @@ export type StepHandler<S extends FlowchartStep = FlowchartStep> = (c: StepConte
 
 export type StepHandlers = { [K in FlowchartStepKind]?: StepHandler<Extract<FlowchartStep, { kind: K }>> };
 
-/** The handlers of every kind this computer runs: AI and tool steps, as forks of the employee's trunk, when `forks` is given; review steps by `review` (flowchart-step-review.ts), when given. */
-export function flowchartStepHandlers(forks?: StepForkDeps, review?: StepHandler<ReviewStep>): StepHandlers {
-  return { ...LOGIC_STEP_HANDLERS, ...(forks && { ai: aiStepHandler(forks), tool: toolStepHandler(forks) }), ...(review && { review }) };
+/** The handlers of every kind this computer runs: AI and tool steps, as forks of the employee's trunk, when `forks` is given; review steps by `review` (flowchart-step-review.ts), and get, set and remove steps through `storage`, when given; with both, feedback steps, and AI steps told what they learned. */
+export function flowchartStepHandlers(forks?: StepForkDeps, review?: StepHandler<ReviewStep>, storage?: EmployeeStorageClient): StepHandlers {
+  return {
+    ...LOGIC_STEP_HANDLERS,
+    ...(forks && { ai: aiStepHandler(forks, storage), tool: toolStepHandler(forks) }),
+    ...(review && { review }),
+    ...(storage && storageStepHandlers(storage)),
+    ...(forks && storage && { feedback: feedbackStepHandler(forks, storage) }),
+  };
 }

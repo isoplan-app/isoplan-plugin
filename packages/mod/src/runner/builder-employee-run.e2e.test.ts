@@ -256,13 +256,19 @@ async function rig() {
       connectedTools: () => connected.current(),
       send: (_server, m) => link?.sendNow(m) ?? false,
       scan,
+      check: async () => ({ ok: true }),
       env,
       log,
       now: () => clock.t,
       tickMs: null,
     });
     await runs.start();
-    link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: registry, defaults: async () => computerJobDefaultsOf(settings.employees), connectedTools: connected, reviews: runs.reviews, runs, records: runs.records, send: (m) => (office.push(m), true), log, checkMs: 3600000 });
+    link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: registry, defaults: async () => computerJobDefaultsOf(settings.employees), connectedTools: connected, reviews: runs.reviews, runs, records: runs.records, storage: runs.storage, send: (m) => {
+        office.push(m);
+        // The office has nothing kept of what a step learned.
+        if (m.type === "employee-storage-request") setImmediate(() => c.take({ type: "employee-storage-answer", v: PROTOCOL_VERSION, id: m.id, revision: 0 }));
+        return true;
+      }, log, checkMs: 3600000 });
     link.onOpen();
     // The office's first directory says it takes builder-made employees.
     c.take({ ...directoryOf([]), employees: true, employeeBuilder: true });

@@ -16,6 +16,14 @@ Its own examples:
 
 {{examples}}
 
+What it learned from its owner's corrections. Rules:
+
+{{learnedRules}}
+
+Examples:
+
+{{learnedExamples}}
+
 The tools it may use: {{tools}}.
 The experts it may ask with ask_expert: {{experts}}.
 Its repo, a read clone on this computer: {{repo}}.

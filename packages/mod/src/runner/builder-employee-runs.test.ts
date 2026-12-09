@@ -97,8 +97,10 @@ async function setUp() {
       expertSubject: () => "none",
       ask: async () => "No experts here.",
       connectedTools: () => [],
-      send: (_server, m) => (sent.push(m), true),
+      // The office has nothing kept of what a step learned.
+      send: (_server, m) => (sent.push(m), m.type === "employee-storage-request" && setImmediate(() => runs.storage.answered(SERVER, { type: "employee-storage-answer", v: PROTOCOL_VERSION, id: m.id, revision: 0 })), true),
       scan: async () => null,
+      check: async () => ({ ok: true }),
       env,
       log: () => {},
       now: () => clock.t,

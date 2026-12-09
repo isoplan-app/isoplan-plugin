@@ -940,12 +940,13 @@ async function worker(): Promise<number> {
     connectedTools: () => connectedTools.current(),
     send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
     scan: scanText,
+    check: checkBeforeItLeaves,
     track: registry.track,
     log,
   });
   await builderEmployeeRuns.start();
   answering.forEach((office, index) => {
-    builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: builderEmployees, defaults: async () => computerJobDefaultsOf((await settings()).employees), connectedTools, reviews: builderEmployeeRuns.reviews, runs: builderEmployeeRuns, records: builderEmployeeRuns.records, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
+    builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: builderEmployees, defaults: async () => computerJobDefaultsOf((await settings()).employees), connectedTools, reviews: builderEmployeeRuns.reviews, runs: builderEmployeeRuns, records: builderEmployeeRuns.records, storage: builderEmployeeRuns.storage, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
   });
   const drive: Driver = createDriver({
     claudeDir,

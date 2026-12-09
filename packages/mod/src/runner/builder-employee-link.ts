@@ -26,6 +26,8 @@
 // - The record of each run (flowchart-run-record.ts) goes through `sendNow` as it is cut, and every
 //   piece the office hasn't got again after each connection's first directory;
 //   `employee-run-record-received` goes to it.
+// - A run's requests to its employee's storage (employee-storage-client.ts) go through `sendNow`;
+//   each `employee-storage-answer` goes to it.
 // - Every message is parsed with its protocol schema before it is sent; one that fails is logged and
 //   not sent.
 
@@ -35,6 +37,7 @@ import type { BuilderEmployeeRuns } from "./builder-employee-runs.js";
 import type { BuilderEmployees } from "./builder-employees.js";
 import type { ConnectedToolsHere } from "./connected-tools-here.js";
 import type { EmployeesSettings } from "./employee.js";
+import type { EmployeeStorageClient } from "./employee-storage-client.js";
 import type { ExpertRecordLink } from "./expert-record-link.js";
 import type { FlowchartRunRecords } from "./flowchart-run-record.js";
 import type { FlowchartReviews } from "./flowchart-step-review.js";
@@ -51,7 +54,7 @@ export const computerJobDefaultsOf = (s: EmployeesSettings): ComputerJobDefaults
 
 export interface BuilderEmployeeLinkOptions {
   server: string;
-  recordLink: Pick<ExpertRecordLink, "directory" | "onDirectory" | "onEmployeeBuilderMessage">;
+  recordLink: Pick<ExpertRecordLink, "open" | "directory" | "onDirectory" | "onEmployeeBuilderMessage">;
   employees: Pick<BuilderEmployees, "apply" | "listed">;
   defaults: () => Promise<ComputerJobDefaults>;
   connectedTools: Pick<ConnectedToolsHere, "refresh" | "current" | "onChange">;
@@ -61,6 +64,8 @@ export interface BuilderEmployeeLinkOptions {
   runs?: Pick<BuilderEmployeeRuns, "runNow" | "trialRun" | "trialRunsListed">;
   /** The record of its runs; without it, what the office says of it is logged as not handled. */
   records?: Pick<FlowchartRunRecords, "linked" | "received">;
+  /** Its runs' requests to their employee's storage; without it, an answer is logged as not handled. */
+  storage?: Pick<EmployeeStorageClient, "answered">;
   send: (m: RunnerEmployeeBuilderMessage) => boolean;
   log: (text: string) => void;
   checkMs: number;
@@ -83,7 +88,10 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
   let saidBadDefaults: string | null = null;
   let lastTools: string | null = null;
 
-  const open = () => !stopped && says === true;
+  // Until this connection's directory listeners run, which wait in the record link's order (behind an
+  // expert's clone, say), the directory the record link has taken already says it: a run's requests
+  // to its employee's storage, and their answers, don't wait for them.
+  const open = () => !stopped && (says ?? (o.recordLink.open() && o.recordLink.directory()?.employeeBuilder === true)) === true;
 
   async function sendDefaults() {
     if (!open()) return;
@@ -178,6 +186,9 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
       case "employee-run-record-received":
         if (!o.records) return o.log(`${o.server} said it has a piece of a run's record, which isn't handled on this computer yet`);
         return void o.records.received(o.server, m).catch((err: Error) => o.log(`couldn't let go of piece ${m.n} of run ${m.run}'s record: ${err.message}`));
+      case "employee-storage-answer":
+        if (!o.storage) return o.log(`${o.server} answered a request to an employee's storage, which isn't handled on this computer yet`);
+        return o.storage.answered(o.server, m);
     }
   });
 

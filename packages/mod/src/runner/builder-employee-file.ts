@@ -10,8 +10,6 @@
 // - Parsed with the protocol's schemas: plain checks, no I/O, a newer version refused, the first bad
 //   field named with why.
 // - Written whole with writeJson, so a reader never sees half of it.
-// - Until storage and the feedback step are built (isoplan-app#452), a job holding a get, set, remove
-//   or feedback step is refused in words (`whyTheJobCantRunHere`).
 
 import path from "node:path";
 import { EmployeeIdSchema, EmployeeSaveIdSchema, ExpertNameSchema, FlowchartJobSchema, type EmployeeId, type EmployeeSaveId, type FlowchartJob } from "@isoplan/protocol";
@@ -31,9 +29,6 @@ export interface BuilderEmployeeFile {
 
 export type ParsedBuilderEmployee = { ok: true; employee: BuilderEmployeeFile } | { ok: false; field: string; reason: string };
 
-// The kinds of step this runner can't run yet: isoplan-app#452 builds them.
-const KINDS_NOT_RUN_HERE_YET: ReadonlySet<string> = new Set(["get", "set", "remove", "feedback"]);
-
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
@@ -44,12 +39,6 @@ export function isBuilderEmployeeFileText(text: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** Why the Isoplan app on this computer can't run `job`, in words, or null when it can. */
-export function whyTheJobCantRunHere(job: FlowchartJob): string | null {
-  const step = job.steps.find((s) => KINDS_NOT_RUN_HERE_YET.has(s.kind));
-  return step ? `The step "${step.title}" is a ${step.kind} step, which the Isoplan app on this computer can't run yet.` : null;
 }
 
 /** `text` as the job file named `fileName`, whose base name is the employee's key. */
@@ -75,8 +64,6 @@ export function parseBuilderEmployeeFile(text: string, fileName: string): Parsed
     const issue = job.error.issues[0]!;
     return bad(["job", ...issue.path].join("."), issue.code === "invalid_type" && issue.input === undefined ? "is required" : issue.message);
   }
-  const why = whyTheJobCantRunHere(job.data);
-  if (why) return bad("job.steps", why);
   return { ok: true, employee: { version: 2, server: o.server, employee: o.employee as EmployeeId, save: o.save as EmployeeSaveId, on: o.on, job: job.data } };
 }
 

@@ -35,18 +35,20 @@
 // - One object holds each run, for its walks, its restart, its review steps and its record alike.
 // - An employee about to be removed is stopped first, its run under way ended and its trunk's
 //   transcripts deleted; one whose job changed has its trunk and schedule told.
+// - Its get, set, remove and feedback steps, and its AI steps reading what they learned, ask its
+//   storage on its office (employee-storage-client.ts), through that office's link.
 
 import fs from "node:fs";
 import path from "node:path";
 import { checkFlowchartJob, JOB_BUILT_IN_TOOLS, JobScheduleSchema, MAX_DETAIL_LENGTH, PROTOCOL_VERSION, type ConnectedTool, type EmployeeId, type EmployeeRunNowMessage, type EmployeeRunStartedMessage, type EmployeeTrialRunMessage, type FlowchartJob, type Job } from "@isoplan/protocol";
 import type { RunGit } from "../handoff/git.js";
-import { whyTheJobCantRunHere } from "./builder-employee-file.js";
 import type { BuilderEmployees } from "./builder-employees.js";
 import { trunkJobOfBuilderEmployee } from "./builder-employee-trunk.js";
 import { openLedger, type Ledger } from "./caps.js";
 import type { Spawn, Track } from "./claude.js";
 import { dayTokensSpent, type RunOutcome } from "./employee-run.js";
 import { createEmployeeRuns, type EmployeeRuns } from "./employee-runs.js";
+import { createEmployeeStorageClient, type EmployeeStorageClient } from "./employee-storage-client.js";
 import type { EmployeeTools } from "./employee-tools.js";
 import { createEmployeeTrunk, type EmployeeSettings, type EmployeeTrunk, type TrunkJob } from "./employee.js";
 import { createHealthLog } from "./expert-health.js";
@@ -59,6 +61,7 @@ import { createFlowchartReviews, type FlowchartReviews } from "./flowchart-step-
 import { createFlowchartTrialRuns, type TrialRunForks } from "./flowchart-trial-run.js";
 import { flowchartLimitsOf, walkFlowchartRun, type WalkOutcome } from "./flowchart-walker.js";
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
+import type { CheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js";
 import { createWhatWasLearnedForOneExpert, type WhatWasLearnedBinding } from "./what-was-learned-for-one-expert.js";
 
 /** A builder-made employee has no expert record, so what its trunk learned is tied to none. */
@@ -99,6 +102,8 @@ export interface BuilderEmployeeRunsOptions {
   /** Sends one message of the family to office `server` now; false when its link didn't take it. */
   send: (server: string, m: RunnerEmployeeBuilderMessage) => boolean;
   scan: (text: string) => Promise<string | null>;
+  /** The secret and personal-data check, for what a feedback step learned before it goes to the office. */
+  check: (thing: { text: string; files: { path: string }[] }) => Promise<CheckBeforeItLeaves>;
   spawn?: Spawn;
   env?: Record<string, string | undefined>;
   track?: Track;
@@ -123,6 +128,8 @@ export interface BuilderEmployeeRuns {
   reviews: FlowchartReviews;
   /** The record of each run, kept until its office has it: each office's link takes it. */
   records: FlowchartRunRecords;
+  /** Its runs' requests to their employee's storage: each office's link hands it the answers. */
+  storage: EmployeeStorageClient;
   get(key: string): BuilderEmployeeRunning | null;
   /** Office `server`'s Run now: the run started, or refused. */
   runNow(server: string, m: EmployeeRunNowMessage): Promise<EmployeeRunStartedMessage>;
@@ -189,6 +196,15 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
     scan: o.scan,
     log: o.log,
   });
+  const storage = createEmployeeStorageClient({
+    employeesDir: o.employeesDir,
+    employeeOfRun,
+    storageWaitSeconds: async () => (await o.settings()).employees.storageWaitSeconds,
+    send: o.send,
+    scan: o.scan,
+    check: o.check,
+    log: o.log,
+  });
   const readRun = (dir: string) => opened.get(dir) ?? (opened.set(dir, readFlowchartRun(dir, o.log, records.lineAdded)), opened.get(dir)!);
   // How a walk that didn't leave its run for the next start ended, as the run's record says it.
   const endedOf = (w: Exclude<WalkOutcome, { outcome: "left" }>): RunEnded => ({ at: iso(now()), how: w.outcome, ...(w.outcome === "stopped" && { limit: w.limit }) });
@@ -227,6 +243,7 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
     account: o.account,
     connectedTools: o.connectedTools,
     toolOnlyReads,
+    storage,
     whyNotThisKey: (server, employee, key) => o.employees.whyNotThisKey(server, employee, key),
     runUnderWay,
     forks: trialRunForks,
@@ -373,7 +390,7 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
     const dir = o.employees.dir(key);
     const ledger = await openLedger(path.join(dir, "ledger.json"));
     const trunk = await trunkIn(key, () => file().server, dir, (model) => trunkJobOfBuilderEmployee(file(), dir, model), ledger);
-    const handlers = flowchartStepHandlers({ ...forksOf(trunk, dir, file().server, key), ask: (run, expert, question, deadline) => o.ask(file().server, key, run, expert, question, deadline) }, (c) => reviews.handler(c));
+    const handlers = flowchartStepHandlers({ ...forksOf(trunk, dir, file().server, key), ask: (run, expert, question, deadline) => o.ask(file().server, key, run, expert, question, deadline) }, (c) => reviews.handler(c), storage);
     let r: Running;
     // The run it started last, however long ago: its drafts that still wait hold back the next.
     let lastRun: string | null = null;
@@ -487,6 +504,7 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
     },
     reviews,
     records,
+    storage,
     get: (key) => running.get(key) ?? null,
     async runNow(server, m) {
       const answer = (more: { run: string } | { refused: "not-yours" | "no-job-here" | "run-under-way" } | { refused: "cannot-run"; says: string }): EmployeeRunStartedMessage => ({ type: "employee-run-started", v: PROTOCOL_VERSION, id: m.id, employee: m.employee, ...more });
@@ -495,7 +513,7 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
       if (!here) return answer({ refused: "no-job-here" });
       const r = running.get(here.key);
       if (runUnderWay(here.key) || trials.underWay(here.key)) return answer({ refused: "run-under-way" });
-      const why = whyTheJobCantRunHere(here.file.job) ?? checkFlowchartJob(here.file.job, o.connectedTools() ?? undefined)[0]?.says ?? (r ? null : NOT_RUNNING_HERE);
+      const why = checkFlowchartJob(here.file.job, o.connectedTools() ?? undefined)[0]?.says ?? (r ? null : NOT_RUNNING_HERE);
       if (why) return answer({ refused: "cannot-run", says: why.slice(0, MAX_DETAIL_LENGTH) });
       // Its trunk grounded for its job as saved, off or on: asking starts a grounding that is due.
       if (!(await r!.trunk.readyForARun())) {

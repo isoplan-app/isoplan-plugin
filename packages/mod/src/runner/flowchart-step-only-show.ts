@@ -13,6 +13,7 @@
 import { WAY_OUT, type AiStep, type FlowchartValue, type InATrialRun, type ReviewStep, type RunRecordValue, type ToolStep } from "@isoplan/protocol";
 import { listOrNone } from "./builder-employee-prompts.js";
 import { loadEmployeePrompt } from "./employee.js";
+import type { EmployeeStorageClient } from "./employee-storage-client.js";
 import { forkAnAiStep } from "./flowchart-step-ai.js";
 import type { StepForkDeps } from "./flowchart-step-fork.js";
 import { flowchartStepHandlers, type StepHandler, type StepHandlers, type StepResult } from "./flowchart-step-handlers.js";
@@ -37,23 +38,23 @@ export const onlyShownToolStep: StepHandler<ToolStep> = (c) => {
 };
 
 /** An AI step that only shows: allowed only its tools that only read, told of the others. */
-export function onlyShownAiStep(d: StepForkDeps, toolOnlyReads: (name: string) => boolean): StepHandler<AiStep> {
+export function onlyShownAiStep(d: StepForkDeps, storage: EmployeeStorageClient, toolOnlyReads: (name: string) => boolean): StepHandler<AiStep> {
   return async (c) => {
     const { step } = c;
     const heldBack = step.tools.filter((t) => !toolOnlyReads(t));
     const commands = step.runsCommandsAndWritesFiles === true;
     const more = heldBack.length > 0 || commands ? `\n\n${fill(await loadEmployeePrompt(d.appDir, "employee-flowchart-step-only-show"), { withheld: listOrNone(heldBack), commands: commands ? "yes" : "no" })}` : "";
     const { runsCommandsAndWritesFiles: _, ...rest } = step;
-    const r: StepResult = await forkAnAiStep(d, c, { ...rest, tools: step.tools.filter(toolOnlyReads) }, more);
+    const r: StepResult = await forkAnAiStep(d, storage, c, { ...rest, tools: step.tools.filter(toolOnlyReads) }, more);
     return "wayOut" in r ? { ...r, onlyShown: true } : r;
   };
 }
 
-/** The handlers of a trial run: each AI and tool step does what `stepsInTrialRun` says (absent: only show), the rest as in a real run. */
-export function trialRunStepHandlers(forks: StepForkDeps, review: StepHandler<ReviewStep>, stepsInTrialRun: Readonly<Record<string, InATrialRun>>, toolOnlyReads: (name: string) => boolean): StepHandlers {
-  const real = flowchartStepHandlers(forks, review);
+/** The handlers of a trial run: each AI and tool step does what `stepsInTrialRun` says (absent: only show), the rest as in a real run; get, set and remove steps see it is a trial run (flowchart-step-storage.ts), and a feedback step works for real. */
+export function trialRunStepHandlers(forks: StepForkDeps, review: StepHandler<ReviewStep>, storage: EmployeeStorageClient, stepsInTrialRun: Readonly<Record<string, InATrialRun>>, toolOnlyReads: (name: string) => boolean): StepHandlers {
+  const real = flowchartStepHandlers(forks, review, storage);
   const onlyShows = (step: string) => stepsInTrialRun[step] !== "do-it";
-  const ai = onlyShownAiStep(forks, toolOnlyReads);
+  const ai = onlyShownAiStep(forks, storage, toolOnlyReads);
   return {
     ...real,
     ai: (c) => (onlyShows(c.step.id) ? ai(c) : real.ai!(c)),

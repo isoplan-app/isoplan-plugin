@@ -1,6 +1,7 @@
-// One AI or tool step of a run as a fork of its employee's newest generation (isoplan-app#450): the
-// step's prompt as turn 1, allowed only its own tools (employee.ts `step`), its outputs given back
-// through give_outputs (flowchart-step-outputs.ts). A turn that ends with none is asked again once
+// One AI, tool or feedback step of a run as a fork of its employee's newest generation
+// (isoplan-app#450): the step's prompt as turn 1, allowed only its own tools (employee.ts `step`), its
+// outputs given back through give_outputs (flowchart-step-outputs.ts; a feedback step's own,
+// flowchart-step-feedback.ts). A turn that ends with none is asked again once
 // (prompts/employee-flowchart-give-outputs-again.md).
 // - It ends by the run's deadline, and at the run's token limits or its context limit (weighted as
 //   caps.ts weighs, through `onUsage`): `limit`, which ends the run.
@@ -9,13 +10,13 @@
 //   in words, which the walker tries again while it has tries.
 // - ask_expert answers only for the experts the step names.
 
-import { WAY_OUT, type AiStep, type ToolStep } from "@isoplan/protocol";
+import { WAY_OUT, type AiStep, type FeedbackStep, type ToolStep } from "@isoplan/protocol";
 import { weighted } from "./caps.js";
 import { giveOutputsAgainPrompt } from "./builder-employee-prompts.js";
 import type { JobLimit } from "./employee-run.js";
 import type { EmployeeSettings, EmployeeTrunk } from "./employee.js";
 import type { StepContext, StepResult } from "./flowchart-step-handlers.js";
-import { stepOutputs } from "./flowchart-step-outputs.js";
+import { stepOutputs, type StepOutputs } from "./flowchart-step-outputs.js";
 
 /** What an AI or tool step's fork needs of its employee. */
 export interface StepForkDeps {
@@ -36,21 +37,25 @@ export interface OneStepFork {
   runsCommandsAndWritesFiles: boolean;
   /** Absent: its generation's. */
   model?: string;
+  /** What it gives back and the turn that asks for it again, when not its step's outputs: a feedback step's. */
+  gives?: { outputs: StepOutputs; again: string };
 }
 
 const FAILED = /<failed>([\s\S]*?)<\/failed>/;
 
-export async function forkAStep(d: StepForkDeps, c: StepContext<AiStep | ToolStep>, f: OneStepFork): Promise<StepResult> {
+export async function forkAStep(d: StepForkDeps, c: StepContext<AiStep | ToolStep | FeedbackStep>, f: OneStepFork): Promise<StepResult> {
   const s = await d.settings();
   const { job, step } = c;
-  const outputs = stepOutputs(job, step.outputs, s.employees.outputAttempts);
-  const again = await giveOutputsAgainPrompt(d.appDir, job, step.outputs);
+  const own = step.kind === "feedback" ? [] : step.outputs;
+  const outputs = f.gives?.outputs ?? stepOutputs(job, own, s.employees.outputAttempts);
+  const again = f.gives?.again ?? (await giveOutputsAgainPrompt(d.appDir, job, own));
+  const givesNothing = !f.gives && own.length === 0;
   let askedAgain = false;
   let limit: JobLimit | null = null;
   const conversation = await d.trunk.step({
     prompt: f.prompt,
     next: (turn) => {
-      if (outputs.given() || outputs.failed() || step.outputs.length === 0 || FAILED.test(turn.text) || askedAgain) return null;
+      if (outputs.given() || outputs.failed() || givesNothing || FAILED.test(turn.text) || askedAgain) return null;
       askedAgain = true;
       return again;
     },
@@ -82,6 +87,6 @@ export async function forkAStep(d: StepForkDeps, c: StepContext<AiStep | ToolSte
   if (outputs.failed()) return { failed: outputs.failed()!, tokens };
   const given = outputs.given();
   if (given) return { wayOut: WAY_OUT.next, sets: given, tokens };
-  if (step.outputs.length === 0) return { wayOut: WAY_OUT.next, tokens };
+  if (givesNothing) return { wayOut: WAY_OUT.next, tokens };
   return { failed: "It ended without giving what it gives back, even when asked again.", tokens };
 }

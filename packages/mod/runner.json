@@ -67,6 +67,8 @@
     "makingWaitMinutes": 20,
     "stepTries": 2,
     "reviewWaitsForHours": 48,
+    "storageWaitSeconds": 10,
+    "whatAStepLearnedMaxCharacters": 6000,
     "recordPieceSeconds": 5,
     "connectedToolsLookSeconds": 30,
     "connectedToolsTimeoutSeconds": 60,

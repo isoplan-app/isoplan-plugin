@@ -38,8 +38,8 @@ test("a job file the runner writes parses back to the same; each bad field is na
   expect(parse({ ...file, job: { ...file.job, steps: [] } })).toMatchObject({ ok: false, field: "job.steps" });
   expect(parse(file, "Brightwater.json")).toMatchObject({ ok: false, field: "(file)" });
   expect(parseBuilderEmployeeFile("{", "brightwater-follow-ups.json")).toMatchObject({ ok: false, field: "(file)" });
-  // The outreach job holds storage and feedback steps, which isoplan-app#452 builds.
-  expect(parse({ ...file, job: outreachFlowchartJob() })).toMatchObject({ ok: false, field: "job.steps", reason: expect.stringMatching(/^The step ".+" is a (get|set|remove|feedback) step, which the Isoplan app on this computer can't run yet\.$/) });
+  // The outreach job, with its storage and feedback steps, runs here.
+  expect(parse({ ...file, job: outreachFlowchartJob() })).toMatchObject({ ok: true });
 });
 
 test("a version 2 job file beside the card-made ones is left to its own registry: no card-made employee, no log line", async () => {

@@ -4,14 +4,15 @@
 // - Refused `not-yours` for anyone but this runner's person; `cannot-run`, in words, when its key is
 //   another's here (an expert's, a card-made employee's, another builder-made employee's, a trial run
 //   of another employee kept here), or this computer holds the employee under another key, or the
-//   job can't run here, or the check finds a problem with this computer's connected tools;
+//   check finds a problem with this computer's connected tools;
 //   `run-under-way` while a run of it, trial or real,
 //   is under way (a path carried on included). Else it is answered at once with its `run`, the id the
 //   office made, and walks in the background. While it walks, no run of the employee starts: a
 //   scheduled time that comes due waits, as during any run.
 // - It needs no job file: it runs in employees/<key>/trial-runs/<run>/, made here, with trial.json
 //   naming its office and employee, beside its run's files (flowchart-run-state.ts). What its set and
-//   remove steps would have stored is kept there too (isoplan-app#452).
+//   remove steps would have stored is kept there too (employee-storage-client.ts); its feedback steps
+//   change what a step learned on the office for real.
 // - Its steps are forks of a trunk (`forks`): the employee's own when it runs here, is grounded and
 //   is grounded for this job as it is; else a trunk of the trial run's own in its folder, grounded
 //   first and removed with its transcripts when the trial run is over.
@@ -29,10 +30,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { checkFlowchartJob, MAX_DETAIL_LENGTH, PROTOCOL_VERSION, type ConnectedTool, type EmployeeId, type EmployeeRunStartedMessage, type EmployeeTrialRunMessage, type FlowchartJob, type ReviewStep } from "@isoplan/protocol";
-import { whyTheJobCantRunHere, type BuilderEmployeeFile } from "./builder-employee-file.js";
+import type { BuilderEmployeeFile } from "./builder-employee-file.js";
 import type { Ledger } from "./caps.js";
 import { dayTokensSpent } from "./employee-run.js";
 import { removeTrunkTranscripts, type EmployeeSettings } from "./employee.js";
+import type { EmployeeStorageClient } from "./employee-storage-client.js";
 import { readJson, writeJson } from "./expert-state.js";
 import type { FlowchartRunRecords, RunEnded } from "./flowchart-run-record.js";
 import { readFlowchartRun, startFlowchartRun, type FlowchartPath, type FlowchartRunState } from "./flowchart-run-state.js";
@@ -67,6 +69,8 @@ export interface FlowchartTrialRunsOptions {
   connectedTools: () => readonly ConnectedTool[] | null;
   /** Whether a tool only reads: a built-in of JOB_BUILT_IN_TOOLS, or one this computer's list marks so. */
   toolOnlyReads: (name: string) => boolean;
+  /** Its get steps ask the employee's storage; its set and remove steps keep what they would have done here. */
+  storage: EmployeeStorageClient;
   /** Why office `server`'s employee `employee` can't be key `key` here, in words, or null (builder-employees.ts). */
   whyNotThisKey: (server: string, employee: EmployeeId, key: string) => Promise<string | null>;
   /** Whether a run of employee `key` that isn't a trial run is under way, a path carried on included. */
@@ -194,7 +198,7 @@ export function createFlowchartTrialRuns(o: FlowchartTrialRunsOptions): Flowchar
         await state.removePath(m.id);
         return end(t, { at: iso(now()), how: "failed", why: `Its steps couldn't run: ${why}` });
       }
-      t.handlers = trialRunStepHandlers(t.forks.deps, o.reviews.handler, m.stepsInTrialRun, o.toolOnlyReads);
+      t.handlers = trialRunStepHandlers(t.forks.deps, o.reviews.handler, o.storage, m.stepsInTrialRun, o.toolOnlyReads);
       const w = await walk(t);
       if (w.outcome !== "left") await end(t, endedOf(w));
     } catch (err) {
@@ -245,7 +249,7 @@ export function createFlowchartTrialRuns(o: FlowchartTrialRunsOptions): Flowchar
 
   async function start(server: string, m: EmployeeTrialRunMessage): Promise<EmployeeRunStartedMessage> {
     if (m.by.id !== o.account) return answer(m, { refused: "not-yours" });
-    const why = (await o.whyNotThisKey(server, m.employee, m.key)) ?? whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, o.connectedTools() ?? undefined)[0]?.says ?? null;
+    const why = (await o.whyNotThisKey(server, m.employee, m.key)) ?? checkFlowchartJob(m.job, o.connectedTools() ?? undefined)[0]?.says ?? null;
     if (why) return answer(m, { refused: "cannot-run", says: why.slice(0, MAX_DETAIL_LENGTH) });
     const dir = path.join(trialRunsDir(path.join(o.employeesDir, m.key)), m.id);
     if (trials.has(dir)) return answer(m, { run: m.id });

@@ -101,6 +101,10 @@ export interface EmployeesSettings {
   stepTries: number;
   /** How long a builder-made employee's review step waits for its owner when its job doesn't say. */
   reviewWaitsForHours: number;
+  /** How long a builder-made employee's get, set or remove step waits for its office's answer before it fails. */
+  storageWaitSeconds: number;
+  /** The most characters of what a feedback step keeps as what one AI step learned, its rules and examples together. */
+  whatAStepLearnedMaxCharacters: number;
   /** How often, at most, a piece of a builder-made employee's run's record is cut while its lines wait to be sent. */
   recordPieceSeconds: number;
   /** How often .claude.json and the skills and commands folders are looked at for a change to the tools connected on this computer. */

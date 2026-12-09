@@ -101,6 +101,8 @@ import {
   type EmployeeRunRecordMessage,
   type EmployeeRunRecordReceivedMessage,
   type EmployeeRunStartedMessage,
+  type EmployeeStorageRequestMessage,
+  type EmployeeStorageAnswerMessage,
   type ExpertProofFailedMessage,
   type ExpertQuestionMessage,
   type ExpertQuestionsAskedOnYourOtherComputersMessage,
@@ -201,10 +203,10 @@ export type ServerEmployeeMessage = EmployeeDraftsReceivedMessage | EmployeeDraf
 export type RunnerEmployeeMessage = EmployeeRunsMessage | EmployeeDraftsMessage | EmployeeDraftDecisionAppliedMessage | EmployeeDraftAfterApprovalMessage | EmployeeCreationSuggestionMessage | EmployeeCreationSuggestionJobMessage | MakingAnEmployeeMessage;
 
 /** What the server tells a runner that runs builder-made employees (isoplan-app#450), so far. */
-export type ServerEmployeeBuilderMessage = EmployeeJobMessage | EmployeesOnThisComputerMessage | EmployeeReviewWaitingReceivedMessage | EmployeeReviewAnsweredMessage | EmployeeRunNowMessage | EmployeeTrialRunMessage | EmployeeRunRecordReceivedMessage;
+export type ServerEmployeeBuilderMessage = EmployeeJobMessage | EmployeesOnThisComputerMessage | EmployeeReviewWaitingReceivedMessage | EmployeeReviewAnsweredMessage | EmployeeRunNowMessage | EmployeeTrialRunMessage | EmployeeRunRecordReceivedMessage | EmployeeStorageAnswerMessage;
 
 /** What a runner that runs builder-made employees sends, live, so far. */
-export type RunnerEmployeeBuilderMessage = EmployeeJobAppliedMessage | ComputerJobDefaultsMessage | ConnectedToolsMessage | EmployeeReviewWaitingMessage | EmployeeReviewsStillWaitingMessage | EmployeeReviewAnswerAppliedMessage | EmployeeRunStartedMessage | EmployeeRunRecordMessage;
+export type RunnerEmployeeBuilderMessage = EmployeeJobAppliedMessage | ComputerJobDefaultsMessage | ConnectedToolsMessage | EmployeeReviewWaitingMessage | EmployeeReviewsStillWaitingMessage | EmployeeReviewAnswerAppliedMessage | EmployeeRunStartedMessage | EmployeeRunRecordMessage | EmployeeStorageRequestMessage;
 
 /** What the server tells a runner that keeps instances of experts (protocol 0.17.0), what instances learn (0.18.0), employees and builder-made employees, which come after the directory that opens them. */
 export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMessage | ExpertDefinitionResultMessage | ExpertDeletedMessage | SetUpExpertInstanceMessage | ExpertSetUpOfferEndedMessage | ExpertQuestionsAskedOnYourOtherComputersMessage | ExpertInstanceLearnedReceivedMessage | ExpertLearnedSinceMessage | ExpertLearnedWantedAfterRefusedMessage | ServerEmployeeMessage | ServerEmployeeBuilderMessage;
@@ -212,7 +214,7 @@ export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMes
 /** What a runner that keeps instances of experts sends, live, and one that runs employees or builder-made employees. */
 export type RunnerExpertRecordMessage = ExpertDefinitionMessage | ExpertRecordWantedMessage | ExpertInstanceStatesMessage | ExpertQuestionMessage | ExpertSetUpOfferedMessage | ExpertProofFailedMessage | ExpertInstanceLearnedMessage | ExpertLearnedWantedAfterMessage | RunnerEmployeeMessage | RunnerEmployeeBuilderMessage;
 
-const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee", "employee-job", "employees-on-this-computer", "employee-review-waiting-received", "employee-review-answered", "employee-run-now", "employee-trial-run", "employee-run-record-received"]);
+const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee", "employee-job", "employees-on-this-computer", "employee-review-waiting-received", "employee-review-answered", "employee-run-now", "employee-trial-run", "employee-run-record-received", "employee-storage-answer"]);
 
 export interface Link {
   /** The session's facts now; what differs from what the server has goes out when the pace allows. */

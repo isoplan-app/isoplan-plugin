@@ -4,14 +4,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { DataLayerMessageSchema, JOB_BUILT_IN_TOOLS, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, type ConnectedTool, type CounterStep, type EmployeeReviewsStillWaitingMessage, type EmployeeJobMessage, type EmployeeRunNowMessage, type EmployeeRunRecordReceivedMessage, type FlowchartJob, type ToolStep } from "@isoplan/protocol";
+import { DataLayerMessageSchema, JOB_BUILT_IN_TOOLS, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, type ConnectedTool, type CounterStep, type EmployeeReviewsStillWaitingMessage, type EmployeeJobMessage, type EmployeeRunNowMessage, type EmployeeRunRecordReceivedMessage, type EmployeeStorageRequestMessage, type FlowchartJob, type ToolStep } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { computerJobDefaultsOf, createBuilderEmployeeLink, type BuilderEmployeeLinkOptions } from "./builder-employee-link.js";
 import { createBuilderEmployees } from "./builder-employees.js";
 import { until } from "./employee-fixture.js";
 import type { EmployeesSettings } from "./employee.js";
-import { computer, directoryOf, OTHER_SERVER, SERVER, writeExpertFile } from "./expert-stack-fixture.js";
+import { computer, directoryOf, entryOf, OTHER_SERVER, RECORD, SAM, SERVER, writeExpertFile } from "./expert-stack-fixture.js";
 
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
 vi.setConfig({ testTimeout: 60000 });
@@ -148,7 +148,6 @@ test("a key this computer holds for an expert, a card-made employee, another off
 
   const kept = fs.readFileSync(t.jobFile("brightwater-follow-ups"), "utf8");
   const job = jobNamed("Harbour Design outreach");
-  expect(await refused(jobMessage({ employee: HARBOUR, save: SAVE_2, job: { ...job, steps: [...job.steps, { ...newFlowchartStep("get", "get-place"), title: "Where did we get to?" }] } }), OTHER_SERVER)).toBe("The step \"Where did we get to?\" is a get step, which the Isoplan app on this computer can't run yet.");
   expect(await refused(jobMessage({ employee: HARBOUR, save: SAVE_2, job: { ...job, steps: [newFlowchartJob("Harbour Design outreach").steps[0]!, job.steps[1]!] } }), OTHER_SERVER)).toBe("The start leads nowhere: join it to the first step.");
   expect(fs.readFileSync(t.jobFile("brightwater-follow-ups"), "utf8")).toBe(kept);
 
@@ -262,6 +261,27 @@ test("Run now and a trial run from an office whose directory says employeeBuilde
   await until(() => t.c.of("employee-run-started").length === 2, 10000, "the trial run's answer");
   expect(t.c.of("employee-run-started")[1]).toEqual({ type: "employee-run-started", v: PROTOCOL_VERSION, id: TRIAL, employee: BRIGHTWATER, run: TRIAL });
   expect(asked).toEqual([SERVER, `${SERVER} trial`]);
+});
+
+test("a run's request to its employee's storage goes, and its answer is taken, as soon as a new connection's directory says employeeBuilder, even behind an expert's set-up still cloning from the connection before", async () => {
+  const c = await computer({ checkout: null, clone: () => new Promise(() => {}) });
+  closing.push(c.close);
+  const answered: string[] = [];
+  const link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: { apply: async () => null, listed: async () => {} }, defaults: async () => computerJobDefaultsOf(JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")).employees), connectedTools: connectedToolsStandIn(), storage: { answered: (_server, m) => void answered.push(m.id) }, send: (m) => (c.sent.get(SERVER)!.push(m), true), log: (t) => void c.logs.push(t), checkMs: 100 });
+  link.onOpen();
+  closing.push(async () => link.stop());
+  c.take({ ...builderDirectory(), experts: [entryOf()] });
+  c.take({ type: "set-up-expert-instance", v: PROTOCOL_VERSION, request: "r-1", key: "adr", expertRecordId: RECORD, by: SAM });
+  await until(() => c.cloned.length === 1, 10000, "the clone started");
+
+  c.reconnect();
+  link.onOpen();
+  const request: EmployeeStorageRequestMessage = { type: "employee-storage-request", v: PROTOCOL_VERSION, id: "6e7f8a9b-0c1d-4e2f-8a3b-4c5d6e7f8a9b", employee: BRIGHTWATER, run: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f", op: "get", key: "last-contacted" };
+  expect(link.sendNow(request)).toBe(false);
+  c.take(builderDirectory());
+  expect(link.sendNow(request)).toBe(true);
+  c.take({ type: "employee-storage-answer", v: PROTOCOL_VERSION, id: request.id, found: true, value: 4 });
+  expect(answered).toEqual([request.id]);
 });
 
 test("the record of runs goes again after the first directory that says employeeBuilder, and what that office has of it reaches the record; on a connection that doesn't say it, nothing does", async () => {

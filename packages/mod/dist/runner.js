@@ -12954,7 +12954,8 @@ const SERVER_EXPERT_RECORD_TYPES = /* @__PURE__ */ new Set([
 	"employee-review-answered",
 	"employee-run-now",
 	"employee-trial-run",
-	"employee-run-record-received"
+	"employee-run-record-received",
+	"employee-storage-answer"
 ]);
 function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
 	const outbox = [];
@@ -16388,7 +16389,7 @@ function isOurs(record, info) {
 	const uuid = uuidOf$2(record.session);
 	return Number.isFinite(spawned) && Math.abs(info.startMs - spawned) <= 15e3 && uuid.length >= 8 && info.command.includes(uuid);
 }
-const keyOf = (r) => r.kind === "driven" ? `driven ${r.session}` : `${r.kind} ${r.pid}`;
+const keyOf$1 = (r) => r.kind === "driven" ? `driven ${r.session}` : `${r.kind} ${r.pid}`;
 /** The records in the file's text, or null when it isn't a registry this version reads. */
 function parseRegistry(text) {
 	try {
@@ -16449,7 +16450,7 @@ function createRegistry({ file, log, pid = process.pid, isAlive = alive, info = 
 			...r.driven ? { driven: { ...r.driven } } : {}
 		})),
 		put(record) {
-			records.set(keyOf(record), { ...record });
+			records.set(keyOf$1(record), { ...record });
 			save();
 		},
 		touch(session, at) {
@@ -16474,7 +16475,7 @@ function createRegistry({ file, log, pid = process.pid, isAlive = alive, info = 
 				lastActivity: at,
 				state: "working"
 			};
-			const key = keyOf(record);
+			const key = keyOf$1(record);
 			records.set(key, record);
 			save();
 			child.once("close", () => {
@@ -16498,7 +16499,7 @@ function createRegistry({ file, log, pid = process.pid, isAlive = alive, info = 
 					} else log(`left process ${r.pid} running: the registry names it for ${r.session}, but it can't be shown to be the one Isoplan started`);
 				}
 				if (r.kind !== "driven") continue;
-				records.set(keyOf(r), {
+				records.set(keyOf$1(r), {
 					...r,
 					pid: null,
 					spawned: null,
@@ -24032,7 +24033,7 @@ async function isComplete(install) {
 	return !!manifest && (typeof manifest.version !== "string" || manifest.version === install.version);
 }
 const realPath = async (p) => normalPath(await fs$1.realpath(p).catch(() => p));
-const nameOf$2 = (id) => id.slice(0, id.lastIndexOf("@"));
+const nameOf$3 = (id) => id.slice(0, id.lastIndexOf("@"));
 /** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
 async function installs(plugins) {
 	const record = await readJson$1(path.join(plugins, "installed_plugins.json"));
@@ -24065,11 +24066,11 @@ async function pluginState(place, dataLayer, project) {
 	const { parts } = await realCacheParts(place.plugins, dataLayer);
 	if (!parts) return "enabled";
 	const id = `${parts[1]}@${parts[0]}`;
-	const name = nameOf$2(id);
+	const name = nameOf$3(id);
 	const all = await installs(place.plugins);
 	let ids = [id];
 	if (all) {
-		const mine = all.filter((i) => nameOf$2(i.id) === name);
+		const mine = all.filter((i) => nameOf$3(i.id) === name);
 		if (!mine.length) return await isInPluginDirs(place.pluginDirs ?? [], name) ? "enabled" : "uninstalled";
 		const here = mine.filter((i) => appliesTo(i, project));
 		if (!here.length) return "disabled";
@@ -28631,6 +28632,9 @@ function createExpertRecordLink(o) {
 			case "employee-run-now":
 			case "employee-trial-run":
 			case "employee-run-record-received": return queue(async () => void builderListeners.forEach((l) => l(m)));
+			case "employee-storage-answer":
+				builderListeners.forEach((l) => l(m));
+				return;
 		}
 	}
 	return {
@@ -31624,7 +31628,7 @@ function createBuilderEmployeeLink(o) {
 	let lastDefaults = null;
 	let saidBadDefaults = null;
 	let lastTools = null;
-	const open = () => !stopped && says === true;
+	const open = () => !stopped && (says ?? (o.recordLink.open() && o.recordLink.directory()?.employeeBuilder === true)) === true;
 	async function sendDefaults() {
 		if (!open()) return;
 		const m = {
@@ -31714,6 +31718,9 @@ function createBuilderEmployeeLink(o) {
 				if (!o.records) return o.log(`${o.server} said it has a piece of a run's record, which isn't handled on this computer yet`);
 				o.records.received(o.server, m).catch((err) => o.log(`couldn't let go of piece ${m.n} of run ${m.run}'s record: ${err.message}`));
 				return;
+			case "employee-storage-answer":
+				if (!o.storage) return o.log(`${o.server} answered a request to an employee's storage, which isn't handled on this computer yet`);
+				return o.storage.answered(o.server, m);
 		}
 	});
 	const timer = setInterval(defaults, o.checkMs);
@@ -31735,77 +31742,6 @@ function createBuilderEmployeeLink(o) {
 	};
 }
 //#endregion
-//#region src/runner/builder-employee-file.ts
-const KINDS_NOT_RUN_HERE_YET = /* @__PURE__ */ new Set([
-	"get",
-	"set",
-	"remove",
-	"feedback"
-]);
-const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-/** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
-function isBuilderEmployeeFileText(text) {
-	try {
-		const value = JSON.parse(text);
-		return isObject$2(value) && value.version === 2;
-	} catch {
-		return false;
-	}
-}
-/** Why the Isoplan app on this computer can't run `job`, in words, or null when it can. */
-function whyTheJobCantRunHere(job) {
-	const step = job.steps.find((s) => KINDS_NOT_RUN_HERE_YET.has(s.kind));
-	return step ? `The step "${step.title}" is a ${step.kind} step, which the Isoplan app on this computer can't run yet.` : null;
-}
-/** `text` as the job file named `fileName`, whose base name is the employee's key. */
-function parseBuilderEmployeeFile(text, fileName) {
-	let o;
-	try {
-		o = JSON.parse(text);
-	} catch (err) {
-		return {
-			ok: false,
-			field: "(file)",
-			reason: `isn't valid JSON: ${err.message}`
-		};
-	}
-	const bad = (field, reason) => ({
-		ok: false,
-		field,
-		reason
-	});
-	if (!isObject$2(o)) return bad("(file)", "must be a JSON object");
-	if (!ExpertNameSchema.safeParse(path.basename(fileName, ".json")).success) return bad("(file)", "its name must be the employee's key: lowercase letters, digits and dashes");
-	if (o.version === void 0) return bad("version", "is required");
-	if (typeof o.version === "number" && Number.isInteger(o.version) && o.version > 2) return bad("version", `is ${o.version}: written for a newer runner; update the Isoplan plugin on this computer`);
-	if (o.version !== 2) return bad("version", "must be 2");
-	if (typeof o.server !== "string" || !o.server) return bad("server", o.server === void 0 ? "is required" : "must be the office server's address");
-	if (!EmployeeIdSchema.safeParse(o.employee).success) return bad("employee", o.employee === void 0 ? "is required" : "must be the office's id for the employee");
-	if (!EmployeeSaveIdSchema.safeParse(o.save).success) return bad("save", o.save === void 0 ? "is required" : "must be the office's id for the save");
-	if (typeof o.on !== "boolean") return bad("on", o.on === void 0 ? "is required" : "must be true or false");
-	const job = FlowchartJobSchema.safeParse(o.job);
-	if (!job.success) {
-		const issue = job.error.issues[0];
-		return bad(["job", ...issue.path].join("."), issue.code === "invalid_type" && issue.input === void 0 ? "is required" : issue.message);
-	}
-	const why = whyTheJobCantRunHere(job.data);
-	if (why) return bad("job.steps", why);
-	return {
-		ok: true,
-		employee: {
-			version: 2,
-			server: o.server,
-			employee: o.employee,
-			save: o.save,
-			on: o.on,
-			job: job.data
-		}
-	};
-}
-const builderEmployeeFilePath = (employeesDir, key) => path.join(employeesDir, `${key}.json`);
-/** Writes the job file of employee `key` whole. */
-const writeBuilderEmployeeFile = (employeesDir, key, f) => writeJson(builderEmployeeFilePath(employeesDir, key), f);
-//#endregion
 //#region src/runner/job-tools-on-this-computer.ts
 /** The plugin a process's copies of its owner's skills load as: `Skill(outreach)` is called `owner:outreach`. */
 const OWNER_SKILLS_PLUGIN = "owner";
@@ -31822,7 +31758,7 @@ function jobToolsPlaces(env, repo) {
 const mcpNameOf = (server) => server.replace(/[^A-Za-z0-9_-]/g, "_");
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/;
 const SKILL_TOOL = /^Skill\(([^()]*)\)$/;
-const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const samePath = (a, b) => {
 	const norm = (p) => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
 	return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
@@ -31836,10 +31772,10 @@ async function readJson(file) {
 	}
 }
 function serverOf(config, repo, name) {
-	const projects = isObject$1(config.projects) ? config.projects : {};
+	const projects = isObject$2(config.projects) ? config.projects : {};
 	const local = Object.entries(projects).find(([p]) => samePath(p, repo))?.[1];
-	for (const servers of [isObject$1(local) ? local.mcpServers : void 0, config.mcpServers]) {
-		if (!isObject$1(servers)) continue;
+	for (const servers of [isObject$2(local) ? local.mcpServers : void 0, config.mcpServers]) {
+		if (!isObject$2(servers)) continue;
 		const found = Object.entries(servers).find(([n]) => mcpNameOf(n) === name);
 		if (found) return {
 			name: found[0],
@@ -32164,7 +32100,7 @@ var Bad = class extends Error {
 		this.reason = reason;
 	}
 };
-const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** Whether this computer knows `zone` as a time zone. */
 function knownTimeZone(zone) {
 	try {
@@ -32198,7 +32134,7 @@ function parseEmployeeFile(text, fileName) {
 	}
 }
 function parse(value, base) {
-	if (!isObject(value)) throw new Bad("(file)", "must be a JSON object");
+	if (!isObject$1(value)) throw new Bad("(file)", "must be a JSON object");
 	const o = value;
 	const words = (field, v) => {
 		if (v === void 0) throw new Bad(field, "is required");
@@ -32219,7 +32155,7 @@ function parse(value, base) {
 	if (o.promoteAtTokens !== void 0 && !(Number.isInteger(o.promoteAtTokens) && o.promoteAtTokens > 0)) throw new Bad("promoteAtTokens", "must be a whole number of at least 1");
 	const folders = (v) => Array.isArray(v) ? v.map((x) => typeof x === "string" && x.length > 1 ? x.replace(/\/+$/, "") : x) : v;
 	if (Array.isArray(o.tools) && !o.tools.includes("Read")) throw new Bad("tools", JOB_NEEDS_READ);
-	if (isObject(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
+	if (isObject$1(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
 	const job = Object.fromEntries(JOB_FIELDS.filter((f) => o[f] !== void 0).map((f) => [f, f === "documents" || f === "examples" ? folders(o[f]) : o[f]]));
 	const parsed = JobSchema.safeParse({
 		rules: [],
@@ -32245,9 +32181,9 @@ function parse(value, base) {
 		},
 		unknown: [
 			...Object.keys(o).filter((k) => !ORDER.includes(k)),
-			...isObject(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
-			...isObject(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
-			...isObject(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
+			...isObject$1(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
+			...isObject$1(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
+			...isObject$1(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
 		]
 	};
 }
@@ -33077,14 +33013,16 @@ function flowchartGroundingValues(job, tools, repos) {
 		repos: listOrNone(repos)
 	};
 }
-/** An AI step's prompt: `repo`, its read clone's folder and name, when it has one. */
-async function aiStepPrompt(appDir, job, step, values, repo) {
+/** An AI step's prompt: `repo`, its read clone's folder and name, when it has one; `learned`, what it learned, when anything. */
+async function aiStepPrompt(appDir, job, step, values, repo, learned) {
 	return fill(await loadEmployeePrompt(appDir, "employee-flowchart-step"), {
 		title: step.title,
 		brief: step.brief.trim(),
 		inputs: inputsOf(job, step.inputs, values),
 		rules: listOrNone(step.rules),
 		examples: listOrNone(step.examples),
+		learnedRules: listOrNone(learned?.rules ?? []),
+		learnedExamples: listOrNone(learned?.examples ?? []),
 		tools: step.tools.length ? step.tools.join(", ") : "none",
 		experts: step.experts.length ? step.experts.join(", ") : "none",
 		repo: repo ?? "none",
@@ -33101,9 +33039,19 @@ async function toolStepPrompt(appDir, job, step, input) {
 		outputs: outputsOf(job, step.outputs)
 	});
 }
-/** The turn that asks once more for what a step gives back. */
-async function giveOutputsAgainPrompt(appDir, job, outputs) {
-	return fill(await loadEmployeePrompt(appDir, "employee-flowchart-give-outputs-again"), { outputs: outputsOf(job, outputs) });
+/** The turn that asks once more for what a step gives back: `outputs` by variable id, or `named`, each line as given. */
+async function giveOutputsAgainPrompt(appDir, job, outputs, named) {
+	return fill(await loadEmployeePrompt(appDir, "employee-flowchart-give-outputs-again"), { outputs: named ? listOrNone(named) : outputsOf(job, outputs) });
+}
+/** A feedback step's prompt: `correction`, and each AI step it improves with what it learned so far. */
+async function feedbackStepPrompt(appDir, job, step, values, correction, improves, maxCharacters) {
+	return fill(await loadEmployeePrompt(appDir, "employee-feedback-step"), {
+		title: step.title,
+		correction: correction.trim(),
+		corrected: inputsOf(job, step.whatWasCorrected, values),
+		steps: listOrNone(improves.map(({ step: s, learned }) => `${s.id}: "${s.title}"\nIts brief: ${s.brief.trim()}\nWhat it learned so far: ${JSON.stringify(learned)}`)),
+		maxCharacters: maxCharacters.toLocaleString("en")
+	});
 }
 //#endregion
 //#region src/runner/builder-employee-trunk.ts
@@ -33638,6 +33586,115 @@ function createEmployeeRuns(o) {
 	};
 }
 //#endregion
+//#region src/runner/employee-storage-client.ts
+/** How often a request the office's link didn't take is offered to it again, while its wait lasts. */
+const SEND_AGAIN_MS = 1e3;
+const runDirOf = (employeesDir, c) => path.join(employeesDir, c.key, c.trial ? "trial-runs" : "runs", c.run);
+function createEmployeeStorageClient(o) {
+	const waiting = /* @__PURE__ */ new Map();
+	const trialChains = /* @__PURE__ */ new Map();
+	const matchIn = async (m) => {
+		for (const text of [m.key ?? "", typeof m.value === "string" ? m.value : Array.isArray(m.value) ? m.value.join("\n") : ""]) {
+			const hit = text ? await o.scan(text) : null;
+			if (hit === "unreadable patterns: everything is held") return UNREADABLE;
+			if (hit) return { pattern: hit };
+		}
+		if (!m.learned) return null;
+		const r = await o.check({
+			text: [...m.learned.rules, ...m.learned.examples].join("\n"),
+			files: []
+		});
+		if ("unreadable" in r) return UNREADABLE;
+		return "matched" in r ? {
+			pattern: r.pattern,
+			...r.matched === "personal-data" && { personal: true }
+		} : null;
+	};
+	async function ask(c, a) {
+		const T = `"${c.step.title}"`;
+		const here = o.employeeOfRun(runDirOf(o.employeesDir, c));
+		if (!here) return { failed: "This employee is no longer on this computer, so its storage can't be reached." };
+		const parsed = EmployeeStorageRequestMessageSchema.safeParse({
+			type: "employee-storage-request",
+			v: 1,
+			id: randomUUID(),
+			employee: here.employee,
+			run: c.run,
+			...c.trial && a.op === "get" && a.key !== void 0 && { trial: true },
+			...a
+		});
+		if (!parsed.success) {
+			const issue = parsed.error.issues[0];
+			return { failed: `What ${T} asks of the employee's storage doesn't fit in a message to the office (${[...issue.path.map(String), issue.message].join(": ")}), so nothing was sent.` };
+		}
+		const m = parsed.data;
+		const matched = (hit) => {
+			o.log(`builder-made employee ${c.key}: run ${c.run}: what "${c.step.title}" asks of its storage matched the ${hit.personal ? "personal-data" : "secret"} pattern ${hit.pattern}, so nothing was sent`);
+			return { failed: hit.personal ? `What ${T} learned has personal data, so nothing was sent: the runner log on this computer says which pattern.` : `What ${T} would keep matched a secret pattern, so nothing was sent: the runner log on this computer says which.` };
+		};
+		const first = await matchIn(m);
+		if (first !== null && first !== "unreadable patterns: everything is held") return matched(first);
+		const seconds = await o.storageWaitSeconds();
+		return new Promise((resolve) => {
+			let sent = false;
+			let unreadable = false;
+			let offering = false;
+			const done = (answer) => {
+				if (!waiting.delete(m.id)) return;
+				clearTimeout(timer);
+				clearInterval(again);
+				resolve(answer);
+			};
+			const offer = async () => {
+				if (sent || offering) return;
+				offering = true;
+				try {
+					const hit = await matchIn(m);
+					unreadable = hit === UNREADABLE;
+					if (hit !== null && hit !== "unreadable patterns: everything is held") return done(matched(hit));
+					if (!unreadable && waiting.has(m.id)) sent = o.send(here.server, m);
+				} finally {
+					offering = false;
+				}
+			};
+			waiting.set(m.id, {
+				server: here.server,
+				answer: done
+			});
+			const timer = setTimeout(() => done({ failed: unreadable ? `The secret or personal-data patterns on this computer can't be read, so nothing ${T} asks of the employee's storage was sent.` : sent ? `The office didn't answer ${T} within ${seconds} seconds.` : `The office couldn't be reached within ${seconds} seconds, so nothing ${T} asks of the employee's storage was sent.` }), seconds * 1e3);
+			const again = setInterval(() => void offer(), SEND_AGAIN_MS);
+			offer();
+		});
+	}
+	const trialFile = (c) => path.join(runDirOf(o.employeesDir, c), "storage.json");
+	const readTrial = async (c) => (await readJson$2(trialFile(c)))?.keys ?? {};
+	return {
+		ask,
+		answered(server, m) {
+			const w = waiting.get(m.id);
+			if (!w) return o.log(`${server} answered a request to an employee's storage that nothing here waits for (${m.id})`);
+			if (w.server !== server) return o.log(`${server} answered a request to an employee's storage that went to ${w.server}, so it is not taken`);
+			w.answer(m);
+		},
+		async keptInTrial(c, key) {
+			await trialChains.get(trialFile(c));
+			return (await readTrial(c))[key];
+		},
+		keepInTrial(c, key, kept) {
+			const file = trialFile(c);
+			const next = (trialChains.get(file) ?? Promise.resolve()).then(async () => writeJson(file, {
+				version: 1,
+				keys: {
+					...await readTrial(c),
+					[key]: kept
+				}
+			}));
+			trialChains.set(file, next.catch(() => {}));
+			return next;
+		}
+	};
+}
+//#endregion
 //#region src/runner/flowchart-restart.ts
 /** Why a step cut short by a restart isn't run again, as its record line says it. */
 const STOPPED_WHILE_IT_RAN = "The Isoplan app stopped while this step ran; check whether it was done.";
@@ -33721,6 +33778,64 @@ async function goOn(state, p, to) {
 	return state.setPath(p);
 }
 //#endregion
+//#region src/runner/builder-employee-file.ts
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+/** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
+function isBuilderEmployeeFileText(text) {
+	try {
+		const value = JSON.parse(text);
+		return isObject(value) && value.version === 2;
+	} catch {
+		return false;
+	}
+}
+/** `text` as the job file named `fileName`, whose base name is the employee's key. */
+function parseBuilderEmployeeFile(text, fileName) {
+	let o;
+	try {
+		o = JSON.parse(text);
+	} catch (err) {
+		return {
+			ok: false,
+			field: "(file)",
+			reason: `isn't valid JSON: ${err.message}`
+		};
+	}
+	const bad = (field, reason) => ({
+		ok: false,
+		field,
+		reason
+	});
+	if (!isObject(o)) return bad("(file)", "must be a JSON object");
+	if (!ExpertNameSchema.safeParse(path.basename(fileName, ".json")).success) return bad("(file)", "its name must be the employee's key: lowercase letters, digits and dashes");
+	if (o.version === void 0) return bad("version", "is required");
+	if (typeof o.version === "number" && Number.isInteger(o.version) && o.version > 2) return bad("version", `is ${o.version}: written for a newer runner; update the Isoplan plugin on this computer`);
+	if (o.version !== 2) return bad("version", "must be 2");
+	if (typeof o.server !== "string" || !o.server) return bad("server", o.server === void 0 ? "is required" : "must be the office server's address");
+	if (!EmployeeIdSchema.safeParse(o.employee).success) return bad("employee", o.employee === void 0 ? "is required" : "must be the office's id for the employee");
+	if (!EmployeeSaveIdSchema.safeParse(o.save).success) return bad("save", o.save === void 0 ? "is required" : "must be the office's id for the save");
+	if (typeof o.on !== "boolean") return bad("on", o.on === void 0 ? "is required" : "must be true or false");
+	const job = FlowchartJobSchema.safeParse(o.job);
+	if (!job.success) {
+		const issue = job.error.issues[0];
+		return bad(["job", ...issue.path].join("."), issue.code === "invalid_type" && issue.input === void 0 ? "is required" : issue.message);
+	}
+	return {
+		ok: true,
+		employee: {
+			version: 2,
+			server: o.server,
+			employee: o.employee,
+			save: o.save,
+			on: o.on,
+			job: job.data
+		}
+	};
+}
+const builderEmployeeFilePath = (employeesDir, key) => path.join(employeesDir, `${key}.json`);
+/** Writes the job file of employee `key` whole. */
+const writeBuilderEmployeeFile = (employeesDir, key, f) => writeJson(builderEmployeeFilePath(employeesDir, key), f);
+//#endregion
 //#region src/runner/builder-employees.ts
 /** What a refusal says when its own words matched a secret pattern. */
 const REFUSAL_HELD = "why matched a secret pattern, so only the runner log on this computer says it";
@@ -33759,7 +33874,7 @@ function createBuilderEmployees(o) {
 		if (o.cardMadeHasKey(m.key) || text !== null && !isBuilderEmployeeFileText(text)) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer.`;
 		return null;
 	}
-	const whyNotThisJob = async (m) => whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, await o.connectedTools() ?? void 0)[0]?.says ?? null;
+	const whyNotThisJob = async (m) => checkFlowchartJob(m.job, await o.connectedTools() ?? void 0)[0]?.says ?? null;
 	function nextRunAt(f) {
 		const { every, at, on, timeZone } = f.job.schedule;
 		const schedule = JobScheduleSchema.safeParse({
@@ -34309,14 +34424,16 @@ const FAILED = /<failed>([\s\S]*?)<\/failed>/;
 async function forkAStep(d, c, f) {
 	const s = await d.settings();
 	const { job, step } = c;
-	const outputs = stepOutputs(job, step.outputs, s.employees.outputAttempts);
-	const again = await giveOutputsAgainPrompt(d.appDir, job, step.outputs);
+	const own = step.kind === "feedback" ? [] : step.outputs;
+	const outputs = f.gives?.outputs ?? stepOutputs(job, own, s.employees.outputAttempts);
+	const again = f.gives?.again ?? await giveOutputsAgainPrompt(d.appDir, job, own);
+	const givesNothing = !f.gives && own.length === 0;
 	let askedAgain = false;
 	let limit = null;
 	const conversation = await d.trunk.step({
 		prompt: f.prompt,
 		next: (turn) => {
-			if (outputs.given() || outputs.failed() || step.outputs.length === 0 || FAILED.test(turn.text) || askedAgain) return null;
+			if (outputs.given() || outputs.failed() || givesNothing || FAILED.test(turn.text) || askedAgain) return null;
 			askedAgain = true;
 			return again;
 		},
@@ -34367,7 +34484,7 @@ async function forkAStep(d, c, f) {
 		sets: given,
 		tokens
 	};
-	if (step.outputs.length === 0) return {
+	if (givesNothing) return {
 		wayOut: WAY_OUT.next,
 		tokens
 	};
@@ -34377,29 +34494,11 @@ async function forkAStep(d, c, f) {
 	};
 }
 //#endregion
-//#region src/runner/flowchart-step-ai.ts
-/** Forks the AI step `c.step` as `step` has it (its tools, and whether it runs commands), told `more` after its prompt. */
-async function forkAnAiStep(d, c, step = c.step, more = "") {
-	const { job, variables } = c;
-	const unset = step.inputs.find((id) => variables[id] === void 0);
-	if (unset !== void 0) return { failed: `"${step.title}" can't use "${job.variables.find((v) => v.id === unset)?.name ?? unset}": no step has set it on this path.` };
-	const repo = step.repo ? `${step.repo.name}, at ${flowchartRepoFolder(d.dir, step.repo)}` : null;
-	return forkAStep(d, c, {
-		prompt: await aiStepPrompt(d.appDir, job, step, variables, repo) + more,
-		tools: step.tools,
-		experts: step.experts,
-		runsCommandsAndWritesFiles: step.runsCommandsAndWritesFiles === true
-	});
-}
-function aiStepHandler(d) {
-	return (c) => forkAnAiStep(d, c);
-}
-//#endregion
 //#region src/runner/flowchart-step-logic.ts
 /** A value as text: a yes or no as `yes` or `no`. */
 const valueAsText = (v) => typeof v === "boolean" ? v ? "yes" : "no" : String(v);
-const nameOf$1 = (job, variable) => `"${job.variables.find((v) => v.id === variable)?.name ?? variable}"`;
-const notSet = (c, variable) => ({ failed: `"${c.step.title}" can't use ${nameOf$1(c.job, variable)}: no step has set it on this path.` });
+const nameOf$2 = (job, variable) => `"${job.variables.find((v) => v.id === variable)?.name ?? variable}"`;
+const notSet$1 = (c, variable) => ({ failed: `"${c.step.title}" can't use ${nameOf$2(c.job, variable)}: no step has set it on this path.` });
 function start(c) {
 	const counts = c.job.steps.flatMap((s) => s.kind === "counter" && s.counts !== void 0 ? [s.counts] : []);
 	return {
@@ -34411,7 +34510,7 @@ function counter(c) {
 	const { counts, title } = c.step;
 	if (counts === void 0) return { failed: `"${title}" has no variable to count in.` };
 	const n = c.variables[counts];
-	if (typeof n !== "number") return { failed: `"${title}" counts in ${nameOf$1(c.job, counts)}, which doesn't hold a number.` };
+	if (typeof n !== "number") return { failed: `"${title}" counts in ${nameOf$2(c.job, counts)}, which doesn't hold a number.` };
 	return {
 		wayOut: WAY_OUT.next,
 		sets: { [counts]: n + 1 }
@@ -34423,18 +34522,18 @@ function ifElse(c) {
 	const T = `"${step.title}"`;
 	if (step.variable === void 0) return { failed: `${T} has no variable to test.` };
 	const value = variables[step.variable];
-	if (value === void 0) return notSet(c, step.variable);
+	if (value === void 0) return notSet$1(c, step.variable);
 	const took = (holds) => ({ wayOut: holds ? WAY_OUT.true : WAY_OUT.else });
 	if (step.test === "is-empty") return took(typeof value === "string" || Array.isArray(value) ? value.length === 0 : false);
-	if (step.with === void 0) return { failed: `${T} has nothing to test ${nameOf$1(c.job, step.variable)} against.` };
+	if (step.with === void 0) return { failed: `${T} has nothing to test ${nameOf$2(c.job, step.variable)} against.` };
 	const w = step.with;
 	const against = "fixed" in w ? w.fixed : variables[w.variable];
-	if (against === void 0) return notSet(c, w.variable);
+	if (against === void 0) return notSet$1(c, w.variable);
 	if (Array.isArray(value) || Array.isArray(against)) return { failed: `${T} can only test whether a list is empty.` };
 	if (step.test === "is") return took(same(value, against));
 	if (step.test === "is-not") return took(!same(value, against));
-	if (typeof value !== "number") return { failed: `${T} compares ${nameOf$1(c.job, step.variable)} as a number, but it isn't one.` };
-	if (typeof against !== "number") return { failed: `${T} compares ${"fixed" in w ? `"${valueAsText(against)}"` : nameOf$1(c.job, w.variable)} as a number, but it isn't one.` };
+	if (typeof value !== "number") return { failed: `${T} compares ${nameOf$2(c.job, step.variable)} as a number, but it isn't one.` };
+	if (typeof against !== "number") return { failed: `${T} compares ${"fixed" in w ? `"${valueAsText(against)}"` : nameOf$2(c.job, w.variable)} as a number, but it isn't one.` };
 	const holds = {
 		"is-more-than": value > against,
 		"is-less-than": value < against,
@@ -34447,8 +34546,8 @@ function switchStep(c) {
 	const { step, variables } = c;
 	if (step.variable === void 0) return { failed: `"${step.title}" has no variable to match.` };
 	const value = variables[step.variable];
-	if (value === void 0) return notSet(c, step.variable);
-	if (Array.isArray(value)) return { failed: `"${step.title}" can't match ${nameOf$1(c.job, step.variable)}, which is a list.` };
+	if (value === void 0) return notSet$1(c, step.variable);
+	if (Array.isArray(value)) return { failed: `"${step.title}" can't match ${nameOf$2(c.job, step.variable)}, which is a list.` };
 	const text = valueAsText(value);
 	return { wayOut: step.waysOut.find((w) => w.id !== WAY_OUT.otherwise && w.label === text)?.id ?? WAY_OUT.otherwise };
 }
@@ -34458,6 +34557,339 @@ const LOGIC_STEP_HANDLERS = {
 	"if-else": ifElse,
 	switch: switchStep
 };
+//#endregion
+//#region src/runner/flowchart-step-storage.ts
+const nameOf$1 = (job, variable) => `"${job.variables.find((v) => v.id === variable)?.name ?? variable}"`;
+const notSet = (c, variable) => ({ failed: `"${c.step.title}" can't use ${nameOf$1(c.job, variable)}: no step has set it on this path.` });
+/** A variable's empty value, by its type; undefined for a one-of, which is left as it is. */
+const EMPTY = {
+	text: "",
+	number: 0,
+	"yes-or-no": false,
+	list: [],
+	"one-of": void 0
+};
+/** Step `c`'s key, its parts joined, or why it can't be made. */
+function keyOf(c) {
+	let key = "";
+	for (const part of c.step.key) {
+		if ("text" in part) {
+			key += part.text;
+			continue;
+		}
+		const value = c.variables[part.variable];
+		if (value === void 0) return notSet(c, part.variable);
+		if (Array.isArray(value)) return { failed: `"${c.step.title}" can't make its key from ${nameOf$1(c.job, part.variable)}, which is a list.` };
+		key += valueAsText(value);
+	}
+	if (key === "") return { failed: `"${c.step.title}" has no key.` };
+	if (key.length > 2e3) return { failed: `"${c.step.title}"'s key is longer than ${MAX_STORAGE_KEY_LENGTH.toLocaleString("en")} characters.` };
+	return key;
+}
+/** Why the office refused step `c`, in words. */
+function refusedInWords(c, key, refused) {
+	switch (refused) {
+		case "full": return `The employee's storage is full, so "${c.step.title}" couldn't keep its value. Its owner is told on the floor.`;
+		case "not-a-number": return `"${c.step.title}" can't add to what is kept under "${key}": it isn't a number.`;
+		case "changed-meanwhile": return `What is kept under "${key}" changed while "${c.step.title}" worked.`;
+		case "employee-gone": return "The office no longer has this employee.";
+		case "not-this-computer": return "The office says this employee doesn't run on this computer.";
+	}
+}
+/** Asks storage for `c`'s step: the answer, or why the step fails. */
+async function asked(storage, c, key, ask) {
+	const a = await storage.ask(c, ask);
+	if ("failed" in a) return a;
+	return a.refused !== void 0 ? { failed: refusedInWords(c, key, a.refused) } : a;
+}
+/** What is kept under `key` for step `c`: in a trial run what it kept itself first, else the office's. */
+async function read(storage, c, key) {
+	const kept = c.trial ? await storage.keptInTrial(c, key) : void 0;
+	if (kept) return "value" in kept ? {
+		found: true,
+		value: kept.value
+	} : { found: false };
+	const a = await asked(storage, c, key, {
+		op: "get",
+		key
+	});
+	if ("failed" in a) return a;
+	return {
+		found: a.found === true,
+		...a.value !== void 0 && { value: a.value }
+	};
+}
+function storageStepHandlers(storage) {
+	const get = async (c) => {
+		const key = keyOf(c);
+		if (typeof key !== "string") return key;
+		const r = await read(storage, c, key);
+		if ("failed" in r) return r;
+		const sets = {};
+		const gives = c.step.givesTheValue;
+		const variable = gives === void 0 ? void 0 : c.job.variables.find((v) => v.id === gives);
+		if (gives !== void 0 && variable) {
+			if (r.found) {
+				const why = whyAValueDoesNotFit(variable, r.value);
+				if (why) return { failed: `What is kept under "${key}" can't go in ${nameOf$1(c.job, gives)}: ${why}` };
+				sets[gives] = r.value;
+			} else if (EMPTY[variable.type] !== void 0) sets[gives] = EMPTY[variable.type];
+		}
+		if (c.step.givesWhetherFound !== void 0) sets[c.step.givesWhetherFound] = r.found;
+		return {
+			wayOut: WAY_OUT.next,
+			sets
+		};
+	};
+	const set = async (c) => {
+		const { step } = c;
+		const key = keyOf(c);
+		if (typeof key !== "string") return key;
+		if (step.value === void 0) return { failed: `"${step.title}" has no value to keep.` };
+		const value = "fixed" in step.value ? step.value.fixed : c.variables[step.value.variable];
+		if (value === void 0) return notSet(c, step.value.variable);
+		const adds = step.how === "add";
+		if (adds && typeof value !== "number") return { failed: `"${step.title}" adds ${"fixed" in step.value ? `"${valueAsText(value)}"` : nameOf$1(c.job, step.value.variable)}, which isn't a number.` };
+		if (c.trial) {
+			let kept = value;
+			if (adds) {
+				const r = await read(storage, c, key);
+				if ("failed" in r) return r;
+				if (r.found && typeof r.value !== "number") return { failed: refusedInWords(c, key, "not-a-number") };
+				kept = (r.value ?? 0) + value;
+			}
+			await storage.keepInTrial(c, key, { value: kept });
+			const tookIn = [
+				{
+					name: "Key",
+					value: key
+				},
+				{
+					name: "Value",
+					value
+				},
+				...step.keptForDays !== void 0 ? [{
+					name: "Kept for days",
+					value: step.keptForDays
+				}] : []
+			];
+			return {
+				wayOut: WAY_OUT.next,
+				tookIn,
+				onlyShown: true
+			};
+		}
+		const a = await asked(storage, c, key, {
+			op: adds ? "add" : "set",
+			key,
+			value,
+			...step.keptForDays !== void 0 && { keptForDays: step.keptForDays }
+		});
+		return "failed" in a ? a : { wayOut: WAY_OUT.next };
+	};
+	const remove = async (c) => {
+		const key = keyOf(c);
+		if (typeof key !== "string") return key;
+		if (c.trial) {
+			await storage.keepInTrial(c, key, { removed: true });
+			return {
+				wayOut: WAY_OUT.next,
+				tookIn: [{
+					name: "Key",
+					value: key
+				}],
+				onlyShown: true
+			};
+		}
+		const a = await asked(storage, c, key, {
+			op: "remove",
+			key
+		});
+		return "failed" in a ? a : { wayOut: WAY_OUT.next };
+	};
+	return {
+		get,
+		set,
+		remove
+	};
+}
+//#endregion
+//#region src/runner/flowchart-step-feedback.ts
+const NOTHING_LEARNED = {
+	rules: [],
+	examples: []
+};
+/** What AI step `step` (titled `title`) learned, with its revision, read for step `c`; or why `c` fails. */
+async function whatAStepLearned(storage, c, step) {
+	const a = await storage.ask(c, {
+		op: "get",
+		learnedBy: step.id
+	});
+	if ("failed" in a) return a;
+	if (a.refused !== void 0) return { failed: refusedInWords(c, `what "${step.title}" learned`, a.refused) };
+	return {
+		learned: a.learned ?? NOTHING_LEARNED,
+		revision: a.revision ?? 0
+	};
+}
+const charactersOf = (l) => [...l.rules, ...l.examples].reduce((n, x) => n + x.length, 0);
+/** give_outputs' handler for a feedback step's fork: what each of `steps` learned, by its id. */
+function learnedOutputs(steps, attempts, maxCharacters) {
+	const learned = {};
+	let given = false;
+	let failed = null;
+	let wrong = 0;
+	return {
+		async give(values) {
+			if (given) return {
+				text: "What each step learned is in already: reply with only the word: done.",
+				isError: true
+			};
+			if (failed) return {
+				text: "This step has failed already: stop now.",
+				isError: true
+			};
+			const ids = new Set(steps.map((s) => s.id));
+			const problems = Object.keys(values).filter((id) => !ids.has(id)).map((id) => `"${id}" isn't the id of a step this one improves.`);
+			const read = {};
+			for (const s of steps) {
+				const parsed = WhatAStepLearnedSchema.safeParse(values[s.id]);
+				if (!parsed.success) {
+					const issue = parsed.error.issues[0];
+					problems.push(values[s.id] === void 0 ? `What "${s.title}" learned, by its id ${s.id}, is missing.` : `What "${s.title}" learned doesn't fit: ${[...issue.path.map(String), issue.message].join(": ")}.`);
+				} else if (charactersOf(parsed.data) > maxCharacters) problems.push(`What "${s.title}" learned is ${charactersOf(parsed.data).toLocaleString("en")} characters: make it at most ${maxCharacters.toLocaleString("en")}.`);
+				else read[s.id] = parsed.data;
+			}
+			if (!problems.length) {
+				given = true;
+				Object.assign(learned, read);
+				return { text: "What each step learned is in. Reply with only the word: done." };
+			}
+			wrong++;
+			if (wrong >= attempts) {
+				failed = `What it gave back didn't fit, ${wrong} times: ${problems.join(" ")}`;
+				return {
+					text: `${problems.join(" ")} That was the last attempt, so this step has failed: stop now.`,
+					isError: true
+				};
+			}
+			return {
+				text: `${problems.join(" ")} Give all of them again with give_outputs.`,
+				isError: true
+			};
+		},
+		given: () => given ? {} : null,
+		failed: () => failed,
+		learned: () => learned
+	};
+}
+function feedbackStepHandler(d, storage) {
+	return async (c) => {
+		const { job, step, variables } = c;
+		const T = `"${step.title}"`;
+		const nameOf = (id) => `"${job.variables.find((v) => v.id === id)?.name ?? id}"`;
+		if (step.correction === void 0) return { failed: `${T} needs the correction it learns from.` };
+		const unset = [step.correction, ...step.whatWasCorrected].find((id) => variables[id] === void 0);
+		if (unset !== void 0) return { failed: `${T} can't use ${nameOf(unset)}: no step has set it on this path.` };
+		const correction = variables[step.correction];
+		if (typeof correction !== "string") return { failed: `${T} learns from ${nameOf(step.correction)}, which isn't text.` };
+		if (!correction.trim()) return { wayOut: WAY_OUT.next };
+		const improves = [];
+		for (const id of step.improves) {
+			const s = job.steps.find((x) => x.id === id);
+			if (s?.kind !== "ai") return { failed: s ? `${T} improves "${s.title}", which isn't an AI step.` : `${T} improves a step the job no longer has.` };
+			improves.push(s);
+		}
+		if (!improves.length) return { failed: `${T} needs the AI step it improves.` };
+		const s = await d.settings();
+		const tries = step.tries ?? s.employees.stepTries;
+		const max = s.employees.whatAStepLearnedMaxCharacters;
+		let pending = improves;
+		let tokens = 0;
+		for (let round = 1;; round++) {
+			const read = [];
+			for (const ai of pending) {
+				const r = await whatAStepLearned(storage, c, ai);
+				if ("failed" in r) return {
+					...r,
+					tokens
+				};
+				read.push({
+					step: ai,
+					...r
+				});
+			}
+			const outputs = learnedOutputs(pending, s.employees.outputAttempts, max);
+			const r = await forkAStep(d, c, {
+				prompt: await feedbackStepPrompt(d.appDir, job, step, variables, correction, read, max),
+				tools: [],
+				experts: [],
+				runsCommandsAndWritesFiles: false,
+				model: s.employees.stepModels.feedback,
+				gives: {
+					outputs,
+					again: await giveOutputsAgainPrompt(d.appDir, job, [], pending.map((ai) => `${ai.id}: what "${ai.title}" learned, as {"rules": [...], "examples": [...]}`))
+				}
+			});
+			tokens += r.tokens ?? 0;
+			if (!("wayOut" in r)) return {
+				...r,
+				tokens
+			};
+			const changed = [];
+			for (const { step: ai, revision } of read) {
+				const a = await storage.ask(c, {
+					op: "set",
+					learnedBy: ai.id,
+					learned: outputs.learned()[ai.id],
+					ifRevision: revision
+				});
+				if ("failed" in a) return {
+					...a,
+					tokens
+				};
+				if (a.refused === "changed-meanwhile") changed.push(ai);
+				else if (a.refused === "full") return {
+					failed: `The employee's storage is full, so what "${ai.title}" learned couldn't be kept. Its owner is told on the floor.`,
+					tokens
+				};
+				else if (a.refused !== void 0) return {
+					failed: refusedInWords(c, `what "${ai.title}" learned`, a.refused),
+					tokens
+				};
+			}
+			if (!changed.length) return {
+				wayOut: WAY_OUT.next,
+				tokens
+			};
+			if (round >= tries) return {
+				failed: `What ${changed.map((ai) => `"${ai.title}"`).join(" and ")} learned changed on the floor while ${T} worked, ${round} times.`,
+				tokens
+			};
+			pending = changed;
+		}
+	};
+}
+//#endregion
+//#region src/runner/flowchart-step-ai.ts
+/** Forks the AI step `c.step` as `step` has it (its tools, and whether it runs commands), told what it learned in `storage` and `more` after its prompt. */
+async function forkAnAiStep(d, storage, c, step = c.step, more = "") {
+	const { job, variables } = c;
+	const unset = step.inputs.find((id) => variables[id] === void 0);
+	if (unset !== void 0) return { failed: `"${step.title}" can't use "${job.variables.find((v) => v.id === unset)?.name ?? unset}": no step has set it on this path.` };
+	const learned = storage ? await whatAStepLearned(storage, c, c.step) : null;
+	if (learned && "failed" in learned) return learned;
+	const repo = step.repo ? `${step.repo.name}, at ${flowchartRepoFolder(d.dir, step.repo)}` : null;
+	return forkAStep(d, c, {
+		prompt: await aiStepPrompt(d.appDir, job, step, variables, repo, learned?.learned ?? null) + more,
+		tools: step.tools,
+		experts: step.experts,
+		runsCommandsAndWritesFiles: step.runsCommandsAndWritesFiles === true
+	});
+}
+function aiStepHandler(d, storage) {
+	return (c) => forkAnAiStep(d, storage, c);
+}
 //#endregion
 //#region src/runner/flowchart-step-tool.ts
 /** The input `step` uses its tool with, from the path's values. */
@@ -34502,15 +34934,17 @@ function toolStepHandler(d) {
 }
 //#endregion
 //#region src/runner/flowchart-step-handlers.ts
-/** The handlers of every kind this computer runs: AI and tool steps, as forks of the employee's trunk, when `forks` is given; review steps by `review` (flowchart-step-review.ts), when given. */
-function flowchartStepHandlers(forks, review) {
+/** The handlers of every kind this computer runs: AI and tool steps, as forks of the employee's trunk, when `forks` is given; review steps by `review` (flowchart-step-review.ts), and get, set and remove steps through `storage`, when given; with both, feedback steps, and AI steps told what they learned. */
+function flowchartStepHandlers(forks, review, storage) {
 	return {
 		...LOGIC_STEP_HANDLERS,
 		...forks && {
-			ai: aiStepHandler(forks),
+			ai: aiStepHandler(forks, storage),
 			tool: toolStepHandler(forks)
 		},
-		...review && { review }
+		...review && { review },
+		...storage && storageStepHandlers(storage),
+		...forks && storage && { feedback: feedbackStepHandler(forks, storage) }
 	};
 }
 const iso$2 = (t) => new Date(t).toISOString();
@@ -34858,7 +35292,7 @@ const onlyShownToolStep = (c) => {
 	};
 };
 /** An AI step that only shows: allowed only its tools that only read, told of the others. */
-function onlyShownAiStep(d, toolOnlyReads) {
+function onlyShownAiStep(d, storage, toolOnlyReads) {
 	return async (c) => {
 		const { step } = c;
 		const heldBack = step.tools.filter((t) => !toolOnlyReads(t));
@@ -34868,7 +35302,7 @@ function onlyShownAiStep(d, toolOnlyReads) {
 			commands: commands ? "yes" : "no"
 		})}` : "";
 		const { runsCommandsAndWritesFiles: _, ...rest } = step;
-		const r = await forkAnAiStep(d, c, {
+		const r = await forkAnAiStep(d, storage, c, {
 			...rest,
 			tools: step.tools.filter(toolOnlyReads)
 		}, more);
@@ -34878,11 +35312,11 @@ function onlyShownAiStep(d, toolOnlyReads) {
 		} : r;
 	};
 }
-/** The handlers of a trial run: each AI and tool step does what `stepsInTrialRun` says (absent: only show), the rest as in a real run. */
-function trialRunStepHandlers(forks, review, stepsInTrialRun, toolOnlyReads) {
-	const real = flowchartStepHandlers(forks, review);
+/** The handlers of a trial run: each AI and tool step does what `stepsInTrialRun` says (absent: only show), the rest as in a real run; get, set and remove steps see it is a trial run (flowchart-step-storage.ts), and a feedback step works for real. */
+function trialRunStepHandlers(forks, review, storage, stepsInTrialRun, toolOnlyReads) {
+	const real = flowchartStepHandlers(forks, review, storage);
 	const onlyShows = (step) => stepsInTrialRun[step] !== "do-it";
-	const ai = onlyShownAiStep(forks, toolOnlyReads);
+	const ai = onlyShownAiStep(forks, storage, toolOnlyReads);
 	return {
 		...real,
 		ai: (c) => onlyShows(c.step.id) ? ai(c) : real.ai(c),
@@ -35193,7 +35627,7 @@ function createFlowchartTrialRuns(o) {
 					why: `Its steps couldn't run: ${why}`
 				});
 			}
-			t.handlers = trialRunStepHandlers(t.forks.deps, o.reviews.handler, m.stepsInTrialRun, o.toolOnlyReads);
+			t.handlers = trialRunStepHandlers(t.forks.deps, o.reviews.handler, o.storage, m.stepsInTrialRun, o.toolOnlyReads);
 			const w = await walk(t);
 			if (w.outcome !== "left") await end(t, endedOf(w));
 		} catch (err) {
@@ -35242,7 +35676,7 @@ function createFlowchartTrialRuns(o) {
 	});
 	async function start(server, m) {
 		if (m.by.id !== o.account) return answer(m, { refused: "not-yours" });
-		const why = await o.whyNotThisKey(server, m.employee, m.key) ?? whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, o.connectedTools() ?? void 0)[0]?.says ?? null;
+		const why = await o.whyNotThisKey(server, m.employee, m.key) ?? checkFlowchartJob(m.job, o.connectedTools() ?? void 0)[0]?.says ?? null;
 		if (why) return answer(m, {
 			refused: "cannot-run",
 			says: why.slice(0, MAX_DETAIL_LENGTH)
@@ -35437,6 +35871,15 @@ function createBuilderEmployeeRuns(o) {
 		scan: o.scan,
 		log: o.log
 	});
+	const storage = createEmployeeStorageClient({
+		employeesDir: o.employeesDir,
+		employeeOfRun,
+		storageWaitSeconds: async () => (await o.settings()).employees.storageWaitSeconds,
+		send: o.send,
+		scan: o.scan,
+		check: o.check,
+		log: o.log
+	});
 	const readRun = (dir) => opened.get(dir) ?? (opened.set(dir, readFlowchartRun(dir, o.log, records.lineAdded)), opened.get(dir));
 	const endedOf = (w) => ({
 		at: iso(now()),
@@ -35474,6 +35917,7 @@ function createBuilderEmployeeRuns(o) {
 		account: o.account,
 		connectedTools: o.connectedTools,
 		toolOnlyReads,
+		storage,
 		whyNotThisKey: (server, employee, key) => o.employees.whyNotThisKey(server, employee, key),
 		runUnderWay,
 		forks: trialRunForks,
@@ -35626,7 +36070,7 @@ function createBuilderEmployeeRuns(o) {
 		const handlers = flowchartStepHandlers({
 			...forksOf(trunk, dir, file().server, key),
 			ask: (run, expert, question, deadline) => o.ask(file().server, key, run, expert, question, deadline)
-		}, (c) => reviews.handler(c));
+		}, (c) => reviews.handler(c), storage);
 		let r;
 		let lastRun = null;
 		const runs = createEmployeeRuns({
@@ -35775,6 +36219,7 @@ function createBuilderEmployeeRuns(o) {
 		},
 		reviews,
 		records,
+		storage,
 		get: (key) => running.get(key) ?? null,
 		async runNow(server, m) {
 			const answer = (more) => ({
@@ -35789,7 +36234,7 @@ function createBuilderEmployeeRuns(o) {
 			if (!here) return answer({ refused: "no-job-here" });
 			const r = running.get(here.key);
 			if (runUnderWay(here.key) || trials.underWay(here.key)) return answer({ refused: "run-under-way" });
-			const why = whyTheJobCantRunHere(here.file.job) ?? checkFlowchartJob(here.file.job, o.connectedTools() ?? void 0)[0]?.says ?? (r ? null : NOT_RUNNING_HERE);
+			const why = checkFlowchartJob(here.file.job, o.connectedTools() ?? void 0)[0]?.says ?? (r ? null : NOT_RUNNING_HERE);
 			if (why) return answer({
 				refused: "cannot-run",
 				says: why.slice(0, MAX_DETAIL_LENGTH)
@@ -39229,6 +39674,7 @@ async function worker() {
 		connectedTools: () => connectedTools.current(),
 		send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
 		scan: scanText,
+		check: checkBeforeItLeaves,
 		track: registry.track,
 		log
 	});
@@ -39243,6 +39689,7 @@ async function worker() {
 			reviews: builderEmployeeRuns.reviews,
 			runs: builderEmployeeRuns,
 			records: builderEmployeeRuns.records,
+			storage: builderEmployeeRuns.storage,
 			send: (m) => live(index)(m),
 			log,
 			checkMs: first.approvedRefreshMinutes * 6e4

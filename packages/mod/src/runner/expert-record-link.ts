@@ -367,6 +367,9 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
       case "employee-run-record-received":
         // Builder-made employees, in the same order: after the directory that opened them.
         return queue(async () => void builderListeners.forEach((l) => l(m)));
+      case "employee-storage-answer":
+        // Answers a request sent on this link, waited for with a time limit: never behind a clone or a sync.
+        return void builderListeners.forEach((l) => l(m));
     }
   }
 
