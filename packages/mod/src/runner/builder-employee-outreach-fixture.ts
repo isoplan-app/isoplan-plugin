@@ -1,13 +1,17 @@
 // The rig the outreach job (the protocol's outreachFlowchartJob) runs in end to end with real Claude
-// Code, shared by builder-employee-outreach.e2e.test.ts and flowchart-review.e2e.test.ts: a stand-in
+// Code, shared by builder-employee-outreach.e2e.test.ts, flowchart-review.e2e.test.ts and
+// builder-job-template.e2e.test.ts: a stand-in
 // Messages API (ANTHROPIC_BASE_URL, a dummy key, an empty Claude folder, nonessential traffic off,
 // this session's own Claude Code and Anthropic variables stripped), and a stand-in office over this
 // computer's record link (expert-stack-fixture.ts) that keeps the employee's storage: values by key,
 // and what each step learned by its id with its revision. Its owner's Gmail and CRM are stand-in MCP
 // servers of their own, `gmail` and `attio`: a claude.ai connector loads only with a claude.ai login
 // (isoplan-app#413), which the rig never uses, so the job's Gmail tools are named as the `gmail`
-// server's (outreachJob). No process is started for the tools, so none could open a window. Each
-// test file calls closeAll after each test.
+// server's (outreachJob); with `connected: false` they are left out of its Claude folder, so nothing
+// is connected. With `agent`, the stand-in API plays an employee builder's agent too, and a runner
+// given `builder` answers its asks from a stand-in office and carries its session, put together as
+// main.ts does (builder-session.e2e.test.ts). No process is started for the tools, and every process
+// is started hidden, so none could open a window. Each test file calls closeAll after each test.
 
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -15,7 +19,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { outreachFlowchartJob, PROTOCOL_VERSION, type EmployeeReviewWaitingMessage, type EmployeeStorageAnswerMessage, type EmployeeStorageRequestMessage, type FlowchartJob, type FlowchartValue, type RunRecordStep, type WhatAStepLearned } from "@isoplan/protocol";
+import { outreachFlowchartJob, PROTOCOL_VERSION, type DrivenMessage, type EmployeeBuilderAnswerMessage, type EmployeeBuilderRequestMessage, type EmployeeReviewWaitingMessage, type EmployeeStorageAnswerMessage, type EmployeeStorageRequestMessage, type FlowchartJob, type FlowchartValue, type RunRecordStep, type WhatAStepLearned } from "@isoplan/protocol";
 import { expect } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
@@ -23,6 +27,8 @@ import { createRunGit } from "../handoff/git.js";
 import { computerJobDefaultsOf, createBuilderEmployeeLink } from "./builder-employee-link.js";
 import { createBuilderEmployeeRuns } from "./builder-employee-runs.js";
 import { createBuilderEmployees } from "./builder-employees.js";
+import { builderMcpFor, createBuilderSessions } from "./builder-session.js";
+import { createBuilderTools } from "./builder-tools.js";
 import { findClaude } from "./claude-binary.js";
 import { createConnectedToolsHere } from "./connected-tools-here.js";
 import { GIVE_OUTPUTS_TOOL } from "./employee-claude.js";
@@ -31,6 +37,11 @@ import { createEmployeeTools } from "./employee-tools.js";
 import type { EmployeeSettings } from "./employee.js";
 import { computer, directoryOf, SAM, SERVER } from "./expert-stack-fixture.js";
 import { flowchartRunDir, readFlowchartRun } from "./flowchart-run-state.js";
+import { fill } from "./prompts.js";
+import { createRegistry, registryPath } from "./registry.js";
+import { loadPatterns } from "./scan.js";
+import { createDriver, type DriveSettings } from "./session.js";
+import { createCheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js";
 
 const closing: (() => Promise<unknown>)[] = [];
 /** Closes everything the last test's rig opened, the last opened first. */
@@ -53,8 +64,8 @@ export const CORRECTION = "Too stiff. Open with what caught our eye, and use the
 /** What the writing step learns from CORRECTION. */
 export const LEARNED: WhatAStepLearned = { rules: ["Open with what caught our eye, and greet them by first name."], examples: ["Hi Ana, I saw your harbour-side office on your site."] };
 
-type Block = { type: string; text?: string; name?: string; content?: unknown };
-type Body = { model: string; stream?: boolean; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
+type Block = { type: string; text?: string; name?: string; id?: string; tool_use_id?: string; content?: unknown };
+export type Body = { model: string; stream?: boolean; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
 const textOf = (content: Body["messages"][number]["content"]) => (typeof content === "string" ? content : content.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n"));
 export const all = (b: Body) => b.messages.map((m) => textOf(m.content)).join("\n");
 const toolResults = (b: Body) => b.messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content.filter((c) => c.type === "tool_result")));
@@ -63,10 +74,10 @@ export const valueIn = (said: string, name: string) => JSON.parse(new RegExp(`- 
 /** The rules an AI step's prompt says it learned, as its prompt lists them. */
 export const learnedRulesIn = (said: string) => /What it learned from its owner's corrections\. Rules:\n\n([\s\S]*?)\n\nExamples:/.exec(said)?.[1] ?? null;
 
-type Reply = { text: string } | { tool: string; input: Record<string, unknown> };
+export type Reply = { text: string } | { tool: string; input: Record<string, unknown> };
 
-/** A stand-in Messages API: every request kept; each answered by its step and whether it has a tool result yet. `asking` gives each process's first request of a step. */
-async function messagesApi() {
+/** A stand-in Messages API: every request kept; each answered by `agent` when it answers, else by its step and whether it has a tool result yet. `asking` gives each process's first request of a step. */
+async function messagesApi(agent?: (b: Body) => Reply | null) {
   const bodies: Body[] = [];
   const server = http.createServer((request, response) => {
     let raw = "";
@@ -100,6 +111,8 @@ async function messagesApi() {
   });
 
   function replyTo(b: Body): Reply {
+    const asAgent = agent?.(b);
+    if (asAgent) return asAgent;
     const said = all(b);
     const done = toolResults(b).length > 0;
     const gives = (outputs: Record<string, unknown>): Reply => (done ? { text: "done" } : { tool: GIVE_OUTPUTS_TOOL, input: { outputs } });
@@ -199,11 +212,15 @@ function officeStorage() {
 /** Each line as `step[which one of the list]→way out`, or why it has none. */
 export const went = (lines: RunRecordStep[]) => lines.map((l) => `${l.step}${l.of ? `[${l.of.map((x) => x.n).join(".")}]` : ""}→${l.wayOut ?? (l.waits ? "waits" : "ends")}`);
 
-/** The rig, set up once a test: real Claude Code with a Claude folder of its own, the stand-in API, its owner's stand-in Gmail and CRM, and the stand-in office. */
-export async function rig() {
+/**
+ * The rig, set up once a test: real Claude Code with a Claude folder of its own, the stand-in API, its
+ * owner's stand-in Gmail and CRM (connected unless `connected` is false), and the stand-in office.
+ */
+export async function rig(o: { connected?: boolean; agent?: (b: Body) => Reply | null } = {}) {
+  const toolsConnected = o.connected ?? true;
   const binary = await findClaude(process.env, process.platform, os.homedir());
   if (!binary) throw new Error("this test runs real Claude Code, and none was found on this computer");
-  const api = await messagesApi();
+  const api = await messagesApi(o.agent);
   const gmail = await mcpServer("gmail", ["send_message", "search_threads", "get_thread", "reply"]);
   const attio = await mcpServer("attio", ["search-records", "upsert-record", "list-records", "update-record", "create-note"]);
   const root = tempRoot();
@@ -212,10 +229,10 @@ export async function rig() {
   const claudeDir = path.join(root, "claude");
   fs.mkdirSync(claudeDir, { recursive: true });
   // Its owner's own MCP servers, as `claude mcp add --scope user` writes them.
-  fs.writeFileSync(path.join(claudeDir, ".claude.json"), JSON.stringify({ mcpServers: { attio: { type: "http", url: attio.url }, gmail: { type: "http", url: gmail.url } } }));
+  fs.writeFileSync(path.join(claudeDir, ".claude.json"), JSON.stringify({ mcpServers: toolsConnected ? { attio: { type: "http", url: attio.url }, gmail: { type: "http", url: gmail.url } } : {} }));
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC_)/i.test(key)));
   const env = { ...inherited, CLAUDE_CONFIG_DIR: claudeDir, USERPROFILE: home, HOME: home, CLAUDE_CODE_PLUGIN_CACHE_DIR: "", ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: "isoplan-test-key", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
-  const settings = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")) as EmployeeSettings;
+  const settings = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")) as EmployeeSettings & DriveSettings;
   const clock = { t: Date.parse("2026-12-08T08:00:00Z") };
   const log = () => {};
   const scan = async (text: string) => (text.includes("SECRET") ? "test secret" : null);
@@ -224,8 +241,12 @@ export async function rig() {
   const office: RunnerEmployeeBuilderMessage[] = [];
   const of = <T extends RunnerEmployeeBuilderMessage["type"]>(type: T) => office.filter((m): m is Extract<RunnerEmployeeBuilderMessage, { type: T }> => m.type === type);
 
-  /** The runner's builder-made side, as main.ts puts it together, over this Claude folder. */
-  async function runner() {
+  /**
+   * The runner's builder-made side, as main.ts puts it together, over this Claude folder. With
+   * `builder`, the stand-in office answers an employee builder's agent's asks with it, and the runner
+   * carries that builder's sessions: `driver` drives them, and `driven` is what it said to the office.
+   */
+  async function runner(parts: { builder?: (m: EmployeeBuilderRequestMessage) => EmployeeBuilderAnswerMessage } = {}) {
     const c = await computer({ root, account: SAM });
     const tools = createEmployeeTools({ log });
     await tools.start();
@@ -262,21 +283,83 @@ export async function rig() {
     const send = (m: RunnerEmployeeBuilderMessage) => {
       office.push(m);
       if (m.type === "employee-storage-request") setImmediate(() => c.take({ type: "employee-storage-answer", v: PROTOCOL_VERSION, id: m.id, ...storage.answer(m) }));
+      if (m.type === "employee-builder-request" && parts.builder) setImmediate(() => c.take(parts.builder!(m)));
       return true;
     };
-    link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: registry, defaults: async () => computerJobDefaultsOf(settings.employees), connectedTools: connected, reviews: runs.reviews, runs, records: runs.records, storage: runs.storage, send, log, checkMs: 3600000 });
+    const sendNow = (_server: string, m: RunnerEmployeeBuilderMessage) => link?.sendNow(m) ?? false;
+    const builder = parts.builder ? await builderSide(tools, sendNow) : null;
+    link = createBuilderEmployeeLink({
+      server: SERVER,
+      recordLink: c.links.get(SERVER)!,
+      employees: registry,
+      defaults: async () => computerJobDefaultsOf(settings.employees),
+      connectedTools: connected,
+      reviews: runs.reviews,
+      runs,
+      records: runs.records,
+      storage: runs.storage,
+      ...(builder && { builderTools: builder.builderTools, builderSessions: builder.builderSessions }),
+      send,
+      log,
+      checkMs: 3600000,
+    });
     link.onOpen();
     // The office's first directory says it takes builder-made employees.
     c.take({ ...directoryOf([]), employees: true, employeeBuilder: true });
+    if (builder) {
+      builder.driver.linked(SERVER);
+      builder.driver.take(SERVER, { type: "drive-policy", v: PROTOCOL_VERSION, bypassAllowed: [] });
+    }
     closing.push(async () => {
       link!.stop();
+      await builder?.driver.close();
       runs.close();
       connected.stop();
       await tools.stop();
       await c.close();
     });
-    await until(() => of("connected-tools").some((m) => [SEND, RECORD].every((t) => m.tools.some((x) => x.name === t))), 120000, "the stand-in Gmail and CRM connected");
-    return { c, runs, running: () => runs.get(KEY) };
+    if (toolsConnected) await until(() => of("connected-tools").some((m) => [SEND, RECORD].every((t) => m.tools.some((x) => x.name === t))), 120000, "the stand-in Gmail and CRM connected");
+    else await until(() => of("connected-tools").length > 0, 120000, "what is connected was read");
+    return { c, runs, running: () => runs.get(KEY), driver: builder?.driver ?? null, driven: builder?.driven ?? [] };
+  }
+
+  /** An employee builder's side of the runner, as main.ts puts it together: its tools, its sessions, and their driver, which says to the office what `driven` keeps. */
+  async function builderSide(tools: ReturnType<typeof createEmployeeTools>, send: (server: string, m: RunnerEmployeeBuilderMessage) => boolean) {
+    const driven: DrivenMessage[] = [];
+    const builderTools = createBuilderTools({
+      send,
+      scan,
+      check: createCheckBeforeItLeaves({ secretPatterns: async () => [{ name: "test secret", regex: /SECRET/ }], personalDataPatterns: () => loadPatterns(path.join(modDir, "personal-data-patterns.json"), path.join(root, "none.json"), log) }),
+      waitSeconds: async () => settings.employees.builderToolWaitSeconds,
+      log,
+    });
+    const registry = createRegistry({ file: registryPath(claudeDir), log });
+    await registry.restore();
+    const driver = createDriver({
+      claudeDir,
+      account: SAM,
+      offices: [{ server: SERVER, send: (m) => (driven.push(m), true), folder: async () => null, repoFolders: async () => [], home: async () => null, branchFolder: async () => ({ error: "none" }) }],
+      registry,
+      binary: async () => binary,
+      settings: async () => settings,
+      scan,
+      log,
+      projectOf: async () => null,
+      builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), tools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
+      env,
+    });
+    const builderSessions = createBuilderSessions({
+      claudeDir,
+      machine: "sam-laptop",
+      account: SAM,
+      ask: builderTools.ask,
+      driver,
+      model: async () => settings.employees.builderModel,
+      prompt: async (values) => fill(fs.readFileSync(path.join(modDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+      send,
+      log,
+    });
+    return { builderTools, builderSessions, driver, driven };
   }
 
   type Runner = Awaited<ReturnType<typeof runner>>;
