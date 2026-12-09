@@ -132,6 +132,29 @@ test("handovers waiting go to every session's status line, saying whether the se
   expect(s.askableUntil("s2", 7)).toBeNull();
 });
 
+test("a session's notices are every office's handovers waiting, from what they last sent, whether or not its hooks module is connected yet; one that connects is sent them, with its ask rights (isoplan-app#469)", async () => {
+  const sent: [string, DataLayerLine][] = [];
+  const s = await sharing(await folder(), sent);
+  expect(await s.notices(S1, `/work/${S1}`)).toEqual([]);
+  s.take(OFFICE, {
+    type: "handovers",
+    v: 1,
+    waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false }],
+    given: [],
+    took: [{ id: "h4", session: "claude-code:s2", room: "room:claude-code:s9", owner: ADA, granted: true }],
+  });
+  const link = handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789")!;
+  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }]);
+  expect(await s.notices("s5", "/work/s5")).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }]);
+  await expect.poll(() => sent.length).toBe(3);
+  sent.length = 0;
+  s.rehooked("s2");
+  await expect.poll(() => sent).toEqual([
+    ["s2", { type: "ask-rights", v: 1, room: "room:claude-code:s9", owner: ADA, granted: true, server: OFFICE }],
+    ["s2", { type: "notices", notices: [{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
+  ]);
+});
+
 test("the tray's toggle writes config.json's sessionSharing whole, keeping the rest, from a file with a byte order mark too, and reads it back", async () => {
   const dir = await folder();
   await fs.writeFile(path.join(dir, "config.json"), `${String.fromCharCode(0xfeff)}${JSON.stringify({ server: "wss://office.test/data-layer" })}`);

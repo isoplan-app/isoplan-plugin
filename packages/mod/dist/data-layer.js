@@ -9413,7 +9413,7 @@ const HandoversMessageSchema = object({
 	})).max(500)
 });
 /**
-* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0015): whether
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
 * their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
 * and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
 * offices, and `required` when every office on the server requires it. Sent to each runner first,
@@ -12723,14 +12723,14 @@ async function writeLog(file, text) {
 }
 //#endregion
 //#region src/pipe/client.ts
-const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleepFor$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const HELD = {
 	"held-off": "Isoplan's runner is holding off for now (runner.log says why), so this session isn't reported until it starts again",
 	"not-installed": "Isoplan's runner isn't installed here, so this session isn't reported; run the plugin's install script"
 };
 /** Relays the runner's lines for the session until it is superseded or should stop. */
 async function relay(o) {
-	const sleep = o.sleep ?? sleepFor;
+	const sleep = o.sleep ?? sleepFor$1;
 	const readInfo = o.readInfo ?? readPipeInfo;
 	let down = false;
 	let held = null;
@@ -12786,6 +12786,43 @@ async function relay(o) {
 	return "stopped";
 }
 //#endregion
+//#region src/pipe/notices.ts
+const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Asks once the runner can be reached: `answered`, `unanswered` by a runner from before notices, or `timed-out`. */
+async function askNotices(o) {
+	const now = o.now ?? Date.now;
+	const sleep = o.sleep ?? sleepFor;
+	const readInfo = o.readInfo ?? readPipeInfo;
+	const began = now();
+	for (let tries = 0;; tries++) {
+		const info = await readInfo(o.claudeDir);
+		let answer = null;
+		const socket = info && await openPipe(info, (value) => {
+			const line = value;
+			if (line?.type === "notices" && Array.isArray(line.notices)) answer = line;
+		});
+		if (socket && info) {
+			await new Promise((resolve) => {
+				socket.on("close", () => resolve());
+				writeLine(socket, {
+					type: "notices",
+					v: 1,
+					token: info.token,
+					session: o.session,
+					cwd: o.cwd
+				});
+			});
+			if (!answer) return "unanswered";
+			o.out(answer);
+			return "answered";
+		}
+		if (tries === 0) await o.started;
+		const left = o.waitMs - (now() - began);
+		if (left <= 0) return "timed-out";
+		await sleep(Math.min(o.retryMs, left));
+	}
+}
+//#endregion
 //#region src/pipe/main.ts
 const PARENT_CHECK_MS = 5e3;
 const value$1 = (argv, flag) => {
@@ -12804,7 +12841,9 @@ async function pipeMain(argv, appDir) {
 	const parent = process.ppid;
 	let isOut = true;
 	process.stdout.on("error", () => isOut = false);
+	let noticed = false;
 	const out = (line) => {
+		if (line.type === "notices" || line.type === "handovers-waiting") noticed = true;
 		if (isOut) process.stdout.write(JSON.stringify(line) + "\n");
 	};
 	const goOn = () => isOut && process.ppid === parent && alive(parent);
@@ -12817,7 +12856,7 @@ async function pipeMain(argv, appDir) {
 		pluginDirs: pluginDirsOf(process.env)
 	};
 	const self = path.join(here, "data-layer.js");
-	if (!(await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self)) await startMachine({
+	const started = await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self ? Promise.resolve(null) : startMachine({
 		place,
 		here,
 		spawn: spawnHidden,
@@ -12829,6 +12868,30 @@ async function pipeMain(argv, appDir) {
 		app: appComputer()
 	}).started;
 	const io = nodeIo();
+	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	config().then((c) => askNotices({
+		claudeDir,
+		session,
+		cwd,
+		started,
+		waitMs: c.noticesWaitSeconds * 1e3,
+		retryMs: c.runnerRetrySeconds * 1e3,
+		out: (line) => noticed || out(line)
+	})).then((how) => {
+		if (how === "answered") return;
+		if (how === "unanswered" && !noticed) out({
+			type: "notices",
+			notices: []
+		});
+		out({
+			type: "log",
+			text: how === "unanswered" ? "the runner doesn't give a session's notices yet" : "the runner didn't answer for the session's notices in time; they come once it does"
+		});
+	}).catch((err) => out({
+		type: "log",
+		text: `couldn't ask for the session's notices: ${String(err?.message ?? err)}`
+	}));
+	await started;
 	const version = await fs.readFile(path.join(appDir, ".claude-plugin", "plugin.json"), "utf8").then((text) => String(JSON.parse(text).version ?? "0.0.0")).catch(() => "0.0.0");
 	const said = sessionLog(claudeDir, session);
 	await relay({
@@ -12851,7 +12914,7 @@ async function pipeMain(argv, appDir) {
 			spawn: spawnHidden
 		}),
 		say: said.say,
-		retryMs: async () => (await loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))).runnerRetrySeconds * 1e3
+		retryMs: async () => (await config()).runnerRetrySeconds * 1e3
 	});
 	await said.flushed();
 	return 0;

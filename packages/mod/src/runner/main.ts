@@ -324,6 +324,20 @@ async function worker(): Promise<number> {
       }, () => {}),
     2000,
   ).unref();
+  const git = createRunGit();
+  const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
+  // Accept on a handover's page (isoplan-app#466): `/isoplan:take <code>` as the session's next turn, in a folder where no repo it checks out has anything uncommitted.
+  const takeInSession = createTakeInSession({
+    hooked: (session) => pipe?.hooked(session) ?? null,
+    dir: path.join(isoplanDir, "runner", "takes"),
+    isWaiting: (code) => sharing.isWaiting(code),
+    uncommitted: async (cwd, code) => {
+      // An office that doesn't say which repos it checks out: the folder's own repo.
+      const repos = sharing.reposOf(code);
+      return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
+    },
+    log,
+  });
   // Every office says no to any session: one that hasn't said yet holds its sessions in report-session.ts instead.
   const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
@@ -346,6 +360,13 @@ async function worker(): Promise<number> {
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
+    // The session's notices as it starts (isoplan-app#469): from what the offices already sent.
+    notices: (session, cwd) => sharing.notices(session, cwd),
+    // The band's Take it (isoplan-app#469): as Accept on the handover's page.
+    take: async (session, code) => {
+      const r = await takeInSession(session, code);
+      return "problem" in r ? { text: r.problem, failed: true } : "notHere" in r ? { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true } : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+    },
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
@@ -462,20 +483,6 @@ async function worker(): Promise<number> {
     experts?.close();
     employees?.close();
     jobFromSessions.close();
-  });
-  const git = createRunGit();
-  const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
-  // Accept on a handover's page (isoplan-app#466): `/isoplan:take <code>` as the session's next turn, in a folder where no repo it checks out has anything uncommitted.
-  const takeInSession = createTakeInSession({
-    hooked: (session) => pipe?.hooked(session) ?? null,
-    dir: path.join(isoplanDir, "runner", "takes"),
-    isWaiting: (code) => sharing.isWaiting(code),
-    uncommitted: async (cwd, code) => {
-      // An office that doesn't say which repos it checks out: the folder's own repo.
-      const repos = sharing.reposOf(code);
-      return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
-    },
-    log,
   });
   // Ready once the expert files and their states are read; checkouts and groundings go on in the background.
   const hosted = createExperts({

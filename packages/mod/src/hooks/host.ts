@@ -78,12 +78,34 @@ export interface Host {
     /** This plugin's one status line under the prompt; undefined clears it. */
     status(text: string | undefined): void;
     log(text: string, options?: { to?: "transcript" | "debug" }): void;
+    /** Asks for the render hooks' drawings again. Not in every Claude Code build: call it inside a try, never read it as a value. */
+    invalidate?(event: "ui.render"): void;
+    /** The surface's element constructors, for a render hook's `e`. */
+    resolve(e: RenderInput): Elements;
   };
   clock: {
     now(): Promise<number>;
     sleep(ms: number): Promise<void>;
     after(ms: number, fn: () => void): { cancel(): void };
   };
+}
+
+/** The band above the prompt's input (`AbovePrompt`), as much of it as this module reads. */
+export interface RenderInput {
+  surface: string;
+  component: string;
+  props: { hasSurvey?: boolean; maxRows?: number };
+}
+
+/** A drawn element: plain data the engine checks. */
+export type RenderNode = unknown;
+
+/** The elements the band draws with, from `$.ui.resolve(e)`: each a constructor from props, children among them. */
+export interface Elements {
+  Box(props: { key?: string; flexDirection?: "row" | "column"; children?: RenderNode[] }): RenderNode;
+  Text(props: { dimColor?: boolean; children?: RenderNode[] }): RenderNode;
+  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; onPress(): void }): RenderNode;
+  Link(props: { href: string; label?: string }): RenderNode;
 }
 
 export interface SessionEndInput {
@@ -116,4 +138,5 @@ export interface On {
   (event: "tool.call", hook: Hook<ToolCallInput, ToolCallResult>): Registration<ToolCallInput, ToolCallResult>;
   (event: "turn.start", hook: Hook<TurnStartInput, unknown>): Registration<TurnStartInput, unknown>;
   (event: "turn.complete", hook: Hook<TurnCompleteInput, unknown>): Registration<TurnCompleteInput, unknown>;
+  (event: "ui.render", matcher: { component: "AbovePrompt" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }

@@ -1,4 +1,4 @@
-// Session sharing on this machine (isoplan-app#466, ADR 0015), and the person's handovers each office
+// Session sharing on this machine (isoplan-app#466, ADR 0016), and the person's handovers each office
 // tells the runner of.
 //
 // Whether a session goes to an office server: yes when it requires it, for all its offices or the one
@@ -17,9 +17,12 @@
 // answers questions about it.
 //
 // An office's `handovers` says which handovers wait for this person, which they made, and which they
-// took. The waiting ones go to every session's hooks module, for its status line, each saying whether
+// took. The waiting ones go to every session's hooks module, for the band above its prompt, each saying whether
 // that session's folder is in the handover's repo and, when it is, the link to the office's page that
-// takes it there with one click (isoplan-app#466; isWaiting checks Accept's code); a session that
+// takes it there with one click (isoplan-app#466; isWaiting checks Accept's code). They are the
+// session's notices too (isoplan-app#469): all of them, from what the offices last sent, never asking
+// one, sent to a hooks module as it connects and given to its pipe's end that asks as the session
+// starts, whether or not the session has a transcript yet; a session that
 // handed work over stays askable while its handover is open and for handoverAskableDays after it is
 // taken; and a session that took one hears its ask rights through here, since an unshared one has no
 // link of its own to hear them on.
@@ -27,7 +30,7 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { PROTOCOL_VERSION, type AskRightsMessage, type HandoversMessage, type SessionSharingMessage } from "@isoplan/protocol";
-import type { DataLayerLine } from "../lines.js";
+import type { DataLayerLine, HandoversWaitingLine, SessionNotice } from "../lines.js";
 import { handoverPageLink } from "./take-in-session.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -48,8 +51,10 @@ export interface SessionSharing {
   shares(server: string, chosen: boolean | null, projects?: readonly string[]): boolean | null;
   /** Until when the session (its bare id) is askable for a handover made from it: Infinity while one is open, null for none. */
   askableUntil(session: string, askableDays: number): number | null;
-  /** A hooks module connected: its lines from the offices' last words. */
+  /** A hooks module connected: its lines from the offices' last words, and its notices. */
   rehooked(session: string): void;
+  /** The notices of the session (a bare id) in `cwd`, from what the offices last sent (isoplan-app#469). */
+  notices(session: string, cwd: string): Promise<SessionNotice[]>;
   /** Whether an office says the handover with take code `code` waits for this person. */
   isWaiting(code: string): boolean;
   /** The repos the waiting handover with take code `code` checks out, as its office says; null when it doesn't say. */
@@ -104,7 +109,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     (saving = saving.then(() =>
       writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err: Error) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)),
     ));
-  const waitingLine = async (server: string, session: string, cwd: string): Promise<DataLayerLine> => {
+  const waitingLine = async (server: string, session: string, cwd: string): Promise<HandoversWaitingLine> => {
     const waiting = handovers.get(server)?.waiting ?? [];
     const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
     return {
@@ -119,6 +124,11 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
   };
   const rights = (server: string, session: string): DataLayerLine[] =>
     (handovers.get(server)?.took ?? []).filter((t) => bare(t.session) === session).map((t) => ({ type: "ask-rights", v: PROTOCOL_VERSION, room: t.room, owner: t.owner, granted: t.granted, server }) satisfies AskRightsMessage & { server: string });
+  const notices = async (session: string, cwd: string): Promise<SessionNotice[]> => {
+    const lines = await Promise.all([...handovers.keys()].map((server) => waitingLine(server, session, cwd)));
+    return lines.flatMap((line) => line.waiting.map((w) => ({ kind: "handover-waiting" as const, server: line.server, ...w })));
+  };
+  let changes = 0; // the offices' handovers that came
   // The last waiting line asked for each session and office: one worked out later than a newer one is never sent.
   const latest = new Map<string, number>();
   let asked = 0;
@@ -133,6 +143,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     take(server, message) {
       if (message.type === "handovers") {
         handovers.set(server, message);
+        changes++;
         for (const session of o.hooked()) tell(session, server);
         return;
       }
@@ -181,8 +192,18 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     },
     rehooked(session) {
       const hooks = o.hooked().find((h) => h.session === session);
-      if (hooks) for (const server of handovers.keys()) tell(hooks, server);
+      if (!hooks) return;
+      for (const server of handovers.keys()) for (const line of rights(server, session)) hooks.send(line);
+      // Worked out again when an office's handovers came meanwhile, so it never goes after a newer line.
+      void (async () => {
+        for (;;) {
+          const at = changes;
+          const now = await notices(session, hooks.cwd);
+          if (at === changes) return hooks.send({ type: "notices", notices: now });
+        }
+      })();
     },
+    notices,
     isWaiting(code) {
       for (const message of handovers.values()) if (message.waiting.some((w) => codeKey(w.code) === codeKey(code))) return true;
       return false;

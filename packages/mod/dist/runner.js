@@ -9506,7 +9506,7 @@ const HandoversMessageSchema = object({
 	})).max(500)
 });
 /**
-* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0015): whether
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
 * their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
 * and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
 * offices, and `required` when every office on the server requires it. Sent to each runner first,
@@ -16933,6 +16933,14 @@ async function openSessionSharing(o) {
 		granted: t.granted,
 		server
 	}));
+	const notices = async (session, cwd) => {
+		return (await Promise.all([...handovers.keys()].map((server) => waitingLine(server, session, cwd)))).flatMap((line) => line.waiting.map((w) => ({
+			kind: "handover-waiting",
+			server: line.server,
+			...w
+		})));
+	};
+	let changes = 0;
 	const latest = /* @__PURE__ */ new Map();
 	let asked = 0;
 	const tell = (session, server) => {
@@ -16946,6 +16954,7 @@ async function openSessionSharing(o) {
 		take(server, message) {
 			if (message.type === "handovers") {
 				handovers.set(server, message);
+				changes++;
 				for (const session of o.hooked()) tell(session, server);
 				return;
 			}
@@ -16996,8 +17005,20 @@ async function openSessionSharing(o) {
 		},
 		rehooked(session) {
 			const hooks = o.hooked().find((h) => h.session === session);
-			if (hooks) for (const server of handovers.keys()) tell(hooks, server);
+			if (!hooks) return;
+			for (const server of handovers.keys()) for (const line of rights(server, session)) hooks.send(line);
+			(async () => {
+				for (;;) {
+					const at = changes;
+					const now = await notices(session, hooks.cwd);
+					if (at === changes) return hooks.send({
+						type: "notices",
+						notices: now
+					});
+				}
+			})();
 		},
+		notices,
 		isWaiting(code) {
 			for (const message of handovers.values()) if (message.waiting.some((w) => codeKey(w.code) === codeKey(code))) return true;
 			return false;
@@ -34966,6 +34987,8 @@ function compareVersions(a, b) {
 	return 0;
 }
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
+const isNotices = (m) => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
+const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
@@ -35105,6 +35128,28 @@ async function createPipeServer(o) {
 		}[woken]);
 		socket.end();
 	};
+	const notices = async (socket, request, of) => {
+		const line = {
+			type: "notices",
+			notices: await of(request.session, request.cwd).catch((err) => (o.log(`couldn't work out ${request.session}'s notices: ${String(err?.message ?? err)}`), []))
+		};
+		writeLine(socket, line);
+		socket.end();
+	};
+	const take = async (socket, request, run) => {
+		const told = registered.has(request.session) ? await run(request.session, request.code).catch((err) => ({
+			text: `The handover couldn't be taken: ${String(err?.message ?? err)}`,
+			failed: true
+		})) : {
+			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -35135,6 +35180,8 @@ async function createPipeServer(o) {
 			if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
 			if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
 			if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
+			if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
+			if (o.take && isTake(m)) return void take(socket, m, o.take);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -35651,6 +35698,18 @@ async function worker() {
 			on: chosenSharing
 		}));
 	}, () => {}), 2e3).unref();
+	const git = createRunGit();
+	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
+	const takeInSession = createTakeInSession({
+		hooked: (session) => pipe?.hooked(session) ?? null,
+		dir: path.join(isoplanDir, "runner", "takes"),
+		isWaiting: (code) => sharing.isWaiting(code),
+		uncommitted: async (cwd, code) => {
+			const repos = sharing.reposOf(code);
+			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
+		},
+		log
+	});
 	const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
 	const pipe = await createPipeServer({
 		claudeDir,
@@ -35685,7 +35744,18 @@ async function worker() {
 			scan: scanText
 		})),
 		close: (close, remove) => closeFor(close, remove),
-		wake: (session, text, gone) => wakeFor(session, text, gone)
+		wake: (session, text, gone) => wakeFor(session, text, gone),
+		notices: (session, cwd) => sharing.notices(session, cwd),
+		take: async (session, code) => {
+			const r = await takeInSession(session, code);
+			return "problem" in r ? {
+				text: r.problem,
+				failed: true
+			} : "notHere" in r ? {
+				text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+				failed: true
+			} : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
 	const expertsDir = path.join(isoplanDir, "experts");
@@ -35816,18 +35886,6 @@ async function worker() {
 		experts?.close();
 		employees?.close();
 		jobFromSessions.close();
-	});
-	const git = createRunGit();
-	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
-	const takeInSession = createTakeInSession({
-		hooked: (session) => pipe?.hooked(session) ?? null,
-		dir: path.join(isoplanDir, "runner", "takes"),
-		isWaiting: (code) => sharing.isWaiting(code),
-		uncommitted: async (cwd, code) => {
-			const repos = sharing.reposOf(code);
-			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
-		},
-		log
 	});
 	const hosted = createExperts({
 		expertsDir,
