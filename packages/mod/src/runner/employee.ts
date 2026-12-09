@@ -86,12 +86,8 @@ export interface EmployeesSettings {
   afterApprovalMinutes: number;
   /** How often the same job started by hand makes an employee creation suggestion. */
   suggestAfter: { daysOfTheLastSeven: number; weeksRunning: number };
-  jobFromSessionsModel: string;
-  jobFromSessionsTimeoutSeconds: number;
-  /** The newest sessions a job is written from. */
+  /** The newest sessions an employee creation suggestion keeps, and its employee is built from. */
   sessionsAJobIsWrittenFrom: number;
-  /** How long after no job could be written from sessions, or one didn't pass its check, it is tried again. */
-  jobFromSessionsTriedAgainAfterHours: number;
   rememberStartsDays: number;
   /** The most rejections one fork learns from. */
   correctionsLearnedAtOnce: number;

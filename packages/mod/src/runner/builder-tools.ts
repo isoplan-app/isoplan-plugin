@@ -60,8 +60,8 @@ export interface BuilderToolsOptions {
 export interface BuilderTools {
   /** Calls tool `name` with what the agent gave, from `where`, and waits for the office. */
   call(where: BuilderToolsWhere, name: string, input: Record<string, unknown>): Promise<BuilderToolTold>;
-  /** Asks office `server` for this computer's own person, as a tool does, without a session: its answer or refusal, or null when none came in time. */
-  ask(server: string, ask: EmployeeBuilderAsk): Promise<EmployeeBuilderAnswerMessage | null>;
+  /** Asks office `server` for this computer's own person, as a tool does, without a session, about `employee` when the ask names one: its answer or refusal, or null when none came in time. */
+  ask(server: string, ask: EmployeeBuilderAsk, employee?: string): Promise<EmployeeBuilderAnswerMessage | null>;
   /** Office `server` answered an ask. */
   answered(server: string, m: EmployeeBuilderAnswerMessage): void;
 }
@@ -206,8 +206,8 @@ export function createBuilderTools(o: BuilderToolsOptions): BuilderTools {
 
   return {
     call,
-    async ask(server, ask) {
-      const relayed = await relay(server, { type: "employee-builder-request", v: PROTOCOL_VERSION, id: randomUUID(), ask }, await o.waitSeconds());
+    async ask(server, ask, employee) {
+      const relayed = await relay(server, { type: "employee-builder-request", v: PROTOCOL_VERSION, id: randomUUID(), ...(employee !== undefined && { employee }), ask }, await o.waitSeconds());
       return typeof relayed === "string" ? null : relayed;
     },
     answered(server, m) {

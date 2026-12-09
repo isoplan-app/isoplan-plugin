@@ -368,9 +368,11 @@ test("an employee builder's session: it opens in the folder its start names, in 
   const folder = path.join(t.root, "builder", employee);
   fs.mkdirSync(folder, { recursive: true });
   const answered: [unknown, number][] = [];
-  t.driver.startBuilder(SERVER, { id: "b1", employee, owner: ADA.id, folder, project: `local:m/employee-builder/${employee}`, model: "sonnet", instruction: "Build a job that writes to new leads." }, (started) => answered.push([started, t.sent.length]));
+  const firstTurns: unknown[] = [];
+  t.driver.startBuilder(SERVER, { id: "b1", employee, owner: ADA.id, folder, project: `local:m/employee-builder/${employee}`, model: "sonnet", instruction: "Build a job that writes to new leads." }, (started) => answered.push([started, t.sent.length]), (ended) => firstTurns.push(ended));
   await t.until(() => t.of("turn-ended").length === 1);
   expect(answered).toEqual([[{ session: S1 }, 0]]);
+  expect(firstTurns).toEqual([{ outcome: "done" }]);
   expect(t.of("started")).toEqual([]);
   expect(t.of("held")[0]).toMatchObject({ session: S1, why: "started" });
   const ran = t.fakeLog().find((l) => l.argv)!;
@@ -385,6 +387,19 @@ test("an employee builder's session: it opens in the folder its start names, in 
   // Held with no process, it is still its office's builder's session, to be said again on a new link.
   expect(t.driver.builderSessionsOf(SERVER)).toEqual([{ employee, session: S1 }]);
   expect(t.driver.builderSessionsOf("wss://other.example")).toEqual([]);
+  // Told of its first turn alone, once.
+  expect(firstTurns).toHaveLength(1);
+});
+
+test("an employee builder's session whose process ends by itself in its first turn: its caller is told once that it failed, and why (isoplan-app#458)", async () => {
+  const employee = "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const t = await setUp({ builderMcp: async () => ({ config: path.join(t.root, "builder-mcp.json"), allowedTools: ["mcp__isoplan-employee-builder"], close: () => {} }) });
+  const folder = path.join(t.root, "builder", employee);
+  fs.mkdirSync(folder, { recursive: true });
+  const firstTurns: unknown[] = [];
+  t.driver.startBuilder(SERVER, { id: "b1", employee, owner: ADA.id, folder, project: `local:m/employee-builder/${employee}`, model: "sonnet", instruction: "crash now" }, () => {}, (ended) => firstTurns.push(ended));
+  await t.until(() => t.of("released").length === 1);
+  expect(firstTurns).toEqual([{ outcome: "failed", why: expect.stringContaining("stopped running") }]);
 });
 
 // The person's clone of a repo with a branch on its remote, listed for new sessions, for a hidden start.

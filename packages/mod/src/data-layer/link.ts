@@ -107,6 +107,7 @@ import {
   type EmployeeBuilderAnswerMessage,
   type EmployeeBuilderSessionStartMessage,
   type EmployeeBuilderSessionStartedMessage,
+  type EmployeeCreationSuggestionBuildEndedMessage,
   type ExpertProofFailedMessage,
   type ExpertQuestionMessage,
   type ExpertQuestionsAskedOnYourOtherComputersMessage,
@@ -210,7 +211,7 @@ export type RunnerEmployeeMessage = EmployeeRunsMessage | EmployeeDraftsMessage 
 export type ServerEmployeeBuilderMessage = EmployeeJobMessage | EmployeesOnThisComputerMessage | EmployeeReviewWaitingReceivedMessage | EmployeeReviewAnsweredMessage | EmployeeRunNowMessage | EmployeeTrialRunMessage | EmployeeRunRecordReceivedMessage | EmployeeStorageAnswerMessage | EmployeeBuilderAnswerMessage | EmployeeBuilderSessionStartMessage;
 
 /** What a runner that runs builder-made employees sends, live, so far. */
-export type RunnerEmployeeBuilderMessage = EmployeeJobAppliedMessage | ComputerJobDefaultsMessage | ConnectedToolsMessage | EmployeeReviewWaitingMessage | EmployeeReviewsStillWaitingMessage | EmployeeReviewAnswerAppliedMessage | EmployeeRunStartedMessage | EmployeeRunRecordMessage | EmployeeStorageRequestMessage | EmployeeBuilderRequestMessage | EmployeeBuilderSessionStartedMessage;
+export type RunnerEmployeeBuilderMessage = EmployeeJobAppliedMessage | ComputerJobDefaultsMessage | ConnectedToolsMessage | EmployeeReviewWaitingMessage | EmployeeReviewsStillWaitingMessage | EmployeeReviewAnswerAppliedMessage | EmployeeRunStartedMessage | EmployeeRunRecordMessage | EmployeeStorageRequestMessage | EmployeeBuilderRequestMessage | EmployeeBuilderSessionStartedMessage | EmployeeCreationSuggestionBuildEndedMessage;
 
 /** What the server tells a runner that keeps instances of experts (protocol 0.17.0), what instances learn (0.18.0), employees and builder-made employees, which come after the directory that opens them. */
 export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMessage | ExpertDefinitionResultMessage | ExpertDeletedMessage | SetUpExpertInstanceMessage | ExpertSetUpOfferEndedMessage | ExpertQuestionsAskedOnYourOtherComputersMessage | ExpertInstanceLearnedReceivedMessage | ExpertLearnedSinceMessage | ExpertLearnedWantedAfterRefusedMessage | ServerEmployeeMessage | ServerEmployeeBuilderMessage;

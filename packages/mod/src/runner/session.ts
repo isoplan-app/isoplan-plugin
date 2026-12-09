@@ -56,7 +56,8 @@
 //   names, which is in no repo: never refused `no-folder`, not under the per-project cap, and
 //   answered by its caller, not `started`. Each time its process opens it gets `--model` and, from
 //   `builderMcp`, `--mcp-config` with the builder's tools, which it may call without a prompt; they
-//   are closed as the process ends.
+//   are closed as the process ends. Its caller may be told once how its first turn ended (#458), but
+//   not as the runner closes, when nothing is left to send it: its caller keeps on disk what it needs.
 // - Where a new session can start (#67): with each connection's first drive-policy, after
 //   `holding`, and again whenever a check every `repoFoldersCheckMinutes` finds it changed, the
 //   office is sent `folders`, the folders sessions on this machine ran in for each repo it takes
@@ -251,6 +252,12 @@ export interface BuilderSessionStart {
   instruction: string;
 }
 
+/** How an employee builder's session's first turn ended: `done`, `failed` with why in words, or `stopped` by its person (interrupted, stopped, closed or handed back). */
+export interface BuilderFirstTurnEnded {
+  outcome: "done" | "failed" | "stopped";
+  why?: string;
+}
+
 /** The builder's tools for one process of an employee builder's session: its --mcp-config file, the tools it may call without a prompt, and what closes them. */
 export interface BuilderMcp {
   config: string;
@@ -353,9 +360,10 @@ export interface Driver {
   takeProblem(by: { id: string } | undefined): string | null;
   /**
    * Starts an employee builder's session for the office at `server` (isoplan-app#456). `answer` is
-   * given its session before anything of it goes to the office, or why it didn't start.
+   * given its session before anything of it goes to the office, or why it didn't start. `firstTurnEnded`
+   * is told once how its first turn, the start's instruction, ended, when it started.
    */
-  startBuilder(server: string, start: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void): void;
+  startBuilder(server: string, start: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void, firstTurnEnded?: (ended: BuilderFirstTurnEnded) => void): void;
   /** The employee builder's sessions held for office `server`, with a process or without, each with its employee. */
   builderSessionsOf(server: string): { employee: string; session: string }[];
   /** Readies a driven take whose worktree is made: null, or why it can't be opened. */
@@ -694,6 +702,14 @@ export function createDriver(o: DriverOptions): Driver {
   const policies = new Map<string, Set<string>>();
   const takes = new Map<string, PreparedTake & { server: string; project: string }>();
   const starts = new Set<string>();
+  // A builder's session's first turn (named by its start's id) → who is told how it ended, once.
+  const firstTurnEnds = new Map<string, (ended: BuilderFirstTurnEnded) => void>();
+  const firstTurnEnded = (turn: string, ended: BuilderFirstTurnEnded) => {
+    const tell = firstTurnEnds.get(turn);
+    if (!tell) return;
+    firstTurnEnds.delete(turn);
+    tell(ended);
+  };
   // Office -> what its last `folders` said: the message as sent, and for each project its folders, pathKey -> the folder as listed, and its branches.
   const listed = new Map<string, { said: string; repos: Map<string, { folders: Map<string, string>; branches: Set<string> }> }>();
   let foldersOut = Promise.resolve();
@@ -1047,6 +1063,7 @@ export function createDriver(o: DriverOptions): Driver {
       emit(s, () => ({ ...driven, kind: "turn-ended", session: s.record.session, turn, outcome: "stopped" }));
       save(s, { state: "idle", driven: { ...s.record.driven, transcript: true } });
       armIdle(s);
+      firstTurnEnded(turn, { outcome: "stopped" });
       return;
     }
     const missing = Array.isArray(e.errors) && e.errors.some((x) => typeof x === "string" && x.includes("No conversation found"));
@@ -1055,7 +1072,9 @@ export function createDriver(o: DriverOptions): Driver {
     else if (failed) {
       const kind = typeof e.subtype === "string" && /^[a-z_]+$/.test(e.subtype) ? ` (${e.subtype})` : "";
       emit(s, () => ({ ...driven, kind: "error", session, turn, text: `Claude Code stopped this instruction with an error${kind}.` }));
+      firstTurnEnded(turn, { outcome: "failed", why: `Claude Code stopped with an error${kind}.` });
     }
+    if (missing) firstTurnEnded(turn, { outcome: "failed", why: MISSING });
     const text = !failed && typeof e.result === "string" ? e.result.trim() : "";
     if (text) {
       emit(s, async () => {
@@ -1071,6 +1090,7 @@ export function createDriver(o: DriverOptions): Driver {
     emit(s, () => ({ ...driven, kind: "turn-ended", session, turn, outcome: failed ? "failed" : "done" }));
     save(s, { state: "idle", driven: { ...s.record.driven, transcript: s.record.driven.transcript || !missing } });
     armIdle(s);
+    if (!failed) firstTurnEnded(turn, { outcome: "done" });
   }
 
   function ended(s: Session, child: ChildProcessWithoutNullStreams, code: number | null): void {
@@ -1092,6 +1112,7 @@ export function createDriver(o: DriverOptions): Driver {
     if (why) {
       if (turn) emit(s, () => ({ ...driven, kind: "turn-ended", session, turn, outcome: "stopped" }));
       save(s);
+      if (turn && !closed) firstTurnEnded(turn, { outcome: "stopped" });
       return;
     }
     const missing = s.failure === MISSING || /No conversation found/i.test(s.stderr);
@@ -1103,6 +1124,7 @@ export function createDriver(o: DriverOptions): Driver {
     emit(s, () => ({ ...driven, kind: "released", session, why: "crashed" }));
     if (missing) forget(s);
     else save(s);
+    if (turn) firstTurnEnded(turn, { outcome: "failed", why: said });
   }
 
   async function within(p: Promise<void>, ms: number): Promise<boolean> {
@@ -1246,7 +1268,7 @@ export function createDriver(o: DriverOptions): Driver {
 
   // An employee builder's session (isoplan-app#456): a new session in the folder its start names, with
   // no repo and no cap; its caller answers the start, so the office knows the session before `held`.
-  function startBuilder(server: string, b: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void): void {
+  function startBuilder(server: string, b: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void, ended?: (ended: BuilderFirstTurnEnded) => void): void {
     if (starts.has(b.id)) return o.log(`start ${b.id} was handled already, so it isn't run again`);
     starts.add(b.id);
     if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value!);
@@ -1269,7 +1291,10 @@ export function createDriver(o: DriverOptions): Driver {
       answer({ session });
       emit(s, () => ({ ...driven, kind: "held", session, room, why: "started", permissions: s.record.driven.permissions }));
       sayPromptsOn(s);
+      if (ended) firstTurnEnds.set(b.id, ended);
       await beginTurn(s, b.id, b.instruction);
+      // Its process ended before the turn could begin.
+      if (s.turn !== b.id && !closed) firstTurnEnded(b.id, { outcome: "failed", why: "Claude Code stopped running before it began." });
     });
   }
 

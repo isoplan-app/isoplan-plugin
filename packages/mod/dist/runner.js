@@ -14380,8 +14380,8 @@ function viewWorkflow(input) {
 	const agents = /* @__PURE__ */ new Map();
 	for (const a of input.agents) {
 		const started = run.started.get(a.file.id);
-		const label = cut$2(started?.label || text(a.meta.description) || "", 200);
-		const phase = cut$2(started?.phase || text(a.meta.workflowPhase) || "", 100);
+		const label = cut$3(started?.label || text(a.meta.description) || "", 200);
+		const phase = cut$3(started?.phase || text(a.meta.workflowPhase) || "", 100);
 		const workflow = {
 			id: files.id,
 			phase,
@@ -14431,11 +14431,11 @@ function viewWorkflow(input) {
 			id: files.id,
 			session: input.session,
 			startedBy: launch?.by ?? input.lead,
-			name: cut$2(name, 200),
-			...description ? { description: cut$2(description, MAX_WORKFLOW_DESCRIPTION_LENGTH) } : {},
+			name: cut$3(name, 200),
+			...description ? { description: cut$3(description, MAX_WORKFLOW_DESCRIPTION_LENGTH) } : {},
 			phases: phases.slice(0, 30).map((p) => ({
-				title: cut$2(p.title, 100),
-				...p.detail ? { detail: cut$2(p.detail, 500) } : {}
+				title: cut$3(p.title, 100),
+				...p.detail ? { detail: cut$3(p.detail, 500) } : {}
 			})),
 			status,
 			startedAt: iso$6(startedAt, files.lastActive),
@@ -14685,7 +14685,7 @@ function resultText$2(v) {
 	}
 }
 const text = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
-function cut$2(s, max) {
+function cut$3(s, max) {
 	if (s.length <= max) return s;
 	let end = max;
 	const code = s.charCodeAt(end - 1);
@@ -16969,7 +16969,7 @@ const driven$1 = {
 	v: 1
 };
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
-const cut$1 = (text) => text.length > 1e3 ? `${text.slice(0, 999)}…` : text;
+const cut$2 = (text) => text.length > 1e3 ? `${text.slice(0, 999)}…` : text;
 function createClaudeSetup(o) {
 	const spawn = o.spawn ?? hiddenSpawn;
 	const platform = o.platform ?? process.platform;
@@ -17060,7 +17060,7 @@ function createClaudeSetup(o) {
 			if (!text) return;
 			lines = lines.then(async () => {
 				if (await o.scan(text)) return;
-				last = cut$1(text);
+				last = cut$2(text);
 				say({
 					doing: "installing",
 					progress: last,
@@ -17075,7 +17075,7 @@ function createClaudeSetup(o) {
 		const why = r.error ? `The installer couldn't start: ${r.error}` : r.timedOut ? `The installer didn't finish within ${Math.round((o.installMs ?? INSTALL_MS) / 6e4)} minutes, so it was stopped.` : r.code !== 0 ? `The installer stopped with code ${r.code}${last ? `: ${last}` : "."}` : "The installer finished, but Claude Code isn't where it puts it.";
 		o.log(`installing Claude Code failed: ${why}`);
 		say({
-			failed: cut$1(why),
+			failed: cut$2(why),
 			id
 		});
 	}
@@ -17213,6 +17213,90 @@ function fill(template, values) {
 	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
 }
 //#endregion
+//#region src/runner/expert-state.ts
+const statePath = (dir) => path.join(dir, "state.json");
+const indexPath = (dir, n) => path.join(dir, `index-${n}.json`);
+const STATES = [
+	"grounding",
+	"junior",
+	"senior",
+	"retired",
+	"failed"
+];
+/** The name a state before version 3 gave its generation's count of what was added to its trunk: read, never written. */
+const COUNT_BEFORE_VERSION_3 = "notes";
+const isGeneration = (g) => {
+	const o = g;
+	const holds = Number.isInteger(o?.["notes"]) || Array.isArray(o?.addedToItsTrunk) && o.addedToItsTrunk.every((x) => typeof x?.id === "string") && !!o.pickedUpTo && typeof o.pickedUpTo === "object";
+	return !!o && Number.isInteger(o.n) && typeof o.trunk === "string" && typeof o.model === "string" && typeof o.commit === "string" && Number.isFinite(o.groundedAt) && Number.isFinite(o.meter) && holds && STATES.includes(o.state) && (o.last === void 0 || o.last === null || typeof o.last === "string");
+};
+function asVersion3(g) {
+	const count = g[COUNT_BEFORE_VERSION_3];
+	if (count === void 0) return g;
+	const { [COUNT_BEFORE_VERSION_3]: _, ...rest } = g;
+	return {
+		...rest,
+		addedToItsTrunk: [],
+		pickedUpTo: {},
+		...count > 0 && { addedBeforeEachHadAnId: count }
+	};
+}
+async function readJson$2(file) {
+	try {
+		return JSON.parse(await fs$1.readFile(file, "utf8"));
+	} catch {
+		return null;
+	}
+}
+/** Writes `value` as JSON whole: a reader never sees half of it. */
+async function writeJson(file, value) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
+	for (let tries = 0;; tries++) try {
+		return await fs$1.rename(temp, file);
+	} catch (err) {
+		if (tries >= 5 || ![
+			"EPERM",
+			"EBUSY",
+			"EACCES"
+		].includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The expert's state.json, or null when there is none it can use; a version 2 reads as version 3. */
+async function readState(dir) {
+	const o = await readJson$2(statePath(dir));
+	if (!o || o.version !== 1 && o.version !== 2 && o.version !== 3 || typeof o.fingerprint !== "string" || typeof o.repo !== "string" || typeof o.branch !== "string" || !Array.isArray(o.generations) || !o.generations.every(isGeneration)) return null;
+	return {
+		...o,
+		version: o.version === 2 ? 3 : o.version,
+		generations: o.generations.map(asVersion3)
+	};
+}
+const writeState = (dir, s) => writeJson(statePath(dir), s);
+/** Generation n's file → commit index; empty when it has none. */
+async function readIndex(dir, n) {
+	const files = (await readJson$2(indexPath(dir, n)))?.files;
+	if (!files || typeof files !== "object" || Array.isArray(files)) return {};
+	return Object.fromEntries(Object.entries(files).filter((e) => typeof e[1] === "string"));
+}
+const writeIndex = (dir, n, index) => writeJson(indexPath(dir, n), {
+	version: 1,
+	files: index
+});
+/** The expert file fields a new generation is grounded for: a change to any of them starts one. */
+function fingerprint(file) {
+	return createHash("sha256").update(JSON.stringify([
+		file.repo,
+		file.subject,
+		file.model,
+		file.proof.question,
+		file.proof.answer,
+		file.window ?? null
+	])).digest("hex");
+}
+//#endregion
 //#region src/runner/employee-builder-folder.ts
 const builderDir = (claudeDir) => path.join(claudeDir, "isoplan", "employee-builder");
 /** The folder an employee builder's session for `employee` runs in. */
@@ -17252,90 +17336,6 @@ const employeeBuilderProject = (machine, about) => ({
 	id: `local:${machine}/employee-builder/${about.employee}`,
 	name: about.key
 });
-//#endregion
-//#region src/runner/builder-session.ts
-/** The name the builder's tools have in an employee builder's session: not the plugin's own `isoplan`, so the two never clash. */
-const EMPLOYEE_BUILDER_MCP_SERVER = "isoplan-employee-builder";
-const NOT_YOURS = "This computer's Isoplan runs for someone else, so the employee builder's session wasn't started here.";
-const NOT_FOUND = "The office doesn't list this employee as one you can change, so the employee builder's session wasn't started.";
-const NO_ANSWER = "The office didn't say which employee this is in time, so the employee builder's session wasn't started. Try again in a moment.";
-const NO_FOLDER$1 = "The employee builder's folder couldn't be made on this computer, so its session wasn't started. Its runner log says why.";
-function createBuilderSessions(o) {
-	const say = (server, id, employee, started) => {
-		const parsed = EmployeeBuilderSessionStartedMessageSchema.safeParse({
-			type: "employee-builder-session-started",
-			v: 1,
-			id,
-			employee,
-			...started
-		});
-		if (!parsed.success) return o.log(`employee-builder-session-started ${id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
-		if (!o.send(server, parsed.data)) o.log(`${server}'s link didn't take employee-builder-session-started ${id}`);
-	};
-	const answer = (server, m, started) => say(server, m.id, m.employee, started);
-	return {
-		async start(server, m) {
-			if (m.by.id !== o.account.id) return answer(server, m, { refused: NOT_YOURS });
-			const listed = await o.ask(server, { tool: "list-employees" });
-			if (!listed) return answer(server, m, { refused: NO_ANSWER });
-			const found = listed.answer?.tool === "list-employees" ? listed.answer.employees.find((e) => e.employee === m.employee) : void 0;
-			if (!found) return answer(server, m, { refused: NOT_FOUND });
-			const about = {
-				server,
-				employee: m.employee,
-				key: found.key
-			};
-			let folder;
-			try {
-				folder = await writeEmployeeBuilderFolder(o.claudeDir, about);
-			} catch (err) {
-				o.log(`couldn't make the employee builder's folder for ${m.employee}: ${err.message}`);
-				return answer(server, m, { refused: NO_FOLDER$1 });
-			}
-			const instruction = await o.prompt({
-				employee: m.employee,
-				key: found.key,
-				instruction: m.instruction ?? ""
-			});
-			o.driver.startBuilder(server, {
-				id: m.id,
-				employee: m.employee,
-				owner: m.by.id,
-				folder,
-				project: employeeBuilderProject(o.machine, about).id,
-				model: await o.model(),
-				instruction
-			}, (started) => answer(server, m, started));
-		},
-		linked(server) {
-			for (const { employee, session } of o.driver.builderSessionsOf(server)) say(server, randomUUID(), employee, { session });
-		}
-	};
-}
-/** The builder's tools for one process of an employee builder's session: served by `tools`, each call handed to `call`, with the --mcp-config file that names them under `dir`. */
-async function builderMcpFor(dir, tools, employee, call) {
-	const served = tools.openBuilder(employee, call);
-	const config = path.join(dir, `${randomUUID()}.json`);
-	try {
-		await fs$1.mkdir(dir, { recursive: true });
-		await fs$1.writeFile(config, JSON.stringify({ mcpServers: { [EMPLOYEE_BUILDER_MCP_SERVER]: {
-			type: "http",
-			url: served.url,
-			headers: { Authorization: `Bearer ${served.token}` }
-		} } }, null, 2) + "\n");
-	} catch (err) {
-		served.close();
-		throw err;
-	}
-	return {
-		config,
-		allowedTools: [`mcp__${EMPLOYEE_BUILDER_MCP_SERVER}`],
-		close() {
-			served.close();
-			fs$1.rm(config, { force: true }).catch(() => {});
-		}
-	};
-}
 //#endregion
 //#region src/handoff/git.ts
 /** The handoff's branch. */
@@ -19425,834 +19425,6 @@ async function orcaWorktree(orca, run, clone, branch, made, otherwise, timeoutMs
 	return seen.ok ? dir : { error: `Orca doesn't see ${dir} as a worktree of ${clone.dir}: ${seen.error}` };
 }
 //#endregion
-//#region src/handoff/focus.ts
-async function readOrca(folder) {
-	try {
-		const { terminal, worktree } = JSON.parse(await fs$1.readFile(path.join(folder, "orca.json"), "utf8"));
-		return typeof worktree === "string" && worktree ? {
-			terminal: typeof terminal === "string" && terminal ? terminal : null,
-			worktree
-		} : null;
-	} catch {
-		return null;
-	}
-}
-/** Brings handoff `id`'s session to the front in Orca: null when it is, else why not, in a few words. Never throws. */
-async function focusHandoff(id, o) {
-	const failed = (what, answer) => {
-		o.log(`handoff ${id}: ${what}: ${answer.error}`);
-		return `${what} (${answer.code ?? "it failed"})`;
-	};
-	try {
-		const orca = await o.orca();
-		if (!orca) return "Orca wasn't found on this machine";
-		const folder = handoffDir(o.claudeDir, id);
-		const kept = await readOrca(folder);
-		if (!kept) return "this machine has no record of opening this handoff in Orca: take it into Orca again";
-		const keep = (terminal) => recordOrca(folder, terminal, kept.worktree).catch((err) => o.log(`handoff ${id}: couldn't record its Orca terminal: ${err.message}`));
-		if (kept.terminal) {
-			const switched = await orca([
-				"terminal",
-				"switch",
-				"--terminal",
-				kept.terminal
-			]);
-			if (switched.ok) return null;
-			o.log(`handoff ${id}: Orca couldn't switch to terminal ${kept.terminal}, so the worktree's terminals are looked for: ${switched.error}`);
-		}
-		const listed = await orca([
-			"terminal",
-			"list",
-			"--worktree",
-			`path:${kept.worktree}`
-		]);
-		if (!listed.ok) return failed("Orca couldn't list the handoff's terminals", listed);
-		const title = `Isoplan handoff ${id}`;
-		const live = (Array.isArray(listed.result.terminals) ? listed.result.terminals : []).filter((t) => typeof t?.handle === "string" && t.orphaned !== true);
-		const found = live.find((t) => t.title === title) ?? live[0];
-		if (found) {
-			const handle = found.handle;
-			const switched = await orca([
-				"terminal",
-				"switch",
-				"--terminal",
-				handle
-			]);
-			if (!switched.ok) return failed("Orca couldn't switch to the handoff's terminal", switched);
-			await keep(handle);
-			return null;
-		}
-		const launcher = path.join(folder, o.platform === "win32" ? "open.cmd" : "open.command");
-		if (!await fs$1.stat(launcher).then((s) => s.isFile(), () => false)) return "the handoff's launcher on this machine is gone, so no terminal was opened: take it into Orca again";
-		const opened = await orca(orcaTerminal(o.platform, kept.worktree, title, launcher, true));
-		if (!opened.ok) return failed("Orca couldn't open a terminal for the handoff", opened);
-		await keep(terminalHandle(opened.result));
-		o.log(`handoff ${id}: no terminal of it was open in Orca, so its launcher was opened again in ${kept.worktree}`);
-		return null;
-	} catch (err) {
-		o.log(`handoff ${id}: focusing it failed: ${err?.stack ?? String(err)}`);
-		return "the runner failed";
-	}
-}
-//#endregion
-//#region src/handoff/orca.ts
-const isFile = (p) => fs$1.stat(p).then((s) => s.isFile(), () => false);
-/**
-* Orca's CLI: PATH first, then where Orca's installer puts it (Windows: %LOCALAPPDATA%\Programs\orca,
-* a Mac: Orca.app in /Applications or ~/Applications). Null when none is found, and always on any
-* other platform.
-*/
-async function findOrca(env, platform, home, exists = isFile) {
-	if (platform !== "win32" && platform !== "darwin") return null;
-	const windows = platform === "win32";
-	const join = windows ? path.win32.join : path.posix.join;
-	const dirs = (Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "").split(windows ? ";" : ":").filter(Boolean);
-	const localAppData = Object.entries(env).find(([key]) => key.toUpperCase() === "LOCALAPPDATA")?.[1] ?? join(home, "AppData", "Local");
-	const candidates = windows ? [...dirs.map((d) => join(d, "orca.exe")), join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")] : [
-		...dirs.map((d) => join(d, "orca")),
-		"/Applications/Orca.app/Contents/Resources/bin/orca",
-		join(home, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca")
-	];
-	for (const candidate of candidates) if (await exists(candidate)) return candidate;
-	return null;
-}
-/**
-* Runs the CLI at `bin` hidden, with no window of its own, and reads its JSON answer. A .js or .mjs
-* `bin` is run with node (a test's fake Orca).
-*/
-function orcaRunner(bin, env, timeoutMs = 6e4) {
-	const command = /\.m?js$/.test(bin) ? [process.execPath, bin] : [bin];
-	return (args) => new Promise((resolve) => {
-		let stdout = "";
-		let stderr = "";
-		const child = spawn(command[0], [
-			...command.slice(1),
-			...args,
-			"--json"
-		], {
-			env,
-			stdio: [
-				"ignore",
-				"pipe",
-				"pipe"
-			],
-			windowsHide: true
-		});
-		child.stdout.setEncoding("utf8").on("data", (piece) => stdout += piece);
-		child.stderr.setEncoding("utf8").on("data", (piece) => stderr = (stderr + piece).slice(-2e3));
-		const timer = setTimeout(() => killTree(child), timeoutMs);
-		child.on("error", (err) => (clearTimeout(timer), resolve({
-			ok: false,
-			error: err.message,
-			code: null
-		})));
-		child.on("close", (code) => {
-			clearTimeout(timer);
-			try {
-				const answer = JSON.parse(stdout);
-				if (answer.ok === true) return resolve({
-					ok: true,
-					result: answer.result ?? {}
-				});
-				const steps = Array.isArray(answer.error?.data?.nextSteps) ? ` ${answer.error.data.nextSteps.join(" ")}` : "";
-				const said = typeof answer.error?.code === "string" ? answer.error.code : null;
-				return resolve({
-					ok: false,
-					error: `${String(answer.error?.message ?? said ?? "it failed")}${steps}`,
-					code: said
-				});
-			} catch {
-				resolve({
-					ok: false,
-					error: (stderr || stdout).trim() || `orca exited with code ${code}`,
-					code: null
-				});
-			}
-		});
-	});
-}
-//#endregion
-//#region src/handoff/taken-office.ts
-const SAFE = /^[\w-]{1,200}$/;
-const recordPath = (claudeDir, session) => path.join(claudeDir, "isoplan", "handoffs", "sessions", `${session}.json`);
-async function recordTakenOffice(claudeDir, session, server) {
-	if (!SAFE.test(session)) return;
-	const file = recordPath(claudeDir, session);
-	await fs$1.mkdir(path.dirname(file), { recursive: true });
-	await fs$1.writeFile(file, JSON.stringify({ server }) + "\n");
-}
-/** The office server the session took its handoff through, or null when none is recorded. */
-async function takenOffice(claudeDir, session) {
-	if (!SAFE.test(session)) return null;
-	try {
-		const { server } = JSON.parse(await fs$1.readFile(recordPath(claudeDir, session), "utf8"));
-		return typeof server === "string" ? server : null;
-	} catch {
-		return null;
-	}
-}
-/** A reply kept longer than this is dropped: the server will have asked again by then. */
-const OUTBOX_MAX_AGE_MS = 36e5;
-function answerOffices(o) {
-	const now = o.now ?? Date.now;
-	let wake = () => {};
-	const states = o.offices.map(() => ({
-		link: null,
-		notWanted: false,
-		unpaired: false,
-		closedAt: 0,
-		outbox: []
-	}));
-	const start = (i) => {
-		const s = states[i];
-		s.notWanted = s.unpaired = false;
-		s.link = o.open(o.offices[i], {
-			notWanted: () => (s.notWanted = true, wake()),
-			unpaired: () => (s.unpaired = true, wake())
-		});
-		const kept = s.outbox.splice(0);
-		const fresh = kept.filter((m) => now() - m.at < OUTBOX_MAX_AGE_MS);
-		if (fresh.length < kept.length) o.log(`dropped ${kept.length - fresh.length} of the runner's replies for ${o.name(o.offices[i])}: they waited for its link longer than ${OUTBOX_MAX_AGE_MS / 6e4} minutes`);
-		for (const { message, at } of fresh) s.link.send(message, at);
-	};
-	let orphaned = false;
-	o.gone.then(() => (o.log("the runner's supervisor has gone without stopping its worker (it was ended from outside, or the computer is shutting down), so the worker stops too"), orphaned = true, wake()));
-	async function run() {
-		o.offices.forEach((_, i) => start(i));
-		for (;;) {
-			if (!orphaned) await new Promise((r) => (wake = r, setTimeout(r, o.checkMs)));
-			if (orphaned) return "orphaned";
-			for (const [i, s] of states.entries()) {
-				const office = o.offices[i];
-				if (s.link && (s.notWanted || s.unpaired)) {
-					o.log(`the runner stopped answering through ${o.name(office)}: ${s.notWanted ? `it doesn't want this machine's runner; asking again in ${o.holdOffMs / 6e4} minutes` : "it says this machine's pairing has ended; answering again once it is paired"}`);
-					s.link.close();
-					s.link = null;
-					s.closedAt = now();
-				} else if (!s.link && (s.notWanted ? now() - s.closedAt >= o.holdOffMs : await o.paired(office))) {
-					o.log(`the runner is answering through ${o.name(office)} again`);
-					start(i);
-				}
-			}
-			if (!o.idle()) continue;
-			if (!states.some((s) => s.link)) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
-			if (!await o.keep?.() && !await o.lit()) return "done";
-		}
-	}
-	return {
-		sender: (i) => (message) => {
-			const s = states[i];
-			if (s.link) return s.link.send(message);
-			s.outbox.push({
-				message,
-				at: now()
-			});
-			if (s.outbox.length > 100) {
-				s.outbox.shift();
-				o.log(`dropped the oldest of the runner's replies for ${o.name(o.offices[i])}: more than 100 waited for its link`);
-			}
-		},
-		live: (i) => (message) => states[i].link?.sendLive?.(message) ?? false,
-		ended: run().finally(() => {
-			for (const [i, s] of states.entries()) {
-				s.link?.close();
-				if (s.outbox.length) o.log(`dropped ${s.outbox.length} of the runner's replies for ${o.name(o.offices[i])}: its link was closed when the runner ended`);
-			}
-		})
-	};
-}
-//#endregion
-//#region src/runner/runner.ts
-/** A push that failed, with what the server is told; anything else thrown is told only that it failed. */
-var PushFailed = class extends Error {};
-function createForkSlots() {
-	let forking = 0;
-	const waiting = [];
-	return { async take(max) {
-		while (forking >= max) await new Promise((resolve) => waiting.push(resolve));
-		forking++;
-		return () => {
-			forking--;
-			waiting.shift()?.();
-		};
-	} };
-}
-const REMEMBER$1 = 200;
-const COMPACTED_NOTE = "Note from Isoplan: this session was compacted, so its earlier work survives only as a summary and the details may be thin.";
-/** What the server is told for each kind of fork failure. */
-const FAILED$1 = {
-	"timed-out": "the fork took too long to answer",
-	failed: "the fork couldn't answer",
-	"not-set-up": "this machine can't run the fork; its owner can see why in the runner's log",
-	"no-claude": "Claude Code for the terminal isn't installed on this machine, so it can't run the fork"
-};
-const REMEMBER_DROPPED = 200;
-function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, forks = createForkSlots(), now = Date.now }) {
-	const rooms = /* @__PURE__ */ new Map();
-	const running = /* @__PURE__ */ new Set();
-	const finished = /* @__PURE__ */ new Map();
-	const held = /* @__PURE__ */ new Map();
-	const released = /* @__PURE__ */ new Set();
-	const dropped = /* @__PURE__ */ new Set();
-	const taking = /* @__PURE__ */ new Set();
-	const takes = /* @__PURE__ */ new Set();
-	const runningTakes = /* @__PURE__ */ new Set();
-	const droppedTakes = /* @__PURE__ */ new Set();
-	const dropping = /* @__PURE__ */ new Set();
-	const unavailable = (id, detail) => ({
-		type: "refusal",
-		v: 1,
-		id,
-		reason: "unavailable",
-		detail
-	});
-	const overCapRefusal = (id, cap) => ({
-		type: "refusal",
-		v: 1,
-		id,
-		reason: "over-cap",
-		cap
-	});
-	function deliver(id, message) {
-		if (dropping.delete(id)) {
-			log(`${id} was dropped by the office server, so what it came to isn't sent`);
-			return;
-		}
-		finished.delete(id);
-		finished.set(id, message);
-		if (finished.size > REMEMBER$1) finished.delete(finished.keys().next().value);
-		send(message);
-	}
-	async function answer(request) {
-		const { id, room, session } = request;
-		if (dropping.has(id)) return unavailable(id, "dropped before it ran");
-		const lead = await answerer.lead(session);
-		if (!lead) return unavailable(id, "this machine has no such session");
-		if (!await isReported(session, lead)) {
-			log(`${id}: ${session} isn't a session this machine reports, so it isn't answered for`);
-			return unavailable(id, "this machine doesn't report that session");
-		}
-		if (!await isDir(lead.cwd)) {
-			log(`${id}: the folder of ${session}, ${lead.cwd}, is gone`);
-			return unavailable(id, "the session's folder is gone, so its lead can't be asked");
-		}
-		if (lead.working) return unavailable(id, "the session's lead is mid-turn; ask again once its turn ends");
-		if (request.kind === "write-brief" && !push) return unavailable(id, "this plugin version can't hand the work over from the floor yet");
-		const s = await settings();
-		const p = await prompts();
-		const isBrief = request.kind === "write-brief";
-		let brief = {
-			files: [],
-			note: ""
-		};
-		if (isBrief && prepareBrief) try {
-			brief = await prepareBrief(lead, request.handoff);
-		} catch (err) {
-			log(`${id}: ${err.message}`);
-			return unavailable(id, err instanceof PushFailed ? err.message : "the handoff's branch couldn't be pushed");
-		}
-		const fallback = (why) => {
-			log(`${id}: the fork didn't write the brief (${why}), so the server writes it from the session's feed`);
-			return `No brief was written by the session: ${why}.${brief.note ? `\n\n${brief.note}` : ""}`;
-		};
-		const expected = estimate(lead.context, s);
-		const cap = overCap(ledger.entries(now()), room, expected, now(), s);
-		let body;
-		let isFallback = false;
-		let noClaude = false;
-		if (cap) {
-			if (!isBrief) return overCapRefusal(id, cap);
-			body = fallback(`the ${cap} cap is reached`);
-			isFallback = true;
-		} else {
-			const reservation = ledger.reserve({
-				at: now(),
-				room,
-				usage: expected
-			});
-			const text = isBrief ? request.task ? fill(p.spinOff, {
-				to: request.to.name || request.to.id,
-				task: request.task,
-				untracked: untrackedLine(brief.files)
-			}) : fill(p.brief, {
-				to: request.to.name || request.to.id,
-				untracked: untrackedLine(brief.files)
-			}) : fill(p.question, {
-				from: request.from.name || request.from.id,
-				question: request.question
-			});
-			const free = await forks.take(s.maxForks);
-			if (dropping.has(id)) {
-				free();
-				await reservation.cancel().catch((err) => log(`couldn't record ${id} in the ledger: ${err.message}`));
-				return unavailable(id, "dropped before its fork ran");
-			}
-			const answered = await answerer.ask(session, lead, {
-				instructions: p.instructions,
-				request: text,
-				timeoutMs: (isBrief ? s.briefTimeoutSeconds : s.answerTimeoutSeconds) * 1e3
-			}).finally(free);
-			await (!answered.ok && (answered.kind === "not-set-up" || answered.kind === "no-claude") ? reservation.cancel() : reservation.settle(answered.usage ?? expected)).catch((err) => log(`couldn't record ${id} in the ledger: ${err.message}`));
-			if (!answered.ok) {
-				log(`${id}: ${answered.detail}`);
-				if (!isBrief) return unavailable(id, FAILED$1[answered.kind]);
-				body = fallback(FAILED$1[answered.kind]);
-				isFallback = true;
-				noClaude = answered.kind === "no-claude";
-			} else {
-				body = lead.compacted ? `${COMPACTED_NOTE}\n\n${answered.text}` : answered.text;
-				if (brief.note) body = `${body}\n\n${brief.note}`;
-			}
-		}
-		const pushAndReply = async (pushAnyway) => {
-			if (dropping.has(id)) return unavailable(id, "the handoff was cancelled, so nothing was pushed");
-			let pushed;
-			try {
-				pushed = await push(session, lead, request.handoff, pushAnyway);
-			} catch (err) {
-				log(`${id}: the push failed: ${err.message}`);
-				return unavailable(id, err instanceof PushFailed ? err.message : "the handoff's branch couldn't be pushed");
-			}
-			if (!Array.isArray(pushed)) {
-				const { held: files, commits, unchecked } = pushed;
-				const file = files.join(", ");
-				log(`withheld the handoff's commits ${Object.values(commits).join(", ")} for ${id} in ${room}: the lines they add to ${file} match a secret pattern`);
-				hold(id, () => pushAndReply({
-					...pushAnyway,
-					...commits
-				}));
-				return {
-					type: "refusal",
-					v: 1,
-					id,
-					reason: "withheld",
-					file,
-					held: files.length,
-					...unchecked.length ? { unchecked } : {}
-				};
-			}
-			return {
-				type: "reply",
-				v: 1,
-				id,
-				kind: "write-brief",
-				handoff: {
-					id: request.handoff,
-					brief: body,
-					repos: pushed
-				},
-				...isFallback ? { fallback: true } : {},
-				...cap ? { cap } : {},
-				...noClaude ? { noClaude: true } : {}
-			};
-		};
-		const reply = isBrief ? () => pushAndReply(null) : async () => ({
-			type: "reply",
-			v: 1,
-			id,
-			kind: "answer-question",
-			answer: body
-		});
-		const matched = await scan(body);
-		if (!matched) return reply();
-		log(`withheld the ${isBrief ? "brief" : "answer"} for ${id} in ${room}: it matches the secret pattern "${matched}"`);
-		if (released.delete(id)) {
-			log(`${id} was released while it was being written, so it is sent`);
-			return reply();
-		}
-		hold(id, reply);
-		return {
-			type: "refusal",
-			v: 1,
-			id,
-			reason: "withheld"
-		};
-	}
-	function hold(id, reply) {
-		held.set(id, reply);
-		if (held.size > 50) {
-			const oldest = held.keys().next().value;
-			held.delete(oldest);
-			dropped.add(oldest);
-			if (dropped.size > REMEMBER_DROPPED) dropped.delete(dropped.values().next().value);
-			log(`dropped the withheld reply for ${oldest}: more than 50 are held`);
-		}
-	}
-	async function release(id) {
-		const reply = held.get(id);
-		if (!reply) {
-			if (running.has(id)) {
-				released.add(id);
-				return;
-			}
-			const sent = finished.get(id);
-			if (sent?.type === "reply") send(sent);
-			else if (dropped.has(id)) send(unavailable(id, `its withheld reply was dropped to make room: more than 50 were held at once, so ask again`));
-			else send(unavailable(id, "nothing is withheld under this id here; the runner may have restarted since, so ask again"));
-			return;
-		}
-		held.delete(id);
-		try {
-			deliver(id, await reply());
-		} catch (err) {
-			log(`${id}: couldn't send the released reply: ${err.message}`);
-			deliver(id, unavailable(id, "the released reply couldn't be sent"));
-		}
-	}
-	return {
-		take(message) {
-			if (message.type === "release") {
-				release(message.id);
-				return;
-			}
-			if (message.type === "drop") {
-				if (held.delete(message.id)) log(`dropped the withheld reply for ${message.id}: its handoff is over`);
-				else if (running.has(message.id)) dropping.add(message.id);
-				else if (runningTakes.has(message.id)) droppedTakes.add(message.id);
-				return;
-			}
-			if (message.type === "handoff") {
-				const handoff = message.handoff;
-				const takeId = message.session ?? handoff.id;
-				if (!take) log(`the office server sent handoff ${handoff.id} to take, which this runner doesn't handle yet`);
-				else if (taking.has(handoff.id)) log(`handoff ${handoff.id} is being taken already`);
-				else if (takes.has(takeId)) log(`take ${takeId} of handoff ${handoff.id} was run already, so it isn't run again`);
-				else {
-					takes.add(takeId);
-					if (takes.size > REMEMBER$1) takes.delete(takes.values().next().value);
-					taking.add(handoff.id);
-					runningTakes.add(takeId);
-					let over = false;
-					let timer;
-					const finish = (m) => {
-						if (over) return;
-						over = true;
-						clearTimeout(timer);
-						taking.delete(handoff.id);
-						if (m) send(m);
-					};
-					settings().then((s) => {
-						if (over) return;
-						timer = setTimeout(() => {
-							droppedTakes.add(takeId);
-							log(`handoff ${handoff.id}: taking it didn't finish within ${s.takeCapMinutes} minutes, so it was given up`);
-							finish({
-								type: "taken",
-								v: 1,
-								handoff: handoff.id,
-								failures: [{
-									step: "open",
-									output: `Taking it didn't finish within ${s.takeCapMinutes} minutes on this machine, so it was given up: take it again from the floor.`
-								}]
-							});
-						}, s.takeCapMinutes * 6e4);
-					});
-					take(message, () => droppedTakes.has(takeId)).then((m) => {
-						const opens = !over && !droppedTakes.has(takeId);
-						finish(m);
-						onTaken?.(message, m, opens);
-					}, (err) => {
-						log(`handoff ${handoff.id}: taking it failed: ${err?.stack ?? String(err)}`);
-						finish(null);
-						onTaken?.(message, null, false);
-					}).finally(() => (runningTakes.delete(takeId), droppedTakes.delete(takeId)));
-				}
-				return;
-			}
-			if (message.kind === "owner-answer" || message.kind === "owner-message") {
-				send(unavailable(message.id, `an owner's ${message.kind === "owner-answer" ? "answer" : "message"} goes to the live session, not the runner`));
-				return;
-			}
-			if (message.kind === "focus") {
-				const { id, handoff } = message;
-				if (!focus) send(unavailable(id, "this plugin version can't bring a session to the front"));
-				else focus(handoff).then((problem) => send(problem ? unavailable(id, problem) : {
-					type: "reply",
-					v: 1,
-					id,
-					kind: "focus"
-				}), (err) => (log(`handoff ${handoff}: focusing it failed: ${err?.stack ?? String(err)}`), send(unavailable(id, "the runner failed"))));
-				return;
-			}
-			const request = message;
-			const { id, room } = request;
-			if (running.has(id)) return;
-			const sent = finished.get(id);
-			if (sent) {
-				send(sent);
-				return;
-			}
-			running.add(id);
-			const turn = (rooms.get(room) ?? Promise.resolve()).then(() => answer(request)).catch((err) => {
-				log(`${id}: the runner failed: ${err?.stack ?? String(err)}`);
-				return unavailable(id, "the runner failed");
-			}).then((message) => deliver(id, message)).finally(() => {
-				running.delete(id);
-				released.delete(id);
-				if (rooms.get(room) === turn) rooms.delete(room);
-			});
-			rooms.set(room, turn);
-		},
-		idle: () => running.size === 0 && taking.size === 0,
-		async settled() {
-			while (rooms.size) await Promise.all(rooms.values());
-		}
-	};
-}
-//#endregion
-//#region src/runner/checkouts.ts
-/** The main checkout of the repo at `where`: the folder holding its shared `.git`, or, for a bare repo's worktree, the worktree itself. */
-function mainCheckout(where) {
-	return /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
-}
-/** `p`, from git's forward slashes, spelled as `like` is: with backslashes for a Windows path. */
-const spelledAs = (like, p) => isWindowsPath(like) ? normalize(p).replace(/\//g, "\\") : normalize(p);
-function createCheckouts({ file, resolve, isDir }) {
-	let known = null;
-	let changed = false;
-	let saving = Promise.resolve();
-	const load = () => known ??= fs$1.readFile(file, "utf8").then((text) => {
-		const parsed = JSON.parse(text);
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-		return Object.fromEntries(Object.entries(parsed).filter((e) => typeof e[1] === "string"));
-	}, () => ({}));
-	return {
-		async of(folder) {
-			const remembered = await load();
-			const key = pathKey(folder);
-			let main;
-			if (await isDir(folder)) {
-				const where = await resolve(folder);
-				if (!where) return folder;
-				main = spelledAs(folder, mainCheckout(where));
-				if (pathKey(main) === key) return folder;
-				if (remembered[key] !== main) {
-					remembered[key] = main;
-					changed = true;
-				}
-			} else main = remembered[key] ?? null;
-			return main && await isDir(main) ? main : null;
-		},
-		async keep(folders) {
-			const remembered = await load();
-			const wanted = new Set(folders.map(pathKey));
-			for (const key of Object.keys(remembered)) {
-				if (wanted.has(key)) continue;
-				delete remembered[key];
-				changed = true;
-			}
-			if (!changed) return;
-			changed = false;
-			const write = saving.then(async () => {
-				await fs$1.mkdir(path.dirname(file), { recursive: true });
-				const temp = `${file}.${process.pid}.tmp`;
-				await fs$1.writeFile(temp, JSON.stringify(remembered, null, 2) + "\n");
-				await fs$1.rename(temp, file).catch(async (err) => {
-					await fs$1.rm(temp, { force: true }).catch(() => {});
-					throw err;
-				});
-			});
-			saving = write.catch(() => {});
-			await write.catch((err) => {
-				changed = true;
-				throw err;
-			});
-		}
-	};
-}
-/** The branch names `git ls-remote --symref` printed, the one its HEAD names first; none that git would read as an option. */
-function parseHeads(stdout) {
-	const out = [];
-	let head = null;
-	for (const line of stdout.split(/\r?\n/)) {
-		const m = /^[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line.trim());
-		if (m && !m[1].startsWith("-")) out.push(m[1]);
-		head ??= /^ref: refs\/heads\/(.+)\tHEAD$/.exec(line.trim())?.[1] ?? null;
-	}
-	const at = head === null ? -1 : out.indexOf(head);
-	return at > 0 ? [
-		out[at],
-		...out.slice(0, at),
-		...out.slice(at + 1)
-	] : out;
-}
-/** The branches on `checkout`'s origin, by name; null when its remote couldn't be asked. */
-function createRemoteBranches({ run, timeoutMs, refreshMs, log, now = Date.now }) {
-	const cache = /* @__PURE__ */ new Map();
-	const failing = /* @__PURE__ */ new Set();
-	return async (checkout) => {
-		const key = pathKey(checkout);
-		const hit = cache.get(key);
-		if (hit && now() - hit.at < await refreshMs()) return hit.branches;
-		const branches = (async () => {
-			const r = await run([
-				"ls-remote",
-				"--symref",
-				"origin",
-				"HEAD",
-				"refs/heads/*"
-			], {
-				cwd: checkout,
-				timeoutMs: await timeoutMs()
-			});
-			if (r.code !== 0) {
-				if (!failing.has(key)) log(`couldn't list the branches on the remote of ${checkout} (${r.timedOut ? "git took too long" : `git ls-remote exited ${r.code}`}), so it is offered for new sessions with no branches; this is logged again only once it has worked`);
-				failing.add(key);
-				return null;
-			}
-			failing.delete(key);
-			return parseHeads(r.stdout);
-		})();
-		cache.set(key, {
-			at: now(),
-			branches
-		});
-		return branches;
-	};
-}
-/**
-* A branch name as a folder's: characters other than letters, digits, . _ - as -, none of . - at its
-* end; one longer than 24 as its first 16 (none of . - at their end), - and a hash of the branch, so
-* a folder's path stays short and two long branches never share one.
-*/
-function asName(branch) {
-	const name = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/[.-]+$/, "");
-	return name.length > 24 ? `${name.slice(0, 16).replace(/[.-]+$/, "")}-${createHash("sha256").update(branch).digest("hex").slice(0, 6)}` : name;
-}
-/**
-* The folder a session on `branch` opens in: `checkout` when it is on that branch; else a worktree
-* already on it; else a new one beside the checkout, from the local branch of that name as it is, or,
-* with none, from origin's, fetched now and tracked. The error says why there is none.
-*/
-async function branchFolder(run, checkout, branch, timeoutMs) {
-	const git = (args) => run(args, {
-		cwd: checkout,
-		timeoutMs
-	});
-	const head = await git([
-		"symbolic-ref",
-		"-q",
-		"--short",
-		"HEAD"
-	]);
-	if (head.code === 0 && head.stdout.trim() === branch) return checkout;
-	const existing = await worktreeOn(run, checkout, branch, timeoutMs);
-	if (existing) return spelledAs(checkout, existing);
-	const hooksOff = await noHooks();
-	const base = `${normalize(checkout)}-branch-${asName(branch)}`;
-	for (let n = 1; n < 10; n++) {
-		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
-		if (await fs$1.stat(dir).then(() => true, () => false)) continue;
-		const local = (await git([
-			"rev-parse",
-			"--verify",
-			"-q",
-			`refs/heads/${branch}`
-		])).code === 0;
-		if (!local) {
-			const fetched = await git([
-				...hooksOff,
-				"fetch",
-				"origin",
-				`+refs/heads/${branch}:refs/remotes/origin/${branch}`
-			]);
-			if (fetched.code !== 0) return { error: `git fetch origin ${branch} in ${checkout} failed${fetched.timedOut ? " (it took too long)" : ""}:\n${fetched.stderr}` };
-		}
-		const made = await git([...hooksOff, ...local ? [
-			"worktree",
-			"add",
-			dir,
-			branch
-		] : [
-			"worktree",
-			"add",
-			"--track",
-			"-b",
-			branch,
-			dir,
-			`origin/${branch}`
-		]]);
-		return made.code === 0 ? dir : { error: `git worktree add ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
-	}
-	return { error: `${base} and the next eight names beside it are taken by other folders` };
-}
-/**
-* The folder a session started for a lead's task opens in (isoplan-app#253): a new worktree beside
-* `checkout`, the lead's folder, on a new branch `branch` made from where the lead's HEAD is, so the
-* session starts from the lead's committed work and the lead's own branch never moves. The error
-* says why there is none, such as a branch of that name being there already.
-*/
-async function taskFolder(run, checkout, branch, timeoutMs) {
-	const git = (args) => run(args, {
-		cwd: checkout,
-		timeoutMs
-	});
-	const hooksOff = await noHooks();
-	const base = `${normalize(checkout)}-task-${asName(branch.slice(branch.lastIndexOf("/") + 1))}`;
-	for (let n = 1; n < 10; n++) {
-		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
-		if (await fs$1.stat(dir).then(() => true, () => false)) continue;
-		const made = await git([
-			...hooksOff,
-			"worktree",
-			"add",
-			"-b",
-			branch,
-			dir,
-			"HEAD"
-		]);
-		return made.code === 0 ? dir : { error: `git worktree add -b ${branch} ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
-	}
-	return { error: `${base} and the next eight names beside it are taken by other folders` };
-}
-/**
-* The folder a start from the floor into Orca opens in (#85), as branchFolder's, but in Orca: the
-* checkout when there is no `branch` or the checkout is on it; else a worktree Orca makes in the
-* repo's Orca workspace, `branch-<branch>`, from origin's branch, fetched now, when the repo has no
-* worktree on it and no local branch of its name (take.ts orcaWorktree); else the one branchFolder
-* finds or makes, which Orca finds by its path. The checkout is a repo in Orca, added when it isn't.
-*/
-async function orcaBranchFolder(orca, run, checkout, branch, timeoutMs) {
-	const git = (args) => run(args, {
-		cwd: checkout,
-		timeoutMs
-	});
-	const head = await git([
-		"symbolic-ref",
-		"-q",
-		"--short",
-		"HEAD"
-	]);
-	if (branch === void 0 || head.code === 0 && head.stdout.trim() === branch) {
-		const unknown = await inOrca(orca, checkout);
-		return unknown ? { error: unknown } : checkout;
-	}
-	if ((await git([
-		"rev-parse",
-		"--verify",
-		"-q",
-		`refs/heads/${branch}`
-	])).code !== 0) {
-		const fetched = await git([
-			...await noHooks(),
-			"fetch",
-			"origin",
-			`+refs/heads/${branch}:refs/remotes/origin/${branch}`
-		]);
-		if (fetched.code !== 0) return { error: `git fetch origin ${branch} in ${checkout} failed${fetched.timedOut ? " (it took too long)" : ""}:
-${fetched.stderr}` };
-	}
-	const made = {
-		name: `branch-${asName(branch)}`,
-		comment: `Isoplan: a new session on ${branch}`
-	};
-	const dir = await orcaWorktree(orca, run, {
-		dir: checkout,
-		remote: "origin"
-	}, branch, made, () => branchFolder(run, checkout, branch, timeoutMs), timeoutMs);
-	return typeof dir === "string" ? spelledAs(checkout, dir) : dir;
-}
-//#endregion
 //#region src/runner/expert-claude.ts
 /** The only tools a trunk or fork is offered. */
 const READ_TOOLS = [
@@ -20939,6 +20111,2650 @@ function createIsoplanClones({ git, claudeDir, clonesFolder = "", clonesFolders 
 	};
 }
 //#endregion
+//#region src/runner/runner.ts
+/** A push that failed, with what the server is told; anything else thrown is told only that it failed. */
+var PushFailed = class extends Error {};
+function createForkSlots() {
+	let forking = 0;
+	const waiting = [];
+	return { async take(max) {
+		while (forking >= max) await new Promise((resolve) => waiting.push(resolve));
+		forking++;
+		return () => {
+			forking--;
+			waiting.shift()?.();
+		};
+	} };
+}
+const REMEMBER$1 = 200;
+const COMPACTED_NOTE = "Note from Isoplan: this session was compacted, so its earlier work survives only as a summary and the details may be thin.";
+/** What the server is told for each kind of fork failure. */
+const FAILED$1 = {
+	"timed-out": "the fork took too long to answer",
+	failed: "the fork couldn't answer",
+	"not-set-up": "this machine can't run the fork; its owner can see why in the runner's log",
+	"no-claude": "Claude Code for the terminal isn't installed on this machine, so it can't run the fork"
+};
+const REMEMBER_DROPPED = 200;
+function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, forks = createForkSlots(), now = Date.now }) {
+	const rooms = /* @__PURE__ */ new Map();
+	const running = /* @__PURE__ */ new Set();
+	const finished = /* @__PURE__ */ new Map();
+	const held = /* @__PURE__ */ new Map();
+	const released = /* @__PURE__ */ new Set();
+	const dropped = /* @__PURE__ */ new Set();
+	const taking = /* @__PURE__ */ new Set();
+	const takes = /* @__PURE__ */ new Set();
+	const runningTakes = /* @__PURE__ */ new Set();
+	const droppedTakes = /* @__PURE__ */ new Set();
+	const dropping = /* @__PURE__ */ new Set();
+	const unavailable = (id, detail) => ({
+		type: "refusal",
+		v: 1,
+		id,
+		reason: "unavailable",
+		detail
+	});
+	const overCapRefusal = (id, cap) => ({
+		type: "refusal",
+		v: 1,
+		id,
+		reason: "over-cap",
+		cap
+	});
+	function deliver(id, message) {
+		if (dropping.delete(id)) {
+			log(`${id} was dropped by the office server, so what it came to isn't sent`);
+			return;
+		}
+		finished.delete(id);
+		finished.set(id, message);
+		if (finished.size > REMEMBER$1) finished.delete(finished.keys().next().value);
+		send(message);
+	}
+	async function answer(request) {
+		const { id, room, session } = request;
+		if (dropping.has(id)) return unavailable(id, "dropped before it ran");
+		const lead = await answerer.lead(session);
+		if (!lead) return unavailable(id, "this machine has no such session");
+		if (!await isReported(session, lead)) {
+			log(`${id}: ${session} isn't a session this machine reports, so it isn't answered for`);
+			return unavailable(id, "this machine doesn't report that session");
+		}
+		if (!await isDir(lead.cwd)) {
+			log(`${id}: the folder of ${session}, ${lead.cwd}, is gone`);
+			return unavailable(id, "the session's folder is gone, so its lead can't be asked");
+		}
+		if (lead.working) return unavailable(id, "the session's lead is mid-turn; ask again once its turn ends");
+		if (request.kind === "write-brief" && !push) return unavailable(id, "this plugin version can't hand the work over from the floor yet");
+		const s = await settings();
+		const p = await prompts();
+		const isBrief = request.kind === "write-brief";
+		let brief = {
+			files: [],
+			note: ""
+		};
+		if (isBrief && prepareBrief) try {
+			brief = await prepareBrief(lead, request.handoff);
+		} catch (err) {
+			log(`${id}: ${err.message}`);
+			return unavailable(id, err instanceof PushFailed ? err.message : "the handoff's branch couldn't be pushed");
+		}
+		const fallback = (why) => {
+			log(`${id}: the fork didn't write the brief (${why}), so the server writes it from the session's feed`);
+			return `No brief was written by the session: ${why}.${brief.note ? `\n\n${brief.note}` : ""}`;
+		};
+		const expected = estimate(lead.context, s);
+		const cap = overCap(ledger.entries(now()), room, expected, now(), s);
+		let body;
+		let isFallback = false;
+		let noClaude = false;
+		if (cap) {
+			if (!isBrief) return overCapRefusal(id, cap);
+			body = fallback(`the ${cap} cap is reached`);
+			isFallback = true;
+		} else {
+			const reservation = ledger.reserve({
+				at: now(),
+				room,
+				usage: expected
+			});
+			const text = isBrief ? request.task ? fill(p.spinOff, {
+				to: request.to.name || request.to.id,
+				task: request.task,
+				untracked: untrackedLine(brief.files)
+			}) : fill(p.brief, {
+				to: request.to.name || request.to.id,
+				untracked: untrackedLine(brief.files)
+			}) : fill(p.question, {
+				from: request.from.name || request.from.id,
+				question: request.question
+			});
+			const free = await forks.take(s.maxForks);
+			if (dropping.has(id)) {
+				free();
+				await reservation.cancel().catch((err) => log(`couldn't record ${id} in the ledger: ${err.message}`));
+				return unavailable(id, "dropped before its fork ran");
+			}
+			const answered = await answerer.ask(session, lead, {
+				instructions: p.instructions,
+				request: text,
+				timeoutMs: (isBrief ? s.briefTimeoutSeconds : s.answerTimeoutSeconds) * 1e3
+			}).finally(free);
+			await (!answered.ok && (answered.kind === "not-set-up" || answered.kind === "no-claude") ? reservation.cancel() : reservation.settle(answered.usage ?? expected)).catch((err) => log(`couldn't record ${id} in the ledger: ${err.message}`));
+			if (!answered.ok) {
+				log(`${id}: ${answered.detail}`);
+				if (!isBrief) return unavailable(id, FAILED$1[answered.kind]);
+				body = fallback(FAILED$1[answered.kind]);
+				isFallback = true;
+				noClaude = answered.kind === "no-claude";
+			} else {
+				body = lead.compacted ? `${COMPACTED_NOTE}\n\n${answered.text}` : answered.text;
+				if (brief.note) body = `${body}\n\n${brief.note}`;
+			}
+		}
+		const pushAndReply = async (pushAnyway) => {
+			if (dropping.has(id)) return unavailable(id, "the handoff was cancelled, so nothing was pushed");
+			let pushed;
+			try {
+				pushed = await push(session, lead, request.handoff, pushAnyway);
+			} catch (err) {
+				log(`${id}: the push failed: ${err.message}`);
+				return unavailable(id, err instanceof PushFailed ? err.message : "the handoff's branch couldn't be pushed");
+			}
+			if (!Array.isArray(pushed)) {
+				const { held: files, commits, unchecked } = pushed;
+				const file = files.join(", ");
+				log(`withheld the handoff's commits ${Object.values(commits).join(", ")} for ${id} in ${room}: the lines they add to ${file} match a secret pattern`);
+				hold(id, () => pushAndReply({
+					...pushAnyway,
+					...commits
+				}));
+				return {
+					type: "refusal",
+					v: 1,
+					id,
+					reason: "withheld",
+					file,
+					held: files.length,
+					...unchecked.length ? { unchecked } : {}
+				};
+			}
+			return {
+				type: "reply",
+				v: 1,
+				id,
+				kind: "write-brief",
+				handoff: {
+					id: request.handoff,
+					brief: body,
+					repos: pushed
+				},
+				...isFallback ? { fallback: true } : {},
+				...cap ? { cap } : {},
+				...noClaude ? { noClaude: true } : {}
+			};
+		};
+		const reply = isBrief ? () => pushAndReply(null) : async () => ({
+			type: "reply",
+			v: 1,
+			id,
+			kind: "answer-question",
+			answer: body
+		});
+		const matched = await scan(body);
+		if (!matched) return reply();
+		log(`withheld the ${isBrief ? "brief" : "answer"} for ${id} in ${room}: it matches the secret pattern "${matched}"`);
+		if (released.delete(id)) {
+			log(`${id} was released while it was being written, so it is sent`);
+			return reply();
+		}
+		hold(id, reply);
+		return {
+			type: "refusal",
+			v: 1,
+			id,
+			reason: "withheld"
+		};
+	}
+	function hold(id, reply) {
+		held.set(id, reply);
+		if (held.size > 50) {
+			const oldest = held.keys().next().value;
+			held.delete(oldest);
+			dropped.add(oldest);
+			if (dropped.size > REMEMBER_DROPPED) dropped.delete(dropped.values().next().value);
+			log(`dropped the withheld reply for ${oldest}: more than 50 are held`);
+		}
+	}
+	async function release(id) {
+		const reply = held.get(id);
+		if (!reply) {
+			if (running.has(id)) {
+				released.add(id);
+				return;
+			}
+			const sent = finished.get(id);
+			if (sent?.type === "reply") send(sent);
+			else if (dropped.has(id)) send(unavailable(id, `its withheld reply was dropped to make room: more than 50 were held at once, so ask again`));
+			else send(unavailable(id, "nothing is withheld under this id here; the runner may have restarted since, so ask again"));
+			return;
+		}
+		held.delete(id);
+		try {
+			deliver(id, await reply());
+		} catch (err) {
+			log(`${id}: couldn't send the released reply: ${err.message}`);
+			deliver(id, unavailable(id, "the released reply couldn't be sent"));
+		}
+	}
+	return {
+		take(message) {
+			if (message.type === "release") {
+				release(message.id);
+				return;
+			}
+			if (message.type === "drop") {
+				if (held.delete(message.id)) log(`dropped the withheld reply for ${message.id}: its handoff is over`);
+				else if (running.has(message.id)) dropping.add(message.id);
+				else if (runningTakes.has(message.id)) droppedTakes.add(message.id);
+				return;
+			}
+			if (message.type === "handoff") {
+				const handoff = message.handoff;
+				const takeId = message.session ?? handoff.id;
+				if (!take) log(`the office server sent handoff ${handoff.id} to take, which this runner doesn't handle yet`);
+				else if (taking.has(handoff.id)) log(`handoff ${handoff.id} is being taken already`);
+				else if (takes.has(takeId)) log(`take ${takeId} of handoff ${handoff.id} was run already, so it isn't run again`);
+				else {
+					takes.add(takeId);
+					if (takes.size > REMEMBER$1) takes.delete(takes.values().next().value);
+					taking.add(handoff.id);
+					runningTakes.add(takeId);
+					let over = false;
+					let timer;
+					const finish = (m) => {
+						if (over) return;
+						over = true;
+						clearTimeout(timer);
+						taking.delete(handoff.id);
+						if (m) send(m);
+					};
+					settings().then((s) => {
+						if (over) return;
+						timer = setTimeout(() => {
+							droppedTakes.add(takeId);
+							log(`handoff ${handoff.id}: taking it didn't finish within ${s.takeCapMinutes} minutes, so it was given up`);
+							finish({
+								type: "taken",
+								v: 1,
+								handoff: handoff.id,
+								failures: [{
+									step: "open",
+									output: `Taking it didn't finish within ${s.takeCapMinutes} minutes on this machine, so it was given up: take it again from the floor.`
+								}]
+							});
+						}, s.takeCapMinutes * 6e4);
+					});
+					take(message, () => droppedTakes.has(takeId)).then((m) => {
+						const opens = !over && !droppedTakes.has(takeId);
+						finish(m);
+						onTaken?.(message, m, opens);
+					}, (err) => {
+						log(`handoff ${handoff.id}: taking it failed: ${err?.stack ?? String(err)}`);
+						finish(null);
+						onTaken?.(message, null, false);
+					}).finally(() => (runningTakes.delete(takeId), droppedTakes.delete(takeId)));
+				}
+				return;
+			}
+			if (message.kind === "owner-answer" || message.kind === "owner-message") {
+				send(unavailable(message.id, `an owner's ${message.kind === "owner-answer" ? "answer" : "message"} goes to the live session, not the runner`));
+				return;
+			}
+			if (message.kind === "focus") {
+				const { id, handoff } = message;
+				if (!focus) send(unavailable(id, "this plugin version can't bring a session to the front"));
+				else focus(handoff).then((problem) => send(problem ? unavailable(id, problem) : {
+					type: "reply",
+					v: 1,
+					id,
+					kind: "focus"
+				}), (err) => (log(`handoff ${handoff}: focusing it failed: ${err?.stack ?? String(err)}`), send(unavailable(id, "the runner failed"))));
+				return;
+			}
+			const request = message;
+			const { id, room } = request;
+			if (running.has(id)) return;
+			const sent = finished.get(id);
+			if (sent) {
+				send(sent);
+				return;
+			}
+			running.add(id);
+			const turn = (rooms.get(room) ?? Promise.resolve()).then(() => answer(request)).catch((err) => {
+				log(`${id}: the runner failed: ${err?.stack ?? String(err)}`);
+				return unavailable(id, "the runner failed");
+			}).then((message) => deliver(id, message)).finally(() => {
+				running.delete(id);
+				released.delete(id);
+				if (rooms.get(room) === turn) rooms.delete(room);
+			});
+			rooms.set(room, turn);
+		},
+		idle: () => running.size === 0 && taking.size === 0,
+		async settled() {
+			while (rooms.size) await Promise.all(rooms.values());
+		}
+	};
+}
+//#endregion
+//#region src/runner/session.ts
+/** The permission mode a driven session runs in, unless its person asked for bypassPermissions where its office allows it. */
+const DRIVEN_PERMISSIONS = "auto";
+/**
+* The permission flags of a driven session's process: `mode`, the one it runs in, and what still
+* asks permission handed to the runner, as control requests on its stdout (see the probe above).
+*/
+function permissionArgs(mode) {
+	return [
+		"--permission-mode",
+		mode,
+		"--permission-prompts",
+		"host",
+		"--permission-prompt-tool",
+		"stdio"
+	];
+}
+/** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
+function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }) {
+	return [
+		"-p",
+		...resume ? ["--resume", uuid] : ["--session-id", uuid],
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--verbose",
+		...permissionArgs(permissions),
+		...model ? ["--model", model] : [],
+		...mcpConfig ? ["--mcp-config", mcpConfig] : [],
+		...allowedTools?.length ? ["--allowedTools", ...allowedTools] : [],
+		...name && !resume ? ["--name", name] : [],
+		...addDir ? ["--add-dir", addDir] : []
+	];
+}
+const TOOL_RESULT_CHARS = 2e3;
+const TRANSCRIPT_TAIL_BYTES = 4194304;
+const TURNS_KEPT = 10;
+const STARTS_KEPT = 200;
+const TAKES_KEPT = 20;
+const KILL_WAIT_MS = 1e4;
+const WAKE_WAIT_MS = 3e4;
+const NO_CLAUDE = "Claude Code for the terminal isn't installed on this computer, so no session can run here.";
+const NO_FOLDER$1 = "This computer has no folder for this session: open Claude Code once in the session's repo here, then try again.";
+const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
+const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
+const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
+const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
+const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
+const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
+const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
+const NO_BUILDER_TOOLS = "The employee builder's tools couldn't be given to Claude Code on this computer, so the session wasn't opened. Its runner log says why.";
+const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
+const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
+const BUSY = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
+const NOT_CLOSED = "Claude Code couldn't be closed for this session on this computer, so it is still running there. Try again in a moment.";
+const TURN_GONE = "This computer no longer has that instruction's output (Isoplan restarted since, or it was long ago). Ask for the whole session's output instead.";
+const RELEASE_GONE = "Nothing is held back under that id on this computer any more: Isoplan may have restarted since.";
+const MISSING = "Claude Code can't find this session's saved conversation on this computer any more, so it can't be continued from the floor.";
+const WITHHELD = "Held back on this computer: it may contain a secret. Release it from the floor to see it.";
+const NOT_YOURS_TAKE = "This handoff was taken from the floor by someone other than this computer's own person, so nothing was opened here.";
+const capReached = (limit) => `This project already has ${limit} sessions running from the floor on this computer, the most allowed. Stop one, then try again.`;
+const BYPASS_OFF = "This office doesn't let sessions in this project skip permission prompts, so nothing was started. Start it again with prompts on.";
+const PROMPTS_ON = "This office doesn't let sessions in this project skip permission prompts, so this one runs with them on: whenever the agent needs your permission, it asks you here first.";
+const BYPASS_TURNED_OFF = "Skipping permission prompts was turned off for this project, so this session was closed. Your next instruction reopens it with prompts on.";
+const BYPASS_STILL_RUNNING = "Skipping permission prompts was turned off for this project, but Claude Code couldn't be closed for this session on this computer yet. Try again in a moment.";
+const NO_PROMPT = "That permission request isn't waiting for an answer any more: it was answered already, ran out of time, or the session stopped.";
+const PROMPT_WITHHELD = "Held back on this computer: what the agent wants to do may contain a secret, so it isn't shown here.";
+const DENIED_TO_CLAUDE = "The user denied this permission request from the Isoplan floor.";
+const TIMED_OUT_TO_CLAUDE = "No answer to this permission request came from the Isoplan floor in time, so it was denied.";
+const UNSUPPORTED_TO_CLAUDE = "Not supported: the Isoplan runner driving this session answers only permission requests.";
+const capOf = (st) => Math.max(1, Math.floor(st.drivenPerProject));
+const uuidOf$1 = (session) => session.slice(session.indexOf(":") + 1);
+const iso$4 = (ms) => new Date(ms).toISOString();
+/** `text` within `max`, its start kept, and whether it was cut. */
+function cutStart(text, max) {
+	return text.length <= max ? {
+		text,
+		cut: false
+	} : {
+		text: text.slice(0, max - 1) + "…",
+		cut: true
+	};
+}
+/** `text` within `max`, its end kept, and whether it was cut. */
+function cutEnd(text, max) {
+	return text.length <= max ? {
+		text,
+		cut: false
+	} : {
+		text: "…" + text.slice(-(max - 1)),
+		cut: true
+	};
+}
+/** A short summary of what a tool use was for, from its input: its description, else the file, pattern, command or address it names. */
+function summaryOf(input) {
+	if (!input || typeof input !== "object") return void 0;
+	const i = input;
+	for (const key of [
+		"description",
+		"file_path",
+		"notebook_path",
+		"path",
+		"pattern",
+		"command",
+		"url",
+		"query",
+		"prompt",
+		"skill",
+		"subject"
+	]) {
+		const value = i[key];
+		if (typeof value === "string" && value.trim()) return cutStart(value.replace(/\s+/g, " ").trim(), 500).text;
+	}
+}
+/**
+* What a permission prompt asks, in plain words, from its tool and the tool's input: the command it
+* would run, the file it would write, change or read, the address it would open, what it would search
+* the web for, or else the tool and its input as they are; then what for, when the agent said.
+*/
+function promptDescription(tool, input) {
+	const i = input && typeof input === "object" ? input : {};
+	const said = (key) => typeof i[key] === "string" && i[key].trim() ? i[key].trim() : void 0;
+	const command = said("command");
+	const file = said("file_path") ?? said("notebook_path");
+	const url = said("url");
+	const query = said("query");
+	const verb = tool === "Write" ? "Write" : [
+		"Edit",
+		"MultiEdit",
+		"NotebookEdit"
+	].includes(tool) ? "Change" : tool === "Read" ? "Read" : null;
+	const json = Object.keys(i).length ? JSON.stringify(i) : "";
+	const what = command ? `Run this command: ${command}` : file && verb ? `${verb} the file ${file}` : url ? `Open the web address ${url}` : query ? `Search the web for: ${query}` : `Use ${tool}${json ? ` with: ${json}` : ""}`;
+	const why = said("description");
+	return why && (command || file && verb || url || query) ? `${what}\nWhat for: ${why}` : what;
+}
+function resultText(block) {
+	const c = block.content;
+	return cutStart((typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => x && typeof x === "object" && typeof x.text === "string" ? x.text : "").join("\n") : "").trim(), TOOL_RESULT_CHARS).text;
+}
+/**
+* The plain text of one message line, as stream-json writes it and as the transcript keeps it: an
+* instruction as `> ...`, the agent's words, `[Tool] what for`, and a tool's result. Empty for
+* anything else, and for a subagent's own lines.
+*/
+function messageText(e) {
+	if (!e || typeof e !== "object") return "";
+	const line = e;
+	if (line.type !== "user" && line.type !== "assistant" || line.isSidechain === true || line.isMeta === true || line.parent_tool_use_id) return "";
+	const content = line.message?.content;
+	if (typeof content === "string") return line.type === "user" ? `> ${content.trim()}` : content.trim();
+	if (!Array.isArray(content)) return "";
+	const parts = [];
+	for (const block of content) {
+		if (!block || typeof block !== "object") continue;
+		if (block.type === "text" && typeof block.text === "string" && block.text.trim()) parts.push(line.type === "user" ? `> ${block.text.trim()}` : block.text.trim());
+		else if (block.type === "tool_use") {
+			const summary = summaryOf(block.input);
+			parts.push(`[${typeof block.name === "string" ? block.name : "tool"}]${summary ? ` ${summary}` : ""}`);
+		} else if (block.type === "tool_result") {
+			const text = resultText(block);
+			if (text) parts.push(text);
+		}
+	}
+	return parts.join("\n");
+}
+/** The session's transcript: where Claude Code puts it for the folder, else wherever it is under projects/. */
+async function transcriptOf(claudeDir, folder, uuid) {
+	const projects = path.join(claudeDir, "projects");
+	const exists = (p) => fs$1.stat(p).then((s) => s.isFile(), () => false);
+	const guess = path.join(projects, folder.replace(/[^a-zA-Z0-9]/g, "-"), `${uuid}.jsonl`);
+	if (await exists(guess)) return guess;
+	for (const dir of await fs$1.readdir(projects).catch(() => [])) {
+		const p = path.join(projects, dir, `${uuid}.jsonl`);
+		if (await exists(p)) return p;
+	}
+	return null;
+}
+/** The plain text of the end of a transcript, at most TRANSCRIPT_TAIL_BYTES of it, and whether its start was left out. */
+async function transcriptText(file) {
+	const handle = await fs$1.open(file, "r");
+	try {
+		const { size } = await handle.stat();
+		const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
+		const buffer = Buffer.alloc(size - start);
+		await handle.read(buffer, 0, buffer.length, start);
+		const lines = buffer.toString("utf8").split("\n");
+		if (start > 0) lines.shift();
+		const parts = [];
+		for (const l of lines) {
+			if (!l.trim()) continue;
+			try {
+				const text = messageText(JSON.parse(l));
+				if (text) parts.push(text);
+			} catch {}
+		}
+		return {
+			text: parts.join("\n"),
+			cut: start > 0
+		};
+	} finally {
+		await handle.close();
+	}
+}
+/** The message cut to the protocol's limits in every free-text field it has. */
+function fit(m) {
+	const out = { ...m };
+	const limit = (key, max) => {
+		if (typeof out[key] === "string" && out[key].length > max) out[key] = cutStart(out[key], max).text;
+	};
+	limit("tool", 100);
+	limit("summary", 500);
+	limit("room", 200);
+	limit("command", 500);
+	limit("folder", MAX_FOLDER_LENGTH);
+	limit("detail", MAX_DETAIL_LENGTH);
+	limit("note", MAX_DETAIL_LENGTH);
+	limit("description", MAX_PROMPT_LENGTH);
+	limit("text", m.kind === "reply" ? MAX_REPLY_LENGTH : m.kind === "output" ? MAX_OUTPUT_LENGTH : MAX_DETAIL_LENGTH);
+	if (m.kind === "holding") out.sessions = m.sessions.map((s) => ({
+		...s,
+		room: cutStart(s.room, 200).text,
+		session: s.session.slice(0, 200)
+	}));
+	return out;
+}
+const driven = {
+	type: "driven",
+	v: 1
+};
+function createDriver(o) {
+	const now = o.now ?? Date.now;
+	const spawn = o.spawn ?? hiddenSpawn;
+	const isoplanClone = o.isoplanClone ?? createIsoplanClones({
+		git: createRunGit(),
+		claudeDir: o.claudeDir,
+		timeoutMs: async () => (await o.settings()).gitTimeoutSeconds * 1e3,
+		log: o.log
+	});
+	const env = o.env ?? process.env;
+	const newId = o.newId ?? randomUUID;
+	const platform = o.platform ?? process.platform;
+	const offices = new Map(o.offices.map((office) => [office.server, office]));
+	const sessions = /* @__PURE__ */ new Map();
+	const withheld = /* @__PURE__ */ new Map();
+	const policies = /* @__PURE__ */ new Map();
+	const takes = /* @__PURE__ */ new Map();
+	const starts = /* @__PURE__ */ new Set();
+	const firstTurnEnds = /* @__PURE__ */ new Map();
+	const firstTurnEnded = (turn, ended) => {
+		const tell = firstTurnEnds.get(turn);
+		if (!tell) return;
+		firstTurnEnds.delete(turn);
+		tell(ended);
+	};
+	const listed = /* @__PURE__ */ new Map();
+	let foldersOut = Promise.resolve();
+	let foldersCheck = null;
+	let closed = false;
+	function newSession(record, fromBefore) {
+		return {
+			record,
+			child: null,
+			opening: false,
+			closed: Promise.resolve(),
+			turn: null,
+			output: "",
+			cut: false,
+			outputs: /* @__PURE__ */ new Map(),
+			ending: null,
+			interrupting: null,
+			naming: false,
+			failure: null,
+			fromBefore,
+			stderr: "",
+			idle: null,
+			idleToken: 0,
+			starting: null,
+			prompts: /* @__PURE__ */ new Map(),
+			work: Promise.resolve(),
+			out: Promise.resolve(),
+			turnOver: [],
+			builderMcp: null
+		};
+	}
+	const bypassAllowed = (server, project) => policies.get(server)?.has(project) === true;
+	const askedOf = (s) => s.record.driven.asked ?? s.record.driven.permissions;
+	/** The mode the session's process opens in now. */
+	const modeFor = (s) => askedOf(s) === "bypassPermissions" && bypassAllowed(s.record.driven.office, s.record.driven.project) ? "bypassPermissions" : DRIVEN_PERMISSIONS;
+	let busy = 0;
+	const waiting = [];
+	function count(p) {
+		busy++;
+		p.finally(() => {
+			if (--busy === 0) for (const resolve of waiting.splice(0)) resolve();
+		});
+		return p;
+	}
+	function sendTo(server, m) {
+		const office = offices.get(server);
+		if (!office || !policies.has(server)) return;
+		const parsed = DrivenMessageSchema.safeParse(fit(m));
+		if (!parsed.success) {
+			o.log(`a driven ${m.kind} message wasn't sent, as it doesn't fit the protocol: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
+			return;
+		}
+		office.send(parsed.data);
+	}
+	const refuse = (server, id, reason, extra = {}) => sendTo(server, {
+		...driven,
+		kind: "refused",
+		id,
+		reason,
+		...extra
+	});
+	function emit(s, make) {
+		const server = s.record.driven.office;
+		s.out = count(s.out.then(async () => {
+			const m = await make();
+			if (m) sendTo(server, m);
+		}).catch((err) => o.log(`couldn't send a message of ${s.record.session}: ${err.message}`)));
+	}
+	function queue(s, run) {
+		s.work = count(s.work.then(run).catch((err) => o.log(`driving ${s.record.session} failed: ${err?.stack ?? String(err)}`)));
+	}
+	const current = (s) => sessions.get(s.record.session) === s;
+	function save(s, patch = {}) {
+		s.record = {
+			...s.record,
+			...patch
+		};
+		if (current(s)) o.registry.put(s.record);
+	}
+	function heldIn(project) {
+		let n = 0;
+		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task && !s.record.driven.builder) n++;
+		for (const t of takes.values()) if (t.project === project) n++;
+		return n;
+	}
+	function prune() {
+		const closed = [...sessions.values()].filter((s) => !s.child && !s.opening).sort((a, b) => Date.parse(b.record.lastActivity) - Date.parse(a.record.lastActivity));
+		for (const s of closed.slice(Math.max(0, 200 - (sessions.size - closed.length)))) forget(s);
+	}
+	function forget(s) {
+		clearIdle(s);
+		if (s.starting) clearTimeout(s.starting);
+		if (!current(s)) return;
+		sessions.delete(s.record.session);
+		o.registry.remove(s.record.session);
+		for (const [id, w] of withheld) if (w.session === s.record.session) withheld.delete(id);
+	}
+	function hold({ text, cut = false, ...about }) {
+		const id = `w-${randomUUID()}`;
+		const c = cutEnd(text, MAX_OUTPUT_LENGTH);
+		withheld.set(id, {
+			...about,
+			text: c.text,
+			cut: cut || c.cut
+		});
+		if (withheld.size > 50) withheld.delete(withheld.keys().next().value);
+		return id;
+	}
+	function clearIdle(s) {
+		s.idleToken++;
+		if (s.idle) clearTimeout(s.idle);
+		s.idle = null;
+	}
+	function armIdle(s) {
+		clearIdle(s);
+		const token = s.idleToken;
+		o.settings().then((st) => {
+			if (token !== s.idleToken || !s.child || s.turn || s.prompts.size) return;
+			s.idle = setTimeout(() => queue(s, () => closeIdle(s)), st.drivenIdleMinutes * 6e4);
+			s.idle.unref?.();
+		});
+	}
+	function addOutput(s, text) {
+		if (!text) return;
+		s.output += text + "\n";
+		if (s.output.length > 2e5) {
+			s.output = s.output.slice(-2e5);
+			s.cut = true;
+		}
+	}
+	function keepTurn(s, turn) {
+		s.outputs.set(turn, {
+			text: s.output,
+			cut: s.cut
+		});
+		if (s.outputs.size > TURNS_KEPT) s.outputs.delete(s.outputs.keys().next().value);
+	}
+	/** Opens the session's process: null, or why it couldn't. */
+	async function open(s, bin) {
+		s.opening = true;
+		try {
+			bin ??= await o.binary();
+			if (!bin) return {
+				reason: "no-claude",
+				detail: NO_CLAUDE
+			};
+			const d = s.record.driven;
+			if (d.builder) {
+				if (!o.builderMcp) return {
+					reason: "unavailable",
+					detail: NO_BUILDER_TOOLS
+				};
+				try {
+					s.builderMcp = await o.builderMcp({
+						server: d.office,
+						employee: d.builder.employee,
+						session: s.record.session
+					});
+				} catch (err) {
+					o.log(`couldn't give ${s.record.session} the employee builder's tools: ${err.message}`);
+					return {
+						reason: "unavailable",
+						detail: NO_BUILDER_TOOLS
+					};
+				}
+			}
+			const uuid = uuidOf$1(s.record.session);
+			const resume = d.transcript || await transcriptOf(o.claudeDir, s.record.folder, uuid) !== null;
+			const mode = modeFor(s);
+			const mcp = s.builderMcp;
+			const builder = d.builder && mcp ? {
+				model: d.builder.model,
+				mcpConfig: mcp.config,
+				allowedTools: mcp.allowedTools
+			} : {};
+			const argv = [...claudeCommand(bin), ...drivenArgs({
+				uuid,
+				resume,
+				permissions: mode,
+				...builder,
+				...d.name ? { name: d.name } : {},
+				...d.addDir ? { addDir: d.addDir } : {}
+			})];
+			let child;
+			try {
+				child = spawn(argv, {
+					cwd: s.record.folder,
+					env: {
+						...forkEnv(env),
+						[SESSION_MARKER]: s.record.session
+					}
+				});
+			} catch (err) {
+				o.log(`couldn't start claude for ${s.record.session} in ${s.record.folder}: ${err.message}`);
+				closeBuilderMcp(s);
+				return {
+					reason: "unavailable",
+					detail: NOT_STARTED
+				};
+			}
+			wire(s, child);
+			const at = iso$4(now());
+			save(s, {
+				pid: child.pid ?? null,
+				spawned: at,
+				state: "idle",
+				lastActivity: at,
+				driven: {
+					...s.record.driven,
+					permissions: mode
+				}
+			});
+			o.log(`opened driven session ${s.record.session} in ${s.record.folder} (process ${child.pid}, permission mode ${mode})`);
+			armIdle(s);
+			return null;
+		} finally {
+			s.opening = false;
+		}
+	}
+	function closeBuilderMcp(s) {
+		s.builderMcp?.close();
+		s.builderMcp = null;
+	}
+	function wire(s, child) {
+		s.child = child;
+		s.stderr = "";
+		let closed = () => {};
+		s.closed = new Promise((resolve) => closed = resolve);
+		let buffer = "";
+		child.stdout.setEncoding("utf8").on("data", (piece) => {
+			buffer += piece;
+			let nl;
+			while ((nl = buffer.indexOf("\n")) >= 0) {
+				const text = buffer.slice(0, nl).trim();
+				buffer = buffer.slice(nl + 1);
+				if (!text) continue;
+				let e;
+				try {
+					e = JSON.parse(text);
+				} catch {
+					continue;
+				}
+				if (e && typeof e === "object") onEvent(s, child, e);
+			}
+		});
+		child.stderr.setEncoding("utf8").on("data", (piece) => s.stderr = (s.stderr + piece).slice(-2e3));
+		child.stdin.on("error", () => {});
+		let over = false;
+		const end = (code) => {
+			if (over) return;
+			over = true;
+			closed();
+			ended(s, child, code);
+		};
+		child.on("error", (err) => {
+			o.log(`claude for ${s.record.session} failed: ${err.message}`);
+			end(null);
+		});
+		child.on("close", (code) => end(code));
+	}
+	function onEvent(s, child, e) {
+		if (s.child !== child) return;
+		if (s.starting) clearTimeout(s.starting);
+		s.starting = null;
+		s.record.lastActivity = iso$4(now());
+		o.registry.touch(s.record.session, now());
+		if (e.type === "control_request") return ask(s, child, e);
+		if (e.type === "control_cancel_request") {
+			const w = [...s.prompts.values()].find((p) => p.request === e.request_id);
+			if (w) endPrompt(s, w, "cancelled");
+			return;
+		}
+		const turn = s.turn;
+		if (!turn) {
+			armIdle(s);
+			return;
+		}
+		if (e.parent_tool_use_id) return;
+		if (e.type === "assistant" || e.type === "user") {
+			addOutput(s, messageText(e));
+			if (e.type !== "assistant") return;
+			const content = e.message?.content;
+			for (const block of Array.isArray(content) ? content : []) {
+				if (block?.type !== "tool_use") continue;
+				const tool = typeof block.name === "string" && block.name ? block.name : "tool";
+				const summary = summaryOf(block.input);
+				emit(s, async () => {
+					if (await o.scan(summary === void 0 ? tool : `${tool} ${summary}`)) return {
+						...driven,
+						kind: "tool",
+						session: s.record.session,
+						turn,
+						tool: "tool",
+						withheld: true
+					};
+					return {
+						...driven,
+						kind: "tool",
+						session: s.record.session,
+						turn,
+						tool,
+						...summary !== void 0 ? { summary } : {}
+					};
+				});
+			}
+		} else if (e.type === "system" && e.subtype === "permission_denied") {
+			const tool = typeof e.tool_name === "string" && e.tool_name ? e.tool_name : "a tool";
+			addOutput(s, `(${tool} wasn't allowed by Claude Code on this computer)`);
+			const said = (name) => `The agent wanted to use ${name}, but Claude Code on this computer didn't allow it (its permission rules, or its own safety check), so it wasn't used.`;
+			emit(s, async () => ({
+				...driven,
+				kind: "error",
+				session: s.record.session,
+				turn,
+				text: await o.scan(said(tool)) ? said("a tool") : said(tool)
+			}));
+		} else if (e.type === "result" && (typeof e.num_turns === "number" && e.num_turns >= 1 || e.is_error === true || typeof e.local_command === "string")) endTurn(s, turn, e);
+	}
+	function ask(s, child, e) {
+		const request = e.request;
+		if (typeof e.request_id !== "string" || child.stdin.writableEnded) return;
+		if (request?.subtype !== "can_use_tool") {
+			const subtype = typeof request?.subtype === "string" ? request.subtype.slice(0, 60) : "(none)";
+			child.stdin.write(JSON.stringify({
+				type: "control_response",
+				response: {
+					subtype: "error",
+					request_id: e.request_id,
+					error: UNSUPPORTED_TO_CLAUDE
+				}
+			}) + "\n");
+			o.log(`answered Claude Code's request of subtype ${subtype} in ${s.record.session} with an error: only permission prompts are answered`);
+			return;
+		}
+		const tool = typeof request.tool_name === "string" && request.tool_name ? request.tool_name : "tool";
+		const w = {
+			id: `p-${randomUUID()}`,
+			request: e.request_id,
+			child,
+			turn: s.turn,
+			input: request.input,
+			message: null,
+			timer: null
+		};
+		s.prompts.set(w.id, w);
+		clearIdle(s);
+		const session = s.record.session;
+		const waiting = () => s.prompts.get(w.id) === w;
+		emit(s, async () => {
+			if (!waiting()) return null;
+			const ms = (await o.settings()).drivenPromptMinutes * 6e4;
+			const expires = now() + ms;
+			w.timer = setTimeout(() => endPrompt(s, w, "timed-out"), ms);
+			w.timer.unref?.();
+			const description = promptDescription(tool, request.input);
+			const toolHeld = await o.scan(tool) !== null;
+			const descriptionHeld = await o.scan(description) !== null;
+			if (!waiting()) return null;
+			if (toolHeld || descriptionHeld) o.log(`withheld what permission prompt ${w.id} of ${session} asks: it matches a secret pattern`);
+			w.message = {
+				...driven,
+				kind: "prompt",
+				session,
+				...w.turn ? { turn: w.turn } : {},
+				prompt: w.id,
+				tool: toolHeld ? "tool" : tool,
+				description: descriptionHeld ? PROMPT_WITHHELD : description,
+				...toolHeld || descriptionHeld ? { withheld: true } : {},
+				expires: iso$4(expires)
+			};
+			return w.message;
+		});
+	}
+	function endPrompt(s, w, outcome, id) {
+		if (s.prompts.get(w.id) !== w) return;
+		s.prompts.delete(w.id);
+		if (w.timer) clearTimeout(w.timer);
+		if (outcome !== "cancelled" && s.child === w.child && !w.child.stdin.writableEnded) {
+			const response = outcome === "allowed" ? {
+				behavior: "allow",
+				updatedInput: w.input
+			} : {
+				behavior: "deny",
+				message: outcome === "denied" ? DENIED_TO_CLAUDE : TIMED_OUT_TO_CLAUDE
+			};
+			w.child.stdin.write(JSON.stringify({
+				type: "control_response",
+				response: {
+					subtype: "success",
+					request_id: w.request,
+					response
+				}
+			}) + "\n");
+		}
+		o.log(`permission prompt ${w.id} of ${s.record.session} ended: ${outcome}`);
+		const session = s.record.session;
+		emit(s, () => w.message ? {
+			...driven,
+			kind: "prompt-ended",
+			session,
+			prompt: w.id,
+			outcome,
+			...id ? { id } : {}
+		} : null);
+		if (s.child && !s.turn && !s.prompts.size) armIdle(s);
+	}
+	const endPrompts = (s) => {
+		for (const w of [...s.prompts.values()]) endPrompt(s, w, "cancelled");
+	};
+	function answer(s, id, prompt, said) {
+		const w = s.prompts.get(prompt);
+		if (!w) return refuse(s.record.driven.office, id, "no-prompt", { detail: NO_PROMPT });
+		endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
+	}
+	const turnOver = (s) => {
+		for (const go of s.turnOver.splice(0)) go();
+	};
+	function endTurn(s, turn, e) {
+		s.turn = null;
+		turnOver(s);
+		keepTurn(s, turn);
+		const failed = e.is_error === true || e.subtype !== "success";
+		const interrupted = s.interrupting === turn && failed;
+		s.interrupting = null;
+		if (interrupted) {
+			emit(s, () => ({
+				...driven,
+				kind: "turn-ended",
+				session: s.record.session,
+				turn,
+				outcome: "stopped"
+			}));
+			save(s, {
+				state: "idle",
+				driven: {
+					...s.record.driven,
+					transcript: true
+				}
+			});
+			armIdle(s);
+			firstTurnEnded(turn, { outcome: "stopped" });
+			return;
+		}
+		const missing = Array.isArray(e.errors) && e.errors.some((x) => typeof x === "string" && x.includes("No conversation found"));
+		const session = s.record.session;
+		if (missing) s.failure = MISSING;
+		else if (failed) {
+			const kind = typeof e.subtype === "string" && /^[a-z_]+$/.test(e.subtype) ? ` (${e.subtype})` : "";
+			emit(s, () => ({
+				...driven,
+				kind: "error",
+				session,
+				turn,
+				text: `Claude Code stopped this instruction with an error${kind}.`
+			}));
+			firstTurnEnded(turn, {
+				outcome: "failed",
+				why: `Claude Code stopped with an error${kind}.`
+			});
+		}
+		if (missing) firstTurnEnded(turn, {
+			outcome: "failed",
+			why: MISSING
+		});
+		const text = !failed && typeof e.result === "string" ? e.result.trim() : "";
+		if (text) emit(s, async () => {
+			const matched = await o.scan(text);
+			if (matched) {
+				o.log(`withheld the reply to ${turn} in ${session}: it matches the secret pattern "${matched}"`);
+				return {
+					...driven,
+					kind: "reply",
+					session,
+					turn,
+					text: WITHHELD,
+					withheld: { id: hold({
+						session,
+						turn,
+						text
+					}) }
+				};
+			}
+			const c = cutStart(text, MAX_REPLY_LENGTH);
+			return {
+				...driven,
+				kind: "reply",
+				session,
+				turn,
+				text: c.text,
+				...c.cut ? { cut: true } : {}
+			};
+		});
+		emit(s, () => ({
+			...driven,
+			kind: "turn-ended",
+			session,
+			turn,
+			outcome: failed ? "failed" : "done"
+		}));
+		save(s, {
+			state: "idle",
+			driven: {
+				...s.record.driven,
+				transcript: s.record.driven.transcript || !missing
+			}
+		});
+		armIdle(s);
+		if (!failed) firstTurnEnded(turn, { outcome: "done" });
+	}
+	function ended(s, child, code) {
+		if (s.child !== child) return;
+		s.child = null;
+		closeBuilderMcp(s);
+		clearIdle(s);
+		if (s.starting) clearTimeout(s.starting);
+		s.starting = null;
+		endPrompts(s);
+		const turn = s.turn;
+		s.turn = null;
+		turnOver(s);
+		s.interrupting = null;
+		if (turn) keepTurn(s, turn);
+		const session = s.record.session;
+		const why = s.ending;
+		s.record = {
+			...s.record,
+			pid: null,
+			spawned: null,
+			state: "closed"
+		};
+		if (why) {
+			if (turn) emit(s, () => ({
+				...driven,
+				kind: "turn-ended",
+				session,
+				turn,
+				outcome: "stopped"
+			}));
+			save(s);
+			if (turn && !closed) firstTurnEnded(turn, { outcome: "stopped" });
+			return;
+		}
+		const missing = s.failure === MISSING || /No conversation found/i.test(s.stderr);
+		const said = missing ? MISSING : s.failure ?? "Claude Code stopped running for this session unexpectedly. Send another instruction to start it again.";
+		s.failure = null;
+		o.log(`the process of driven session ${session} ended by itself${code === null ? "" : ` with code ${code}`}${s.stderr.trim() ? `: ${s.stderr.trim().split("\n").slice(-3).join(" ")}` : ""}`);
+		emit(s, () => ({
+			...driven,
+			kind: "error",
+			session,
+			...turn ? { turn } : {},
+			text: said
+		}));
+		if (turn) emit(s, () => ({
+			...driven,
+			kind: "turn-ended",
+			session,
+			turn,
+			outcome: "failed"
+		}));
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session,
+			why: "crashed"
+		}));
+		if (missing) forget(s);
+		else save(s);
+		if (turn) firstTurnEnded(turn, {
+			outcome: "failed",
+			why: said
+		});
+	}
+	async function within(p, ms) {
+		let timer;
+		const done = await Promise.race([p.then(() => true), new Promise((r) => timer = setTimeout(() => r(false), ms))]);
+		clearTimeout(timer);
+		return done;
+	}
+	async function closeGently(s) {
+		const st = await o.settings();
+		const child = s.child;
+		if (!child) return;
+		child.stdin.end();
+		endPrompts(s);
+		if (await within(s.closed, st.drivenCloseSeconds * 1e3)) return;
+		o.log(`driven session ${s.record.session} didn't end within ${st.drivenCloseSeconds} s of being closed, so its process was ended`);
+		if (s.child === child) killTree(child, platform);
+		await within(s.closed, KILL_WAIT_MS);
+	}
+	async function beginTurn(s, turn, text) {
+		const st = await o.settings();
+		const child = s.child;
+		if (!child) return;
+		clearIdle(s);
+		s.turn = turn;
+		s.interrupting = null;
+		s.output = "";
+		s.cut = false;
+		s.failure = null;
+		addOutput(s, `> ${text}`);
+		s.starting = setTimeout(() => {
+			if (s.child !== child || s.turn !== turn) return;
+			o.log(`driven session ${s.record.session} wrote nothing within ${st.drivenStartSeconds} s of instruction ${turn}, so its process was ended`);
+			s.failure = `Claude Code didn't start on the instruction within ${st.drivenStartSeconds} seconds, so it was stopped. Send the instruction again to retry.`;
+			killTree(child, platform);
+		}, st.drivenStartSeconds * 1e3);
+		s.starting.unref?.();
+		save(s, {
+			state: "working",
+			lastActivity: iso$4(now())
+		});
+		emit(s, () => ({
+			...driven,
+			kind: "turn-started",
+			session: s.record.session,
+			turn
+		}));
+		child.stdin.write(userTurn(text));
+	}
+	async function start(server, m) {
+		if (starts.has(m.id)) {
+			o.log(`start ${m.id} was handled already, so it isn't run again`);
+			return;
+		}
+		starts.add(m.id);
+		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
+		const project = m.project.id.toLowerCase();
+		const elsewhere = m.mode !== void 0 && m.mode !== "driven" ? m.mode : null;
+		if (!elsewhere && m.permissions === "bypassPermissions" && !bypassAllowed(server, project)) return refuse(server, m.id, "bypass-off", { detail: BYPASS_OFF });
+		const bin = await o.binary();
+		if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
+		const office = offices.get(server);
+		let folder;
+		let instruction = m.instruction;
+		let uuid = null;
+		if (m.task !== void 0) {
+			if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
+			const lead = await office.folder([m.task.lead]);
+			if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
+			const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
+			const made = await office.taskFolder(lead, branch).catch((err) => ({ error: err?.stack ?? String(err) }));
+			if (typeof made !== "string") {
+				o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
+				return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
+			}
+			folder = made;
+			uuid = m.task.session;
+			instruction = await o.taskBrief({
+				task: m.task.id,
+				attempt: m.task.attempt,
+				spec: m.task.spec,
+				lead: m.task.lead,
+				branch
+			});
+		} else if (m.folder !== void 0) {
+			const repo = listed.get(server)?.repos.get(project);
+			const own = repo?.folders.get(pathKey(m.folder));
+			folder = own !== void 0 && await office.home(own).catch(() => null) === project ? own : null;
+			if (!folder) return refuse(server, m.id, "no-folder", { detail: NOT_LISTED });
+			if (m.branch !== void 0 && !repo.branches.has(m.branch)) return refuse(server, m.id, "no-folder", { detail: BRANCH_NOT_LISTED });
+			if (!elsewhere && (m.hidden || m.branch !== void 0)) {
+				const cap = capOf(await o.settings());
+				if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
+					limit: cap,
+					detail: capReached(cap)
+				});
+			}
+			if (m.hidden) {
+				const clone = await isoplanClone(folder, project);
+				if (typeof clone !== "string") return refuse(server, m.id, "unavailable", { detail: clone.problem });
+				folder = clone;
+			}
+			if (elsewhere) return startElsewhere(server, m, elsewhere, folder, bin);
+			if (m.branch !== void 0) {
+				const made = await office.branchFolder(folder, m.branch).catch((err) => ({ error: err?.stack ?? String(err) }));
+				if (typeof made !== "string") {
+					o.log(`start ${m.id}: no folder for branch ${m.branch} of ${folder}: ${made.error}`);
+					return refuse(server, m.id, "unavailable", { detail: NO_WORKTREE });
+				}
+				folder = made;
+			}
+		} else {
+			folder = await office.folder(m.roomSessions ?? []);
+			if (!folder) return refuse(server, m.id, "no-folder", { detail: NO_FOLDER$1 });
+		}
+		const st = await o.settings();
+		const cap = capOf(st);
+		if (m.task === void 0 && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
+			limit: cap,
+			detail: capReached(cap)
+		});
+		const at = iso$4(now());
+		const session = `claude-code:${uuid ?? newId()}`;
+		const room = m.room ?? `room:${session}`;
+		const s = newSession({
+			kind: "driven",
+			pid: null,
+			spawned: null,
+			session,
+			folder,
+			started: at,
+			lastActivity: at,
+			state: "closed",
+			driven: {
+				room,
+				project,
+				office: server,
+				owner: m.by.id,
+				permissions: DRIVEN_PERMISSIONS,
+				asked: m.permissions,
+				transcript: false,
+				...m.task !== void 0 && { task: m.task.id }
+			}
+		}, false);
+		s.opening = true;
+		sessions.set(s.record.session, s);
+		queue(s, async () => {
+			const problem = await open(s, bin);
+			if (problem) {
+				forget(s);
+				return refuse(server, m.id, problem.reason, { detail: problem.detail });
+			}
+			prune();
+			const { permissions } = s.record.driven;
+			emit(s, () => ({
+				...driven,
+				kind: "started",
+				id: m.id,
+				session: s.record.session,
+				room,
+				permissions
+			}));
+			emit(s, () => ({
+				...driven,
+				kind: "held",
+				session: s.record.session,
+				room,
+				why: "started",
+				permissions
+			}));
+			sayPromptsOn(s);
+			if (instruction) {
+				await beginTurn(s, m.id, instruction);
+				nameLater(s, m.task?.spec ?? instruction);
+			}
+		});
+	}
+	function startBuilder(server, b, answer, ended) {
+		if (starts.has(b.id)) return o.log(`start ${b.id} was handled already, so it isn't run again`);
+		starts.add(b.id);
+		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
+		const at = iso$4(now());
+		const session = `claude-code:${newId()}`;
+		const room = `room:${session}`;
+		const s = newSession({
+			kind: "driven",
+			pid: null,
+			spawned: null,
+			session,
+			folder: b.folder,
+			started: at,
+			lastActivity: at,
+			state: "closed",
+			driven: {
+				room,
+				project: b.project.toLowerCase(),
+				office: server,
+				owner: b.owner,
+				permissions: DRIVEN_PERMISSIONS,
+				asked: DRIVEN_PERMISSIONS,
+				transcript: false,
+				builder: {
+					employee: b.employee,
+					model: b.model
+				}
+			}
+		}, false);
+		s.opening = true;
+		sessions.set(session, s);
+		queue(s, async () => {
+			const problem = await open(s);
+			if (problem) {
+				forget(s);
+				return answer({ refused: problem.detail });
+			}
+			prune();
+			answer({ session });
+			emit(s, () => ({
+				...driven,
+				kind: "held",
+				session,
+				room,
+				why: "started",
+				permissions: s.record.driven.permissions
+			}));
+			sayPromptsOn(s);
+			if (ended) firstTurnEnds.set(b.id, ended);
+			await beginTurn(s, b.id, b.instruction);
+			if (s.turn !== b.id && !closed) firstTurnEnded(b.id, {
+				outcome: "failed",
+				why: "Claude Code stopped running before it began."
+			});
+		});
+	}
+	async function startElsewhere(server, m, mode, folder, bin) {
+		if (!o.elsewhere || m.instruction === void 0) return refuse(server, m.id, "unavailable", { detail: NOT_ELSEWHERE });
+		const uuid = newId();
+		const r = await o.elsewhere({
+			id: m.id,
+			mode,
+			folder,
+			...m.branch !== void 0 ? { branch: m.branch } : {},
+			instruction: m.instruction,
+			session: uuid
+		}, bin);
+		if (r.problem) o.log(`start ${m.id} (${mode}): ${r.problem}`);
+		const said = r.problem && await o.scan(r.problem) ? PROBLEM_WITHHELD : r.problem;
+		if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
+		const session = `claude-code:${uuid}`;
+		sendTo(server, {
+			...driven,
+			kind: "opened",
+			id: m.id,
+			session,
+			room: `room:${session}`,
+			mode,
+			...said ? { note: said } : {}
+		});
+	}
+	async function wake(s, text, gone) {
+		if (!s.child) return "not-driven";
+		const until = Date.now() + WAKE_WAIT_MS;
+		while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until) await new Promise((go) => {
+			const done = () => {
+				clearTimeout(timer);
+				gone?.removeEventListener("abort", done);
+				const i = s.turnOver.indexOf(done);
+				if (i >= 0) s.turnOver.splice(i, 1);
+				go();
+			};
+			const timer = setTimeout(done, until - Date.now());
+			gone?.addEventListener("abort", done, { once: true });
+			s.turnOver.push(done);
+		});
+		return new Promise((resolve) => queue(s, async () => {
+			let began = false;
+			try {
+				const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
+				if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
+				await beginTurn(s, newId(), text);
+				began = s.turn !== null;
+			} finally {
+				resolve(began ? "woken" : "not-now");
+			}
+		}));
+	}
+	async function instruct(s, id, text) {
+		const server = s.record.driven.office;
+		if (!current(s)) return refuse(server, id, "not-found");
+		if (s.turn) return refuse(server, id, "busy", { detail: BUSY });
+		if (s.child && s.record.driven.permissions === "bypassPermissions" && policies.has(server) && modeFor(s) !== "bypassPermissions") {
+			queue(s, () => closeForPolicy(s));
+			return refuse(server, id, "unavailable", { detail: BYPASS_STILL_RUNNING });
+		}
+		if (!s.child) {
+			const cap = capOf(await o.settings());
+			if (!s.record.driven.task && !s.record.driven.builder && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
+				limit: cap,
+				detail: capReached(cap)
+			});
+			const why = s.fromBefore ? "restored" : "reopened";
+			const problem = await open(s);
+			if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });
+			s.fromBefore = false;
+			const { room, permissions } = s.record.driven;
+			emit(s, () => ({
+				...driven,
+				kind: "held",
+				session: s.record.session,
+				room,
+				why,
+				permissions
+			}));
+			sayPromptsOn(s);
+		}
+		await beginTurn(s, id, text);
+		nameLater(s, text);
+	}
+	function nameLater(s, instruction) {
+		if (!o.namer || s.naming || s.record.driven.name) return;
+		s.naming = true;
+		const namer = o.namer;
+		const session = s.record.session;
+		count((async () => {
+			const name = await namer.name(instruction);
+			if (!name) return;
+			const matched = await o.scan(name);
+			if (matched) return o.log(`the name written for driven session ${session} wasn't used: it matches the secret pattern "${matched}"`);
+			if (!current(s)) return;
+			save(s, { driven: {
+				...s.record.driven,
+				name,
+				named: true
+			} });
+			o.log(`named driven session ${session}`);
+		})().catch((err) => o.log(`naming driven session ${session} failed: ${err?.stack ?? String(err)}`)));
+	}
+	function interrupt(s) {
+		const child = s.child;
+		const turn = s.turn;
+		if (!child || !turn || s.interrupting === turn || child.stdin.writableEnded) return;
+		s.interrupting = turn;
+		child.stdin.write(JSON.stringify({
+			type: "control_request",
+			request_id: `i-${randomUUID()}`,
+			request: { subtype: "interrupt" }
+		}) + "\n");
+		o.log(`interrupted instruction ${turn} in driven session ${s.record.session}`);
+	}
+	function sayPromptsOn(s) {
+		if (askedOf(s) === "bypassPermissions" && s.record.driven.permissions !== "bypassPermissions") emit(s, () => ({
+			...driven,
+			kind: "error",
+			session: s.record.session,
+			text: PROMPTS_ON
+		}));
+	}
+	async function closeForPolicy(s) {
+		const child = s.child;
+		if (!current(s) || !child || s.record.driven.permissions !== "bypassPermissions" || modeFor(s) === "bypassPermissions") return;
+		s.ending = "stopped";
+		killTree(child, platform);
+		await within(s.closed, KILL_WAIT_MS);
+		s.ending = null;
+		if (s.child === child) {
+			o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when skipping permission prompts was turned off for its project, so it is still held`);
+			return;
+		}
+		o.log(`closed driven session ${s.record.session}: skipping permission prompts was turned off for its project`);
+		emit(s, () => ({
+			...driven,
+			kind: "error",
+			session: s.record.session,
+			text: BYPASS_TURNED_OFF
+		}));
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session: s.record.session,
+			why: "stopped"
+		}));
+	}
+	async function endProcess(s, how) {
+		const child = s.child;
+		if (!child) return true;
+		s.ending = "stopped";
+		killTree(child, platform);
+		await within(s.closed, KILL_WAIT_MS);
+		s.ending = null;
+		if (s.child !== child) return true;
+		o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when ${how}, so it is still held`);
+		return false;
+	}
+	async function remove(s, id) {
+		const session = s.record.session;
+		const server = s.record.driven.office;
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session,
+			why: "removed",
+			...id ? { id } : {}
+		}));
+		forget(s);
+		await s.out;
+		if (policies.has(server)) sayHolding(server);
+		await o.removed?.(session).catch((err) => o.log(`couldn't stop reporting ${session}: ${err?.message ?? String(err)}`));
+		o.log(`ended and removed driven session ${session}: it won't be opened again`);
+		o.endStrays?.(session, s.record.folder).catch((err) => o.log(`couldn't end what ${session} left running: ${err?.message ?? String(err)}`));
+	}
+	async function stop(s, id, removing) {
+		if (!current(s)) return refuse(s.record.driven.office, id, "not-found");
+		if (!await endProcess(s, "stopped")) return refuse(s.record.driven.office, id, "unavailable", { detail: NOT_CLOSED });
+		if (removing) return remove(s, id);
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session: s.record.session,
+			why: "stopped",
+			id
+		}));
+		o.log(`ended driven session ${s.record.session} from the floor: the next instruction opens it again`);
+	}
+	async function end(s, removing) {
+		if (!current(s)) return false;
+		const had = !!s.child;
+		if (!await endProcess(s, "closed from this computer")) return false;
+		if (removing) {
+			await remove(s);
+			return true;
+		}
+		if (had) emit(s, () => ({
+			...driven,
+			kind: "released",
+			session: s.record.session,
+			why: "stopped"
+		}));
+		o.log(`ended driven session ${s.record.session} from this computer: the next instruction opens it again`);
+		return true;
+	}
+	async function handBack(s, id) {
+		if (!current(s)) return refuse(s.record.driven.office, id, "not-found");
+		const child = s.child;
+		if (child) {
+			s.ending = "handed-back";
+			await closeGently(s);
+			s.ending = null;
+			if (s.child === child) {
+				o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when handed back, so it is still held`);
+				return refuse(s.record.driven.office, id, "unavailable", { detail: NOT_CLOSED });
+			}
+		}
+		const session = s.record.session;
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session,
+			why: "handed-back",
+			id
+		}));
+		emit(s, () => ({
+			...driven,
+			kind: "handed-back",
+			id,
+			session,
+			command: `claude --resume ${uuidOf$1(session)}`,
+			folder: s.record.folder
+		}));
+		o.log(`handed driven session ${session} back to its person, in ${s.record.folder}`);
+		forget(s);
+	}
+	async function closeIdle(s) {
+		if (!current(s) || !s.child || s.turn || s.prompts.size || s.ending) return;
+		s.ending = "idle-closed";
+		await closeGently(s);
+		s.ending = null;
+		o.log(`closed driven session ${s.record.session}: nothing happened in it for a while`);
+		emit(s, () => ({
+			...driven,
+			kind: "released",
+			session: s.record.session,
+			why: "idle-closed"
+		}));
+	}
+	async function output(s, id, turn) {
+		const server = s.record.driven.office;
+		const session = s.record.session;
+		let found;
+		if (turn !== void 0) {
+			const kept = s.turn === turn ? {
+				text: s.output,
+				cut: s.cut
+			} : s.outputs.get(turn);
+			if (!kept) return refuse(server, id, "unavailable", { detail: TURN_GONE });
+			found = kept;
+		} else {
+			const file = await transcriptOf(o.claudeDir, s.record.folder, uuidOf$1(session));
+			found = file ? await transcriptText(file).catch(() => ({
+				text: "",
+				cut: false
+			})) : {
+				text: "",
+				cut: false
+			};
+		}
+		const text = found.text.trim();
+		emit(s, async () => {
+			const matched = text ? await o.scan(text) : null;
+			if (matched) {
+				o.log(`withheld the output of ${turn ?? "the whole session"} in ${session}: it matches the secret pattern "${matched}"`);
+				return {
+					...driven,
+					kind: "output",
+					id,
+					session,
+					...turn !== void 0 ? { turn } : {},
+					text: WITHHELD,
+					withheld: { id: hold({
+						session,
+						...turn !== void 0 ? { turn } : {},
+						text,
+						cut: found.cut
+					}) }
+				};
+			}
+			const c = cutEnd(text, MAX_OUTPUT_LENGTH);
+			return {
+				...driven,
+				kind: "output",
+				id,
+				session,
+				...turn !== void 0 ? { turn } : {},
+				text: c.text,
+				...c.cut || found.cut ? { cut: true } : {}
+			};
+		});
+	}
+	function release(s, id, withheldId) {
+		const w = withheld.get(withheldId);
+		if (!w || w.session !== s.record.session) return refuse(s.record.driven.office, id, "not-found", { detail: RELEASE_GONE });
+		withheld.delete(withheldId);
+		emit(s, () => ({
+			...driven,
+			kind: "output",
+			id,
+			session: w.session,
+			...w.turn !== void 0 ? { turn: w.turn } : {},
+			text: w.text,
+			...w.cut ? { cut: true } : {}
+		}));
+	}
+	function sayHolding(server) {
+		const ofOffice = [...sessions.values()].filter((s) => s.record.driven.office === server);
+		const list = ofOffice.sort((a, b) => Number(!!b.child) - Number(!!a.child) || Date.parse(b.record.lastActivity) - Date.parse(a.record.lastActivity)).slice(0, 200).map((s) => ({
+			session: s.record.session,
+			room: s.record.driven.room,
+			held: !!s.child,
+			permissions: s.child ? s.record.driven.permissions : modeFor(s),
+			...s.turn ? { turn: s.turn } : {}
+		}));
+		sendTo(server, {
+			...driven,
+			kind: "holding",
+			sessions: list
+		});
+		for (const s of ofOffice) for (const w of s.prompts.values()) if (w.message) sendTo(server, w.message);
+	}
+	function sayFolders(server, again) {
+		foldersOut = count(foldersOut.then(async () => {
+			const office = offices.get(server);
+			if (!office || !policies.has(server)) return;
+			const repos = await office.repoFolders();
+			if (!policies.has(server)) return;
+			const said = JSON.stringify(repos);
+			if (!again && listed.get(server)?.said === said) return;
+			listed.set(server, {
+				said,
+				repos: new Map(repos.map((r) => [r.project, {
+					folders: new Map(r.folders.map((f) => [pathKey(f), f])),
+					branches: new Set(r.branches ?? [])
+				}]))
+			});
+			sendTo(server, {
+				...driven,
+				kind: "folders",
+				repos
+			});
+		}).catch((err) => o.log(`couldn't list the folders new sessions can start in for ${server}: ${err?.stack ?? String(err)}`)));
+	}
+	function checkFoldersLater() {
+		if (foldersCheck || closed) return;
+		foldersCheck = "arming";
+		o.settings().then((st) => {
+			if (closed) return;
+			foldersCheck = setTimeout(() => {
+				foldersCheck = null;
+				for (const server of policies.keys()) sayFolders(server, false);
+				foldersOut.then(() => {
+					if (policies.size) checkFoldersLater();
+				});
+			}, Math.min(st.repoFoldersCheckMinutes, st.branchRefreshMinutes) * 6e4);
+			foldersCheck.unref?.();
+		}, () => foldersCheck = null);
+	}
+	for (const r of o.registry.list()) if (r.kind === "driven" && r.driven) sessions.set(r.session, newSession(r, true));
+	prune();
+	return {
+		startBuilder,
+		builderSessionsOf: (server) => [...sessions.values()].flatMap(({ record: r }) => r.driven.office === server && r.driven.builder ? [{
+			employee: r.driven.builder.employee,
+			session: r.session
+		}] : []),
+		take(server, m) {
+			if (!offices.has(server)) return;
+			if (m.type === "drive-policy") {
+				const allowed = new Set(m.bypassAllowed.map((p) => p.toLowerCase()));
+				const first = !policies.has(server);
+				policies.set(server, allowed);
+				if (first) {
+					sayHolding(server);
+					sayFolders(server, true);
+					checkFoldersLater();
+				}
+				for (const s of sessions.values()) {
+					const d = s.record.driven;
+					if (d.office === server && s.child && d.permissions === "bypassPermissions" && !allowed.has(d.project)) queue(s, () => closeForPolicy(s));
+				}
+				return;
+			}
+			if (m.by.id !== o.account.id) return refuse(server, m.id, "not-owner");
+			if (m.kind === "install-claude" || m.kind === "sign-in-claude") return o.setup ? o.setup(m) : refuse(server, m.id, "unavailable", { detail: "This runner can't install Claude Code." });
+			if (m.kind === "start") {
+				start(server, m).catch((err) => (o.log(`start ${m.id} failed: ${err?.stack ?? String(err)}`), refuse(server, m.id, "unavailable", { detail: NOT_STARTED })));
+				return;
+			}
+			const s = sessions.get(m.session);
+			if (!s || s.record.driven.office !== server) return refuse(server, m.id, "not-found");
+			if (s.record.driven.owner !== m.by.id) return refuse(server, m.id, "not-owner");
+			if (m.kind === "instruct") queue(s, () => instruct(s, m.id, m.text));
+			else if (m.kind === "stop") queue(s, () => stop(s, m.id, m.remove === true));
+			else if (m.kind === "interrupt") interrupt(s);
+			else if (m.kind === "hand-back") queue(s, () => handBack(s, m.id));
+			else if (m.kind === "output") output(s, m.id, m.turn).catch((err) => o.log(`output ${m.id} failed: ${err.message}`));
+			else if (m.kind === "release") release(s, m.id, m.withheld);
+			else answer(s, m.id, m.prompt, m.answer);
+		},
+		linked(server) {
+			policies.delete(server);
+		},
+		unlinked(server) {
+			policies.delete(server);
+		},
+		say(m) {
+			for (const server of offices.keys()) sendTo(server, m);
+		},
+		held: () => [...sessions.values()].filter((s) => s.child || s.opening).length,
+		end(session, removing = false) {
+			const s = sessions.get(session);
+			if (!s) return Promise.resolve(false);
+			return new Promise((resolve) => queue(s, () => end(s, removing).then(resolve, (err) => (resolve(false), Promise.reject(err)))));
+		},
+		takeProblem: (by) => by?.id === o.account.id ? null : NOT_YOURS_TAKE,
+		async prepareTake(server, take) {
+			const project = (await o.projectOf(take.folder).catch(() => null) ?? take.folder).toLowerCase();
+			const cap = capOf(await o.settings());
+			if (heldIn(project) >= cap) return capReached(cap);
+			takes.set(take.session, {
+				...take,
+				server,
+				project
+			});
+			if (takes.size > TAKES_KEPT) takes.delete(takes.keys().next().value);
+			return null;
+		},
+		taken(uuid, opens) {
+			const t = takes.get(uuid);
+			if (!t) return;
+			takes.delete(uuid);
+			if (!opens) {
+				o.log(`driven take ${uuid} won't open: the server dropped it, it was given up, or its taken wasn't sent`);
+				return;
+			}
+			const at = iso$4(now());
+			const s = newSession({
+				kind: "driven",
+				pid: null,
+				spawned: null,
+				session: `claude-code:${uuid}`,
+				folder: t.folder,
+				started: at,
+				lastActivity: at,
+				state: "closed",
+				driven: {
+					room: t.room,
+					project: t.project,
+					office: t.server,
+					owner: t.by.id,
+					permissions: DRIVEN_PERMISSIONS,
+					asked: t.permissions,
+					transcript: false,
+					addDir: t.addDir,
+					name: t.name
+				}
+			}, false);
+			s.opening = true;
+			sessions.set(s.record.session, s);
+			queue(s, async () => {
+				const problem = await open(s);
+				if (problem) {
+					emit(s, () => ({
+						...driven,
+						kind: "error",
+						session: s.record.session,
+						text: problem.detail
+					}));
+					emit(s, () => ({
+						...driven,
+						kind: "released",
+						session: s.record.session,
+						why: "crashed"
+					}));
+					forget(s);
+					return;
+				}
+				prune();
+				const { permissions } = s.record.driven;
+				emit(s, () => ({
+					...driven,
+					kind: "held",
+					session: s.record.session,
+					room: t.room,
+					why: "started",
+					permissions
+				}));
+				sayPromptsOn(s);
+				await beginTurn(s, uuid, t.prompt);
+			});
+		},
+		async wake(session, text, gone) {
+			const s = sessions.get(session);
+			return s ? wake(s, text, gone) : "not-driven";
+		},
+		close() {
+			closed = true;
+			if (foldersCheck && foldersCheck !== "arming") clearTimeout(foldersCheck);
+			for (const s of sessions.values()) {
+				if (!s.child) continue;
+				s.ending = "stopped";
+				killTree(s.child, platform);
+			}
+			o.registry.closeSync();
+		},
+		settled: () => busy === 0 ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve))
+	};
+}
+//#endregion
+//#region src/runner/what-the-suggestion-saw.ts
+const WHAT_THE_SUGGESTION_SAW = "what-the-suggestion-saw.md";
+const MAX_TEXT_LENGTH = 4e3;
+const MAX_FILE_LENGTH = 2e5;
+const cut$1 = (text) => text.length <= MAX_TEXT_LENGTH ? text : text.slice(0, 3999) + "…";
+function promptOf(content) {
+	const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n") : "";
+	const command = /<command-name>\s*([^<]*?)\s*<\/command-name>/.exec(text);
+	if (command) {
+		const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1]?.trim();
+		return `${command[1].startsWith("/") ? "" : "/"}${command[1]}${args ? ` ${args}` : ""}`;
+	}
+	if (/^\s*<(command-|local-command-)/.test(text)) return "";
+	return text.trim();
+}
+const replyOf = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n") : "").trim();
+/** Each prompt of a transcript with the agent's final reply to it. */
+function turnsOf(transcript) {
+	const turns = [];
+	for (const line of transcript.split("\n")) {
+		let e;
+		try {
+			e = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (e.isSidechain === true || e.isMeta === true) continue;
+		if (e.type === "user") {
+			const prompt = promptOf(e.message?.content);
+			if (prompt) turns.push({
+				prompt: cut$1(prompt),
+				reply: ""
+			});
+		} else if (e.type === "assistant" && turns.length) {
+			const reply = replyOf(e.message?.content);
+			if (reply) turns.at(-1).reply = cut$1(reply);
+		}
+	}
+	return turns;
+}
+/** Writes what the suggestion saw of `sessions` (bare session ids, newest first) into `folder`: the file's path. */
+async function writeWhatTheSuggestionSaw(claudeDir, folder, sessions, about) {
+	let text = `# What the suggestion saw\n\n${about}\n\nThe sessions it saw follow, newest first: each prompt given in them, and the agent's final reply to it.\n`;
+	for (const [i, session] of sessions.entries()) {
+		const file = await transcriptOf(claudeDir, "", session);
+		const transcript = file ? await fs$1.readFile(file, "utf8").catch(() => null) : null;
+		const turns = transcript === null ? null : turnsOf(transcript);
+		const part = `\n## Session ${i + 1} of ${sessions.length}\n\n${turns === null ? "Its transcript is no longer on this computer.\n" : turns.length ? turns.map((t) => `### Prompt\n\n${t.prompt}\n\n### Final reply\n\n${t.reply || "(none)"}\n`).join("\n") : "It has no prompts.\n"}`;
+		if (text.length + part.length > MAX_FILE_LENGTH) {
+			text += `\nThe ${sessions.length - i} oldest sessions are left out: this file holds at most ${MAX_FILE_LENGTH} characters.\n`;
+			break;
+		}
+		text += part;
+	}
+	const written = path.join(folder, WHAT_THE_SUGGESTION_SAW);
+	await fs$1.writeFile(written, text);
+	return written;
+}
+//#endregion
+//#region src/runner/builder-session.ts
+/** The name the builder's tools have in an employee builder's session: not the plugin's own `isoplan`, so the two never clash. */
+const EMPLOYEE_BUILDER_MCP_SERVER = "isoplan-employee-builder";
+const NOT_YOURS = "This computer's Isoplan runs for someone else, so the employee builder's session wasn't started here.";
+const NOT_FOUND = "The office doesn't list this employee as one you can change, so the employee builder's session wasn't started.";
+const NO_ANSWER = "The office didn't say which employee this is in time, so the employee builder's session wasn't started. Try again in a moment.";
+const NO_FOLDER = "The employee builder's folder couldn't be made on this computer, so its session wasn't started. Its runner log says why.";
+const NO_SUGGESTION = "This computer no longer keeps what the suggestion saw, so the employee couldn't be built from it.";
+const STOPPED = "Isoplan on your computer stopped before the agent finished building the employee.";
+/** How often its person did the job by hand, in words. */
+const rhythmWords = (rhythm) => rhythm.kind === "days" ? `on ${rhythm.days} of the last 7 days` : `in each of the last ${rhythm.weeks} weeks`;
+/** What the suggestion saw, in words: what started the job and how often. */
+const sawWords = (saw) => `started it ${saw.skill ? `with the skill ${saw.skill}` : "with the same prompt"} ${rhythmWords(saw.rhythm)}`;
+function createBuilderSessions(o) {
+	let builds = [];
+	let writing = Promise.resolve();
+	const save = () => {
+		const copy = structuredClone({
+			version: 1,
+			builds
+		});
+		writing = writing.then(() => writeJson(o.file, copy)).catch((err) => o.log(`couldn't write ${o.file}: ${err.message}`));
+	};
+	const forget = (b) => {
+		builds = builds.filter((x) => x !== b);
+		save();
+	};
+	const turning = /* @__PURE__ */ new Set();
+	const working = /* @__PURE__ */ new Set();
+	const say = (server, id, employee, started) => {
+		const parsed = EmployeeBuilderSessionStartedMessageSchema.safeParse({
+			type: "employee-builder-session-started",
+			v: 1,
+			id,
+			employee,
+			...started
+		});
+		if (!parsed.success) return o.log(`employee-builder-session-started ${id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
+		if (!o.send(server, parsed.data)) o.log(`${server}'s link didn't take employee-builder-session-started ${id}`);
+	};
+	const answer = (server, m, started) => say(server, m.id, m.employee, started);
+	const sayEnded = (b, m) => {
+		if (o.send(b.server, m)) return forget(b);
+		o.log(`${b.server}'s link didn't take employee-creation-suggestion-build-ended ${m.id}: it goes once the link is back`);
+	};
+	async function buildEnded(b, turn) {
+		working.add(b.id);
+		try {
+			const read = await o.ask(b.server, { tool: "read-job" }, b.employee);
+			if (!read) return o.log(`the office didn't say whether employee ${b.employee} has a save, so how its build ended is worked out once it is linked again`);
+			const how = read.answer?.tool === "read-job" && read.answer.latest !== void 0 ? { how: "saved" } : turn.outcome !== "failed" ? { how: "left-unsaved-changes" } : {
+				how: "failed",
+				why: turn.why ?? STOPPED
+			};
+			const parsed = EmployeeCreationSuggestionBuildEndedMessageSchema.safeParse({
+				type: "employee-creation-suggestion-build-ended",
+				v: 1,
+				id: b.id,
+				employee: b.employee,
+				...how
+			});
+			if (!parsed.success) {
+				o.log(`employee-creation-suggestion-build-ended ${b.id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
+				return forget(b);
+			}
+			o.log(`the build of employee ${b.employee} from employee creation suggestion ${b.suggestion} ended: ${parsed.data.how}`);
+			b.ended = parsed.data;
+			save();
+			sayEnded(b, parsed.data);
+		} finally {
+			working.delete(b.id);
+		}
+	}
+	const settle = (b, turn) => void buildEnded(b, turn).catch((err) => o.log(`couldn't say how the build of employee ${b.employee} ended: ${err.message}`));
+	return {
+		async load() {
+			const read = await readJson$2(o.file);
+			if (read?.version === 1 && Array.isArray(read.builds)) builds = read.builds;
+		},
+		async start(server, m) {
+			if (m.by.id !== o.account.id) return answer(server, m, { refused: NOT_YOURS });
+			const saw = m.employeeCreationSuggestion === void 0 ? null : o.suggestion(m.employeeCreationSuggestion);
+			if (m.employeeCreationSuggestion !== void 0 && !saw) return answer(server, m, { refused: NO_SUGGESTION });
+			const listed = await o.ask(server, { tool: "list-employees" });
+			if (!listed) return answer(server, m, { refused: NO_ANSWER });
+			const found = listed.answer?.tool === "list-employees" ? listed.answer.employees.find((e) => e.employee === m.employee) : void 0;
+			if (!found) return answer(server, m, { refused: NOT_FOUND });
+			const about = {
+				server,
+				employee: m.employee,
+				key: found.key
+			};
+			let folder;
+			try {
+				folder = await writeEmployeeBuilderFolder(o.claudeDir, about);
+				if (saw) await writeWhatTheSuggestionSaw(o.claudeDir, folder, saw.sessions, `Its person ${sawWords(saw)}.`);
+			} catch (err) {
+				o.log(`couldn't make the employee builder's folder for ${m.employee}: ${err.message}`);
+				return answer(server, m, { refused: NO_FOLDER });
+			}
+			const instruction = saw ? await o.promptFromSuggestion({
+				employee: m.employee,
+				key: found.key,
+				file: WHAT_THE_SUGGESTION_SAW,
+				saw: sawWords(saw)
+			}) : await o.prompt({
+				employee: m.employee,
+				key: found.key,
+				instruction: m.instruction ?? ""
+			});
+			const build = m.employeeCreationSuggestion === void 0 ? null : {
+				server,
+				id: m.id,
+				employee: m.employee,
+				suggestion: m.employeeCreationSuggestion
+			};
+			const started = (s) => {
+				if (build && "session" in s) {
+					builds.push(build);
+					turning.add(build.id);
+					save();
+				}
+				answer(server, m, s);
+			};
+			const ended = build ? (turn) => {
+				turning.delete(build.id);
+				build.turn = turn;
+				save();
+				settle(build, turn);
+			} : void 0;
+			o.driver.startBuilder(server, {
+				id: m.id,
+				employee: m.employee,
+				owner: m.by.id,
+				folder,
+				project: employeeBuilderProject(o.machine, about).id,
+				model: await o.model(),
+				instruction
+			}, started, ended);
+		},
+		linked(server) {
+			for (const { employee, session } of o.driver.builderSessionsOf(server)) say(server, randomUUID(), employee, { session });
+			for (const b of builds.filter((x) => x.server === server && !turning.has(x.id) && !working.has(x.id))) if (b.ended) sayEnded(b, b.ended);
+			else settle(b, b.turn ?? {
+				outcome: "failed",
+				why: STOPPED
+			});
+		}
+	};
+}
+/** The builder's tools for one process of an employee builder's session: served by `tools`, each call handed to `call`, with the --mcp-config file that names them under `dir`. */
+async function builderMcpFor(dir, tools, employee, call) {
+	const served = tools.openBuilder(employee, call);
+	const config = path.join(dir, `${randomUUID()}.json`);
+	try {
+		await fs$1.mkdir(dir, { recursive: true });
+		await fs$1.writeFile(config, JSON.stringify({ mcpServers: { [EMPLOYEE_BUILDER_MCP_SERVER]: {
+			type: "http",
+			url: served.url,
+			headers: { Authorization: `Bearer ${served.token}` }
+		} } }, null, 2) + "\n");
+	} catch (err) {
+		served.close();
+		throw err;
+	}
+	return {
+		config,
+		allowedTools: [`mcp__${EMPLOYEE_BUILDER_MCP_SERVER}`],
+		close() {
+			served.close();
+			fs$1.rm(config, { force: true }).catch(() => {});
+		}
+	};
+}
+//#endregion
+//#region src/handoff/focus.ts
+async function readOrca(folder) {
+	try {
+		const { terminal, worktree } = JSON.parse(await fs$1.readFile(path.join(folder, "orca.json"), "utf8"));
+		return typeof worktree === "string" && worktree ? {
+			terminal: typeof terminal === "string" && terminal ? terminal : null,
+			worktree
+		} : null;
+	} catch {
+		return null;
+	}
+}
+/** Brings handoff `id`'s session to the front in Orca: null when it is, else why not, in a few words. Never throws. */
+async function focusHandoff(id, o) {
+	const failed = (what, answer) => {
+		o.log(`handoff ${id}: ${what}: ${answer.error}`);
+		return `${what} (${answer.code ?? "it failed"})`;
+	};
+	try {
+		const orca = await o.orca();
+		if (!orca) return "Orca wasn't found on this machine";
+		const folder = handoffDir(o.claudeDir, id);
+		const kept = await readOrca(folder);
+		if (!kept) return "this machine has no record of opening this handoff in Orca: take it into Orca again";
+		const keep = (terminal) => recordOrca(folder, terminal, kept.worktree).catch((err) => o.log(`handoff ${id}: couldn't record its Orca terminal: ${err.message}`));
+		if (kept.terminal) {
+			const switched = await orca([
+				"terminal",
+				"switch",
+				"--terminal",
+				kept.terminal
+			]);
+			if (switched.ok) return null;
+			o.log(`handoff ${id}: Orca couldn't switch to terminal ${kept.terminal}, so the worktree's terminals are looked for: ${switched.error}`);
+		}
+		const listed = await orca([
+			"terminal",
+			"list",
+			"--worktree",
+			`path:${kept.worktree}`
+		]);
+		if (!listed.ok) return failed("Orca couldn't list the handoff's terminals", listed);
+		const title = `Isoplan handoff ${id}`;
+		const live = (Array.isArray(listed.result.terminals) ? listed.result.terminals : []).filter((t) => typeof t?.handle === "string" && t.orphaned !== true);
+		const found = live.find((t) => t.title === title) ?? live[0];
+		if (found) {
+			const handle = found.handle;
+			const switched = await orca([
+				"terminal",
+				"switch",
+				"--terminal",
+				handle
+			]);
+			if (!switched.ok) return failed("Orca couldn't switch to the handoff's terminal", switched);
+			await keep(handle);
+			return null;
+		}
+		const launcher = path.join(folder, o.platform === "win32" ? "open.cmd" : "open.command");
+		if (!await fs$1.stat(launcher).then((s) => s.isFile(), () => false)) return "the handoff's launcher on this machine is gone, so no terminal was opened: take it into Orca again";
+		const opened = await orca(orcaTerminal(o.platform, kept.worktree, title, launcher, true));
+		if (!opened.ok) return failed("Orca couldn't open a terminal for the handoff", opened);
+		await keep(terminalHandle(opened.result));
+		o.log(`handoff ${id}: no terminal of it was open in Orca, so its launcher was opened again in ${kept.worktree}`);
+		return null;
+	} catch (err) {
+		o.log(`handoff ${id}: focusing it failed: ${err?.stack ?? String(err)}`);
+		return "the runner failed";
+	}
+}
+//#endregion
+//#region src/handoff/orca.ts
+const isFile = (p) => fs$1.stat(p).then((s) => s.isFile(), () => false);
+/**
+* Orca's CLI: PATH first, then where Orca's installer puts it (Windows: %LOCALAPPDATA%\Programs\orca,
+* a Mac: Orca.app in /Applications or ~/Applications). Null when none is found, and always on any
+* other platform.
+*/
+async function findOrca(env, platform, home, exists = isFile) {
+	if (platform !== "win32" && platform !== "darwin") return null;
+	const windows = platform === "win32";
+	const join = windows ? path.win32.join : path.posix.join;
+	const dirs = (Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "").split(windows ? ";" : ":").filter(Boolean);
+	const localAppData = Object.entries(env).find(([key]) => key.toUpperCase() === "LOCALAPPDATA")?.[1] ?? join(home, "AppData", "Local");
+	const candidates = windows ? [...dirs.map((d) => join(d, "orca.exe")), join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe")] : [
+		...dirs.map((d) => join(d, "orca")),
+		"/Applications/Orca.app/Contents/Resources/bin/orca",
+		join(home, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca")
+	];
+	for (const candidate of candidates) if (await exists(candidate)) return candidate;
+	return null;
+}
+/**
+* Runs the CLI at `bin` hidden, with no window of its own, and reads its JSON answer. A .js or .mjs
+* `bin` is run with node (a test's fake Orca).
+*/
+function orcaRunner(bin, env, timeoutMs = 6e4) {
+	const command = /\.m?js$/.test(bin) ? [process.execPath, bin] : [bin];
+	return (args) => new Promise((resolve) => {
+		let stdout = "";
+		let stderr = "";
+		const child = spawn(command[0], [
+			...command.slice(1),
+			...args,
+			"--json"
+		], {
+			env,
+			stdio: [
+				"ignore",
+				"pipe",
+				"pipe"
+			],
+			windowsHide: true
+		});
+		child.stdout.setEncoding("utf8").on("data", (piece) => stdout += piece);
+		child.stderr.setEncoding("utf8").on("data", (piece) => stderr = (stderr + piece).slice(-2e3));
+		const timer = setTimeout(() => killTree(child), timeoutMs);
+		child.on("error", (err) => (clearTimeout(timer), resolve({
+			ok: false,
+			error: err.message,
+			code: null
+		})));
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			try {
+				const answer = JSON.parse(stdout);
+				if (answer.ok === true) return resolve({
+					ok: true,
+					result: answer.result ?? {}
+				});
+				const steps = Array.isArray(answer.error?.data?.nextSteps) ? ` ${answer.error.data.nextSteps.join(" ")}` : "";
+				const said = typeof answer.error?.code === "string" ? answer.error.code : null;
+				return resolve({
+					ok: false,
+					error: `${String(answer.error?.message ?? said ?? "it failed")}${steps}`,
+					code: said
+				});
+			} catch {
+				resolve({
+					ok: false,
+					error: (stderr || stdout).trim() || `orca exited with code ${code}`,
+					code: null
+				});
+			}
+		});
+	});
+}
+//#endregion
+//#region src/handoff/taken-office.ts
+const SAFE = /^[\w-]{1,200}$/;
+const recordPath = (claudeDir, session) => path.join(claudeDir, "isoplan", "handoffs", "sessions", `${session}.json`);
+async function recordTakenOffice(claudeDir, session, server) {
+	if (!SAFE.test(session)) return;
+	const file = recordPath(claudeDir, session);
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.writeFile(file, JSON.stringify({ server }) + "\n");
+}
+/** The office server the session took its handoff through, or null when none is recorded. */
+async function takenOffice(claudeDir, session) {
+	if (!SAFE.test(session)) return null;
+	try {
+		const { server } = JSON.parse(await fs$1.readFile(recordPath(claudeDir, session), "utf8"));
+		return typeof server === "string" ? server : null;
+	} catch {
+		return null;
+	}
+}
+/** A reply kept longer than this is dropped: the server will have asked again by then. */
+const OUTBOX_MAX_AGE_MS = 36e5;
+function answerOffices(o) {
+	const now = o.now ?? Date.now;
+	let wake = () => {};
+	const states = o.offices.map(() => ({
+		link: null,
+		notWanted: false,
+		unpaired: false,
+		closedAt: 0,
+		outbox: []
+	}));
+	const start = (i) => {
+		const s = states[i];
+		s.notWanted = s.unpaired = false;
+		s.link = o.open(o.offices[i], {
+			notWanted: () => (s.notWanted = true, wake()),
+			unpaired: () => (s.unpaired = true, wake())
+		});
+		const kept = s.outbox.splice(0);
+		const fresh = kept.filter((m) => now() - m.at < OUTBOX_MAX_AGE_MS);
+		if (fresh.length < kept.length) o.log(`dropped ${kept.length - fresh.length} of the runner's replies for ${o.name(o.offices[i])}: they waited for its link longer than ${OUTBOX_MAX_AGE_MS / 6e4} minutes`);
+		for (const { message, at } of fresh) s.link.send(message, at);
+	};
+	let orphaned = false;
+	o.gone.then(() => (o.log("the runner's supervisor has gone without stopping its worker (it was ended from outside, or the computer is shutting down), so the worker stops too"), orphaned = true, wake()));
+	async function run() {
+		o.offices.forEach((_, i) => start(i));
+		for (;;) {
+			if (!orphaned) await new Promise((r) => (wake = r, setTimeout(r, o.checkMs)));
+			if (orphaned) return "orphaned";
+			for (const [i, s] of states.entries()) {
+				const office = o.offices[i];
+				if (s.link && (s.notWanted || s.unpaired)) {
+					o.log(`the runner stopped answering through ${o.name(office)}: ${s.notWanted ? `it doesn't want this machine's runner; asking again in ${o.holdOffMs / 6e4} minutes` : "it says this machine's pairing has ended; answering again once it is paired"}`);
+					s.link.close();
+					s.link = null;
+					s.closedAt = now();
+				} else if (!s.link && (s.notWanted ? now() - s.closedAt >= o.holdOffMs : await o.paired(office))) {
+					o.log(`the runner is answering through ${o.name(office)} again`);
+					start(i);
+				}
+			}
+			if (!o.idle()) continue;
+			if (!states.some((s) => s.link)) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
+			if (!await o.keep?.() && !await o.lit()) return "done";
+		}
+	}
+	return {
+		sender: (i) => (message) => {
+			const s = states[i];
+			if (s.link) return s.link.send(message);
+			s.outbox.push({
+				message,
+				at: now()
+			});
+			if (s.outbox.length > 100) {
+				s.outbox.shift();
+				o.log(`dropped the oldest of the runner's replies for ${o.name(o.offices[i])}: more than 100 waited for its link`);
+			}
+		},
+		live: (i) => (message) => states[i].link?.sendLive?.(message) ?? false,
+		ended: run().finally(() => {
+			for (const [i, s] of states.entries()) {
+				s.link?.close();
+				if (s.outbox.length) o.log(`dropped ${s.outbox.length} of the runner's replies for ${o.name(o.offices[i])}: its link was closed when the runner ended`);
+			}
+		})
+	};
+}
+//#endregion
+//#region src/runner/checkouts.ts
+/** The main checkout of the repo at `where`: the folder holding its shared `.git`, or, for a bare repo's worktree, the worktree itself. */
+function mainCheckout(where) {
+	return /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
+}
+/** `p`, from git's forward slashes, spelled as `like` is: with backslashes for a Windows path. */
+const spelledAs = (like, p) => isWindowsPath(like) ? normalize(p).replace(/\//g, "\\") : normalize(p);
+function createCheckouts({ file, resolve, isDir }) {
+	let known = null;
+	let changed = false;
+	let saving = Promise.resolve();
+	const load = () => known ??= fs$1.readFile(file, "utf8").then((text) => {
+		const parsed = JSON.parse(text);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		return Object.fromEntries(Object.entries(parsed).filter((e) => typeof e[1] === "string"));
+	}, () => ({}));
+	return {
+		async of(folder) {
+			const remembered = await load();
+			const key = pathKey(folder);
+			let main;
+			if (await isDir(folder)) {
+				const where = await resolve(folder);
+				if (!where) return folder;
+				main = spelledAs(folder, mainCheckout(where));
+				if (pathKey(main) === key) return folder;
+				if (remembered[key] !== main) {
+					remembered[key] = main;
+					changed = true;
+				}
+			} else main = remembered[key] ?? null;
+			return main && await isDir(main) ? main : null;
+		},
+		async keep(folders) {
+			const remembered = await load();
+			const wanted = new Set(folders.map(pathKey));
+			for (const key of Object.keys(remembered)) {
+				if (wanted.has(key)) continue;
+				delete remembered[key];
+				changed = true;
+			}
+			if (!changed) return;
+			changed = false;
+			const write = saving.then(async () => {
+				await fs$1.mkdir(path.dirname(file), { recursive: true });
+				const temp = `${file}.${process.pid}.tmp`;
+				await fs$1.writeFile(temp, JSON.stringify(remembered, null, 2) + "\n");
+				await fs$1.rename(temp, file).catch(async (err) => {
+					await fs$1.rm(temp, { force: true }).catch(() => {});
+					throw err;
+				});
+			});
+			saving = write.catch(() => {});
+			await write.catch((err) => {
+				changed = true;
+				throw err;
+			});
+		}
+	};
+}
+/** The branch names `git ls-remote --symref` printed, the one its HEAD names first; none that git would read as an option. */
+function parseHeads(stdout) {
+	const out = [];
+	let head = null;
+	for (const line of stdout.split(/\r?\n/)) {
+		const m = /^[0-9a-f]+\trefs\/heads\/(.+)$/.exec(line.trim());
+		if (m && !m[1].startsWith("-")) out.push(m[1]);
+		head ??= /^ref: refs\/heads\/(.+)\tHEAD$/.exec(line.trim())?.[1] ?? null;
+	}
+	const at = head === null ? -1 : out.indexOf(head);
+	return at > 0 ? [
+		out[at],
+		...out.slice(0, at),
+		...out.slice(at + 1)
+	] : out;
+}
+/** The branches on `checkout`'s origin, by name; null when its remote couldn't be asked. */
+function createRemoteBranches({ run, timeoutMs, refreshMs, log, now = Date.now }) {
+	const cache = /* @__PURE__ */ new Map();
+	const failing = /* @__PURE__ */ new Set();
+	return async (checkout) => {
+		const key = pathKey(checkout);
+		const hit = cache.get(key);
+		if (hit && now() - hit.at < await refreshMs()) return hit.branches;
+		const branches = (async () => {
+			const r = await run([
+				"ls-remote",
+				"--symref",
+				"origin",
+				"HEAD",
+				"refs/heads/*"
+			], {
+				cwd: checkout,
+				timeoutMs: await timeoutMs()
+			});
+			if (r.code !== 0) {
+				if (!failing.has(key)) log(`couldn't list the branches on the remote of ${checkout} (${r.timedOut ? "git took too long" : `git ls-remote exited ${r.code}`}), so it is offered for new sessions with no branches; this is logged again only once it has worked`);
+				failing.add(key);
+				return null;
+			}
+			failing.delete(key);
+			return parseHeads(r.stdout);
+		})();
+		cache.set(key, {
+			at: now(),
+			branches
+		});
+		return branches;
+	};
+}
+/**
+* A branch name as a folder's: characters other than letters, digits, . _ - as -, none of . - at its
+* end; one longer than 24 as its first 16 (none of . - at their end), - and a hash of the branch, so
+* a folder's path stays short and two long branches never share one.
+*/
+function asName(branch) {
+	const name = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/[.-]+$/, "");
+	return name.length > 24 ? `${name.slice(0, 16).replace(/[.-]+$/, "")}-${createHash("sha256").update(branch).digest("hex").slice(0, 6)}` : name;
+}
+/**
+* The folder a session on `branch` opens in: `checkout` when it is on that branch; else a worktree
+* already on it; else a new one beside the checkout, from the local branch of that name as it is, or,
+* with none, from origin's, fetched now and tracked. The error says why there is none.
+*/
+async function branchFolder(run, checkout, branch, timeoutMs) {
+	const git = (args) => run(args, {
+		cwd: checkout,
+		timeoutMs
+	});
+	const head = await git([
+		"symbolic-ref",
+		"-q",
+		"--short",
+		"HEAD"
+	]);
+	if (head.code === 0 && head.stdout.trim() === branch) return checkout;
+	const existing = await worktreeOn(run, checkout, branch, timeoutMs);
+	if (existing) return spelledAs(checkout, existing);
+	const hooksOff = await noHooks();
+	const base = `${normalize(checkout)}-branch-${asName(branch)}`;
+	for (let n = 1; n < 10; n++) {
+		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
+		if (await fs$1.stat(dir).then(() => true, () => false)) continue;
+		const local = (await git([
+			"rev-parse",
+			"--verify",
+			"-q",
+			`refs/heads/${branch}`
+		])).code === 0;
+		if (!local) {
+			const fetched = await git([
+				...hooksOff,
+				"fetch",
+				"origin",
+				`+refs/heads/${branch}:refs/remotes/origin/${branch}`
+			]);
+			if (fetched.code !== 0) return { error: `git fetch origin ${branch} in ${checkout} failed${fetched.timedOut ? " (it took too long)" : ""}:\n${fetched.stderr}` };
+		}
+		const made = await git([...hooksOff, ...local ? [
+			"worktree",
+			"add",
+			dir,
+			branch
+		] : [
+			"worktree",
+			"add",
+			"--track",
+			"-b",
+			branch,
+			dir,
+			`origin/${branch}`
+		]]);
+		return made.code === 0 ? dir : { error: `git worktree add ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
+	}
+	return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+/**
+* The folder a session started for a lead's task opens in (isoplan-app#253): a new worktree beside
+* `checkout`, the lead's folder, on a new branch `branch` made from where the lead's HEAD is, so the
+* session starts from the lead's committed work and the lead's own branch never moves. The error
+* says why there is none, such as a branch of that name being there already.
+*/
+async function taskFolder(run, checkout, branch, timeoutMs) {
+	const git = (args) => run(args, {
+		cwd: checkout,
+		timeoutMs
+	});
+	const hooksOff = await noHooks();
+	const base = `${normalize(checkout)}-task-${asName(branch.slice(branch.lastIndexOf("/") + 1))}`;
+	for (let n = 1; n < 10; n++) {
+		const dir = spelledAs(checkout, n === 1 ? base : `${base}-${n}`);
+		if (await fs$1.stat(dir).then(() => true, () => false)) continue;
+		const made = await git([
+			...hooksOff,
+			"worktree",
+			"add",
+			"-b",
+			branch,
+			dir,
+			"HEAD"
+		]);
+		return made.code === 0 ? dir : { error: `git worktree add -b ${branch} ${dir} failed${made.timedOut ? " (it took too long)" : ""}:\n${made.stderr}` };
+	}
+	return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+/**
+* The folder a start from the floor into Orca opens in (#85), as branchFolder's, but in Orca: the
+* checkout when there is no `branch` or the checkout is on it; else a worktree Orca makes in the
+* repo's Orca workspace, `branch-<branch>`, from origin's branch, fetched now, when the repo has no
+* worktree on it and no local branch of its name (take.ts orcaWorktree); else the one branchFolder
+* finds or makes, which Orca finds by its path. The checkout is a repo in Orca, added when it isn't.
+*/
+async function orcaBranchFolder(orca, run, checkout, branch, timeoutMs) {
+	const git = (args) => run(args, {
+		cwd: checkout,
+		timeoutMs
+	});
+	const head = await git([
+		"symbolic-ref",
+		"-q",
+		"--short",
+		"HEAD"
+	]);
+	if (branch === void 0 || head.code === 0 && head.stdout.trim() === branch) {
+		const unknown = await inOrca(orca, checkout);
+		return unknown ? { error: unknown } : checkout;
+	}
+	if ((await git([
+		"rev-parse",
+		"--verify",
+		"-q",
+		`refs/heads/${branch}`
+	])).code !== 0) {
+		const fetched = await git([
+			...await noHooks(),
+			"fetch",
+			"origin",
+			`+refs/heads/${branch}:refs/remotes/origin/${branch}`
+		]);
+		if (fetched.code !== 0) return { error: `git fetch origin ${branch} in ${checkout} failed${fetched.timedOut ? " (it took too long)" : ""}:
+${fetched.stderr}` };
+	}
+	const made = {
+		name: `branch-${asName(branch)}`,
+		comment: `Isoplan: a new session on ${branch}`
+	};
+	const dir = await orcaWorktree(orca, run, {
+		dir: checkout,
+		remote: "origin"
+	}, branch, made, () => branchFolder(run, checkout, branch, timeoutMs), timeoutMs);
+	return typeof dir === "string" ? spelledAs(checkout, dir) : dir;
+}
+//#endregion
 //#region src/data-layer/titles.ts
 const ASK_EVERY_MS = 6e5;
 const MAX_FILES$1 = 15;
@@ -21493,90 +23309,6 @@ function thresholdProblem(promoteAt, compactAt) {
 function roomForWhatWasLearnedProblem(promoteAt, grounded) {
 	if (promoteAt - grounded >= 1e4) return null;
 	return `room for fewer than 20 things learned: grounded at ${grounded} tokens, promoteAtTokens ${promoteAt}; raise promoteAtTokens in the expert file`;
-}
-//#endregion
-//#region src/runner/expert-state.ts
-const statePath = (dir) => path.join(dir, "state.json");
-const indexPath = (dir, n) => path.join(dir, `index-${n}.json`);
-const STATES = [
-	"grounding",
-	"junior",
-	"senior",
-	"retired",
-	"failed"
-];
-/** The name a state before version 3 gave its generation's count of what was added to its trunk: read, never written. */
-const COUNT_BEFORE_VERSION_3 = "notes";
-const isGeneration = (g) => {
-	const o = g;
-	const holds = Number.isInteger(o?.["notes"]) || Array.isArray(o?.addedToItsTrunk) && o.addedToItsTrunk.every((x) => typeof x?.id === "string") && !!o.pickedUpTo && typeof o.pickedUpTo === "object";
-	return !!o && Number.isInteger(o.n) && typeof o.trunk === "string" && typeof o.model === "string" && typeof o.commit === "string" && Number.isFinite(o.groundedAt) && Number.isFinite(o.meter) && holds && STATES.includes(o.state) && (o.last === void 0 || o.last === null || typeof o.last === "string");
-};
-function asVersion3(g) {
-	const count = g[COUNT_BEFORE_VERSION_3];
-	if (count === void 0) return g;
-	const { [COUNT_BEFORE_VERSION_3]: _, ...rest } = g;
-	return {
-		...rest,
-		addedToItsTrunk: [],
-		pickedUpTo: {},
-		...count > 0 && { addedBeforeEachHadAnId: count }
-	};
-}
-async function readJson$2(file) {
-	try {
-		return JSON.parse(await fs$1.readFile(file, "utf8"));
-	} catch {
-		return null;
-	}
-}
-/** Writes `value` as JSON whole: a reader never sees half of it. */
-async function writeJson(file, value) {
-	await fs$1.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.tmp`;
-	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
-	for (let tries = 0;; tries++) try {
-		return await fs$1.rename(temp, file);
-	} catch (err) {
-		if (tries >= 5 || ![
-			"EPERM",
-			"EBUSY",
-			"EACCES"
-		].includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
-	}
-}
-/** The expert's state.json, or null when there is none it can use; a version 2 reads as version 3. */
-async function readState(dir) {
-	const o = await readJson$2(statePath(dir));
-	if (!o || o.version !== 1 && o.version !== 2 && o.version !== 3 || typeof o.fingerprint !== "string" || typeof o.repo !== "string" || typeof o.branch !== "string" || !Array.isArray(o.generations) || !o.generations.every(isGeneration)) return null;
-	return {
-		...o,
-		version: o.version === 2 ? 3 : o.version,
-		generations: o.generations.map(asVersion3)
-	};
-}
-const writeState = (dir, s) => writeJson(statePath(dir), s);
-/** Generation n's file → commit index; empty when it has none. */
-async function readIndex(dir, n) {
-	const files = (await readJson$2(indexPath(dir, n)))?.files;
-	if (!files || typeof files !== "object" || Array.isArray(files)) return {};
-	return Object.fromEntries(Object.entries(files).filter((e) => typeof e[1] === "string"));
-}
-const writeIndex = (dir, n, index) => writeJson(indexPath(dir, n), {
-	version: 1,
-	files: index
-});
-/** The expert file fields a new generation is grounded for: a change to any of them starts one. */
-function fingerprint(file) {
-	return createHash("sha256").update(JSON.stringify([
-		file.repo,
-		file.subject,
-		file.model,
-		file.proof.question,
-		file.proof.answer,
-		file.window ?? null
-	])).digest("hex");
 }
 const EXCERPT_CHARS = 3e3;
 /** How long creating an expert may take before it is said to have failed. */
@@ -22560,1561 +24292,6 @@ function createExpertCreationSuggestions(o) {
 			for (const m of expertCreations.values()) if (m.timer) clearTimeout(m.timer);
 			for (const timer of keeping.values()) clearTimeout(timer);
 		}
-	};
-}
-//#endregion
-//#region src/runner/session.ts
-/** The permission mode a driven session runs in, unless its person asked for bypassPermissions where its office allows it. */
-const DRIVEN_PERMISSIONS = "auto";
-/**
-* The permission flags of a driven session's process: `mode`, the one it runs in, and what still
-* asks permission handed to the runner, as control requests on its stdout (see the probe above).
-*/
-function permissionArgs(mode) {
-	return [
-		"--permission-mode",
-		mode,
-		"--permission-prompts",
-		"host",
-		"--permission-prompt-tool",
-		"stdio"
-	];
-}
-/** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }) {
-	return [
-		"-p",
-		...resume ? ["--resume", uuid] : ["--session-id", uuid],
-		"--input-format",
-		"stream-json",
-		"--output-format",
-		"stream-json",
-		"--verbose",
-		...permissionArgs(permissions),
-		...model ? ["--model", model] : [],
-		...mcpConfig ? ["--mcp-config", mcpConfig] : [],
-		...allowedTools?.length ? ["--allowedTools", ...allowedTools] : [],
-		...name && !resume ? ["--name", name] : [],
-		...addDir ? ["--add-dir", addDir] : []
-	];
-}
-const TOOL_RESULT_CHARS = 2e3;
-const TRANSCRIPT_TAIL_BYTES = 4194304;
-const TURNS_KEPT = 10;
-const STARTS_KEPT = 200;
-const TAKES_KEPT = 20;
-const KILL_WAIT_MS = 1e4;
-const WAKE_WAIT_MS = 3e4;
-const NO_CLAUDE = "Claude Code for the terminal isn't installed on this computer, so no session can run here.";
-const NO_FOLDER = "This computer has no folder for this session: open Claude Code once in the session's repo here, then try again.";
-const NOT_LISTED = "That folder isn't one this computer offers for this repo any more, so nothing was started. Pick one of the folders it offers now.";
-const BRANCH_NOT_LISTED = "That branch isn't one this computer offers for this repo any more, so nothing was started. Pick one of the branches it offers now.";
-const NO_WORKTREE = "A separate folder for that branch couldn't be made on this computer, so nothing was started. Its runner log says why.";
-const NO_LEAD_FOLDER = "This computer has no folder for the lead session that asked for it, so no session was started for the task.";
-const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
-const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
-const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
-const NO_BUILDER_TOOLS = "The employee builder's tools couldn't be given to Claude Code on this computer, so the session wasn't opened. Its runner log says why.";
-const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
-const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
-const BUSY = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
-const NOT_CLOSED = "Claude Code couldn't be closed for this session on this computer, so it is still running there. Try again in a moment.";
-const TURN_GONE = "This computer no longer has that instruction's output (Isoplan restarted since, or it was long ago). Ask for the whole session's output instead.";
-const RELEASE_GONE = "Nothing is held back under that id on this computer any more: Isoplan may have restarted since.";
-const MISSING = "Claude Code can't find this session's saved conversation on this computer any more, so it can't be continued from the floor.";
-const WITHHELD = "Held back on this computer: it may contain a secret. Release it from the floor to see it.";
-const NOT_YOURS_TAKE = "This handoff was taken from the floor by someone other than this computer's own person, so nothing was opened here.";
-const capReached = (limit) => `This project already has ${limit} sessions running from the floor on this computer, the most allowed. Stop one, then try again.`;
-const BYPASS_OFF = "This office doesn't let sessions in this project skip permission prompts, so nothing was started. Start it again with prompts on.";
-const PROMPTS_ON = "This office doesn't let sessions in this project skip permission prompts, so this one runs with them on: whenever the agent needs your permission, it asks you here first.";
-const BYPASS_TURNED_OFF = "Skipping permission prompts was turned off for this project, so this session was closed. Your next instruction reopens it with prompts on.";
-const BYPASS_STILL_RUNNING = "Skipping permission prompts was turned off for this project, but Claude Code couldn't be closed for this session on this computer yet. Try again in a moment.";
-const NO_PROMPT = "That permission request isn't waiting for an answer any more: it was answered already, ran out of time, or the session stopped.";
-const PROMPT_WITHHELD = "Held back on this computer: what the agent wants to do may contain a secret, so it isn't shown here.";
-const DENIED_TO_CLAUDE = "The user denied this permission request from the Isoplan floor.";
-const TIMED_OUT_TO_CLAUDE = "No answer to this permission request came from the Isoplan floor in time, so it was denied.";
-const UNSUPPORTED_TO_CLAUDE = "Not supported: the Isoplan runner driving this session answers only permission requests.";
-const capOf = (st) => Math.max(1, Math.floor(st.drivenPerProject));
-const uuidOf$1 = (session) => session.slice(session.indexOf(":") + 1);
-const iso$4 = (ms) => new Date(ms).toISOString();
-/** `text` within `max`, its start kept, and whether it was cut. */
-function cutStart(text, max) {
-	return text.length <= max ? {
-		text,
-		cut: false
-	} : {
-		text: text.slice(0, max - 1) + "…",
-		cut: true
-	};
-}
-/** `text` within `max`, its end kept, and whether it was cut. */
-function cutEnd(text, max) {
-	return text.length <= max ? {
-		text,
-		cut: false
-	} : {
-		text: "…" + text.slice(-(max - 1)),
-		cut: true
-	};
-}
-/** A short summary of what a tool use was for, from its input: its description, else the file, pattern, command or address it names. */
-function summaryOf(input) {
-	if (!input || typeof input !== "object") return void 0;
-	const i = input;
-	for (const key of [
-		"description",
-		"file_path",
-		"notebook_path",
-		"path",
-		"pattern",
-		"command",
-		"url",
-		"query",
-		"prompt",
-		"skill",
-		"subject"
-	]) {
-		const value = i[key];
-		if (typeof value === "string" && value.trim()) return cutStart(value.replace(/\s+/g, " ").trim(), 500).text;
-	}
-}
-/**
-* What a permission prompt asks, in plain words, from its tool and the tool's input: the command it
-* would run, the file it would write, change or read, the address it would open, what it would search
-* the web for, or else the tool and its input as they are; then what for, when the agent said.
-*/
-function promptDescription(tool, input) {
-	const i = input && typeof input === "object" ? input : {};
-	const said = (key) => typeof i[key] === "string" && i[key].trim() ? i[key].trim() : void 0;
-	const command = said("command");
-	const file = said("file_path") ?? said("notebook_path");
-	const url = said("url");
-	const query = said("query");
-	const verb = tool === "Write" ? "Write" : [
-		"Edit",
-		"MultiEdit",
-		"NotebookEdit"
-	].includes(tool) ? "Change" : tool === "Read" ? "Read" : null;
-	const json = Object.keys(i).length ? JSON.stringify(i) : "";
-	const what = command ? `Run this command: ${command}` : file && verb ? `${verb} the file ${file}` : url ? `Open the web address ${url}` : query ? `Search the web for: ${query}` : `Use ${tool}${json ? ` with: ${json}` : ""}`;
-	const why = said("description");
-	return why && (command || file && verb || url || query) ? `${what}\nWhat for: ${why}` : what;
-}
-function resultText(block) {
-	const c = block.content;
-	return cutStart((typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => x && typeof x === "object" && typeof x.text === "string" ? x.text : "").join("\n") : "").trim(), TOOL_RESULT_CHARS).text;
-}
-/**
-* The plain text of one message line, as stream-json writes it and as the transcript keeps it: an
-* instruction as `> ...`, the agent's words, `[Tool] what for`, and a tool's result. Empty for
-* anything else, and for a subagent's own lines.
-*/
-function messageText(e) {
-	if (!e || typeof e !== "object") return "";
-	const line = e;
-	if (line.type !== "user" && line.type !== "assistant" || line.isSidechain === true || line.isMeta === true || line.parent_tool_use_id) return "";
-	const content = line.message?.content;
-	if (typeof content === "string") return line.type === "user" ? `> ${content.trim()}` : content.trim();
-	if (!Array.isArray(content)) return "";
-	const parts = [];
-	for (const block of content) {
-		if (!block || typeof block !== "object") continue;
-		if (block.type === "text" && typeof block.text === "string" && block.text.trim()) parts.push(line.type === "user" ? `> ${block.text.trim()}` : block.text.trim());
-		else if (block.type === "tool_use") {
-			const summary = summaryOf(block.input);
-			parts.push(`[${typeof block.name === "string" ? block.name : "tool"}]${summary ? ` ${summary}` : ""}`);
-		} else if (block.type === "tool_result") {
-			const text = resultText(block);
-			if (text) parts.push(text);
-		}
-	}
-	return parts.join("\n");
-}
-/** The session's transcript: where Claude Code puts it for the folder, else wherever it is under projects/. */
-async function transcriptOf(claudeDir, folder, uuid) {
-	const projects = path.join(claudeDir, "projects");
-	const exists = (p) => fs$1.stat(p).then((s) => s.isFile(), () => false);
-	const guess = path.join(projects, folder.replace(/[^a-zA-Z0-9]/g, "-"), `${uuid}.jsonl`);
-	if (await exists(guess)) return guess;
-	for (const dir of await fs$1.readdir(projects).catch(() => [])) {
-		const p = path.join(projects, dir, `${uuid}.jsonl`);
-		if (await exists(p)) return p;
-	}
-	return null;
-}
-/** The plain text of the end of a transcript, at most TRANSCRIPT_TAIL_BYTES of it, and whether its start was left out. */
-async function transcriptText(file) {
-	const handle = await fs$1.open(file, "r");
-	try {
-		const { size } = await handle.stat();
-		const start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
-		const buffer = Buffer.alloc(size - start);
-		await handle.read(buffer, 0, buffer.length, start);
-		const lines = buffer.toString("utf8").split("\n");
-		if (start > 0) lines.shift();
-		const parts = [];
-		for (const l of lines) {
-			if (!l.trim()) continue;
-			try {
-				const text = messageText(JSON.parse(l));
-				if (text) parts.push(text);
-			} catch {}
-		}
-		return {
-			text: parts.join("\n"),
-			cut: start > 0
-		};
-	} finally {
-		await handle.close();
-	}
-}
-/** The message cut to the protocol's limits in every free-text field it has. */
-function fit(m) {
-	const out = { ...m };
-	const limit = (key, max) => {
-		if (typeof out[key] === "string" && out[key].length > max) out[key] = cutStart(out[key], max).text;
-	};
-	limit("tool", 100);
-	limit("summary", 500);
-	limit("room", 200);
-	limit("command", 500);
-	limit("folder", MAX_FOLDER_LENGTH);
-	limit("detail", MAX_DETAIL_LENGTH);
-	limit("note", MAX_DETAIL_LENGTH);
-	limit("description", MAX_PROMPT_LENGTH);
-	limit("text", m.kind === "reply" ? MAX_REPLY_LENGTH : m.kind === "output" ? MAX_OUTPUT_LENGTH : MAX_DETAIL_LENGTH);
-	if (m.kind === "holding") out.sessions = m.sessions.map((s) => ({
-		...s,
-		room: cutStart(s.room, 200).text,
-		session: s.session.slice(0, 200)
-	}));
-	return out;
-}
-const driven = {
-	type: "driven",
-	v: 1
-};
-function createDriver(o) {
-	const now = o.now ?? Date.now;
-	const spawn = o.spawn ?? hiddenSpawn;
-	const isoplanClone = o.isoplanClone ?? createIsoplanClones({
-		git: createRunGit(),
-		claudeDir: o.claudeDir,
-		timeoutMs: async () => (await o.settings()).gitTimeoutSeconds * 1e3,
-		log: o.log
-	});
-	const env = o.env ?? process.env;
-	const newId = o.newId ?? randomUUID;
-	const platform = o.platform ?? process.platform;
-	const offices = new Map(o.offices.map((office) => [office.server, office]));
-	const sessions = /* @__PURE__ */ new Map();
-	const withheld = /* @__PURE__ */ new Map();
-	const policies = /* @__PURE__ */ new Map();
-	const takes = /* @__PURE__ */ new Map();
-	const starts = /* @__PURE__ */ new Set();
-	const listed = /* @__PURE__ */ new Map();
-	let foldersOut = Promise.resolve();
-	let foldersCheck = null;
-	let closed = false;
-	function newSession(record, fromBefore) {
-		return {
-			record,
-			child: null,
-			opening: false,
-			closed: Promise.resolve(),
-			turn: null,
-			output: "",
-			cut: false,
-			outputs: /* @__PURE__ */ new Map(),
-			ending: null,
-			interrupting: null,
-			naming: false,
-			failure: null,
-			fromBefore,
-			stderr: "",
-			idle: null,
-			idleToken: 0,
-			starting: null,
-			prompts: /* @__PURE__ */ new Map(),
-			work: Promise.resolve(),
-			out: Promise.resolve(),
-			turnOver: [],
-			builderMcp: null
-		};
-	}
-	const bypassAllowed = (server, project) => policies.get(server)?.has(project) === true;
-	const askedOf = (s) => s.record.driven.asked ?? s.record.driven.permissions;
-	/** The mode the session's process opens in now. */
-	const modeFor = (s) => askedOf(s) === "bypassPermissions" && bypassAllowed(s.record.driven.office, s.record.driven.project) ? "bypassPermissions" : DRIVEN_PERMISSIONS;
-	let busy = 0;
-	const waiting = [];
-	function count(p) {
-		busy++;
-		p.finally(() => {
-			if (--busy === 0) for (const resolve of waiting.splice(0)) resolve();
-		});
-		return p;
-	}
-	function sendTo(server, m) {
-		const office = offices.get(server);
-		if (!office || !policies.has(server)) return;
-		const parsed = DrivenMessageSchema.safeParse(fit(m));
-		if (!parsed.success) {
-			o.log(`a driven ${m.kind} message wasn't sent, as it doesn't fit the protocol: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}`);
-			return;
-		}
-		office.send(parsed.data);
-	}
-	const refuse = (server, id, reason, extra = {}) => sendTo(server, {
-		...driven,
-		kind: "refused",
-		id,
-		reason,
-		...extra
-	});
-	function emit(s, make) {
-		const server = s.record.driven.office;
-		s.out = count(s.out.then(async () => {
-			const m = await make();
-			if (m) sendTo(server, m);
-		}).catch((err) => o.log(`couldn't send a message of ${s.record.session}: ${err.message}`)));
-	}
-	function queue(s, run) {
-		s.work = count(s.work.then(run).catch((err) => o.log(`driving ${s.record.session} failed: ${err?.stack ?? String(err)}`)));
-	}
-	const current = (s) => sessions.get(s.record.session) === s;
-	function save(s, patch = {}) {
-		s.record = {
-			...s.record,
-			...patch
-		};
-		if (current(s)) o.registry.put(s.record);
-	}
-	function heldIn(project) {
-		let n = 0;
-		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task && !s.record.driven.builder) n++;
-		for (const t of takes.values()) if (t.project === project) n++;
-		return n;
-	}
-	function prune() {
-		const closed = [...sessions.values()].filter((s) => !s.child && !s.opening).sort((a, b) => Date.parse(b.record.lastActivity) - Date.parse(a.record.lastActivity));
-		for (const s of closed.slice(Math.max(0, 200 - (sessions.size - closed.length)))) forget(s);
-	}
-	function forget(s) {
-		clearIdle(s);
-		if (s.starting) clearTimeout(s.starting);
-		if (!current(s)) return;
-		sessions.delete(s.record.session);
-		o.registry.remove(s.record.session);
-		for (const [id, w] of withheld) if (w.session === s.record.session) withheld.delete(id);
-	}
-	function hold({ text, cut = false, ...about }) {
-		const id = `w-${randomUUID()}`;
-		const c = cutEnd(text, MAX_OUTPUT_LENGTH);
-		withheld.set(id, {
-			...about,
-			text: c.text,
-			cut: cut || c.cut
-		});
-		if (withheld.size > 50) withheld.delete(withheld.keys().next().value);
-		return id;
-	}
-	function clearIdle(s) {
-		s.idleToken++;
-		if (s.idle) clearTimeout(s.idle);
-		s.idle = null;
-	}
-	function armIdle(s) {
-		clearIdle(s);
-		const token = s.idleToken;
-		o.settings().then((st) => {
-			if (token !== s.idleToken || !s.child || s.turn || s.prompts.size) return;
-			s.idle = setTimeout(() => queue(s, () => closeIdle(s)), st.drivenIdleMinutes * 6e4);
-			s.idle.unref?.();
-		});
-	}
-	function addOutput(s, text) {
-		if (!text) return;
-		s.output += text + "\n";
-		if (s.output.length > 2e5) {
-			s.output = s.output.slice(-2e5);
-			s.cut = true;
-		}
-	}
-	function keepTurn(s, turn) {
-		s.outputs.set(turn, {
-			text: s.output,
-			cut: s.cut
-		});
-		if (s.outputs.size > TURNS_KEPT) s.outputs.delete(s.outputs.keys().next().value);
-	}
-	/** Opens the session's process: null, or why it couldn't. */
-	async function open(s, bin) {
-		s.opening = true;
-		try {
-			bin ??= await o.binary();
-			if (!bin) return {
-				reason: "no-claude",
-				detail: NO_CLAUDE
-			};
-			const d = s.record.driven;
-			if (d.builder) {
-				if (!o.builderMcp) return {
-					reason: "unavailable",
-					detail: NO_BUILDER_TOOLS
-				};
-				try {
-					s.builderMcp = await o.builderMcp({
-						server: d.office,
-						employee: d.builder.employee,
-						session: s.record.session
-					});
-				} catch (err) {
-					o.log(`couldn't give ${s.record.session} the employee builder's tools: ${err.message}`);
-					return {
-						reason: "unavailable",
-						detail: NO_BUILDER_TOOLS
-					};
-				}
-			}
-			const uuid = uuidOf$1(s.record.session);
-			const resume = d.transcript || await transcriptOf(o.claudeDir, s.record.folder, uuid) !== null;
-			const mode = modeFor(s);
-			const mcp = s.builderMcp;
-			const builder = d.builder && mcp ? {
-				model: d.builder.model,
-				mcpConfig: mcp.config,
-				allowedTools: mcp.allowedTools
-			} : {};
-			const argv = [...claudeCommand(bin), ...drivenArgs({
-				uuid,
-				resume,
-				permissions: mode,
-				...builder,
-				...d.name ? { name: d.name } : {},
-				...d.addDir ? { addDir: d.addDir } : {}
-			})];
-			let child;
-			try {
-				child = spawn(argv, {
-					cwd: s.record.folder,
-					env: {
-						...forkEnv(env),
-						[SESSION_MARKER]: s.record.session
-					}
-				});
-			} catch (err) {
-				o.log(`couldn't start claude for ${s.record.session} in ${s.record.folder}: ${err.message}`);
-				closeBuilderMcp(s);
-				return {
-					reason: "unavailable",
-					detail: NOT_STARTED
-				};
-			}
-			wire(s, child);
-			const at = iso$4(now());
-			save(s, {
-				pid: child.pid ?? null,
-				spawned: at,
-				state: "idle",
-				lastActivity: at,
-				driven: {
-					...s.record.driven,
-					permissions: mode
-				}
-			});
-			o.log(`opened driven session ${s.record.session} in ${s.record.folder} (process ${child.pid}, permission mode ${mode})`);
-			armIdle(s);
-			return null;
-		} finally {
-			s.opening = false;
-		}
-	}
-	function closeBuilderMcp(s) {
-		s.builderMcp?.close();
-		s.builderMcp = null;
-	}
-	function wire(s, child) {
-		s.child = child;
-		s.stderr = "";
-		let closed = () => {};
-		s.closed = new Promise((resolve) => closed = resolve);
-		let buffer = "";
-		child.stdout.setEncoding("utf8").on("data", (piece) => {
-			buffer += piece;
-			let nl;
-			while ((nl = buffer.indexOf("\n")) >= 0) {
-				const text = buffer.slice(0, nl).trim();
-				buffer = buffer.slice(nl + 1);
-				if (!text) continue;
-				let e;
-				try {
-					e = JSON.parse(text);
-				} catch {
-					continue;
-				}
-				if (e && typeof e === "object") onEvent(s, child, e);
-			}
-		});
-		child.stderr.setEncoding("utf8").on("data", (piece) => s.stderr = (s.stderr + piece).slice(-2e3));
-		child.stdin.on("error", () => {});
-		let over = false;
-		const end = (code) => {
-			if (over) return;
-			over = true;
-			closed();
-			ended(s, child, code);
-		};
-		child.on("error", (err) => {
-			o.log(`claude for ${s.record.session} failed: ${err.message}`);
-			end(null);
-		});
-		child.on("close", (code) => end(code));
-	}
-	function onEvent(s, child, e) {
-		if (s.child !== child) return;
-		if (s.starting) clearTimeout(s.starting);
-		s.starting = null;
-		s.record.lastActivity = iso$4(now());
-		o.registry.touch(s.record.session, now());
-		if (e.type === "control_request") return ask(s, child, e);
-		if (e.type === "control_cancel_request") {
-			const w = [...s.prompts.values()].find((p) => p.request === e.request_id);
-			if (w) endPrompt(s, w, "cancelled");
-			return;
-		}
-		const turn = s.turn;
-		if (!turn) {
-			armIdle(s);
-			return;
-		}
-		if (e.parent_tool_use_id) return;
-		if (e.type === "assistant" || e.type === "user") {
-			addOutput(s, messageText(e));
-			if (e.type !== "assistant") return;
-			const content = e.message?.content;
-			for (const block of Array.isArray(content) ? content : []) {
-				if (block?.type !== "tool_use") continue;
-				const tool = typeof block.name === "string" && block.name ? block.name : "tool";
-				const summary = summaryOf(block.input);
-				emit(s, async () => {
-					if (await o.scan(summary === void 0 ? tool : `${tool} ${summary}`)) return {
-						...driven,
-						kind: "tool",
-						session: s.record.session,
-						turn,
-						tool: "tool",
-						withheld: true
-					};
-					return {
-						...driven,
-						kind: "tool",
-						session: s.record.session,
-						turn,
-						tool,
-						...summary !== void 0 ? { summary } : {}
-					};
-				});
-			}
-		} else if (e.type === "system" && e.subtype === "permission_denied") {
-			const tool = typeof e.tool_name === "string" && e.tool_name ? e.tool_name : "a tool";
-			addOutput(s, `(${tool} wasn't allowed by Claude Code on this computer)`);
-			const said = (name) => `The agent wanted to use ${name}, but Claude Code on this computer didn't allow it (its permission rules, or its own safety check), so it wasn't used.`;
-			emit(s, async () => ({
-				...driven,
-				kind: "error",
-				session: s.record.session,
-				turn,
-				text: await o.scan(said(tool)) ? said("a tool") : said(tool)
-			}));
-		} else if (e.type === "result" && (typeof e.num_turns === "number" && e.num_turns >= 1 || e.is_error === true || typeof e.local_command === "string")) endTurn(s, turn, e);
-	}
-	function ask(s, child, e) {
-		const request = e.request;
-		if (typeof e.request_id !== "string" || child.stdin.writableEnded) return;
-		if (request?.subtype !== "can_use_tool") {
-			const subtype = typeof request?.subtype === "string" ? request.subtype.slice(0, 60) : "(none)";
-			child.stdin.write(JSON.stringify({
-				type: "control_response",
-				response: {
-					subtype: "error",
-					request_id: e.request_id,
-					error: UNSUPPORTED_TO_CLAUDE
-				}
-			}) + "\n");
-			o.log(`answered Claude Code's request of subtype ${subtype} in ${s.record.session} with an error: only permission prompts are answered`);
-			return;
-		}
-		const tool = typeof request.tool_name === "string" && request.tool_name ? request.tool_name : "tool";
-		const w = {
-			id: `p-${randomUUID()}`,
-			request: e.request_id,
-			child,
-			turn: s.turn,
-			input: request.input,
-			message: null,
-			timer: null
-		};
-		s.prompts.set(w.id, w);
-		clearIdle(s);
-		const session = s.record.session;
-		const waiting = () => s.prompts.get(w.id) === w;
-		emit(s, async () => {
-			if (!waiting()) return null;
-			const ms = (await o.settings()).drivenPromptMinutes * 6e4;
-			const expires = now() + ms;
-			w.timer = setTimeout(() => endPrompt(s, w, "timed-out"), ms);
-			w.timer.unref?.();
-			const description = promptDescription(tool, request.input);
-			const toolHeld = await o.scan(tool) !== null;
-			const descriptionHeld = await o.scan(description) !== null;
-			if (!waiting()) return null;
-			if (toolHeld || descriptionHeld) o.log(`withheld what permission prompt ${w.id} of ${session} asks: it matches a secret pattern`);
-			w.message = {
-				...driven,
-				kind: "prompt",
-				session,
-				...w.turn ? { turn: w.turn } : {},
-				prompt: w.id,
-				tool: toolHeld ? "tool" : tool,
-				description: descriptionHeld ? PROMPT_WITHHELD : description,
-				...toolHeld || descriptionHeld ? { withheld: true } : {},
-				expires: iso$4(expires)
-			};
-			return w.message;
-		});
-	}
-	function endPrompt(s, w, outcome, id) {
-		if (s.prompts.get(w.id) !== w) return;
-		s.prompts.delete(w.id);
-		if (w.timer) clearTimeout(w.timer);
-		if (outcome !== "cancelled" && s.child === w.child && !w.child.stdin.writableEnded) {
-			const response = outcome === "allowed" ? {
-				behavior: "allow",
-				updatedInput: w.input
-			} : {
-				behavior: "deny",
-				message: outcome === "denied" ? DENIED_TO_CLAUDE : TIMED_OUT_TO_CLAUDE
-			};
-			w.child.stdin.write(JSON.stringify({
-				type: "control_response",
-				response: {
-					subtype: "success",
-					request_id: w.request,
-					response
-				}
-			}) + "\n");
-		}
-		o.log(`permission prompt ${w.id} of ${s.record.session} ended: ${outcome}`);
-		const session = s.record.session;
-		emit(s, () => w.message ? {
-			...driven,
-			kind: "prompt-ended",
-			session,
-			prompt: w.id,
-			outcome,
-			...id ? { id } : {}
-		} : null);
-		if (s.child && !s.turn && !s.prompts.size) armIdle(s);
-	}
-	const endPrompts = (s) => {
-		for (const w of [...s.prompts.values()]) endPrompt(s, w, "cancelled");
-	};
-	function answer(s, id, prompt, said) {
-		const w = s.prompts.get(prompt);
-		if (!w) return refuse(s.record.driven.office, id, "no-prompt", { detail: NO_PROMPT });
-		endPrompt(s, w, said === "allow" ? "allowed" : "denied", id);
-	}
-	const turnOver = (s) => {
-		for (const go of s.turnOver.splice(0)) go();
-	};
-	function endTurn(s, turn, e) {
-		s.turn = null;
-		turnOver(s);
-		keepTurn(s, turn);
-		const failed = e.is_error === true || e.subtype !== "success";
-		const interrupted = s.interrupting === turn && failed;
-		s.interrupting = null;
-		if (interrupted) {
-			emit(s, () => ({
-				...driven,
-				kind: "turn-ended",
-				session: s.record.session,
-				turn,
-				outcome: "stopped"
-			}));
-			save(s, {
-				state: "idle",
-				driven: {
-					...s.record.driven,
-					transcript: true
-				}
-			});
-			armIdle(s);
-			return;
-		}
-		const missing = Array.isArray(e.errors) && e.errors.some((x) => typeof x === "string" && x.includes("No conversation found"));
-		const session = s.record.session;
-		if (missing) s.failure = MISSING;
-		else if (failed) {
-			const kind = typeof e.subtype === "string" && /^[a-z_]+$/.test(e.subtype) ? ` (${e.subtype})` : "";
-			emit(s, () => ({
-				...driven,
-				kind: "error",
-				session,
-				turn,
-				text: `Claude Code stopped this instruction with an error${kind}.`
-			}));
-		}
-		const text = !failed && typeof e.result === "string" ? e.result.trim() : "";
-		if (text) emit(s, async () => {
-			const matched = await o.scan(text);
-			if (matched) {
-				o.log(`withheld the reply to ${turn} in ${session}: it matches the secret pattern "${matched}"`);
-				return {
-					...driven,
-					kind: "reply",
-					session,
-					turn,
-					text: WITHHELD,
-					withheld: { id: hold({
-						session,
-						turn,
-						text
-					}) }
-				};
-			}
-			const c = cutStart(text, MAX_REPLY_LENGTH);
-			return {
-				...driven,
-				kind: "reply",
-				session,
-				turn,
-				text: c.text,
-				...c.cut ? { cut: true } : {}
-			};
-		});
-		emit(s, () => ({
-			...driven,
-			kind: "turn-ended",
-			session,
-			turn,
-			outcome: failed ? "failed" : "done"
-		}));
-		save(s, {
-			state: "idle",
-			driven: {
-				...s.record.driven,
-				transcript: s.record.driven.transcript || !missing
-			}
-		});
-		armIdle(s);
-	}
-	function ended(s, child, code) {
-		if (s.child !== child) return;
-		s.child = null;
-		closeBuilderMcp(s);
-		clearIdle(s);
-		if (s.starting) clearTimeout(s.starting);
-		s.starting = null;
-		endPrompts(s);
-		const turn = s.turn;
-		s.turn = null;
-		turnOver(s);
-		s.interrupting = null;
-		if (turn) keepTurn(s, turn);
-		const session = s.record.session;
-		const why = s.ending;
-		s.record = {
-			...s.record,
-			pid: null,
-			spawned: null,
-			state: "closed"
-		};
-		if (why) {
-			if (turn) emit(s, () => ({
-				...driven,
-				kind: "turn-ended",
-				session,
-				turn,
-				outcome: "stopped"
-			}));
-			save(s);
-			return;
-		}
-		const missing = s.failure === MISSING || /No conversation found/i.test(s.stderr);
-		const said = missing ? MISSING : s.failure ?? "Claude Code stopped running for this session unexpectedly. Send another instruction to start it again.";
-		s.failure = null;
-		o.log(`the process of driven session ${session} ended by itself${code === null ? "" : ` with code ${code}`}${s.stderr.trim() ? `: ${s.stderr.trim().split("\n").slice(-3).join(" ")}` : ""}`);
-		emit(s, () => ({
-			...driven,
-			kind: "error",
-			session,
-			...turn ? { turn } : {},
-			text: said
-		}));
-		if (turn) emit(s, () => ({
-			...driven,
-			kind: "turn-ended",
-			session,
-			turn,
-			outcome: "failed"
-		}));
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session,
-			why: "crashed"
-		}));
-		if (missing) forget(s);
-		else save(s);
-	}
-	async function within(p, ms) {
-		let timer;
-		const done = await Promise.race([p.then(() => true), new Promise((r) => timer = setTimeout(() => r(false), ms))]);
-		clearTimeout(timer);
-		return done;
-	}
-	async function closeGently(s) {
-		const st = await o.settings();
-		const child = s.child;
-		if (!child) return;
-		child.stdin.end();
-		endPrompts(s);
-		if (await within(s.closed, st.drivenCloseSeconds * 1e3)) return;
-		o.log(`driven session ${s.record.session} didn't end within ${st.drivenCloseSeconds} s of being closed, so its process was ended`);
-		if (s.child === child) killTree(child, platform);
-		await within(s.closed, KILL_WAIT_MS);
-	}
-	async function beginTurn(s, turn, text) {
-		const st = await o.settings();
-		const child = s.child;
-		if (!child) return;
-		clearIdle(s);
-		s.turn = turn;
-		s.interrupting = null;
-		s.output = "";
-		s.cut = false;
-		s.failure = null;
-		addOutput(s, `> ${text}`);
-		s.starting = setTimeout(() => {
-			if (s.child !== child || s.turn !== turn) return;
-			o.log(`driven session ${s.record.session} wrote nothing within ${st.drivenStartSeconds} s of instruction ${turn}, so its process was ended`);
-			s.failure = `Claude Code didn't start on the instruction within ${st.drivenStartSeconds} seconds, so it was stopped. Send the instruction again to retry.`;
-			killTree(child, platform);
-		}, st.drivenStartSeconds * 1e3);
-		s.starting.unref?.();
-		save(s, {
-			state: "working",
-			lastActivity: iso$4(now())
-		});
-		emit(s, () => ({
-			...driven,
-			kind: "turn-started",
-			session: s.record.session,
-			turn
-		}));
-		child.stdin.write(userTurn(text));
-	}
-	async function start(server, m) {
-		if (starts.has(m.id)) {
-			o.log(`start ${m.id} was handled already, so it isn't run again`);
-			return;
-		}
-		starts.add(m.id);
-		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
-		const project = m.project.id.toLowerCase();
-		const elsewhere = m.mode !== void 0 && m.mode !== "driven" ? m.mode : null;
-		if (!elsewhere && m.permissions === "bypassPermissions" && !bypassAllowed(server, project)) return refuse(server, m.id, "bypass-off", { detail: BYPASS_OFF });
-		const bin = await o.binary();
-		if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
-		const office = offices.get(server);
-		let folder;
-		let instruction = m.instruction;
-		let uuid = null;
-		if (m.task !== void 0) {
-			if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
-			const lead = await office.folder([m.task.lead]);
-			if (!lead) return refuse(server, m.id, "no-folder", { detail: NO_LEAD_FOLDER });
-			const branch = `isoplan/task/${m.task.id}-${m.task.attempt}`;
-			const made = await office.taskFolder(lead, branch).catch((err) => ({ error: err?.stack ?? String(err) }));
-			if (typeof made !== "string") {
-				o.log(`start ${m.id}: no worktree for task ${m.task.id} beside ${lead}: ${made.error}`);
-				return refuse(server, m.id, "unavailable", { detail: NO_TASK_WORKTREE });
-			}
-			folder = made;
-			uuid = m.task.session;
-			instruction = await o.taskBrief({
-				task: m.task.id,
-				attempt: m.task.attempt,
-				spec: m.task.spec,
-				lead: m.task.lead,
-				branch
-			});
-		} else if (m.folder !== void 0) {
-			const repo = listed.get(server)?.repos.get(project);
-			const own = repo?.folders.get(pathKey(m.folder));
-			folder = own !== void 0 && await office.home(own).catch(() => null) === project ? own : null;
-			if (!folder) return refuse(server, m.id, "no-folder", { detail: NOT_LISTED });
-			if (m.branch !== void 0 && !repo.branches.has(m.branch)) return refuse(server, m.id, "no-folder", { detail: BRANCH_NOT_LISTED });
-			if (!elsewhere && (m.hidden || m.branch !== void 0)) {
-				const cap = capOf(await o.settings());
-				if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
-					limit: cap,
-					detail: capReached(cap)
-				});
-			}
-			if (m.hidden) {
-				const clone = await isoplanClone(folder, project);
-				if (typeof clone !== "string") return refuse(server, m.id, "unavailable", { detail: clone.problem });
-				folder = clone;
-			}
-			if (elsewhere) return startElsewhere(server, m, elsewhere, folder, bin);
-			if (m.branch !== void 0) {
-				const made = await office.branchFolder(folder, m.branch).catch((err) => ({ error: err?.stack ?? String(err) }));
-				if (typeof made !== "string") {
-					o.log(`start ${m.id}: no folder for branch ${m.branch} of ${folder}: ${made.error}`);
-					return refuse(server, m.id, "unavailable", { detail: NO_WORKTREE });
-				}
-				folder = made;
-			}
-		} else {
-			folder = await office.folder(m.roomSessions ?? []);
-			if (!folder) return refuse(server, m.id, "no-folder", { detail: NO_FOLDER });
-		}
-		const st = await o.settings();
-		const cap = capOf(st);
-		if (m.task === void 0 && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", {
-			limit: cap,
-			detail: capReached(cap)
-		});
-		const at = iso$4(now());
-		const session = `claude-code:${uuid ?? newId()}`;
-		const room = m.room ?? `room:${session}`;
-		const s = newSession({
-			kind: "driven",
-			pid: null,
-			spawned: null,
-			session,
-			folder,
-			started: at,
-			lastActivity: at,
-			state: "closed",
-			driven: {
-				room,
-				project,
-				office: server,
-				owner: m.by.id,
-				permissions: DRIVEN_PERMISSIONS,
-				asked: m.permissions,
-				transcript: false,
-				...m.task !== void 0 && { task: m.task.id }
-			}
-		}, false);
-		s.opening = true;
-		sessions.set(s.record.session, s);
-		queue(s, async () => {
-			const problem = await open(s, bin);
-			if (problem) {
-				forget(s);
-				return refuse(server, m.id, problem.reason, { detail: problem.detail });
-			}
-			prune();
-			const { permissions } = s.record.driven;
-			emit(s, () => ({
-				...driven,
-				kind: "started",
-				id: m.id,
-				session: s.record.session,
-				room,
-				permissions
-			}));
-			emit(s, () => ({
-				...driven,
-				kind: "held",
-				session: s.record.session,
-				room,
-				why: "started",
-				permissions
-			}));
-			sayPromptsOn(s);
-			if (instruction) {
-				await beginTurn(s, m.id, instruction);
-				nameLater(s, m.task?.spec ?? instruction);
-			}
-		});
-	}
-	function startBuilder(server, b, answer) {
-		if (starts.has(b.id)) return o.log(`start ${b.id} was handled already, so it isn't run again`);
-		starts.add(b.id);
-		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
-		const at = iso$4(now());
-		const session = `claude-code:${newId()}`;
-		const room = `room:${session}`;
-		const s = newSession({
-			kind: "driven",
-			pid: null,
-			spawned: null,
-			session,
-			folder: b.folder,
-			started: at,
-			lastActivity: at,
-			state: "closed",
-			driven: {
-				room,
-				project: b.project.toLowerCase(),
-				office: server,
-				owner: b.owner,
-				permissions: DRIVEN_PERMISSIONS,
-				asked: DRIVEN_PERMISSIONS,
-				transcript: false,
-				builder: {
-					employee: b.employee,
-					model: b.model
-				}
-			}
-		}, false);
-		s.opening = true;
-		sessions.set(session, s);
-		queue(s, async () => {
-			const problem = await open(s);
-			if (problem) {
-				forget(s);
-				return answer({ refused: problem.detail });
-			}
-			prune();
-			answer({ session });
-			emit(s, () => ({
-				...driven,
-				kind: "held",
-				session,
-				room,
-				why: "started",
-				permissions: s.record.driven.permissions
-			}));
-			sayPromptsOn(s);
-			await beginTurn(s, b.id, b.instruction);
-		});
-	}
-	async function startElsewhere(server, m, mode, folder, bin) {
-		if (!o.elsewhere || m.instruction === void 0) return refuse(server, m.id, "unavailable", { detail: NOT_ELSEWHERE });
-		const uuid = newId();
-		const r = await o.elsewhere({
-			id: m.id,
-			mode,
-			folder,
-			...m.branch !== void 0 ? { branch: m.branch } : {},
-			instruction: m.instruction,
-			session: uuid
-		}, bin);
-		if (r.problem) o.log(`start ${m.id} (${mode}): ${r.problem}`);
-		const said = r.problem && await o.scan(r.problem) ? PROBLEM_WITHHELD : r.problem;
-		if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
-		const session = `claude-code:${uuid}`;
-		sendTo(server, {
-			...driven,
-			kind: "opened",
-			id: m.id,
-			session,
-			room: `room:${session}`,
-			mode,
-			...said ? { note: said } : {}
-		});
-	}
-	async function wake(s, text, gone) {
-		if (!s.child) return "not-driven";
-		const until = Date.now() + WAKE_WAIT_MS;
-		while (s.turn && s.child && current(s) && !gone?.aborted && Date.now() < until) await new Promise((go) => {
-			const done = () => {
-				clearTimeout(timer);
-				gone?.removeEventListener("abort", done);
-				const i = s.turnOver.indexOf(done);
-				if (i >= 0) s.turnOver.splice(i, 1);
-				go();
-			};
-			const timer = setTimeout(done, until - Date.now());
-			gone?.addEventListener("abort", done, { once: true });
-			s.turnOver.push(done);
-		});
-		return new Promise((resolve) => queue(s, async () => {
-			let began = false;
-			try {
-				const blocked = s.record.driven.permissions === "bypassPermissions" && policies.has(s.record.driven.office) && modeFor(s) !== "bypassPermissions";
-				if (gone?.aborted || !current(s) || !s.child || s.ending || s.turn || blocked) return;
-				await beginTurn(s, newId(), text);
-				began = s.turn !== null;
-			} finally {
-				resolve(began ? "woken" : "not-now");
-			}
-		}));
-	}
-	async function instruct(s, id, text) {
-		const server = s.record.driven.office;
-		if (!current(s)) return refuse(server, id, "not-found");
-		if (s.turn) return refuse(server, id, "busy", { detail: BUSY });
-		if (s.child && s.record.driven.permissions === "bypassPermissions" && policies.has(server) && modeFor(s) !== "bypassPermissions") {
-			queue(s, () => closeForPolicy(s));
-			return refuse(server, id, "unavailable", { detail: BYPASS_STILL_RUNNING });
-		}
-		if (!s.child) {
-			const cap = capOf(await o.settings());
-			if (!s.record.driven.task && !s.record.driven.builder && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
-				limit: cap,
-				detail: capReached(cap)
-			});
-			const why = s.fromBefore ? "restored" : "reopened";
-			const problem = await open(s);
-			if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });
-			s.fromBefore = false;
-			const { room, permissions } = s.record.driven;
-			emit(s, () => ({
-				...driven,
-				kind: "held",
-				session: s.record.session,
-				room,
-				why,
-				permissions
-			}));
-			sayPromptsOn(s);
-		}
-		await beginTurn(s, id, text);
-		nameLater(s, text);
-	}
-	function nameLater(s, instruction) {
-		if (!o.namer || s.naming || s.record.driven.name) return;
-		s.naming = true;
-		const namer = o.namer;
-		const session = s.record.session;
-		count((async () => {
-			const name = await namer.name(instruction);
-			if (!name) return;
-			const matched = await o.scan(name);
-			if (matched) return o.log(`the name written for driven session ${session} wasn't used: it matches the secret pattern "${matched}"`);
-			if (!current(s)) return;
-			save(s, { driven: {
-				...s.record.driven,
-				name,
-				named: true
-			} });
-			o.log(`named driven session ${session}`);
-		})().catch((err) => o.log(`naming driven session ${session} failed: ${err?.stack ?? String(err)}`)));
-	}
-	function interrupt(s) {
-		const child = s.child;
-		const turn = s.turn;
-		if (!child || !turn || s.interrupting === turn || child.stdin.writableEnded) return;
-		s.interrupting = turn;
-		child.stdin.write(JSON.stringify({
-			type: "control_request",
-			request_id: `i-${randomUUID()}`,
-			request: { subtype: "interrupt" }
-		}) + "\n");
-		o.log(`interrupted instruction ${turn} in driven session ${s.record.session}`);
-	}
-	function sayPromptsOn(s) {
-		if (askedOf(s) === "bypassPermissions" && s.record.driven.permissions !== "bypassPermissions") emit(s, () => ({
-			...driven,
-			kind: "error",
-			session: s.record.session,
-			text: PROMPTS_ON
-		}));
-	}
-	async function closeForPolicy(s) {
-		const child = s.child;
-		if (!current(s) || !child || s.record.driven.permissions !== "bypassPermissions" || modeFor(s) === "bypassPermissions") return;
-		s.ending = "stopped";
-		killTree(child, platform);
-		await within(s.closed, KILL_WAIT_MS);
-		s.ending = null;
-		if (s.child === child) {
-			o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when skipping permission prompts was turned off for its project, so it is still held`);
-			return;
-		}
-		o.log(`closed driven session ${s.record.session}: skipping permission prompts was turned off for its project`);
-		emit(s, () => ({
-			...driven,
-			kind: "error",
-			session: s.record.session,
-			text: BYPASS_TURNED_OFF
-		}));
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session: s.record.session,
-			why: "stopped"
-		}));
-	}
-	async function endProcess(s, how) {
-		const child = s.child;
-		if (!child) return true;
-		s.ending = "stopped";
-		killTree(child, platform);
-		await within(s.closed, KILL_WAIT_MS);
-		s.ending = null;
-		if (s.child !== child) return true;
-		o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when ${how}, so it is still held`);
-		return false;
-	}
-	async function remove(s, id) {
-		const session = s.record.session;
-		const server = s.record.driven.office;
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session,
-			why: "removed",
-			...id ? { id } : {}
-		}));
-		forget(s);
-		await s.out;
-		if (policies.has(server)) sayHolding(server);
-		await o.removed?.(session).catch((err) => o.log(`couldn't stop reporting ${session}: ${err?.message ?? String(err)}`));
-		o.log(`ended and removed driven session ${session}: it won't be opened again`);
-		o.endStrays?.(session, s.record.folder).catch((err) => o.log(`couldn't end what ${session} left running: ${err?.message ?? String(err)}`));
-	}
-	async function stop(s, id, removing) {
-		if (!current(s)) return refuse(s.record.driven.office, id, "not-found");
-		if (!await endProcess(s, "stopped")) return refuse(s.record.driven.office, id, "unavailable", { detail: NOT_CLOSED });
-		if (removing) return remove(s, id);
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session: s.record.session,
-			why: "stopped",
-			id
-		}));
-		o.log(`ended driven session ${s.record.session} from the floor: the next instruction opens it again`);
-	}
-	async function end(s, removing) {
-		if (!current(s)) return false;
-		const had = !!s.child;
-		if (!await endProcess(s, "closed from this computer")) return false;
-		if (removing) {
-			await remove(s);
-			return true;
-		}
-		if (had) emit(s, () => ({
-			...driven,
-			kind: "released",
-			session: s.record.session,
-			why: "stopped"
-		}));
-		o.log(`ended driven session ${s.record.session} from this computer: the next instruction opens it again`);
-		return true;
-	}
-	async function handBack(s, id) {
-		if (!current(s)) return refuse(s.record.driven.office, id, "not-found");
-		const child = s.child;
-		if (child) {
-			s.ending = "handed-back";
-			await closeGently(s);
-			s.ending = null;
-			if (s.child === child) {
-				o.log(`driven session ${s.record.session}'s process ${child.pid} didn't end when handed back, so it is still held`);
-				return refuse(s.record.driven.office, id, "unavailable", { detail: NOT_CLOSED });
-			}
-		}
-		const session = s.record.session;
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session,
-			why: "handed-back",
-			id
-		}));
-		emit(s, () => ({
-			...driven,
-			kind: "handed-back",
-			id,
-			session,
-			command: `claude --resume ${uuidOf$1(session)}`,
-			folder: s.record.folder
-		}));
-		o.log(`handed driven session ${session} back to its person, in ${s.record.folder}`);
-		forget(s);
-	}
-	async function closeIdle(s) {
-		if (!current(s) || !s.child || s.turn || s.prompts.size || s.ending) return;
-		s.ending = "idle-closed";
-		await closeGently(s);
-		s.ending = null;
-		o.log(`closed driven session ${s.record.session}: nothing happened in it for a while`);
-		emit(s, () => ({
-			...driven,
-			kind: "released",
-			session: s.record.session,
-			why: "idle-closed"
-		}));
-	}
-	async function output(s, id, turn) {
-		const server = s.record.driven.office;
-		const session = s.record.session;
-		let found;
-		if (turn !== void 0) {
-			const kept = s.turn === turn ? {
-				text: s.output,
-				cut: s.cut
-			} : s.outputs.get(turn);
-			if (!kept) return refuse(server, id, "unavailable", { detail: TURN_GONE });
-			found = kept;
-		} else {
-			const file = await transcriptOf(o.claudeDir, s.record.folder, uuidOf$1(session));
-			found = file ? await transcriptText(file).catch(() => ({
-				text: "",
-				cut: false
-			})) : {
-				text: "",
-				cut: false
-			};
-		}
-		const text = found.text.trim();
-		emit(s, async () => {
-			const matched = text ? await o.scan(text) : null;
-			if (matched) {
-				o.log(`withheld the output of ${turn ?? "the whole session"} in ${session}: it matches the secret pattern "${matched}"`);
-				return {
-					...driven,
-					kind: "output",
-					id,
-					session,
-					...turn !== void 0 ? { turn } : {},
-					text: WITHHELD,
-					withheld: { id: hold({
-						session,
-						...turn !== void 0 ? { turn } : {},
-						text,
-						cut: found.cut
-					}) }
-				};
-			}
-			const c = cutEnd(text, MAX_OUTPUT_LENGTH);
-			return {
-				...driven,
-				kind: "output",
-				id,
-				session,
-				...turn !== void 0 ? { turn } : {},
-				text: c.text,
-				...c.cut || found.cut ? { cut: true } : {}
-			};
-		});
-	}
-	function release(s, id, withheldId) {
-		const w = withheld.get(withheldId);
-		if (!w || w.session !== s.record.session) return refuse(s.record.driven.office, id, "not-found", { detail: RELEASE_GONE });
-		withheld.delete(withheldId);
-		emit(s, () => ({
-			...driven,
-			kind: "output",
-			id,
-			session: w.session,
-			...w.turn !== void 0 ? { turn: w.turn } : {},
-			text: w.text,
-			...w.cut ? { cut: true } : {}
-		}));
-	}
-	function sayHolding(server) {
-		const ofOffice = [...sessions.values()].filter((s) => s.record.driven.office === server);
-		const list = ofOffice.sort((a, b) => Number(!!b.child) - Number(!!a.child) || Date.parse(b.record.lastActivity) - Date.parse(a.record.lastActivity)).slice(0, 200).map((s) => ({
-			session: s.record.session,
-			room: s.record.driven.room,
-			held: !!s.child,
-			permissions: s.child ? s.record.driven.permissions : modeFor(s),
-			...s.turn ? { turn: s.turn } : {}
-		}));
-		sendTo(server, {
-			...driven,
-			kind: "holding",
-			sessions: list
-		});
-		for (const s of ofOffice) for (const w of s.prompts.values()) if (w.message) sendTo(server, w.message);
-	}
-	function sayFolders(server, again) {
-		foldersOut = count(foldersOut.then(async () => {
-			const office = offices.get(server);
-			if (!office || !policies.has(server)) return;
-			const repos = await office.repoFolders();
-			if (!policies.has(server)) return;
-			const said = JSON.stringify(repos);
-			if (!again && listed.get(server)?.said === said) return;
-			listed.set(server, {
-				said,
-				repos: new Map(repos.map((r) => [r.project, {
-					folders: new Map(r.folders.map((f) => [pathKey(f), f])),
-					branches: new Set(r.branches ?? [])
-				}]))
-			});
-			sendTo(server, {
-				...driven,
-				kind: "folders",
-				repos
-			});
-		}).catch((err) => o.log(`couldn't list the folders new sessions can start in for ${server}: ${err?.stack ?? String(err)}`)));
-	}
-	function checkFoldersLater() {
-		if (foldersCheck || closed) return;
-		foldersCheck = "arming";
-		o.settings().then((st) => {
-			if (closed) return;
-			foldersCheck = setTimeout(() => {
-				foldersCheck = null;
-				for (const server of policies.keys()) sayFolders(server, false);
-				foldersOut.then(() => {
-					if (policies.size) checkFoldersLater();
-				});
-			}, Math.min(st.repoFoldersCheckMinutes, st.branchRefreshMinutes) * 6e4);
-			foldersCheck.unref?.();
-		}, () => foldersCheck = null);
-	}
-	for (const r of o.registry.list()) if (r.kind === "driven" && r.driven) sessions.set(r.session, newSession(r, true));
-	prune();
-	return {
-		startBuilder,
-		builderSessionsOf: (server) => [...sessions.values()].flatMap(({ record: r }) => r.driven.office === server && r.driven.builder ? [{
-			employee: r.driven.builder.employee,
-			session: r.session
-		}] : []),
-		take(server, m) {
-			if (!offices.has(server)) return;
-			if (m.type === "drive-policy") {
-				const allowed = new Set(m.bypassAllowed.map((p) => p.toLowerCase()));
-				const first = !policies.has(server);
-				policies.set(server, allowed);
-				if (first) {
-					sayHolding(server);
-					sayFolders(server, true);
-					checkFoldersLater();
-				}
-				for (const s of sessions.values()) {
-					const d = s.record.driven;
-					if (d.office === server && s.child && d.permissions === "bypassPermissions" && !allowed.has(d.project)) queue(s, () => closeForPolicy(s));
-				}
-				return;
-			}
-			if (m.by.id !== o.account.id) return refuse(server, m.id, "not-owner");
-			if (m.kind === "install-claude" || m.kind === "sign-in-claude") return o.setup ? o.setup(m) : refuse(server, m.id, "unavailable", { detail: "This runner can't install Claude Code." });
-			if (m.kind === "start") {
-				start(server, m).catch((err) => (o.log(`start ${m.id} failed: ${err?.stack ?? String(err)}`), refuse(server, m.id, "unavailable", { detail: NOT_STARTED })));
-				return;
-			}
-			const s = sessions.get(m.session);
-			if (!s || s.record.driven.office !== server) return refuse(server, m.id, "not-found");
-			if (s.record.driven.owner !== m.by.id) return refuse(server, m.id, "not-owner");
-			if (m.kind === "instruct") queue(s, () => instruct(s, m.id, m.text));
-			else if (m.kind === "stop") queue(s, () => stop(s, m.id, m.remove === true));
-			else if (m.kind === "interrupt") interrupt(s);
-			else if (m.kind === "hand-back") queue(s, () => handBack(s, m.id));
-			else if (m.kind === "output") output(s, m.id, m.turn).catch((err) => o.log(`output ${m.id} failed: ${err.message}`));
-			else if (m.kind === "release") release(s, m.id, m.withheld);
-			else answer(s, m.id, m.prompt, m.answer);
-		},
-		linked(server) {
-			policies.delete(server);
-		},
-		unlinked(server) {
-			policies.delete(server);
-		},
-		say(m) {
-			for (const server of offices.keys()) sendTo(server, m);
-		},
-		held: () => [...sessions.values()].filter((s) => s.child || s.opening).length,
-		end(session, removing = false) {
-			const s = sessions.get(session);
-			if (!s) return Promise.resolve(false);
-			return new Promise((resolve) => queue(s, () => end(s, removing).then(resolve, (err) => (resolve(false), Promise.reject(err)))));
-		},
-		takeProblem: (by) => by?.id === o.account.id ? null : NOT_YOURS_TAKE,
-		async prepareTake(server, take) {
-			const project = (await o.projectOf(take.folder).catch(() => null) ?? take.folder).toLowerCase();
-			const cap = capOf(await o.settings());
-			if (heldIn(project) >= cap) return capReached(cap);
-			takes.set(take.session, {
-				...take,
-				server,
-				project
-			});
-			if (takes.size > TAKES_KEPT) takes.delete(takes.keys().next().value);
-			return null;
-		},
-		taken(uuid, opens) {
-			const t = takes.get(uuid);
-			if (!t) return;
-			takes.delete(uuid);
-			if (!opens) {
-				o.log(`driven take ${uuid} won't open: the server dropped it, it was given up, or its taken wasn't sent`);
-				return;
-			}
-			const at = iso$4(now());
-			const s = newSession({
-				kind: "driven",
-				pid: null,
-				spawned: null,
-				session: `claude-code:${uuid}`,
-				folder: t.folder,
-				started: at,
-				lastActivity: at,
-				state: "closed",
-				driven: {
-					room: t.room,
-					project: t.project,
-					office: t.server,
-					owner: t.by.id,
-					permissions: DRIVEN_PERMISSIONS,
-					asked: t.permissions,
-					transcript: false,
-					addDir: t.addDir,
-					name: t.name
-				}
-			}, false);
-			s.opening = true;
-			sessions.set(s.record.session, s);
-			queue(s, async () => {
-				const problem = await open(s);
-				if (problem) {
-					emit(s, () => ({
-						...driven,
-						kind: "error",
-						session: s.record.session,
-						text: problem.detail
-					}));
-					emit(s, () => ({
-						...driven,
-						kind: "released",
-						session: s.record.session,
-						why: "crashed"
-					}));
-					forget(s);
-					return;
-				}
-				prune();
-				const { permissions } = s.record.driven;
-				emit(s, () => ({
-					...driven,
-					kind: "held",
-					session: s.record.session,
-					room: t.room,
-					why: "started",
-					permissions
-				}));
-				sayPromptsOn(s);
-				await beginTurn(s, uuid, t.prompt);
-			});
-		},
-		async wake(session, text, gone) {
-			const s = sessions.get(session);
-			return s ? wake(s, text, gone) : "not-driven";
-		},
-		close() {
-			closed = true;
-			if (foldersCheck && foldersCheck !== "arming") clearTimeout(foldersCheck);
-			for (const s of sessions.values()) {
-				if (!s.child) continue;
-				s.ending = "stopped";
-				killTree(s.child, platform);
-			}
-			o.registry.closeSync();
-		},
-		settled: () => busy === 0 ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve))
 	};
 }
 [
@@ -36836,11 +37013,12 @@ function createBuilderTools(o) {
 	}
 	return {
 		call,
-		async ask(server, ask) {
+		async ask(server, ask, employee) {
 			const relayed = await relay(server, {
 				type: "employee-builder-request",
 				v: 1,
 				id: randomUUID(),
+				...employee !== void 0 && { employee },
 				ask
 			}, await o.waitSeconds());
 			return typeof relayed === "string" ? null : relayed;
@@ -38404,89 +38582,6 @@ function createEmployees(o) {
 /** Whether a session is an employee's, to keep it off the floor: in the employees' folder, or a trunk of one. */
 const employeeIgnored = (employeesDir, employees, clonesFolder = "") => (id, cwd) => cwd !== null && [employeesDir, ...clonesFolder ? [path.join(clonesFolder, "employees")] : []].some((d) => inside(d, cwd) !== null) || (employees()?.isEmployeeSession(id) ?? false);
 //#endregion
-//#region src/runner/job-from-sessions-model-call.ts
-function jobFromSessionsInput(i) {
-	return [
-		i.skill ? `The skill or command the sessions started with: /${i.skill.name}\n${i.skill.text ? `Its file:\n${i.skill.text}` : "(its file wasn't found)"}` : "The sessions started with the same prompt, not a skill.",
-		"",
-		`The experts the sessions asked: ${i.experts.length ? i.experts.join(", ") : "none"}`,
-		"",
-		"The sessions, newest first:",
-		...i.sessions.map((s, n) => `=== Session ${n + 1}, started ${s.startedAt}\nFirst prompt:\n${s.firstPrompt}\n\nFinal report:\n${s.finalReport || "(none)"}`)
-	].join("\n");
-}
-/** The job in the model's reply: its one JSON object, fenced or not; null when a field doesn't fit. */
-function jobFrom(text) {
-	const start = text.indexOf("{");
-	const end = text.lastIndexOf("}");
-	if (start < 0 || end < start) return null;
-	let o;
-	try {
-		o = JSON.parse(text.slice(start, end + 1));
-	} catch {
-		return null;
-	}
-	const key = typeof o.key === "string" ? o.key.trim().toLowerCase().replace(/[\s_]+/g, "-") : "";
-	const subject = typeof o.subject === "string" ? o.subject.trim() : "";
-	if (!ExpertNameSchema.safeParse(key).success || !subject || subject.length > 1e3) return null;
-	const job = JobSchema.safeParse({
-		brief: o.brief,
-		rules: o.rules ?? [],
-		documents: o.documents ?? [],
-		examples: o.examples ?? [],
-		schedule: o.schedule,
-		tools: o.tools,
-		experts: o.experts ?? []
-	});
-	return job.success ? {
-		key,
-		subject,
-		job: job.data
-	} : null;
-}
-function createJobFromSessionsModelCall(o) {
-	const spawn = o.spawn ?? hiddenSpawn;
-	const platform = o.platform ?? process.platform;
-	const running = /* @__PURE__ */ new Set();
-	return {
-		async write(input, s) {
-			const bin = await o.binary();
-			if (!bin) return null;
-			let child;
-			try {
-				child = spawn([...claudeCommand(bin), ...expertCreationSuggestionModelCallArgs(s.model, (await o.prompt()).trim())], {
-					cwd: os.tmpdir(),
-					env: forkEnv(o.env ?? process.env)
-				});
-			} catch (err) {
-				o.log(`couldn't start claude to write a job from sessions: ${err.message}`);
-				return null;
-			}
-			running.add(child);
-			const text = await new Promise((resolve) => {
-				let stdout = "";
-				const timer = setTimeout(() => (killTree(child, platform), resolve(null)), s.timeoutSeconds * 1e3);
-				timer.unref?.();
-				child.stdout.setEncoding("utf8").on("data", (piece) => stdout += piece);
-				child.stderr.resume();
-				child.stdin.on("error", () => {});
-				child.on("error", () => (clearTimeout(timer), resolve(null)));
-				child.on("close", () => (clearTimeout(timer), resolve(resultOf(stdout))));
-				child.stdin.end(jobFromSessionsInput(input));
-			});
-			running.delete(child);
-			if (text === null) return o.log("couldn't write a job from sessions: claude gave no result"), null;
-			const job = jobFrom(text);
-			if (!job) o.log("the job written from sessions wasn't usable: a field didn't fit the protocol");
-			return job;
-		},
-		close() {
-			for (const child of running) killTree(child, platform);
-			running.clear();
-		}
-	};
-}
-//#endregion
 //#region src/runner/jobs-started-by-hand.ts
 const DAY = 864e5;
 /** This plugin's own commands' prefix (.claude-plugin/plugin.json's name): a handoff or a connection is no job. */
@@ -38690,11 +38785,15 @@ function createMakeAnEmployee(o) {
 //#endregion
 //#region src/runner/employee-creation-suggestions.ts
 const KEPT_AFTER_IT_ENDED_MS = 2592e6;
-/** Whether an employee's job does what its person started by hand: a skill start, when its run's or after approval's tools name that skill. */
+/**
+* Whether an employee's job does what its person started by hand: a skill start, when a tool it may
+* use names that skill. For a job made with the card, its run's or after approval's tools; for a
+* flowchart job, its tool steps' tools and its AI steps' tools.
+*/
 function employeeDoesIt(job, startedWith) {
 	if (!startedWith.startsWith("skill:")) return false;
 	const skill = `skill(${startedWith.slice(6).toLowerCase()})`;
-	return [...job.tools, ...job.afterApproval?.tools ?? []].some((t) => t.toLowerCase() === skill);
+	return ("steps" in job ? job.steps.flatMap((step) => step.kind === "ai" ? step.tools : step.kind === "tool" && step.tool ? [step.tool] : []) : [...job.tools, ...job.afterApproval?.tools ?? []]).some((t) => t.toLowerCase() === skill);
 }
 /** The floor's link that opens a suggestion, from the office's data-layer address. */
 function employeeCreationSuggestionUrl(server, id) {
@@ -38705,49 +38804,17 @@ function employeeCreationSuggestionUrl(server, id) {
 	url.hash = "";
 	return url.toString();
 }
-/** A session's first prompt and its last reply, from its transcript under projectsDir; empty when it is gone. */
-async function sessionTexts(projectsDir, session) {
-	for (const d of await fs$1.readdir(projectsDir, { withFileTypes: true }).catch(() => [])) {
-		if (!d.isDirectory()) continue;
-		const text = await fs$1.readFile(path.join(projectsDir, d.name, `${session}.jsonl`), "utf8").catch(() => null);
-		if (text === null) continue;
-		let firstPrompt = "";
-		let finalReport = "";
-		for (const line of text.split("\n")) {
-			let e;
-			try {
-				e = JSON.parse(line);
-			} catch {
-				continue;
-			}
-			const content = e.message?.content;
-			const said = typeof content === "string" ? content : Array.isArray(content) ? content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n") : "";
-			if (e.type === "user" && !e.isMeta && !firstPrompt && said.trim() && !/^\s*<(command-|local-command-)/.test(said)) firstPrompt = said.slice(0, 4e3);
-			if (e.type === "assistant" && said.trim()) finalReport = said.slice(0, 4e3);
-		}
-		return {
-			firstPrompt,
-			finalReport
-		};
-	}
-	return {
-		firstPrompt: "",
-		finalReport: ""
-	};
-}
 function createEmployeeCreationSuggestions(o) {
 	const now = o.now ?? Date.now;
 	let suggestions = [];
 	let suggestedFor = [];
-	let noJob = [];
 	let writing = Promise.resolve();
 	const busy = /* @__PURE__ */ new Set();
 	const save = () => {
 		const copy = structuredClone({
 			version: 1,
 			suggestions,
-			suggestedFor,
-			noJob
+			suggestedFor
 		});
 		writing = writing.then(() => writeJson(o.file, copy)).catch((err) => o.log(`couldn't write ${o.file}: ${err.message}`));
 		return writing;
@@ -38759,7 +38826,7 @@ function createEmployeeCreationSuggestions(o) {
 		...x.skill && { skill: x.skill },
 		url: employeeCreationSuggestionUrl(x.server, x.id)
 	});
-	const stands = (x) => !(x.ended === "dismissed" && x.until !== void 0 && x.until <= now());
+	const stands = (x) => x.ended !== "expired" && !(x.ended === "dismissed" && x.until !== void 0 && x.until <= now());
 	const send = (x) => {
 		if (x.sent || x.ended) return;
 		if (o.send(x.server, {
@@ -38780,7 +38847,10 @@ function createEmployeeCreationSuggestions(o) {
 			if (read?.version === 1) {
 				if (Array.isArray(read.suggestions)) suggestions = read.suggestions;
 				if (Array.isArray(read.suggestedFor)) suggestedFor = read.suggestedFor;
-				if (Array.isArray(read.noJob)) noJob = read.noJob;
+			}
+			for (const x of suggestions) {
+				delete x.jobFromSessions;
+				x.sessions ??= [x.session];
 			}
 			const old = suggestions.filter((x) => x.endedAt !== void 0 && now() - x.endedAt >= KEPT_AFTER_IT_ENDED_MS && (x.until ?? 0) <= now());
 			suggestedFor = [.../* @__PURE__ */ new Set([...suggestedFor, ...old.filter(stands).map((x) => x.startedWith)])];
@@ -38788,52 +38858,24 @@ function createEmployeeCreationSuggestions(o) {
 		},
 		async rhythm(startedWith, rhythm, starts) {
 			if (busy.has(startedWith) || suggestions.some((x) => x.startedWith === startedWith && stands(x)) || suggestedFor.includes(startedWith) || o.anEmployeeHereDoesIt(startedWith)) return;
-			const s = await o.settings();
-			noJob = noJob.filter((x) => now() - x.at < s.jobFromSessionsTriedAgainAfterHours * 36e5);
-			if (noJob.some((x) => x.startedWith === startedWith)) return;
 			busy.add(startedWith);
 			try {
 				const newest = starts[0];
 				const office = await o.officeFor(newest.project, newest.cwd);
 				if (!office) return;
-				const sessions = starts.slice(0, s.sessionsAJobIsWrittenFrom);
-				const skill = newest.skill;
-				const skillFile = skill ? await skillText(o.claudeDir, newest.cwd, skill) : null;
-				const texts = await Promise.all(sessions.map(async (s) => ({
-					...await sessionTexts(o.projectsDir, s.session),
-					startedAt: new Date(s.at).toISOString()
-				})));
-				const written = await o.write({
-					...skill && { skill: {
-						name: skill,
-						text: skillFile
-					} },
-					sessions: texts,
-					experts: await o.expertsAsked(sessions.map((s) => s.session))
-				});
-				const id = randomBytes(12).toString("base64url");
-				const hit = written ? await definitionCheck(written, o.check) : null;
-				if (!written || hit) {
-					o.log(`no employee creation suggestion for a job started by hand on a rhythm, tried again in ${s.jobFromSessionsTriedAgainAfterHours} hours: ${!written ? "no job could be written from its sessions" : hit === "unreadable" ? "the patterns can't be read" : hit.why}`);
-					noJob.push({
-						startedWith,
-						at: now()
-					});
-					await save();
-					return;
-				}
+				const s = await o.settings();
 				suggestions = suggestions.filter((x) => x.startedWith !== startedWith);
 				const suggestion = {
-					id,
+					id: randomBytes(12).toString("base64url"),
 					startedWith,
-					...skill && { skill: skill.toLowerCase() },
+					...newest.skill && { skill: newest.skill.toLowerCase() },
 					rhythm,
 					server: office.server,
 					project: office.project.id,
+					sessions: starts.slice(0, s.sessionsAJobIsWrittenFrom).map((x) => x.session),
 					session: newest.session,
 					at: now(),
-					sent: false,
-					jobFromSessions: written
+					sent: false
 				};
 				suggestions.push(suggestion);
 				await save();
@@ -38853,7 +38895,6 @@ function createEmployeeCreationSuggestions(o) {
 			x.ended = m.why;
 			x.endedAt = now();
 			if (m.why === "dismissed" && m.until) x.until = Date.parse(m.until);
-			delete x.jobFromSessions;
 			save();
 			o.hooked(x.session)?.send({
 				type: "employee-creation-suggestion-ended",
@@ -38862,54 +38903,29 @@ function createEmployeeCreationSuggestions(o) {
 			});
 			o.log(`the employee creation suggestion ${x.id} ended: ${m.why}${x.until ? `, until ${new Date(x.until).toISOString()}` : ""}`);
 		},
-		async jobWanted(server, m) {
-			const answer = (made) => o.send(server, {
+		jobWanted(server, m) {
+			o.send(server, {
 				type: "employee-creation-suggestion-job",
 				v: 1,
 				request: m.request,
 				id: m.id,
-				...made ?? { gone: true }
-			});
-			if (m.by.id !== o.account.id) return void o.log(`${server} asked for the job of an employee creation suggestion for ${m.by.name || m.by.id}, not this runner's own account, so nothing is sent`);
-			const x = suggestions.find((y) => y.id === m.id && y.server === server);
-			const j = x?.jobFromSessions;
-			if (!x || x.ended || !j) return void answer();
-			const project = {
-				id: x.project,
-				name: x.project.split("/").pop() ?? x.project
-			};
-			const hit = await definitionCheck(j, o.check);
-			if (hit) return o.log(`the job of employee creation suggestion ${x.id} didn't pass its check again, so it isn't sent: ${hit === "unreadable" ? "the patterns can't be read" : hit.why}`), void answer();
-			answer({
-				key: j.key,
-				subject: j.subject,
-				project,
-				job: j.job
+				gone: true
 			});
 		},
 		get: (id) => {
 			const x = suggestions.find((y) => y.id === id);
-			return x ? { startedWith: x.startedWith } : null;
+			return x ? {
+				startedWith: x.startedWith,
+				...x.skill && { skill: x.skill },
+				rhythm: x.rhythm,
+				sessions: x.sessions
+			} : null;
 		},
 		rehooked(session) {
-			for (const x of suggestions) if (x.session === session && !x.ended && x.jobFromSessions) o.hooked(session)?.send(line(x));
+			for (const x of suggestions) if (x.session === session && !x.ended) o.hooked(session)?.send(line(x));
 		},
 		written: () => writing
 	};
-}
-/** A skill's own file, or a command's, where it is one of the person's. */
-async function skillText(claudeDir, cwd, name) {
-	const places = [
-		path.join(claudeDir, "skills", name, "SKILL.md"),
-		path.join(claudeDir, "commands", `${name}.md`),
-		path.join(cwd, ".claude", "skills", name, "SKILL.md"),
-		path.join(cwd, ".claude", "commands", `${name}.md`)
-	];
-	for (const p of places) {
-		const text = await fs$1.readFile(p, "utf8").catch(() => null);
-		if (text !== null) return text.slice(0, 2e4);
-	}
-	return null;
 }
 //#endregion
 //#region src/runner/what-was-learned-of-employees.ts
@@ -39787,11 +39803,6 @@ async function worker() {
 		prompt: (name) => fs$1.readFile(path.join(appDir, "prompts", name), "utf8"),
 		log
 	});
-	const jobFromSessions = createJobFromSessionsModelCall({
-		binary,
-		prompt: () => fs$1.readFile(path.join(appDir, "prompts", "employee-job-from-sessions.md"), "utf8"),
-		log
-	});
 	let driver = null;
 	process.on("exit", () => {
 		answerer.close();
@@ -39801,7 +39812,6 @@ async function worker() {
 		driver?.close();
 		experts?.close();
 		employees?.close();
-		jobFromSessions.close();
 	});
 	const git = createRunGit();
 	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
@@ -40222,27 +40232,13 @@ async function worker() {
 		}
 		return null;
 	};
+	let builderEmployeesOnceStarted = null;
 	const employeeCreationSuggestions = createEmployeeCreationSuggestions({
 		file: path.join(isoplanDir, "runner", "employee-creation-suggestions.json"),
-		projectsDir: path.join(claudeDir, "projects"),
-		claudeDir,
-		account,
 		settings: async () => (await settings()).employees,
 		officeFor,
 		send: (server, m) => employeeLinks.get(server)?.sendNow(m) ?? false,
-		write: async (input) => {
-			const s = (await settings()).employees;
-			return jobFromSessions.write(input, {
-				model: s.jobFromSessionsModel,
-				timeoutSeconds: s.jobFromSessionsTimeoutSeconds
-			});
-		},
-		check: checkBeforeItLeaves,
-		expertsAsked: async (sessions) => {
-			const read = await readJson$2(path.join(isoplanDir, "runner", "expert-questions-asked-here.json"));
-			return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key))];
-		},
-		anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
+		anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)) || (builderEmployeesOnceStarted?.all().some((e) => employeeDoesIt(e.file.job, startedWith)) ?? false),
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
 	});
@@ -40283,7 +40279,7 @@ async function worker() {
 	});
 	for (const [server, link] of employeeLinks) link.handle({
 		suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
-		suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
+		suggestionJobWanted: (m) => employeeCreationSuggestions.jobWanted(server, m),
 		make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err) => log(`couldn't make an employee: ${err.message}`)),
 		opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x)))
 	});
@@ -40307,6 +40303,7 @@ async function worker() {
 		log
 	});
 	await builderEmployees.start();
+	builderEmployeesOnceStarted = builderEmployees;
 	const builderEmployeeLinks = /* @__PURE__ */ new Map();
 	const builderEmployeeRuns = createBuilderEmployeeRuns({
 		employees: builderEmployees,
@@ -40351,6 +40348,7 @@ async function worker() {
 	});
 	const builderSessions = createBuilderSessions({
 		claudeDir,
+		file: path.join(isoplanDir, "runner", "employee-creation-suggestion-builds.json"),
 		machine: os.hostname(),
 		account,
 		ask: builderTools.ask,
@@ -40360,9 +40358,12 @@ async function worker() {
 		},
 		model: async () => (await settings()).employees.builderModel,
 		prompt: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+		suggestion: (id) => employeeCreationSuggestions.get(id),
+		promptFromSuggestion: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "employee-builder-from-suggestion.md"), "utf8"), values).trim(),
 		send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
 		log
 	});
+	await builderSessions.load();
 	answering.forEach((office, index) => {
 		builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({
 			server: office.server,

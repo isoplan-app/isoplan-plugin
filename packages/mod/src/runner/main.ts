@@ -135,19 +135,17 @@ import { createBuilderEmployeeRuns } from "./builder-employee-runs.js";
 import { createBuilderTools, type BuilderTools } from "./builder-tools.js";
 import { createBuilderToolsOffered } from "./builder-tools-offered.js";
 import { inEmployeeBuilderFolder } from "./employee-builder-folder.js";
-import { createBuilderEmployees } from "./builder-employees.js";
+import { createBuilderEmployees, type BuilderEmployees } from "./builder-employees.js";
 import { createConnectedToolsHere } from "./connected-tools-here.js";
 import { createEmployeeLink, type EmployeeLink } from "./employee-link.js";
 import { createEmployeeTies } from "./employee-ties.js";
 import { createEmployeeTools } from "./employee-tools.js";
 import type { EmployeesSettings } from "./employee.js";
 import { createEmployees, employeeIgnored, type Employees } from "./employees.js";
-import { createJobFromSessionsModelCall } from "./job-from-sessions-model-call.js";
 import { createJobsStartedByHand, type JobsStartedByHand } from "./jobs-started-by-hand.js";
 import { createMakeAnEmployee } from "./make-an-employee.js";
 import { createEmployeeCreationSuggestions, employeeDoesIt, type EmployeeCreationSuggestions } from "./employee-creation-suggestions.js";
 import { bindWhatEmployeesLearned, whatWasLearnedOfExpertsAndEmployees } from "./what-was-learned-of-employees.js";
-import { readJson } from "./expert-state.js";
 import { createPipeServer, type Hooked } from "../pipe/server.js";
 import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
@@ -441,8 +439,6 @@ async function worker(): Promise<number> {
   const namer = createNamer({ binary, settings, system: () => fs.readFile(path.join(appDir, "prompts", "naming.md"), "utf8"), log });
   // An expert creation suggestion's draft and the correction check, local model calls as naming is (expert-creation-suggestion-model-calls.ts).
   const expertCreationSuggestionModelCalls = createExpertCreationSuggestionModelCalls({ binary, prompt: (name) => fs.readFile(path.join(appDir, "prompts", name), "utf8"), log });
-  // The job an employee creation suggestion writes from its sessions, a local model call as those are (job-from-sessions-model-call.ts).
-  const jobFromSessions = createJobFromSessionsModelCall({ binary, prompt: () => fs.readFile(path.join(appDir, "prompts", "employee-job-from-sessions.md"), "utf8"), log });
   let driver: Driver | null = null;
   // However the worker ends, its forks, naming calls, expert creation suggestions' model calls and driven sessions end with it.
   process.on("exit", () => {
@@ -453,7 +449,6 @@ async function worker(): Promise<number> {
     driver?.close();
     experts?.close();
     employees?.close();
-    jobFromSessions.close();
   });
   const git = createRunGit();
   const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
@@ -847,26 +842,16 @@ async function worker(): Promise<number> {
     }
     return null;
   };
+  // The builder-made employees (builder-employees.ts), made below; looked up when a suggestion is weighed.
+  let builderEmployeesOnceStarted: BuilderEmployees | null = null;
   const employeeCreationSuggestions = createEmployeeCreationSuggestions({
     file: path.join(isoplanDir, "runner", "employee-creation-suggestions.json"),
-    projectsDir: path.join(claudeDir, "projects"),
-    claudeDir,
-    account,
     settings: async () => (await settings()).employees,
     officeFor,
     send: (server, m) => employeeLinks.get(server)?.sendNow(m) ?? false,
-    write: async (input) => {
-      const s = (await settings()).employees;
-      return jobFromSessions.write(input, { model: s.jobFromSessionsModel, timeoutSeconds: s.jobFromSessionsTimeoutSeconds });
-    },
-    check: checkBeforeItLeaves,
-    // The experts the sessions asked, from the asking module's own file.
-    expertsAsked: async (sessions) => {
-      const read = (await readJson(path.join(isoplanDir, "runner", "expert-questions-asked-here.json"))) as { questions?: { session?: string; key?: string }[] } | null;
-      return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key!))];
-    },
-    // An employee here whose job names the skill the job was started with does it already.
-    anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
+    // An employee here whose job names the skill the job was started with does it already: made with the card or in the builder.
+    anEmployeeHereDoesIt: (startedWith) =>
+      employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)) || (builderEmployeesOnceStarted?.all().some((e) => employeeDoesIt(e.file.job, startedWith)) ?? false),
     hooked: (session) => pipe?.hooked(session) ?? null,
     log,
   });
@@ -908,7 +893,7 @@ async function worker(): Promise<number> {
   for (const [server, link] of employeeLinks) {
     link.handle({
       suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
-      suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err: Error) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
+      suggestionJobWanted: (m) => employeeCreationSuggestions.jobWanted(server, m),
       make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err: Error) => log(`couldn't make an employee: ${err.message}`)),
       opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x))),
     });
@@ -935,6 +920,7 @@ async function worker(): Promise<number> {
     log,
   });
   await builderEmployees.start();
+  builderEmployeesOnceStarted = builderEmployees;
   const builderEmployeeLinks = new Map<string, BuilderEmployeeLink>();
   // Their trunks, schedules and runs (builder-employee-runs.ts): what the runner stopped during resumes or ends now.
   const builderEmployeeRuns = createBuilderEmployeeRuns({
@@ -972,18 +958,23 @@ async function worker(): Promise<number> {
     waitSeconds: async () => (await settings()).employees.builderToolWaitSeconds,
     log,
   });
-  // An employee builder's sessions (builder-session.ts, isoplan-app#456), started by the driver below, each in its employee's builder folder.
+  // An employee builder's sessions (builder-session.ts, isoplan-app#456), started by the driver below, each in its employee's builder folder;
+  // one from an employee creation suggestion's click (isoplan-app#458) with what that suggestion saw.
   const builderSessions = createBuilderSessions({
     claudeDir,
+    file: path.join(isoplanDir, "runner", "employee-creation-suggestion-builds.json"),
     machine: os.hostname(),
     account,
     ask: builderTools.ask,
     driver: { startBuilder: (...start) => driver?.startBuilder(...start), builderSessionsOf: (server) => driver?.builderSessionsOf(server) ?? [] },
     model: async () => (await settings()).employees.builderModel,
     prompt: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+    suggestion: (id) => employeeCreationSuggestions.get(id),
+    promptFromSuggestion: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "employee-builder-from-suggestion.md"), "utf8"), values).trim(),
     send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
     log,
   });
+  await builderSessions.load();
   answering.forEach((office, index) => {
     builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: builderEmployees, defaults: async () => computerJobDefaultsOf((await settings()).employees), connectedTools, reviews: builderEmployeeRuns.reviews, runs: builderEmployeeRuns, records: builderEmployeeRuns.records, storage: builderEmployeeRuns.storage, builderTools, builderSessions, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
     recordLinks.get(office.server)!.onDirectory(() => builderToolsOffered.changed());

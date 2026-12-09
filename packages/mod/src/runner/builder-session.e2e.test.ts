@@ -232,12 +232,15 @@ test("an employee builder's session with real Claude Code: from Describe it, its
   closing.push(() => driver.close());
   const builderSessions = createBuilderSessions({
     claudeDir,
+    file: path.join(claudeDir, "isoplan", "runner", "employee-creation-suggestion-builds.json"),
     machine: "sam-laptop",
     account: SAM,
     ask: builderTools.ask,
     driver,
     model: async () => settings.employees.builderModel,
     prompt: async (values) => fill(fs.readFileSync(path.join(modDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+    suggestion: () => null,
+    promptFromSuggestion: async () => "",
     send: (_server, m) => link.sendNow(m),
     log,
   });
