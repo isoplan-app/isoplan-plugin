@@ -257,15 +257,44 @@ const SUPERSEDED_RECHECK_MS = 6e4;
 //#region src/hooks/band.ts
 function bandRows(s) {
 	if (!s.known) return s.held ? [] : [{ kind: "starting" }];
-	return s.waiting.map((w) => ({
-		kind: w.here && !s.turned ? "take" : "elsewhere",
-		...w
-	}));
+	const take = (w) => w.here && !s.turned;
+	const key = (w) => JSON.stringify([w.from, w.repo]);
+	const takes = /* @__PURE__ */ new Map();
+	for (const w of s.waiting) if (take(w)) takes.set(key(w), (takes.get(key(w)) ?? 0) + 1);
+	const rows = [];
+	const elsewhere = /* @__PURE__ */ new Map();
+	for (const w of s.waiting) {
+		if (take(w)) {
+			rows.push({
+				kind: "take",
+				showCode: takes.get(key(w)) > 1,
+				...w
+			});
+			continue;
+		}
+		const row = elsewhere.get(key(w));
+		if (row) {
+			row.count++;
+			delete row.link;
+			continue;
+		}
+		const added = {
+			kind: "elsewhere",
+			from: w.from,
+			repo: w.repo,
+			count: 1,
+			...w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}
+		};
+		elsewhere.set(key(w), added);
+		rows.push(added);
+	}
+	return rows;
 }
 const STARTING_TEXT = "Isoplan is starting…";
 /** Before the row's Take it and See summary. */
-const takeText = (w) => `Handover from ${w.from} · ${w.repo} · `;
-const elsewhereText = (w) => `Handover from ${w.from} waiting: start a new session in ${w.repo} to take it`;
+const takeText = (row) => `Handover from ${row.from} · ${row.repo} · ${row.showCode ? `${row.code} · ` : ""}`;
+/** Before the row's See summary, when it has one. */
+const elsewhereText = (row) => row.count === 1 ? `Handover from ${row.from} waiting: start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
 const TAKE_LABEL = "Take it";
 const SUMMARY_LABEL = "See summary";
 //#endregion
@@ -993,7 +1022,10 @@ function band($, e, next) {
 		known: noticesKnown,
 		held: runnerHeld,
 		turned,
-		waiting: [...waitingHandovers.values()].flat()
+		waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({
+			...w,
+			server
+		})))
 	});
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
@@ -1004,7 +1036,10 @@ function band($, e, next) {
 				dimColor: true,
 				children: [STARTING_TEXT]
 			});
-			if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row)] });
+			if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row), ...row.link ? [" · ", Link({
+				href: row.link,
+				label: SUMMARY_LABEL
+			})] : []] });
 			return Box({
 				key: `handover-${row.code}`,
 				flexDirection: "row",

@@ -172,8 +172,9 @@
 // the runner take it as Accept on the office's page does (dist/ask.js --take: it checks the code still
 // waits and nothing tracked is uncommitted, then submits `/isoplan:take <code>` here as an
 // owner-message line), and See summary links to that page (runner/take-in-session.ts). Any other
-// session says to start a new session in that repo to take it. A take that couldn't go says why in the
-// transcript.
+// session says to start a new session in that repo to take it, one row for each person and repo, and
+// See summary there links to the handover's page by its id alone, which needs a sign-in. A take that
+// couldn't go says why in the transcript.
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
@@ -972,12 +973,12 @@ function redraw($: Host): void {
 
 // The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
-  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers.values()].flat() });
+  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({ ...w, server }))) });
   if (e.props.hasSurvey || !rows.length) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const drawn = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
     if (row.kind === "starting") return Text({ dimColor: true, children: [STARTING_TEXT] });
-    if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row)] });
+    if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] });
     return Box({
       key: `handover-${row.code}`,
       flexDirection: "row",

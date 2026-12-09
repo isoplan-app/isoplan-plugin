@@ -16918,6 +16918,7 @@ async function openSessionSharing(o) {
 				const here = projects.includes(w.project.toLowerCase());
 				const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
 				return {
+					id: w.id,
 					from: w.from,
 					code: w.code,
 					repo: w.project.split("/").pop() || w.project,

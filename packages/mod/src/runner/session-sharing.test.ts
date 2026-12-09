@@ -120,8 +120,8 @@ test("handovers waiting go to every session's status line, saying whether the se
   });
   await expect.poll(() => sent).toEqual([
     ["s2", { type: "ask-rights", v: 1, room: "room:claude-code:s9", owner: ADA, granted: true, server: OFFICE }],
-    [S1, { type: "handovers-waiting", server: OFFICE, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }] }],
-    ["s2", { type: "handovers-waiting", server: OFFICE, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
+    [S1, { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }] }],
+    ["s2", { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
   ]);
   // A click's code is checked against them, however it is written.
   expect([s.isWaiting("k4p92qxa"), s.isWaiting("K4P9-2QXB")]).toEqual([true, false]);
@@ -144,14 +144,14 @@ test("a session's notices are every office's handovers waiting, from what they l
     took: [{ id: "h4", session: "claude-code:s2", room: "room:claude-code:s9", owner: ADA, granted: true }],
   });
   const link = handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789")!;
-  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }]);
-  expect(await s.notices("s5", "/work/s5")).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }]);
+  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }]);
+  expect(await s.notices("s5", "/work/s5")).toEqual([{ kind: "handover-waiting", server: OFFICE, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }]);
   await expect.poll(() => sent.length).toBe(3);
   sent.length = 0;
   s.rehooked("s2");
   await expect.poll(() => sent).toEqual([
     ["s2", { type: "ask-rights", v: 1, room: "room:claude-code:s9", owner: ADA, granted: true, server: OFFICE }],
-    ["s2", { type: "notices", notices: [{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
+    ["s2", { type: "notices", notices: [{ kind: "handover-waiting", server: OFFICE, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
   ]);
 });
 
@@ -165,7 +165,7 @@ test("a handover to a new session of the person's own waits in every session but
     took: [],
   });
   expect(await s.notices("s2", `/work/${S1}`)).toEqual([]);
-  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }]);
+  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }]);
 });
 
 test("the tray's toggle writes config.json's sessionSharing whole, keeping the rest, from a file with a byte order mark too, and reads it back", async () => {

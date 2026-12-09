@@ -122,7 +122,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
       waiting: waiting.map((w) => {
         const here = projects.includes(w.project.toLowerCase());
         const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
-        return { from: w.from, code: w.code, repo: w.project.split("/").pop() || w.project, here, ...(link && { link }) };
+        return { id: w.id, from: w.from, code: w.code, repo: w.project.split("/").pop() || w.project, here, ...(link && { link }) };
       }),
     };
   };
