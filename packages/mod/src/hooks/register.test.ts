@@ -194,18 +194,54 @@ test("hooks: the band says Isoplan is starting until the session's notices come,
       type: "notices",
       notices: [
         { kind: "handover-waiting", server: office, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link },
-        { kind: "handover-waiting", server: office, from: "Grace", code: "M7RT-3HWB", repo: "cart", here: false },
+        { kind: "handover-waiting", server: office, id: "h2", from: "Grace", code: "M7RT-3HWB", repo: "cart", here: false },
       ],
     },
   ]);
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · shop · [Take it] See summary <${link}>`, "Handover from Grace waiting: start a new session in cart to take it"]));
+  const grace = "Handover from Grace waiting: start a new session in cart to take it · See summary <https://office.example/handover?id=h2>";
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · shop · [Take it] See summary <${link}>`, grace]));
   await hooks["turn.start"]!(h.$, { turnId: "turn-1" }, async () => ({}));
-  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: start a new session in shop to take it", "Handover from Grace waiting: start a new session in cart to take it"]);
+  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: start a new session in shop to take it", grace]);
   // Grace's was taken: the office's list no longer has it.
   lines.push([{ type: "handovers-waiting", server: office, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }] }]);
   await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada waiting: start a new session in shop to take it"]));
   // The status line no longer carries them.
   expect(h.status.filter((s) => s?.includes("Handover"))).toEqual([]);
+});
+
+test("hooks: the band says where to take handovers once for each person and repo, linking the handover's page by its id when there is only one (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([
+    {
+      type: "notices",
+      notices: [
+        { kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "site", here: false },
+        { kind: "handover-waiting", server: office, id: "h2", from: "Grace", code: "M7RT-3HWB", repo: "site", here: false },
+        { kind: "handover-waiting", server: office, id: "h3", from: "Ada", code: "P2WX-8KDN", repo: "site", here: false },
+      ],
+    },
+  ]);
+  await vi.waitFor(async () =>
+    expect((await band(h)).rows).toEqual([
+      "2 handovers from Ada waiting: start a new session in site to take one",
+      "Handover from Grace waiting: start a new session in site to take it · See summary <https://office.example/handover?id=h2>",
+    ]),
+  );
+});
+
+test("hooks: in a brand-new session in their repo, handovers from the same person each have a row to take them, told apart by their take codes (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([
+    {
+      type: "notices",
+      notices: [
+        { kind: "handover-waiting", server: office, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true },
+        { kind: "handover-waiting", server: office, from: "Ada", code: "P2WX-8KDN", repo: "shop", here: true },
+        { kind: "handover-waiting", server: office, from: "Grace", code: "M7RT-3HWB", repo: "shop", here: true },
+      ],
+    },
+  ]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · K4P9-2QXA · [Take it]", "Handover from Ada · shop · P2WX-8KDN · [Take it]", "Handover from Grace · shop · [Take it]"]));
 });
 
 test("hooks: the band's Take it has the runner take the handover in this session, as Accept does, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {

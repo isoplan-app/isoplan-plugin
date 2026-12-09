@@ -108,7 +108,8 @@ export type MessageTaken = { taken: true; queued?: true } | { taken: false; reas
 export interface HandoversWaitingLine {
   type: "handovers-waiting";
   server: string;
-  waiting: { from: string; code: string; repo: string; here: boolean; link?: string }[];
+  /** `id` is the handover's; none from a runner before it was sent. */
+  waiting: { id?: string; from: string; code: string; repo: string; here: boolean; link?: string }[];
 }
 
 /**
