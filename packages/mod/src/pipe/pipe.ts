@@ -19,7 +19,10 @@
 // (src/ask/expert-main.ts, protocol 0.13.0), whose connection a runner from before experts closes,
 // as it does on any message it doesn't know, and which the runner answers from this computer's
 // instance of the expert (isoplan-app#340), and so does the start_session script (src/lead/main.ts,
-// isoplan-app#253); the desktop app (packages/app) asks the runner
+// isoplan-app#253). A hooks module's end asks for its session's notices as the session starts
+// (`notices`, isoplan-app#469), answered with a NoticesLine from what the offices already sent, and the
+// band's Take it asks the runner to take a handover in the session (`take`, through dist/ask.js --take),
+// as Accept on the handover's page does; the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
 
@@ -175,6 +178,24 @@ export interface PipeWake {
 
 /** How a wake went: the turn started, the runner doesn't drive the session, or it does but couldn't start the turn now. */
 export type Woken = "woken" | "not-driven" | "not-now";
+
+/** What a hooks module's end asks as its session starts (isoplan-app#469): the session's notices. A runner from before them closes the connection. */
+export interface PipeNotices {
+  type: "notices";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+}
+
+/** What the band's Take it sends (isoplan-app#469): take the handover with take code `code` in the session, as Accept on its page does. Answered as an ask is. */
+export interface PipeTake {
+  type: "take";
+  v: 1;
+  token: string;
+  session: string;
+  code: string;
+}
 
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
 export interface PipeClose {

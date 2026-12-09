@@ -8,12 +8,13 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import type { DataLayerLine } from "../lines.js";
+import type { DataLayerLine, SessionNotice } from "../lines.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { runAskExpert } from "../ask/expert-main.js";
 import { runBuilderTool } from "../builder-tool/main.js";
 import { BUILDER_TOOL_NO_ANSWER } from "../builder-tool/text.js";
 import { relay } from "./client.js";
+import { askNotices } from "./notices.js";
 import { closeSession, openPipe, pipeAddress, pipeInfoPath, preparePipe, proofOf, readLines, readPipeInfo, writeLine, writePipeInfo, type Woken } from "./pipe.js";
 import { createPipeServer, keeps, type PipeServer } from "./server.js";
 
@@ -428,6 +429,59 @@ test("pipe: a wake reaches the runner only for a session whose hooks module is c
   await killed.exited;
   await until(() => hanging!.aborted);
   expect(woken.map(([, text]) => text)).toEqual(["Isoplan: a late answer", "not driven", "busy", "hang"]);
+});
+
+test("pipe: the pipe's end asks for its session's notices as it starts, answered whether or not the session is registered; with no runner it waits for the machine's start and tries again until the wait is up; a runner from before notices leaves it unanswered (isoplan-app#469)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const notices: SessionNotice[] = [{ kind: "handover-waiting", server: "ws://office/data-layer", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true }];
+  const out: DataLayerLine[] = [];
+  const ask = (waitMs: number, started: Promise<unknown> = Promise.resolve()) => askNotices({ claudeDir, session: "s1", cwd: "C:/w/repo", out: (line) => void out.push(line), started, waitMs, retryMs: 50 });
+  let started = false;
+  expect(await ask(200, Promise.resolve().then(() => (started = true)))).toBe("timed-out");
+  expect([started, out]).toEqual([true, []]);
+
+  // The runner comes up during the wait.
+  const asking = ask(10000);
+  const asked: [string, string][] = [];
+  const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), notices: async (session, cwd) => (asked.push([session, cwd]), notices) });
+  closing.push(() => server.close());
+  expect(await asking).toBe("answered");
+  expect(out).toEqual([{ type: "notices", notices }]);
+  expect(asked).toEqual([["s1", "C:/w/repo"]]);
+  await server.close();
+
+  await runnerEnd(claudeDir);
+  expect(await ask(1000)).toBe("unanswered");
+});
+
+/** dist/ask.js --take, as the band's Take it runs it for session s1. */
+const takeScript = (claudeDir: string, code: string) =>
+  new Promise<{ said: string; exit: number }>((resolve) =>
+    execFile(process.execPath, [path.join(modDir, "dist", "ask.js"), "--session", "s1", "--cwd", "C:/w/repo", "--take", code], { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir }, windowsHide: true }, (err, stdout) =>
+      resolve({ said: stdout.trim(), exit: err ? Number((err as { code?: number }).code) : 0 }),
+    ),
+  );
+
+test("pipe: the band's Take it reaches the runner only for a session whose hooks module is connected, and says what came of the take (isoplan-app#469)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const taken: [string, string][] = [];
+  const server = await createPipeServer({
+    claudeDir,
+    log: () => {},
+    onChange: () => {},
+    ask: async () => ({ text: "" }),
+    take: async (session, code) => (taken.push([session, code]), code === "K4P9-2QXA" ? { text: "Taking the handover." } : { text: "This handover isn't waiting for you any more.", failed: true }),
+  });
+  closing.push(() => server.close());
+  expect(await takeScript(claudeDir, "K4P9-2QXA")).toEqual({ said: "This session isn't connected to Isoplan's runner yet: try again in a moment.", exit: 2 });
+  hooksEnd(claudeDir);
+  await until(() => !!server.hooked("s1"));
+  expect(await takeScript(claudeDir, "K4P9-2QXA")).toEqual({ said: "Taking the handover.", exit: 0 });
+  expect(await takeScript(claudeDir, "M7RT-3HWB")).toEqual({ said: "This handover isn't waiting for you any more.", exit: 2 });
+  expect(taken).toEqual([
+    ["s1", "K4P9-2QXA"],
+    ["s1", "M7RT-3HWB"],
+  ]);
 });
 
 test("pipe: a close the runner takes but never answers ends after the wait, as no answer", async () => {

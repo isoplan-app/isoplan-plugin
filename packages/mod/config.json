@@ -20,5 +20,8 @@
   "approvedMaxAgeMinutes": 15,
   "updateCheckHours": 6,
   "factsWaitSeconds": 60,
-  "runnerRetrySeconds": 2
+  "runnerRetrySeconds": 2,
+  "noticesWaitSeconds": 10,
+  "sessionSharing": null,
+  "handoverAskableDays": 7
 }

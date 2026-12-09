@@ -30,6 +30,7 @@ import { loadSettings } from "../../../mod/src/data-layer/config.js";
 import { nodeIo } from "../../../mod/src/data-layer/io.js";
 import { LOCK_REFRESH_MS } from "../../../mod/src/runner/start.js";
 import { readStatus, statusPath, type RunnerStatus } from "../../../mod/src/runner/status.js";
+import { sharingNow, writeSessionSharing } from "../../../mod/src/runner/session-sharing.js";
 import { cut, errorText, loadPatterns } from "../../../mod/src/runner/scan.js";
 import { closeSession } from "../../../mod/src/pipe/pipe.js";
 import { menuCloseWaitMs } from "../../../mod/src/runner/session.js";
@@ -139,7 +140,7 @@ const engine = startEngine({ claudeDir, version: pkg.version, log, onChange: () 
 async function input(): Promise<MenuInput> {
   const s = await settings();
   if (engine.state() === "running") status = currentStatus(await readStatus(statusPath(claudeDir)), alive);
-  return { engine: engine.state(), status, now: Date.now(), unreachableMs: s.officeUnreachableSeconds * 1000 };
+  return { engine: engine.state(), status, now: Date.now(), unreachableMs: s.officeUnreachableSeconds * 1000, sharing: await sharingNow(isoplanDir) };
 }
 
 async function update(): Promise<void> {
@@ -164,6 +165,14 @@ async function act(action: string): Promise<void> {
   else if (action.startsWith("close:") || action.startsWith("remove:")) {
     const asked = closing(action, (await input()).status);
     if (asked) await close(asked.close, asked.remove);
+  }
+  else if (action === "sharing") {
+    // Turned the other way in config.json, which the runner reads within a few seconds (isoplan-app#466).
+    const now = await sharingNow(isoplanDir);
+    if (!now.required) {
+      await writeSessionSharing(path.join(isoplanDir, "config.json"), !now.on);
+      log(`session sharing turned ${now.on ? "off" : "on"} from the menu`);
+    }
   }
   else if (action === "quit") {
     log("quit from the menu: the runner stops");

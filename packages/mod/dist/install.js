@@ -118,6 +118,7 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -148,7 +149,8 @@ function isWebSocketUrl(value) {
 async function readJson$1(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
-		const value = JSON.parse(await io.read(p));
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
 		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 	} catch (err) {
 		if (optional) return {};

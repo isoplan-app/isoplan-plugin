@@ -75,10 +75,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL_VERSION, type DrivenMessage, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type DrivenMessage, type RefusalMessage, type ReplyMessage, type SessionSharingChoiceMessage, type TakenMessage } from "@isoplan/protocol";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
-import { loadConfig, loadSettings, officesOf, type Office } from "../data-layer/config.js";
-import { approvedHome, machineHomeIo, takesFrom } from "../data-layer/home.js";
+import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
+import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { askingRemoteNames } from "../data-layer/remote-names.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
@@ -91,6 +91,9 @@ import { createClaudeAnswerer, forkableId, forkEnv, killPid } from "./claude.js"
 import { endStrays } from "./strays.js";
 import { claudeBinary } from "./claude-binary.js";
 import { createClaudeSetup } from "./claude-setup.js";
+import { openSessionSharing, writeSessionSharing } from "./session-sharing.js";
+import { createTakeInSession } from "./take-in-session.js";
+import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
 import { fill, loadPrompts } from "./prompts.js";
 import { builderMcpFor, createBuilderSessions } from "./builder-session.js";
@@ -277,6 +280,8 @@ async function worker(): Promise<number> {
   };
   // Each office's pairing and list of repos, one of each for the machine (shared-offices.ts).
   const shared = createSharedOffices({ claudeDir, account, emitFor, onEmail: (server, email) => status.email(server, email), log });
+  // Whether a session in a repo of `projects` goes to an office with config.json as the pass read it, null until the office has said (isoplan-app#466); `sharing` is made below, before any session is reported.
+  const sharedWith = (office: Office, now: Config, projects: readonly string[]) => sharing.shares(office.server, now.sessionSharing, projects);
   for (const office of answering) shared(office, first);
   // Every session on the machine is reported from here (reporting.ts), started first, so a runner
   // started again has them on the floor again soon: those of hooks modules once they say hello, the
@@ -309,10 +314,48 @@ async function worker(): Promise<number> {
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  // Session sharing (isoplan-app#466): each office's default and requirement, and the person's handovers, for the status line and asks.
+  const sharing = await openSessionSharing({
+    file: path.join(isoplanDir, "runner", "sharing.json"),
+    hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, send: (line) => h.send(line) })),
+    // Asked only once an office has said which handovers wait, after homeIo is made below.
+    projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
+    choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
+    log,
+  });
+  // config.json's choice as last read, for the look's sync gate (reporting.ts `ignored`) and the
+  // runner's hello; read again every few seconds, and said to each office as it changes, so the floor
+  // shows it (session-sharing-choice; a link that is down says it in its next hello).
+  let chosenSharing = first.sessionSharing;
+  setInterval(
+    () =>
+      void config().then((c) => {
+        if (c.sessionSharing === chosenSharing) return;
+        chosenSharing = c.sessionSharing;
+        answering.forEach((_, index) => live(index)({ type: "session-sharing-choice", v: PROTOCOL_VERSION, on: chosenSharing }));
+      }, () => {}),
+    2000,
+  ).unref();
+  const git = createRunGit();
+  const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
+  // Accept on a handover's page (isoplan-app#466): `/isoplan:take <code>` as the session's next turn, in a folder where no repo it checks out has anything uncommitted.
+  const takeInSession = createTakeInSession({
+    hooked: (session) => pipe?.hooked(session) ?? null,
+    dir: path.join(isoplanDir, "runner", "takes"),
+    isWaiting: (code) => sharing.isWaiting(code),
+    uncommitted: async (cwd, code) => {
+      // An office that doesn't say which repos it checks out: the folder's own repo.
+      const repos = sharing.reposOf(code);
+      return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
+    },
+    log,
+  });
+  // Every office says no to any session: one that hasn't said yet holds its sessions in report-session.ts instead.
+  const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
-    onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+    onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
@@ -337,6 +380,13 @@ async function worker(): Promise<number> {
       const told = await builderToolsOnceStarted.call({ server, session: request.session }, request.tool, request.input);
       return told.isError ? { text: told.text, failed: true } : { text: told.text };
     },
+    // The session's notices as it starts (isoplan-app#469): from what the offices already sent.
+    notices: (session, cwd) => sharing.notices(session, cwd),
+    // The band's Take it (isoplan-app#469): as Accept on the handover's page.
+    take: async (session, code) => {
+      const r = await takeInSession(session, code);
+      return "problem" in r ? { text: r.problem, failed: true } : "notHere" in r ? { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true } : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+    },
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
@@ -359,7 +409,8 @@ async function worker(): Promise<number> {
     isOff,
     log,
     patterns: errorPatterns,
-    ignored: (id, cwd) => expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
+    // With session sharing off for every office, no session is reported, not even its hello (isoplan-app#466).
+    ignored: (id, cwd) => sharesNone() || expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
     hooked: (id) => pipe?.hooked(id) ?? null,
     removedFile: path.join(isoplanDir, "runner", "removed.json"),
     held: (id, hooks) => {
@@ -404,10 +455,11 @@ async function worker(): Promise<number> {
             },
             closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
             shared,
+            sharing: sharedWith,
             titled,
             ...expertCreationSuggestionSignals,
           }).finally(() => pairLinks.ended(sessionId, hooks.send));
-        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, titled, ...expertCreationSuggestionSignals });
+        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, sharing: sharedWith, titled, ...expertCreationSuggestionSignals });
       } catch (err) {
         said.say(`stopping: something went wrong: ${errorText(err, await errorPatterns().catch(() => null))}`);
         throw err;
@@ -450,8 +502,6 @@ async function worker(): Promise<number> {
     experts?.close();
     employees?.close();
   });
-  const git = createRunGit();
-  const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
   // Ready once the expert files and their states are read; checkouts and groundings go on in the background.
   const hosted = createExperts({
     expertsDir,
@@ -513,7 +563,7 @@ async function worker(): Promise<number> {
   // One fork cap for the machine, whichever office asks.
   const forks = createForkSlots();
   let send = (_index: number): Parameters<typeof createRunner>[0]["send"] => () => {};
-  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage): boolean => false;
+  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage): boolean => false;
   const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
   const drives: DriveOffice[] = [];
   // Each office's list of this computer's repos (repo-folders.ts), with branches or without.
@@ -601,7 +651,10 @@ async function worker(): Promise<number> {
       isReported: async (session, lead) => {
         const id = forkableId(session);
         if (!id || reporting.heldOff(id) || hosted.isExpertSession(id) || employees?.isEmployeeSession(id)) return false;
-        if (Date.now() - lead.lastActive > askableMs(await config().catch(() => first))) return false;
+        const now = await config().catch(() => first);
+        // A session that handed work over stays askable while its handover is open, and handoverAskableDays after it is taken (isoplan-app#466).
+        const handedOver = sharing.askableUntil(id, now.handoverAskableDays);
+        if (Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
         await approved.refresh();
         return (await approvedHome(lead.cwd, homeIo, approved.repos())) !== null;
       },
@@ -653,6 +706,7 @@ async function worker(): Promise<number> {
       },
       // Focus this session: the handoff's session, which a take into Orca opened, to the front in Orca.
       focus: (handoff) => focusHandoff(handoff, { claudeDir, platform: process.platform, orca: takeOrca, log }),
+      takeInSession,
     });
     return { pairing, runner };
   };
@@ -1080,7 +1134,7 @@ async function worker(): Promise<number> {
 
   // The supervisor holds stdin open; it closes when the supervisor has gone.
   const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
-  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage>({
+  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage>({
     offices: answering,
     name: (office) => office.server,
     open: (office, said) => {
@@ -1091,6 +1145,7 @@ async function worker(): Promise<number> {
       const builderEmployeeLink = builderEmployeeLinks.get(office.server)!;
       log(`the runner's worker ${process.pid} is answering for this machine through ${office.server}`);
       status.opening(office.server);
+      const claudeAtOpen = claude.state();
       return createLink({
         url: office.server,
         emit: emitFor(office),
@@ -1098,6 +1153,9 @@ async function worker(): Promise<number> {
         onMessage: (message) => runner.take(message),
         // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
         onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+        onSharing: (message) => sharing.take(office.server, message),
+        // A session-sharing this runner can't read still says the office takes session sharing (session-sharing.ts).
+        onUnreadable: (type) => sharing.unreadable(office.server, type),
         onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
           // A first dismissals with no directory before it: a server from before 0.17.0 (expert-record-link.ts).
@@ -1108,6 +1166,7 @@ async function worker(): Promise<number> {
         // Nor does it take an expert creation suggestion's message until its first expert-creation-suggestion-dismissals.
         onOpen: () => {
           status.opened(office.server);
+          sharing.linked(office.server);
           drive.linked(office.server);
           records.onOpen();
           learned.onOpen();
@@ -1117,11 +1176,12 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
-        hello: {
+        // Asked at every connect, so a reconnect says config.json's choice as it is now.
+        hello: () => ({
           type: "runner",
           v: PROTOCOL_VERSION,
           account,
@@ -1129,7 +1189,7 @@ async function worker(): Promise<number> {
           ...(hasOrca ? { orca: true } : {}),
           ...(hasDesktop ? { desktop: true } : {}),
           drive: true,
-          claude: claude.state(),
+          claude: claudeAtOpen,
           starts: startPlaces(process.platform, hasOrca, hasDesktop),
           hiddenStarts: true,
           canCreateExpertsFromSuggestions: true,
@@ -1138,7 +1198,8 @@ async function worker(): Promise<number> {
           sharesWhatExpertInstancesLearn: true,
           employees: true,
           employeeBuilder: true,
-        },
+          sessionSharing: chosenSharing,
+        }),
       });
     },
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,

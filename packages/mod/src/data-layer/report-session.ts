@@ -142,6 +142,8 @@ interface OfficeRun {
   /** Without a hooks module, and the server said this project isn't wanted; until when that holds, once it ends. */
   unwanted: boolean;
   unwantedUntil: number | null;
+  /** Session sharing is off for this office (isoplan-app#466), as the status line was last told. */
+  notShared?: boolean;
   /** The project its link says hello as, once one is open. */
   home: Project | null;
 }
@@ -238,6 +240,13 @@ export interface ReportSessionOptions {
   notWanted?: Record<string, number>;
   /** The runner's own pairing and list of repos for an office, shared by every session it reports; `config` is config.json as this session read it, for an office the runner has none for yet. */
   shared?: (office: Office, config: Config) => { pairing: Pairing; approved: Approved } | null;
+  /**
+   * Whether the session, in a repo of `projects` (ids in lower case), goes to the office with session
+   * sharing as config.json says now (isoplan-app#466); off, nothing is sent to it, not even a hello,
+   * and an open link closes; null, while the office hasn't said, it is held, as for a list not read
+   * yet. Shared when left out.
+   */
+  sharing?: (office: Office, config: Config, projects: readonly string[]) => boolean | null;
   /** The session's title as each pass works it out for the offices, sent or not, for the desktop app's menu (runner/status.ts). */
   titled?: (title: string) => void;
   /** Each pass's areas, once per office that takes the session's repo, when it has any (SessionAreas). */
@@ -745,11 +754,31 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     clearTimeout(slow);
     for (const run of runs) apply(run);
     gatedOn = lists();
-    // The offices that take the session's home now; with none, why nothing is sent.
-    const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-    pending = runs.some((r) => !r.known);
+    // The offices that take the session's home now, and of those, the ones it is shared with (isoplan-app#466); with none, why nothing is sent.
+    const ids = homes.map((p) => p.id.toLowerCase());
+    const homed = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
+    const shares = new Map(homed.map((r) => [r, o.sharing ? o.sharing(r.office, config, ids) : true]));
+    const taking = homed.filter((r) => shares.get(r) === true);
+    const unheard = homed.some((r) => shares.get(r) === null);
+    // An office the session stops being shared with has its link closed, and the status line says why.
+    for (const run of runs) {
+      const off = shares.get(run) === false;
+      if (off && !run.notShared) {
+        if (run.gate.current()) run.gate.drop();
+        run.emit({ type: "status", server: run.office.server, label: run.office.label, state: "not-shared" });
+        emit({ type: "log", text: `session sharing is off for ${run.office.server}, so nothing of this session is sent to it` });
+      } else if (!off && run.notShared && shares.has(run)) run.emit({ type: "status", server: run.office.server, label: run.office.label, state: "waiting" });
+      run.notShared = off;
+    }
+    pending = runs.some((r) => !r.known) || unheard;
     dormant = taking.length ? null : pending ? "no-list" : (runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved");
     if (!taking.length) {
+      // Session sharing off for every office that takes it: nothing is sent, and without a hooks
+      // module it stops, with no hold-off, so turning sharing on counts at the next look.
+      if (!hooked && homed.length && !unheard) {
+        stopping("session sharing is off for the offices that take it, so nothing of it is sent");
+        break;
+      }
       // Without a hooks module it holds off, as for not-wanted, until the runner finds a list takes one of
       // these repos, or the hold ends; one with no list stops once that has lasted LINK_DOWN_MS.
       if (!hooked && dormant === "not-approved") {

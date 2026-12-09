@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { DataLayerLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "ui.render"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -98,7 +98,12 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
     agent: { list: async () => agents },
     model: { complete: async () => ({ isAnswered: true, text: "Fixing the wizard" }) },
     fs: { write: async (p, text) => void written.push([p, text]), exists: async () => !folder.gone },
-    ui: { status: (text) => void status.push(text), log: (text, options) => void (options?.to !== "debug" && logged.push(text)) },
+    ui: {
+      status: (text) => void status.push(text),
+      log: (text, options) => void (options?.to !== "debug" && logged.push(text)),
+      // Each element as plain data, as the engine's constructors make it.
+      resolve: () => Object.fromEntries(["Box", "Text", "Button", "Link"].map((type) => [type, (props: object) => ({ type, props })])) as unknown as ReturnType<Host["ui"]["resolve"]>,
+    },
     clock: {
       now: async () => now,
       sleep: (ms) => (slept.push(ms), slept.length <= wakes ? Promise.resolve() : new Promise(() => {})),
@@ -119,8 +124,8 @@ beforeEach(async () => {
   const { register } = await import("./register.js");
   hooks = {};
   catches = {};
-  const on = ((event: keyof Hooks, hook: Function) => {
-    hooks[event] = hook;
+  const on = ((event: keyof Hooks, matcher: Function | object, hook?: Function) => {
+    hooks[event] = hook ?? (matcher as Function);
     return { catch: (handler: Function) => void (catches[event] = handler) };
   }) as unknown as On;
   register(on);
@@ -166,6 +171,89 @@ test("hooks: the status line names each office by its label, leaving out one tha
     "Isoplan: dev ✓",
     undefined,
   ]);
+});
+
+type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; onPress?: () => void } };
+// The band as the engine would draw it: each row's words, a Button as [its label], a Link as its label and address.
+async function band(h: ReturnType<typeof host>) {
+  const tree = (await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)) as Drawn | null;
+  const words = (node: Drawn | string): string =>
+    typeof node === "string" ? node : node.type === "Button" ? `[${node.props.label}]` : node.type === "Link" ? `${node.props.label} <${node.props.href}>` : (node.props.children ?? []).map(words).join("");
+  const buttons = (node: Drawn | string): Drawn[] => (typeof node === "string" ? [] : node.type === "Button" ? [node] : (node.props.children ?? []).flatMap(buttons));
+  return { rows: (tree?.props.children ?? []).map(words), press: (label: string) => buttons(tree!).find((b) => b.props.label === label)!.props.onPress!() };
+}
+
+test("hooks: the band says Isoplan is starting until the session's notices come, then a row per handover waiting: in a brand-new session in its repo, to take it there, until its first turn; anywhere else, where to take it; a row goes with its handover (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
+  const lines = feed();
+  const h = await start([], { feed: lines });
+  expect((await band(h)).rows).toEqual(["Isoplan is starting…"]);
+  lines.push([
+    {
+      type: "notices",
+      notices: [
+        { kind: "handover-waiting", server: office, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link },
+        { kind: "handover-waiting", server: office, id: "h2", from: "Grace", code: "M7RT-3HWB", repo: "cart", here: false },
+      ],
+    },
+  ]);
+  const grace = "Handover from Grace waiting: start a new session in cart to take it · See summary <https://office.example/handover?id=h2>";
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · shop · [Take it] See summary <${link}>`, grace]));
+  await hooks["turn.start"]!(h.$, { turnId: "turn-1" }, async () => ({}));
+  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: start a new session in shop to take it", grace]);
+  // Grace's was taken: the office's list no longer has it.
+  lines.push([{ type: "handovers-waiting", server: office, waiting: [{ from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }] }]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada waiting: start a new session in shop to take it"]));
+  // The status line no longer carries them.
+  expect(h.status.filter((s) => s?.includes("Handover"))).toEqual([]);
+});
+
+test("hooks: the band says where to take handovers once for each person and repo, linking the handover's page by its id when there is only one (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([
+    {
+      type: "notices",
+      notices: [
+        { kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "site", here: false },
+        { kind: "handover-waiting", server: office, id: "h2", from: "Grace", code: "M7RT-3HWB", repo: "site", here: false },
+        { kind: "handover-waiting", server: office, id: "h3", from: "Ada", code: "P2WX-8KDN", repo: "site", here: false },
+      ],
+    },
+  ]);
+  await vi.waitFor(async () =>
+    expect((await band(h)).rows).toEqual([
+      "2 handovers from Ada waiting: start a new session in site to take one",
+      "Handover from Grace waiting: start a new session in site to take it · See summary <https://office.example/handover?id=h2>",
+    ]),
+  );
+});
+
+test("hooks: in a brand-new session in their repo, handovers from the same person each have a row to take them, told apart by their take codes (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([
+    {
+      type: "notices",
+      notices: [
+        { kind: "handover-waiting", server: office, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true },
+        { kind: "handover-waiting", server: office, from: "Ada", code: "P2WX-8KDN", repo: "shop", here: true },
+        { kind: "handover-waiting", server: office, from: "Grace", code: "M7RT-3HWB", repo: "shop", here: true },
+      ],
+    },
+  ]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · K4P9-2QXA · [Take it]", "Handover from Ada · shop · P2WX-8KDN · [Take it]", "Handover from Grace · shop · [Take it]"]));
+});
+
+test("hooks: the band's Take it has the runner take the handover in this session, as Accept does, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([{ type: "notices", notices: [{ kind: "handover-waiting", server: office, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true }] }], {
+    stays: true,
+    run: async () => ({ exitCode: 2, stdout: "C:/w/repo has uncommitted changes to tracked files: commit or stash them first.\n", stderr: "" }),
+  });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · [Take it]"]));
+  await (await band(h)).press("Take it");
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]));
+  expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--take", "K4P9-2QXA"]]);
 });
 
 test("hooks: in a repo the office doesn't take, Isoplan shows nothing: no status line and nothing in the transcript", async () => {

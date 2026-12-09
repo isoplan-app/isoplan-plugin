@@ -9,7 +9,7 @@ import { fakeClaude, fakeOrca, git, remoteAndClone, workspace } from "./fixture.
 import { orcaRunner } from "./orca.js";
 import type { PreparedTake } from "../runner/session.js";
 import { remoteNames, remoteNamesPath } from "../data-layer/remote-names.js";
-import { checkoutHere, findClone, findWorkspace, launch, noHooks, onTheWire, parseSetup, removeOldNoHooks, sessionArgv, sessionFolders, takeHandoff, trustFolder, trustKey, type Background, type Launch, type TakeOptions } from "./take.js";
+import { checkoutHere, findClone, findWorkspace, launch, noHooks, onTheWire, parseSetup, removeOldNoHooks, sessionArgv, sessionFolders, takeHandoff, takePrompt, trustFolder, trustKey, uncommittedFor, uncommittedHere, type Background, type Launch, type TakeOptions } from "./take.js";
 
 import { clonesFoldersPath } from "../runner/repo-folders.js";
 
@@ -124,6 +124,13 @@ test("a spin-off: its task goes in task.md beside the brief, and the session's f
   const prompt = t.started[0]!.argv[1]!;
   expect(prompt.startsWith(`Isoplan spin-off h2s: you are starting a new task of your own, in ${path.join(folder, "task.md")}. Read it first, then its brief in ${path.join(folder, "brief.md")}`)).toBe(true);
   expect(prompt).not.toContain(task);
+});
+
+test("a session taking from the floor is told to investigate first, then confirm or correct what it finds with ask_earlier_session, before changing anything", () => {
+  for (const prompt of [takePrompt("h1", "brief.md", null), takePrompt("h1", "brief.md", null, [], "task.md")]) {
+    expect(prompt).toContain("Then investigate the code yourself, and confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool");
+    expect(prompt.indexOf("ask_earlier_session")).toBeLessThan(prompt.indexOf("wait for me before changing anything"));
+  }
 });
 
 test("a spin-off on a platform with no terminal to open: the failure names its task file too", async () => {
@@ -670,6 +677,35 @@ test("a plain folder's handoff from the floor: a plain folder beside the receive
   // A session the receiver ran in one of the repos finds the folder too.
   fs.writeFileSync(path.join(t.claudeDir, "projects", "C--receiver", "s1.jsonl"), JSON.stringify({ cwd: path.join(t.receiver.dir, "web") }) + "\n");
   expect(await findWorkspace(nodeIo(), run, path.join(t.claudeDir, "projects"), t.handoff.repos, 0, 30000)).toBe(path.resolve(t.receiver.dir));
+}, SLOW);
+
+test("/isoplan:take refuses a folder with uncommitted changes to tracked files, before anything; untracked and ignored files and a plain folder don't count (isoplan-app#466)", async () => {
+  const root = tempRoot();
+  const { clone } = remoteAndClone(root);
+  fs.writeFileSync(path.join(clone, ".env"), "SECRET=1\n");
+  fs.writeFileSync(path.join(clone, "notes.txt"), "draft\n");
+  expect(await uncommittedHere(run, clone, 30000)).toBeNull();
+  fs.appendFileSync(path.join(clone, "app.js"), "console.log(2);\n");
+  expect(await uncommittedHere(run, clone, 30000)).toMatch(/has uncommitted changes to tracked files, so the handover wasn't taken and nothing was changed\. Commit or stash them first/);
+  const plain = path.join(root, "plain");
+  fs.mkdirSync(plain);
+  expect(await uncommittedHere(run, plain, 30000)).toBeNull();
+}, SLOW);
+
+test("/isoplan:take refuses uncommitted changes only in a repo the handover checks out: the folder's own when it has one, and each of its repos under the folder (isoplan-app#466)", async () => {
+  const root = tempRoot();
+  const { remote, clone: folder } = remoteAndClone(root, "folder");
+  remoteAndClone(root, path.join("folder", "api"));
+  const api = [{ path: "api", remote }];
+  // The folder's own repo has changes, but a handover of api alone doesn't check it out.
+  fs.appendFileSync(path.join(folder, "app.js"), "console.log(2);\n");
+  expect(await uncommittedFor(run, folder, api, 30000)).toBeNull();
+  expect(await uncommittedFor(run, folder, [{ path: ".", remote }, ...api], 30000)).toMatch(/folder has uncommitted changes to tracked files, so the handover wasn't taken/);
+  git(folder, "checkout", "--", "app.js");
+  fs.appendFileSync(path.join(folder, "api", "app.js"), "console.log(3);\n");
+  expect(await uncommittedFor(run, folder, api, 30000)).toMatch(/api has uncommitted changes to tracked files, so the handover wasn't taken/);
+  // A repo it would clone isn't there yet: nothing to refuse.
+  expect(await uncommittedFor(run, folder, [{ path: "web", remote }], 30000)).toBeNull();
 }, SLOW);
 
 test("the shortcut with several repos: the folder's repo, then each under it, switched where it is and cloned where it isn't; a path out through a link, or into .git, is refused", async () => {

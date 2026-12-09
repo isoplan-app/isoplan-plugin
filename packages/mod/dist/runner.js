@@ -7050,6 +7050,9 @@ const HelloMessageSchema = object({
 * flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
 * it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
 * runner that didn't say it.
+* `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
+* config.json, or null while it takes the office's default. A runner that says it, either way, takes
+* the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal$1("runner"),
@@ -7068,7 +7071,8 @@ const RunnerHelloMessageSchema = object({
 	sharesWhatExpertInstancesLearn: literal$1(true).optional(),
 	taskStarts: literal$1(true).optional(),
 	employees: literal$1(true).optional(),
-	employeeBuilder: literal$1(true).optional()
+	employeeBuilder: literal$1(true).optional(),
+	sessionSharing: boolean().nullable().optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -7198,6 +7202,14 @@ const ReplyMessageSchema = discriminatedUnion("kind", [
 		v: Version,
 		id: RequestId,
 		kind: literal$1("focus")
+	}),
+	object({
+		type: literal$1("reply"),
+		v: Version,
+		id: RequestId,
+		kind: literal$1("take-in-session"),
+		queued: literal$1(true).optional(),
+		notHere: literal$1(true).optional()
 	})
 ]);
 /**
@@ -9291,6 +9303,11 @@ discriminatedUnion("type", [
 	AskCheckMessageSchema,
 	AskedAckMessageSchema,
 	DrivenMessageSchema,
+	object({
+		type: literal$1("session-sharing-choice"),
+		v: Version,
+		on: boolean().nullable()
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9427,6 +9444,14 @@ const RequestMessageSchema = discriminatedUnion("kind", [
 		id: RequestId,
 		kind: literal$1("focus"),
 		handoff: HandoffId
+	}),
+	object({
+		type: literal$1("request"),
+		v: Version,
+		id: RequestId,
+		kind: literal$1("take-in-session"),
+		session: string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+		code: string().min(1).max(20)
 	})
 ]);
 /**
@@ -9489,12 +9514,21 @@ const HandOverReadyMessageSchema = object({
 	handoff: HandoffId,
 	to: Account
 });
-/** The sender's hand-over reached the room: `to` is the receiver the server found for the name given. */
+/**
+* The sender's hand-over reached the room: `to` is the receiver the server found for the name given.
+* `notice` (isoplan-app#466), from a server that sends it: how the receiver is told, or, when the
+* office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
+* the link that invites them to join the office, while it is the sender's to pass on (the email
+* didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
+* session's transcript.
+*/
 const HandedOverMessageSchema = object({
 	type: literal$1("handed-over"),
 	v: Version,
 	handoff: HandoffId,
-	to: Account
+	to: Account,
+	notice: string().min(1).max(2e3).optional(),
+	invite: string().min(1).max(2e3).optional()
 });
 /**
 * Where a question asked of the room stands (#49), sent in answer to ask-room and ask-check, and
@@ -9548,6 +9582,67 @@ const AskRightsMessageSchema = object({
 	room: string().min(1),
 	owner: Account,
 	granted: boolean()
+});
+/**
+* The handovers of a runner's person (isoplan-app#466), the whole list each time: sent to each of
+* their runners after its hello, and whenever one of them changes. `waiting`: offered to them by
+* someone else, not taken yet, with the take code, the giver's name and the project (repo) it is in,
+* for the status line of their sessions, and `linkSecret`, from which the runner makes the key of
+* each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
+* that key opens the page, and takes the handover there, for that session alone, while it waits;
+* and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
+* changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+* (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
+* after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
+* room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+* Sent only to a runner whose hello says `sessionSharing`.
+*/
+const HandoversMessageSchema = object({
+	type: literal$1("handovers"),
+	v: Version,
+	waiting: array(object({
+		id: HandoffId,
+		from: string(),
+		code: string().min(1).max(20),
+		project: string().min(1).max(500),
+		linkSecret: string().min(16).max(200),
+		task: boolean(),
+		repos: array(HandoffRepoSchema.pick({
+			path: true,
+			remote: true
+		})).max(100).optional()
+	})).max(500),
+	given: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		open: boolean(),
+		takenAt: string().optional()
+	})).max(500),
+	took: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		room: string().min(1),
+		owner: Account,
+		granted: boolean()
+	})).max(500)
+});
+/**
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
+* their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
+* and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
+* offices, and `required` when every office on the server requires it. Sent to each runner first,
+* at once after its hello, before anything else, so a runner that hears something else first, or
+* nothing, knows the server is from before; and again whenever it changes. With `set`, the person
+* chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
+* to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+*/
+const SessionSharingMessageSchema = object({
+	type: literal$1("session-sharing"),
+	v: Version,
+	default: boolean(),
+	required: boolean(),
+	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
+	set: boolean().optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -10790,6 +10885,8 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	DropMessageSchema,
 	AskedMessageSchema,
 	AskRightsMessageSchema,
+	HandoversMessageSchema,
+	SessionSharingMessageSchema,
 	DriveMessageSchema,
 	DrivePolicyMessageSchema,
 	ExpertRightsMessageSchema,
@@ -11314,7 +11411,7 @@ const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session 
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson$3(io, userPath, true)).server;
+	const asked = (await readJson$4(io, userPath, true)).server;
 	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
@@ -11352,7 +11449,7 @@ function officesOf(config) {
 * block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
 */
 async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson$3(io, defaultsPath), await readJson$3(io, userPath, true));
+	return overridden(await readJson$4(io, defaultsPath), await readJson$4(io, userPath, true));
 }
 const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function overridden(defaults, user) {
@@ -11371,6 +11468,7 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -11398,10 +11496,11 @@ function isWebSocketUrl(value) {
 	const url = new URL(value);
 	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
 }
-async function readJson$3(io, p, optional = false) {
+async function readJson$4(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
-		const value = JSON.parse(await io.read(p));
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
 		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 	} catch (err) {
 		if (optional) return {};
@@ -12684,7 +12783,7 @@ function machineHomeIo(workspaceRepos, names = null, machine = os.hostname(), st
 /**
 * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
 * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
-* no fresh copy, why nothing is sent.
+* no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
 */
 async function commandHome(folder, io, list) {
 	const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
@@ -12692,7 +12791,10 @@ async function commandHome(folder, io, list) {
 	const { projects, workspace } = await candidatesOf(folder, io);
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
-	return { refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.` };
+	return {
+		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.`,
+		unlisted: true
+	};
 }
 //#endregion
 //#region src/data-layer/remote-names.ts
@@ -12977,7 +13079,7 @@ const SERVER_EXPERT_RECORD_TYPES = /* @__PURE__ */ new Set([
 	"employee-builder-answer",
 	"employee-builder-session-start"
 ]);
-function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
+function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onSharing, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onUnreadable, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
 	const outbox = [];
 	let latest = null;
 	let socket = null;
@@ -13059,10 +13161,11 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			seq = 0;
 			projects = null;
 			stable = setTimeout(() => refusals = 0, STABLE_MS$1);
+			const said = typeof hello === "function" ? hello() : hello;
 			send(token ? {
-				...hello,
+				...said,
 				token
-			} : hello);
+			} : said);
 			for (const { message, at } of outbox.splice(0)) if (Date.now() - at < OUTBOX_MAX_AGE_MS$1) send(message);
 			sendFull();
 			emit({
@@ -13197,6 +13300,8 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 				type: "log",
 				text: `the office server sent a message this data layer can't read (${parsed.kind}): ${parsed.error}`
 			});
+			const type = value?.type;
+			if (typeof type === "string") onUnreadable?.(type);
 			return;
 		}
 		const message = parsed.message;
@@ -13231,6 +13336,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			}
 		} else if (onMessage && (message.type === "request" || message.type === "release" || message.type === "handoff" || message.type === "drop")) onMessage(message);
 		else if (onDrive && (message.type === "drive" || message.type === "drive-policy")) onDrive(message);
+		else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) onSharing(message);
 		else if (onExpertRecordMessages && SERVER_EXPERT_RECORD_TYPES.has(message.type)) onExpertRecordMessages(message);
 		else if (onExpertCreationSuggestionMessages && (message.type === "expert-creation-suggestion-dismissals" || message.type === "draft-office-wide-expert-creation-suggestion" || message.type === "create-expert-from-suggestion" || message.type === "expert-creation-suggestion-ended")) onExpertCreationSuggestionMessages(message);
 		else emit({
@@ -17143,199 +17249,427 @@ function createClaudeSetup(o) {
 	};
 }
 //#endregion
-//#region src/runner/lifecycle.ts
-const RETRY_BASE_MS = 1e3;
-const RETRY_CAP_MS = 6e4;
-const STABLE_MS = 6e4;
-/** Runs the worker until it exits cleanly, starting it again after each crash, up to MAX_FAST_FAILURES in a row. */
-async function supervise({ run, log, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
-	let failures = 0;
-	for (;;) {
-		const startedAt = now();
-		const code = await run();
-		if (code === 0) return "done";
-		if (code === 3) return "not-wanted";
-		if (code === 4) return "unpaired";
-		failures = now() - startedAt >= STABLE_MS ? 1 : failures + 1;
-		const how = code === null ? "was killed" : `exited with code ${code}`;
-		if (failures >= 5) {
-			log(`the runner's worker ${how}, the ${failures}th time in a row within a minute of starting; giving up until the runner is started again`);
-			return "gave-up";
+//#region src/data-layer/owner-messages.ts
+const TAKEN_WAIT_MS$1 = 1e4;
+const POLL_MS$1 = 100;
+/** What the floor is told for each refusal. */
+const REFUSED$1 = {
+	"not-owner": "Only the session's owner can send it messages.",
+	detached: "This session runs without Isoplan's plugin loaded, so it can't take messages from the floor. Type the message in its terminal.",
+	"no-submit": "This session's version of Claude Code can't take messages from Isoplan. Update Claude Code, or type the message in its terminal.",
+	ended: "This session has ended, or carried on as a new one, so the message wasn't sent.",
+	dropped: "Claude Code didn't let the message in. Type it in the session's terminal.",
+	"no-answer": "The session didn't say whether it took the message, and it may have closed. Check its terminal before sending it again."
+};
+/** A reply once the hooks module says the message went in; a refusal saying why not otherwise. */
+async function relayOwnerMessage(request, { detached, takes, owner, session, file, emit, take, sleep = wait$1, waitMs = TAKEN_WAIT_MS$1 }) {
+	const refuse = (code) => ({
+		type: "refusal",
+		v: 1,
+		id: request.id,
+		reason: "unavailable",
+		detail: REFUSED$1[code],
+		code
+	});
+	if (request.from.id !== owner) return refuse("not-owner");
+	if (detached) return refuse("detached");
+	if (!takes) return refuse("no-submit");
+	emit({
+		type: "owner-message",
+		session,
+		text: request.text,
+		file
+	});
+	const taken = await takenFrom$1(file, take, sleep, waitMs);
+	if (!taken) return refuse("no-answer");
+	if (taken.taken) return {
+		type: "reply",
+		v: 1,
+		id: request.id,
+		kind: "owner-message",
+		...taken.queued ? { queued: true } : {}
+	};
+	return refuse(taken.reason);
+}
+/** The hooks module's word on an owner-message line, from the file it names, once it is there; null when none came within `waitMs`. */
+async function takenFrom$1(file, take, sleep = wait$1, waitMs = TAKEN_WAIT_MS$1) {
+	for (let waited = 0; waited < waitMs; waited += POLL_MS$1) {
+		await sleep(POLL_MS$1);
+		const taken = parse$3(await take(file));
+		if (taken) return taken;
+	}
+	return null;
+}
+function parse$3(text) {
+	if (text === null) return null;
+	let said;
+	try {
+		said = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (said?.taken === true) return said.queued === true ? {
+		taken: true,
+		queued: true
+	} : { taken: true };
+	if (said?.taken === false && (said.reason === "no-submit" || said.reason === "ended" || said.reason === "dropped")) return {
+		taken: false,
+		reason: said.reason
+	};
+	return null;
+}
+const wait$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+//#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
+const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
+const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
+const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
+//#endregion
+//#region src/runner/take-in-session.ts
+/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
+const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
+/** A Claude Code session id. */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** The link to the office's page for the handover `id`, for `session` (a bare id), or null when the session id isn't one. */
+function handoverPageLink(server, id, session, linkSecret) {
+	if (!SESSION_ID.test(session)) return null;
+	const key = createHmac("sha256", linkSecret).update(session).digest("base64url");
+	return `${floorUrl(server)}handover?${new URLSearchParams({
+		id,
+		session,
+		key
+	})}`;
+}
+const NOT_TAKEN$1 = {
+	"no-submit": "This session's Claude Code can't take a turn from Isoplan",
+	ended: "That session has ended, or carried on as a new one",
+	dropped: "Claude Code didn't let the take into the session"
+};
+/** Submits `/isoplan:take <code>` as the next turn of `session`, when it is open on this machine. */
+function createTakeInSession(o) {
+	return async (session, code) => {
+		if (!SESSION_ID.test(session) || !TAKE_CODE.test(code)) return { problem: "The link's session or code isn't one Isoplan makes." };
+		const hooked = o.hooked(session);
+		if (!hooked) return { notHere: true };
+		const command = `/isoplan:take ${code}`;
+		if (!hooked.messages) return { problem: `${NOT_TAKEN$1["no-submit"]}: type ${command} in it.` };
+		if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
+		const uncommitted = await o.uncommitted(hooked.cwd, code);
+		if (uncommitted) return { problem: uncommitted };
+		const file = path.join(o.dir, `${randomUUID()}.json`);
+		await fs$1.mkdir(o.dir, { recursive: true });
+		try {
+			hooked.send({
+				type: "owner-message",
+				session,
+				text: command,
+				file
+			});
+			const taken = await takenFrom$1(file, readOnce, o.sleep, o.waitMs);
+			if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
+			if (!taken.taken) return { problem: `${NOT_TAKEN$1[taken.reason]}: type ${command} in it.` };
+			o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
+			return taken.queued ? {
+				taken: true,
+				queued: true
+			} : { taken: true };
+		} finally {
+			await fs$1.rm(file, { force: true }).catch(() => {});
 		}
-		const delay = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (failures - 1));
-		log(`the runner's worker ${how}; starting it again in ${Math.round(delay / 1e3)} s`);
-		await sleep(delay);
+	};
+}
+async function readOnce(file) {
+	const text = await fs$1.readFile(file, "utf8").catch(() => null);
+	try {
+		JSON.parse(text ?? "");
+	} catch {
+		return null;
+	}
+	await fs$1.rm(file, { force: true }).catch(() => {});
+	return text;
+}
+//#endregion
+//#region src/runner/session-sharing.ts
+const DAY$4 = 864e5;
+const bare = (session) => session.replace(/^claude-code:/, "");
+const codeKey = (code) => code.replace("-", "").toUpperCase();
+async function openSessionSharing(o) {
+	const kept = await readJson$3(o.file) ?? {};
+	const handovers = /* @__PURE__ */ new Map();
+	const old = /* @__PURE__ */ new Set();
+	const waits = /* @__PURE__ */ new Map();
+	const stopWaiting = (server) => (clearTimeout(waits.get(server)), waits.delete(server));
+	const isOld = (server) => {
+		waits.delete(server);
+		if (kept[server]) {
+			delete kept[server];
+			save();
+		}
+		if (old.has(server)) return;
+		old.add(server);
+		o.log(`${server} didn't say session-sharing within ${o.oldServerMs ?? 5e3} ms of the runner's hello, so it is taken for a server from before session sharing, and gets sessions as before unless config.json says off`);
+	};
+	let saving = Promise.resolve();
+	const save = () => saving = saving.then(() => writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)));
+	const waitingLine = async (server, session, cwd) => {
+		const message = handovers.get(server);
+		const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
+		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
+		const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
+		return {
+			type: "handovers-waiting",
+			server,
+			waiting: waiting.map((w) => {
+				const here = projects.includes(w.project.toLowerCase());
+				const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
+				return {
+					id: w.id,
+					from: w.from,
+					code: w.code,
+					repo: w.project.split("/").pop() || w.project,
+					here,
+					...link && { link }
+				};
+			})
+		};
+	};
+	const rights = (server, session) => (handovers.get(server)?.took ?? []).filter((t) => bare(t.session) === session).map((t) => ({
+		type: "ask-rights",
+		v: 1,
+		room: t.room,
+		owner: t.owner,
+		granted: t.granted,
+		server
+	}));
+	const notices = async (session, cwd) => {
+		return (await Promise.all([...handovers.keys()].map((server) => waitingLine(server, session, cwd)))).flatMap((line) => line.waiting.map((w) => ({
+			kind: "handover-waiting",
+			server: line.server,
+			...w
+		})));
+	};
+	let changes = 0;
+	const latest = /* @__PURE__ */ new Map();
+	let asked = 0;
+	const tell = (session, server) => {
+		for (const line of rights(server, session.session)) session.send(line);
+		const key = `${session.session}\n${server}`;
+		const n = ++asked;
+		latest.set(key, n);
+		waitingLine(server, session.session, session.cwd).then((line) => latest.get(key) === n && session.send(line));
+	};
+	return {
+		take(server, message) {
+			if (message.type === "handovers") {
+				handovers.set(server, message);
+				changes++;
+				for (const session of o.hooked()) tell(session, server);
+				return;
+			}
+			stopWaiting(server);
+			old.delete(server);
+			const before = kept[server];
+			const requiredRepos = (message.requiredRepos ?? []).map((r) => r.toLowerCase()).sort();
+			if (before?.default !== message.default || before.required !== message.required || (before.requiredRepos ?? []).join("\n") !== requiredRepos.join("\n")) {
+				kept[server] = {
+					default: message.default,
+					required: message.required,
+					...requiredRepos.length && { requiredRepos }
+				};
+				save();
+			}
+			if (message.set !== void 0) o.choose(message.set).then(() => o.log(`session sharing turned ${message.set ? "on" : "off"} on this computer from the floor`), (err) => o.log(`session sharing couldn't be written to config.json: ${err.message}`));
+		},
+		linked(server) {
+			if (waits.has(server)) return;
+			const wait = setTimeout(() => isOld(server), o.oldServerMs ?? 5e3);
+			wait.unref?.();
+			waits.set(server, wait);
+		},
+		unreadable(server, type) {
+			if (type !== "session-sharing") return;
+			stopWaiting(server);
+			old.delete(server);
+			o.log(`${server} sent a session-sharing this runner can't read, so sessions it hasn't said it takes stay held: update the Isoplan plugin`);
+		},
+		unlinked(server) {
+			stopWaiting(server);
+		},
+		shares(server, chosen, projects) {
+			const office = kept[server];
+			if (!office) return old.has(server) ? chosen ?? true : null;
+			const required = office.requiredRepos ?? [];
+			const requiredHere = projects ? projects.some((p) => required.includes(p.toLowerCase())) : required.length > 0;
+			return office.required || requiredHere || (chosen ?? office.default);
+		},
+		askableUntil(session, askableDays) {
+			let until = null;
+			for (const message of handovers.values()) for (const given of message.given) {
+				if (bare(given.session) !== session) continue;
+				const end = given.open ? Infinity : given.takenAt ? Date.parse(given.takenAt) + askableDays * DAY$4 : null;
+				if (end !== null && (until === null || end > until)) until = end;
+			}
+			return until;
+		},
+		rehooked(session) {
+			const hooks = o.hooked().find((h) => h.session === session);
+			if (!hooks) return;
+			for (const server of handovers.keys()) for (const line of rights(server, session)) hooks.send(line);
+			(async () => {
+				for (;;) {
+					const at = changes;
+					const now = await notices(session, hooks.cwd);
+					if (at === changes) return hooks.send({
+						type: "notices",
+						notices: now
+					});
+				}
+			})();
+		},
+		notices,
+		isWaiting(code) {
+			for (const message of handovers.values()) if (message.waiting.some((w) => codeKey(w.code) === codeKey(code))) return true;
+			return false;
+		},
+		reposOf(code) {
+			for (const message of handovers.values()) for (const w of message.waiting) if (codeKey(w.code) === codeKey(code)) return w.repos ?? null;
+			return null;
+		}
+	};
+}
+const readJson$3 = (file) => fs$1.readFile(file, "utf8").then((text) => JSON.parse(text.replace(/^\uFEFF/, "")), () => null);
+let temps = 0;
+/** Writes `text` to `file` whole or not at all: to a file beside it, then renamed over it. */
+async function writeAtomically(file, text) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${++temps}.tmp`;
+	try {
+		await fs$1.writeFile(temp, text);
+		await fs$1.rename(temp, file);
+	} catch (err) {
+		await fs$1.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+/** Writes `sessionSharing` into the config.json at `file`, keeping everything else in it. */
+async function writeSessionSharing(file, on) {
+	const text = await fs$1.readFile(file, "utf8").catch((err) => err.code === "ENOENT" ? "{}" : Promise.reject(err));
+	const config = JSON.parse(text.replace(/^\uFEFF/, ""));
+	config.sessionSharing = on;
+	await writeAtomically(file, `${JSON.stringify(config, null, 2)}\n`);
+}
+//#endregion
+//#region src/runner/repo-folders.ts
+/**
+* Whether `folder` is one of Isoplan's own: anything inside <claude dir>/isoplan/, such as an
+* expert's read/ or a clone Isoplan keeps for itself, or inside the clones/ or experts/ of any of
+* `clonesFolders`, the folders runner.json's `clonesFolder` has named (readClonesFolders). Never the
+* person's clone, so never offered to start a session in, nor the clone a take works beside
+* (handoff/take.ts). Windows paths compare case-insensitively.
+*/
+function isoplanFolder(claudeDir, folder, clonesFolders = []) {
+	return [join(claudeDir, "isoplan"), ...clonesFolders.flatMap((f) => [join(f, "clones"), join(f, "experts")])].some((dir) => pathKey(folder) === pathKey(dir) || relativeTo(dir, folder) !== null);
+}
+/** The runner's record of every folder runner.json's `clonesFolder` has named, so clones and experts' copies made there are still found, and still Isoplan's own, once it names another. */
+const clonesFoldersPath = (claudeDir) => path.join(claudeDir, "isoplan", "clones-folders.json");
+/** The folders `clonesFolder` has named on this machine; none when the record is missing or doesn't parse. */
+async function readClonesFolders(claudeDir) {
+	try {
+		const value = JSON.parse(await fs$1.readFile(clonesFoldersPath(claudeDir), "utf8"));
+		return Array.isArray(value) ? value.filter((f) => typeof f === "string" && path.isAbsolute(f)) : [];
+	} catch {
+		return [];
 	}
 }
 /**
-* What the worker does with an error nothing caught (#104), each session's own having ended that
-* session alone (report-session.ts). It is logged, its text checked for secrets (`said`). After a
-* rejection the worker goes on: the code that made it has already unwound. After an exception it
-* exits with code 1 once the log is written, since a handler that threw partway may have left its
-* state half-changed; the supervisor starts it again, with its backoff and crash-loop hold-off, and
-* the worker reports its sessions again at its first look.
+* runner.json's `clonesFolder` as the runner starts: "" for the places under <claude dir>/isoplan;
+* one that isn't an absolute path is ignored, with a log line. A folder it names is added to the
+* record first. `folders` is every folder the record holds, this one included.
 */
-function onEscapes(o) {
-	const told = (err) => o.said(err).catch(() => "(its text couldn't be checked for secrets, so it is left out)");
-	o.on("unhandledRejection", (err) => void told(err).then((text) => o.log(`the runner's worker caught an error nothing else did, and goes on: ${text}`)));
-	o.on("uncaughtException", (err) => void told(err).then((text) => {
-		o.log(`the runner's worker caught an error nothing else did, so it starts again: ${text}`);
-		o.exit();
-	}));
+async function useClonesFolder(claudeDir, setting, log) {
+	const folders = await readClonesFolders(claudeDir);
+	if (!setting) return {
+		folder: "",
+		folders
+	};
+	if (!path.isAbsolute(setting)) {
+		log(`clonesFolder in runner.json, ${setting}, isn't an absolute path, so it is ignored: new clones and experts' copies go under ${path.join(claudeDir, "isoplan")}`);
+		return {
+			folder: "",
+			folders
+		};
+	}
+	if (!folders.some((f) => pathKey(f) === pathKey(setting))) {
+		folders.push(setting);
+		await fs$1.mkdir(path.dirname(clonesFoldersPath(claudeDir)), { recursive: true });
+		await fs$1.writeFile(clonesFoldersPath(claudeDir), JSON.stringify(folders, null, 2) + "\n");
+	}
+	return {
+		folder: setting,
+		folders
+	};
 }
-/** Whether any session transcript under `projectsDir` was written since `since`, so its room is still lit. */
-async function anyRoomSince(io, projectsDir, since) {
-	for (const dir of await io.listDir(projectsDir)) {
-		if (!dir.isDir) continue;
-		for (const entry of await io.listDir(`${projectsDir}/${dir.name}`)) {
-			if (entry.isDir || !entry.name.endsWith(".jsonl")) continue;
-			const st = await io.stat(`${projectsDir}/${dir.name}/${entry.name}`);
-			if (st && st.mtimeMs >= since) return true;
+/** The repos `seen` is in, the most recently used first: each once, by its main checkout, at most MAX_FOLDER_REPOS, each with at most MAX_REPO_BRANCHES branches. */
+async function repoFolders(seen, o) {
+	const byRepo = /* @__PURE__ */ new Map();
+	const tried = /* @__PURE__ */ new Set();
+	const leftOut = /* @__PURE__ */ new Set();
+	const scanned = async (text, key, what, project) => {
+		const matched = await o.scan(text);
+		if (!matched) return true;
+		leftOut.add(key);
+		if (!o.leftOut.has(key)) o.log(`${what} of ${project} wasn't listed for starting sessions from the floor: it matches the secret pattern "${matched}"`);
+		return false;
+	};
+	const chosen = [];
+	for (const { folder } of [...seen].sort((a, b) => b.at - a.at)) {
+		if (byRepo.size >= 100) break;
+		if (isoplanFolder(o.claudeDir, folder, o.clonesFolders)) continue;
+		const checkout = await o.checkout(folder).catch(() => null);
+		if (!checkout || isoplanFolder(o.claudeDir, checkout, o.clonesFolders)) continue;
+		const key = pathKey(checkout);
+		if (tried.has(key)) continue;
+		tried.add(key);
+		if (checkout.length > 4096) continue;
+		const project = await o.home(checkout).catch(() => null);
+		if (!project || byRepo.has(project)) continue;
+		if (!await scanned(checkout, key, "a folder", project)) continue;
+		const repo = {
+			project,
+			folders: [checkout]
+		};
+		byRepo.set(project, repo);
+		chosen.push({
+			repo,
+			key
+		});
+	}
+	const listed = await Promise.all(chosen.map(({ repo }) => o.branches(repo.folders[0], repo.project).catch(() => null)));
+	for (const [i, { repo, key }] of chosen.entries()) {
+		const branches = listed[i];
+		if (!branches) continue;
+		repo.branches = [];
+		for (const branch of branches) {
+			if (repo.branches.length >= 100) break;
+			if (branch.length > 255) continue;
+			if (await scanned(branch, `${key}
+${branch}`, "a branch", repo.project)) repo.branches.push(branch);
 		}
 	}
-	return false;
+	o.leftOut.clear();
+	for (const key of leftOut) o.leftOut.add(key);
+	return [...byRepo.values()];
 }
-/** The window a room stays askable after its session's last write: its lights-off window, or the idle one when that is off. */
-const askableMs = ({ lightsOffHours, idleMinutes }) => Math.max(lightsOffHours * 36e5, idleMinutes * 6e4);
-//#endregion
-//#region src/runner/prompts.ts
-async function loadPrompts(dir) {
-	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
-	return {
-		instructions: await read("instructions.md"),
-		question: await read("question.md"),
-		brief: await read("brief.md"),
-		spinOff: await read("spin-off.md")
-	};
-}
-/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
-function fill(template, values) {
-	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
-}
-//#endregion
-//#region src/runner/expert-state.ts
-const statePath = (dir) => path.join(dir, "state.json");
-const indexPath = (dir, n) => path.join(dir, `index-${n}.json`);
-const STATES = [
-	"grounding",
-	"junior",
-	"senior",
-	"retired",
-	"failed"
-];
-/** The name a state before version 3 gave its generation's count of what was added to its trunk: read, never written. */
-const COUNT_BEFORE_VERSION_3 = "notes";
-const isGeneration = (g) => {
-	const o = g;
-	const holds = Number.isInteger(o?.["notes"]) || Array.isArray(o?.addedToItsTrunk) && o.addedToItsTrunk.every((x) => typeof x?.id === "string") && !!o.pickedUpTo && typeof o.pickedUpTo === "object";
-	return !!o && Number.isInteger(o.n) && typeof o.trunk === "string" && typeof o.model === "string" && typeof o.commit === "string" && Number.isFinite(o.groundedAt) && Number.isFinite(o.meter) && holds && STATES.includes(o.state) && (o.last === void 0 || o.last === null || typeof o.last === "string");
-};
-function asVersion3(g) {
-	const count = g[COUNT_BEFORE_VERSION_3];
-	if (count === void 0) return g;
-	const { [COUNT_BEFORE_VERSION_3]: _, ...rest } = g;
-	return {
-		...rest,
-		addedToItsTrunk: [],
-		pickedUpTo: {},
-		...count > 0 && { addedBeforeEachHadAnId: count }
-	};
-}
-async function readJson$2(file) {
-	try {
-		return JSON.parse(await fs$1.readFile(file, "utf8"));
-	} catch {
-		return null;
-	}
-}
-/** Writes `value` as JSON whole: a reader never sees half of it. */
-async function writeJson(file, value) {
-	await fs$1.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.tmp`;
-	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
-	for (let tries = 0;; tries++) try {
-		return await fs$1.rename(temp, file);
-	} catch (err) {
-		if (tries >= 5 || ![
-			"EPERM",
-			"EBUSY",
-			"EACCES"
-		].includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
-	}
-}
-/** The expert's state.json, or null when there is none it can use; a version 2 reads as version 3. */
-async function readState(dir) {
-	const o = await readJson$2(statePath(dir));
-	if (!o || o.version !== 1 && o.version !== 2 && o.version !== 3 || typeof o.fingerprint !== "string" || typeof o.repo !== "string" || typeof o.branch !== "string" || !Array.isArray(o.generations) || !o.generations.every(isGeneration)) return null;
-	return {
-		...o,
-		version: o.version === 2 ? 3 : o.version,
-		generations: o.generations.map(asVersion3)
-	};
-}
-const writeState = (dir, s) => writeJson(statePath(dir), s);
-/** Generation n's file → commit index; empty when it has none. */
-async function readIndex(dir, n) {
-	const files = (await readJson$2(indexPath(dir, n)))?.files;
-	if (!files || typeof files !== "object" || Array.isArray(files)) return {};
-	return Object.fromEntries(Object.entries(files).filter((e) => typeof e[1] === "string"));
-}
-const writeIndex = (dir, n, index) => writeJson(indexPath(dir, n), {
-	version: 1,
-	files: index
-});
-/** The expert file fields a new generation is grounded for: a change to any of them starts one. */
-function fingerprint(file) {
-	return createHash("sha256").update(JSON.stringify([
-		file.repo,
-		file.subject,
-		file.model,
-		file.proof.question,
-		file.proof.answer,
-		file.window ?? null
-	])).digest("hex");
-}
-//#endregion
-//#region src/runner/employee-builder-folder.ts
-const builderDir = (claudeDir) => path.join(claudeDir, "isoplan", "employee-builder");
-/** The folder an employee builder's session for `employee` runs in. */
-const employeeBuilderFolderPath = (claudeDir, employee) => path.join(builderDir(claudeDir), employee);
-/** Whether `cwd` is in the place employee builder sessions run, whatever its folder says. */
-const inEmployeeBuilderFolder = (claudeDir, cwd) => pathKey(path.dirname(path.resolve(cwd))) === pathKey(builderDir(claudeDir));
-/** Makes the folder for `about.employee`'s builder sessions and writes what it says beside it: the folder. */
-async function writeEmployeeBuilderFolder(claudeDir, about) {
-	const folder = employeeBuilderFolderPath(claudeDir, about.employee);
-	await fs$1.mkdir(folder, { recursive: true });
-	await fs$1.writeFile(path.join(builderDir(claudeDir), `${about.employee}.json`), JSON.stringify(about, null, 2) + "\n");
-	return folder;
-}
-/** What `cwd` says of its session when it is an employee builder's folder; null for any other folder. */
-async function employeeBuilderFolderOf(claudeDir, cwd) {
-	const folder = path.resolve(cwd);
-	if (pathKey(path.dirname(folder)) !== pathKey(builderDir(claudeDir))) return null;
-	const employee = path.basename(folder);
-	if (!EmployeeIdSchema.safeParse(employee).success) return null;
-	const text = await fs$1.readFile(path.join(builderDir(claudeDir), `${employee}.json`), "utf8").catch(() => null);
-	if (text === null) return null;
-	let about;
-	try {
-		about = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (about?.employee !== employee || typeof about.server !== "string" || !about.server || !ExpertNameSchema.safeParse(about.key).success) return null;
-	return {
-		server: about.server,
-		employee,
-		key: about.key
-	};
-}
-/** The project an employee builder's session on `machine` reports as: no folder, its employee's id, named by its key. */
-const employeeBuilderProject = (machine, about) => ({
-	id: `local:${machine}/employee-builder/${about.employee}`,
-	name: about.key
-});
 //#endregion
 //#region src/handoff/git.ts
 /** The handoff's branch. */
@@ -18012,108 +18346,6 @@ async function commitIn(run, repo, id, index, timeoutMs, pushAnyway, scan) {
 	return ready(commit, held, binary.map(inFolder));
 }
 //#endregion
-//#region src/runner/repo-folders.ts
-/**
-* Whether `folder` is one of Isoplan's own: anything inside <claude dir>/isoplan/, such as an
-* expert's read/ or a clone Isoplan keeps for itself, or inside the clones/ or experts/ of any of
-* `clonesFolders`, the folders runner.json's `clonesFolder` has named (readClonesFolders). Never the
-* person's clone, so never offered to start a session in, nor the clone a take works beside
-* (handoff/take.ts). Windows paths compare case-insensitively.
-*/
-function isoplanFolder(claudeDir, folder, clonesFolders = []) {
-	return [join(claudeDir, "isoplan"), ...clonesFolders.flatMap((f) => [join(f, "clones"), join(f, "experts")])].some((dir) => pathKey(folder) === pathKey(dir) || relativeTo(dir, folder) !== null);
-}
-/** The runner's record of every folder runner.json's `clonesFolder` has named, so clones and experts' copies made there are still found, and still Isoplan's own, once it names another. */
-const clonesFoldersPath = (claudeDir) => path.join(claudeDir, "isoplan", "clones-folders.json");
-/** The folders `clonesFolder` has named on this machine; none when the record is missing or doesn't parse. */
-async function readClonesFolders(claudeDir) {
-	try {
-		const value = JSON.parse(await fs$1.readFile(clonesFoldersPath(claudeDir), "utf8"));
-		return Array.isArray(value) ? value.filter((f) => typeof f === "string" && path.isAbsolute(f)) : [];
-	} catch {
-		return [];
-	}
-}
-/**
-* runner.json's `clonesFolder` as the runner starts: "" for the places under <claude dir>/isoplan;
-* one that isn't an absolute path is ignored, with a log line. A folder it names is added to the
-* record first. `folders` is every folder the record holds, this one included.
-*/
-async function useClonesFolder(claudeDir, setting, log) {
-	const folders = await readClonesFolders(claudeDir);
-	if (!setting) return {
-		folder: "",
-		folders
-	};
-	if (!path.isAbsolute(setting)) {
-		log(`clonesFolder in runner.json, ${setting}, isn't an absolute path, so it is ignored: new clones and experts' copies go under ${path.join(claudeDir, "isoplan")}`);
-		return {
-			folder: "",
-			folders
-		};
-	}
-	if (!folders.some((f) => pathKey(f) === pathKey(setting))) {
-		folders.push(setting);
-		await fs$1.mkdir(path.dirname(clonesFoldersPath(claudeDir)), { recursive: true });
-		await fs$1.writeFile(clonesFoldersPath(claudeDir), JSON.stringify(folders, null, 2) + "\n");
-	}
-	return {
-		folder: setting,
-		folders
-	};
-}
-/** The repos `seen` is in, the most recently used first: each once, by its main checkout, at most MAX_FOLDER_REPOS, each with at most MAX_REPO_BRANCHES branches. */
-async function repoFolders(seen, o) {
-	const byRepo = /* @__PURE__ */ new Map();
-	const tried = /* @__PURE__ */ new Set();
-	const leftOut = /* @__PURE__ */ new Set();
-	const scanned = async (text, key, what, project) => {
-		const matched = await o.scan(text);
-		if (!matched) return true;
-		leftOut.add(key);
-		if (!o.leftOut.has(key)) o.log(`${what} of ${project} wasn't listed for starting sessions from the floor: it matches the secret pattern "${matched}"`);
-		return false;
-	};
-	const chosen = [];
-	for (const { folder } of [...seen].sort((a, b) => b.at - a.at)) {
-		if (byRepo.size >= 100) break;
-		if (isoplanFolder(o.claudeDir, folder, o.clonesFolders)) continue;
-		const checkout = await o.checkout(folder).catch(() => null);
-		if (!checkout || isoplanFolder(o.claudeDir, checkout, o.clonesFolders)) continue;
-		const key = pathKey(checkout);
-		if (tried.has(key)) continue;
-		tried.add(key);
-		if (checkout.length > 4096) continue;
-		const project = await o.home(checkout).catch(() => null);
-		if (!project || byRepo.has(project)) continue;
-		if (!await scanned(checkout, key, "a folder", project)) continue;
-		const repo = {
-			project,
-			folders: [checkout]
-		};
-		byRepo.set(project, repo);
-		chosen.push({
-			repo,
-			key
-		});
-	}
-	const listed = await Promise.all(chosen.map(({ repo }) => o.branches(repo.folders[0], repo.project).catch(() => null)));
-	for (const [i, { repo, key }] of chosen.entries()) {
-		const branches = listed[i];
-		if (!branches) continue;
-		repo.branches = [];
-		for (const branch of branches) {
-			if (repo.branches.length >= 100) break;
-			if (branch.length > 255) continue;
-			if (await scanned(branch, `${key}
-${branch}`, "a branch", repo.project)) repo.branches.push(branch);
-		}
-	}
-	o.leftOut.clear();
-	for (const key of leftOut) o.leftOut.add(key);
-	return [...byRepo.values()];
-}
-//#endregion
 //#region src/handoff/take.ts
 /** The repo's own labelled settings file, at its top. */
 const REPO_CONFIG = "isoplan.json";
@@ -18584,6 +18816,7 @@ function takePrompt(id, brief, setupLog, failedRepos = [], task = null) {
 		...task ? [`Isoplan spin-off ${id}: you are starting a new task of your own, in ${task}. Read it first, then its brief in ${brief}, which says what the task needs from the work it came from; that session carries on with its own work.`] : [`Isoplan handoff ${id}: you are taking this work over.`, `Read its brief in ${brief} first.`],
 		...setupLog ? [`The worktree's setup script failed; the end of its output is in ${setupLog}.`] : [],
 		...failedRepos.length ? [`These repos in this folder couldn't be put on the handoff's branch, so check them first: ${failedRepos.join(", ")}.`] : [],
+		"Then investigate the code yourself, and confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins).",
 		task ? "Then say what you take the task to be and what you would do first, and wait for me before changing anything." : "Then say where things stand and what you would do next, and wait for me before changing anything."
 	].join(" ");
 }
@@ -19082,6 +19315,73 @@ async function resolved(run, cwd, ref, timeoutMs) {
 	});
 	return r.code === 0 ? r.stdout.trim() : null;
 }
+/**
+* Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): the repo it is in has uncommitted
+* changes to tracked files. Untracked files don't count: switching branches leaves them be. Null
+* when it has none, or `cwd` isn't in a repo. For an office that doesn't say which repos the
+* handover checks out; uncommittedFor when it does.
+*/
+async function uncommittedHere(run, cwd, timeoutMs) {
+	return uncommittedIn(run, cwd, timeoutMs, false);
+}
+/**
+* Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): a repo the handover checks out
+* there (checkoutHere) has uncommitted changes to tracked files: the folder's own repo, when the
+* handover has one, and each of its repos under the folder that is there already. Changes in any
+* other repo, the folder's own included when the handover doesn't check it out, don't count, nor do
+* untracked files. Asked once the code is looked up, before anything changes and before the office
+* marks the code used, so the handover still waits.
+*/
+async function uncommittedFor(run, cwd, repos, timeoutMs, names = null) {
+	const subs = repos.filter((r) => r.path !== ".");
+	const { at, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+	if (repos.some((r) => r.path === ".") && at) {
+		const own = await uncommittedIn(run, base, timeoutMs, false);
+		if (own) return own;
+	}
+	for (const sub of subs) {
+		if (badPath(sub.path)) continue;
+		const why = await uncommittedIn(run, path.join(base, sub.path), timeoutMs, true);
+		if (why) return why;
+	}
+	return null;
+}
+async function uncommittedIn(run, dir, timeoutMs, own) {
+	if (!await fs$1.stat(dir).then((s) => s.isDirectory(), () => false)) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd: dir,
+		timeoutMs
+	});
+	if (top.code !== 0 || own && pathKey(top.stdout.trim()) !== pathKey(dir)) return null;
+	const status = await run([
+		"status",
+		"--porcelain",
+		"--untracked-files=no"
+	], {
+		cwd: dir,
+		timeoutMs
+	});
+	if (status.code !== 0) return `git status failed in ${top.stdout.trim()}, so the handover wasn't taken: ${tail(status.stderr)}`;
+	if (!status.stdout.trim()) return null;
+	return `${top.stdout.trim()} has uncommitted changes to tracked files, so the handover wasn't taken and nothing was changed. Commit or stash them first, then take it again.`;
+}
+async function takeFolder(run, cwd, subs, timeoutMs, names) {
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	const at = top.code === 0 ? top.stdout.trim() : null;
+	let inside;
+	for (const sub of at ? subs : []) {
+		if (pathKey(path.join(aboveOf(at, sub.path), sub.path)) !== pathKey(at)) continue;
+		if (await remoteFor(await remotesOf(run, at, timeoutMs), sub.remote, names)) inside = sub;
+	}
+	return {
+		at,
+		inside,
+		base: inside ? aboveOf(at, inside.path) : at ?? cwd
+	};
+}
 async function checkoutIn(run, cwd, repo, branch, folder, timeoutMs, names) {
 	const git = (args) => run(args, {
 		cwd,
@@ -19424,6 +19724,200 @@ async function orcaWorktree(orca, run, clone, branch, made, otherwise, timeoutMs
 	]);
 	return seen.ok ? dir : { error: `Orca doesn't see ${dir} as a worktree of ${clone.dir}: ${seen.error}` };
 }
+//#endregion
+//#region src/runner/lifecycle.ts
+const RETRY_BASE_MS = 1e3;
+const RETRY_CAP_MS = 6e4;
+const STABLE_MS = 6e4;
+/** Runs the worker until it exits cleanly, starting it again after each crash, up to MAX_FAST_FAILURES in a row. */
+async function supervise({ run, log, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+	let failures = 0;
+	for (;;) {
+		const startedAt = now();
+		const code = await run();
+		if (code === 0) return "done";
+		if (code === 3) return "not-wanted";
+		if (code === 4) return "unpaired";
+		failures = now() - startedAt >= STABLE_MS ? 1 : failures + 1;
+		const how = code === null ? "was killed" : `exited with code ${code}`;
+		if (failures >= 5) {
+			log(`the runner's worker ${how}, the ${failures}th time in a row within a minute of starting; giving up until the runner is started again`);
+			return "gave-up";
+		}
+		const delay = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (failures - 1));
+		log(`the runner's worker ${how}; starting it again in ${Math.round(delay / 1e3)} s`);
+		await sleep(delay);
+	}
+}
+/**
+* What the worker does with an error nothing caught (#104), each session's own having ended that
+* session alone (report-session.ts). It is logged, its text checked for secrets (`said`). After a
+* rejection the worker goes on: the code that made it has already unwound. After an exception it
+* exits with code 1 once the log is written, since a handler that threw partway may have left its
+* state half-changed; the supervisor starts it again, with its backoff and crash-loop hold-off, and
+* the worker reports its sessions again at its first look.
+*/
+function onEscapes(o) {
+	const told = (err) => o.said(err).catch(() => "(its text couldn't be checked for secrets, so it is left out)");
+	o.on("unhandledRejection", (err) => void told(err).then((text) => o.log(`the runner's worker caught an error nothing else did, and goes on: ${text}`)));
+	o.on("uncaughtException", (err) => void told(err).then((text) => {
+		o.log(`the runner's worker caught an error nothing else did, so it starts again: ${text}`);
+		o.exit();
+	}));
+}
+/** Whether any session transcript under `projectsDir` was written since `since`, so its room is still lit. */
+async function anyRoomSince(io, projectsDir, since) {
+	for (const dir of await io.listDir(projectsDir)) {
+		if (!dir.isDir) continue;
+		for (const entry of await io.listDir(`${projectsDir}/${dir.name}`)) {
+			if (entry.isDir || !entry.name.endsWith(".jsonl")) continue;
+			const st = await io.stat(`${projectsDir}/${dir.name}/${entry.name}`);
+			if (st && st.mtimeMs >= since) return true;
+		}
+	}
+	return false;
+}
+/** The window a room stays askable after its session's last write: its lights-off window, or the idle one when that is off. */
+const askableMs = ({ lightsOffHours, idleMinutes }) => Math.max(lightsOffHours * 36e5, idleMinutes * 6e4);
+//#endregion
+//#region src/runner/prompts.ts
+async function loadPrompts(dir) {
+	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
+	return {
+		instructions: await read("instructions.md"),
+		question: await read("question.md"),
+		brief: await read("brief.md"),
+		spinOff: await read("spin-off.md")
+	};
+}
+/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
+function fill(template, values) {
+	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
+}
+//#endregion
+//#region src/runner/expert-state.ts
+const statePath = (dir) => path.join(dir, "state.json");
+const indexPath = (dir, n) => path.join(dir, `index-${n}.json`);
+const STATES = [
+	"grounding",
+	"junior",
+	"senior",
+	"retired",
+	"failed"
+];
+/** The name a state before version 3 gave its generation's count of what was added to its trunk: read, never written. */
+const COUNT_BEFORE_VERSION_3 = "notes";
+const isGeneration = (g) => {
+	const o = g;
+	const holds = Number.isInteger(o?.["notes"]) || Array.isArray(o?.addedToItsTrunk) && o.addedToItsTrunk.every((x) => typeof x?.id === "string") && !!o.pickedUpTo && typeof o.pickedUpTo === "object";
+	return !!o && Number.isInteger(o.n) && typeof o.trunk === "string" && typeof o.model === "string" && typeof o.commit === "string" && Number.isFinite(o.groundedAt) && Number.isFinite(o.meter) && holds && STATES.includes(o.state) && (o.last === void 0 || o.last === null || typeof o.last === "string");
+};
+function asVersion3(g) {
+	const count = g[COUNT_BEFORE_VERSION_3];
+	if (count === void 0) return g;
+	const { [COUNT_BEFORE_VERSION_3]: _, ...rest } = g;
+	return {
+		...rest,
+		addedToItsTrunk: [],
+		pickedUpTo: {},
+		...count > 0 && { addedBeforeEachHadAnId: count }
+	};
+}
+async function readJson$2(file) {
+	try {
+		return JSON.parse(await fs$1.readFile(file, "utf8"));
+	} catch {
+		return null;
+	}
+}
+/** Writes `value` as JSON whole: a reader never sees half of it. */
+async function writeJson(file, value) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
+	for (let tries = 0;; tries++) try {
+		return await fs$1.rename(temp, file);
+	} catch (err) {
+		if (tries >= 5 || ![
+			"EPERM",
+			"EBUSY",
+			"EACCES"
+		].includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The expert's state.json, or null when there is none it can use; a version 2 reads as version 3. */
+async function readState(dir) {
+	const o = await readJson$2(statePath(dir));
+	if (!o || o.version !== 1 && o.version !== 2 && o.version !== 3 || typeof o.fingerprint !== "string" || typeof o.repo !== "string" || typeof o.branch !== "string" || !Array.isArray(o.generations) || !o.generations.every(isGeneration)) return null;
+	return {
+		...o,
+		version: o.version === 2 ? 3 : o.version,
+		generations: o.generations.map(asVersion3)
+	};
+}
+const writeState = (dir, s) => writeJson(statePath(dir), s);
+/** Generation n's file → commit index; empty when it has none. */
+async function readIndex(dir, n) {
+	const files = (await readJson$2(indexPath(dir, n)))?.files;
+	if (!files || typeof files !== "object" || Array.isArray(files)) return {};
+	return Object.fromEntries(Object.entries(files).filter((e) => typeof e[1] === "string"));
+}
+const writeIndex = (dir, n, index) => writeJson(indexPath(dir, n), {
+	version: 1,
+	files: index
+});
+/** The expert file fields a new generation is grounded for: a change to any of them starts one. */
+function fingerprint(file) {
+	return createHash("sha256").update(JSON.stringify([
+		file.repo,
+		file.subject,
+		file.model,
+		file.proof.question,
+		file.proof.answer,
+		file.window ?? null
+	])).digest("hex");
+}
+//#endregion
+//#region src/runner/employee-builder-folder.ts
+const builderDir = (claudeDir) => path.join(claudeDir, "isoplan", "employee-builder");
+/** The folder an employee builder's session for `employee` runs in. */
+const employeeBuilderFolderPath = (claudeDir, employee) => path.join(builderDir(claudeDir), employee);
+/** Whether `cwd` is in the place employee builder sessions run, whatever its folder says. */
+const inEmployeeBuilderFolder = (claudeDir, cwd) => pathKey(path.dirname(path.resolve(cwd))) === pathKey(builderDir(claudeDir));
+/** Makes the folder for `about.employee`'s builder sessions and writes what it says beside it: the folder. */
+async function writeEmployeeBuilderFolder(claudeDir, about) {
+	const folder = employeeBuilderFolderPath(claudeDir, about.employee);
+	await fs$1.mkdir(folder, { recursive: true });
+	await fs$1.writeFile(path.join(builderDir(claudeDir), `${about.employee}.json`), JSON.stringify(about, null, 2) + "\n");
+	return folder;
+}
+/** What `cwd` says of its session when it is an employee builder's folder; null for any other folder. */
+async function employeeBuilderFolderOf(claudeDir, cwd) {
+	const folder = path.resolve(cwd);
+	if (pathKey(path.dirname(folder)) !== pathKey(builderDir(claudeDir))) return null;
+	const employee = path.basename(folder);
+	if (!EmployeeIdSchema.safeParse(employee).success) return null;
+	const text = await fs$1.readFile(path.join(builderDir(claudeDir), `${employee}.json`), "utf8").catch(() => null);
+	if (text === null) return null;
+	let about;
+	try {
+		about = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (about?.employee !== employee || typeof about.server !== "string" || !about.server || !ExpertNameSchema.safeParse(about.key).success) return null;
+	return {
+		server: about.server,
+		employee,
+		key: about.key
+	};
+}
+/** The project an employee builder's session on `machine` reports as: no folder, its employee's id, named by its key. */
+const employeeBuilderProject = (machine, about) => ({
+	id: `local:${machine}/employee-builder/${about.employee}`,
+	name: about.key
+});
 //#endregion
 //#region src/runner/expert-claude.ts
 /** The only tools a trunk or fork is offered. */
@@ -20136,7 +20630,7 @@ const FAILED$1 = {
 	"no-claude": "Claude Code for the terminal isn't installed on this machine, so it can't run the fork"
 };
 const REMEMBER_DROPPED = 200;
-function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, forks = createForkSlots(), now = Date.now }) {
+function createRunner({ answerer, ledger, settings, prompts, scan, send, log, isDir, isReported, push, prepareBrief, take, onTaken, focus, takeInSession, forks = createForkSlots(), now = Date.now }) {
 	const rooms = /* @__PURE__ */ new Map();
 	const running = /* @__PURE__ */ new Set();
 	const finished = /* @__PURE__ */ new Map();
@@ -20410,6 +20904,18 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 			}
 			if (message.kind === "owner-answer" || message.kind === "owner-message") {
 				send(unavailable(message.id, `an owner's ${message.kind === "owner-answer" ? "answer" : "message"} goes to the live session, not the runner`));
+				return;
+			}
+			if (message.kind === "take-in-session") {
+				const { id, session, code } = message;
+				if (!takeInSession) send(unavailable(id, "this plugin version can't take a handover from its page"));
+				else takeInSession(session, code).then((r) => send("problem" in r ? unavailable(id, r.problem) : {
+					type: "reply",
+					v: 1,
+					id,
+					kind: "take-in-session",
+					..."notHere" in r ? { notHere: true } : r.queued ? { queued: true } : {}
+				}), (err) => (log(`couldn't take a handover in session ${session}: ${err?.stack ?? String(err)}`), send(unavailable(id, "the runner failed"))));
 				return;
 			}
 			if (message.kind === "focus") {
@@ -23143,7 +23649,7 @@ function parseExpertFile(text, fileName) {
 		};
 	}
 	try {
-		return parse$3(value, path.basename(fileName, ".json"));
+		return parse$2(value, path.basename(fileName, ".json"));
 	} catch (err) {
 		if (err instanceof Bad$2) return {
 			ok: false,
@@ -23153,7 +23659,7 @@ function parseExpertFile(text, fileName) {
 		throw err;
 	}
 }
-function parse$3(value, base) {
+function parse$2(value, base) {
 	if (!isObject$6(value)) throw new Bad$2("(file)", "must be a JSON object");
 	const o = value;
 	const whole = (field, v, min, fallback) => {
@@ -24916,8 +25422,8 @@ function detachedStop({ now, lastActive, idleMinutes, downSince }) {
 }
 //#endregion
 //#region src/data-layer/owner-answers.ts
-const TAKEN_WAIT_MS$1 = 1e4;
-const POLL_MS$1 = 100;
+const TAKEN_WAIT_MS = 1e4;
+const POLL_MS = 100;
 const LATE_MS = 6e4;
 /** What a withheld question says in place of its text. */
 const WITHHELD_QUESTION = "Held for its owner to check: the secret check found what may be a secret in this question, so it is answered in the terminal.";
@@ -24976,7 +25482,7 @@ function prepareQuestions(facts, patterns, marks, log, answersLate = false) {
 * reply, which says only that it has an answer, the floor's or the terminal's; one going in as a
 * message is refused, since the hooks module closed it itself, by ending the turn.
 */
-async function relayOwnerAnswer(request, { detached, session, facts, file, emit, take, sleep = wait$1, waitMs = TAKEN_WAIT_MS$1 }) {
+async function relayOwnerAnswer(request, { detached, session, facts, file, emit, take, sleep = wait, waitMs = TAKEN_WAIT_MS }) {
 	const refuse = (detail, gaveUp = false) => ({
 		message: {
 			type: "refusal",
@@ -25009,8 +25515,8 @@ async function relayOwnerAnswer(request, { detached, session, facts, file, emit,
 			text: lateText(question, answers, annotations, !!request.chat)
 		}
 	} : line);
-	for (let waited = 0; waited < waitMs; waited += POLL_MS$1) {
-		await sleep(POLL_MS$1);
+	for (let waited = 0; waited < waitMs; waited += POLL_MS) {
+		await sleep(POLL_MS);
 		const taken = await takenFrom(take, file, request.question);
 		if (taken === null) continue;
 		if (taken.taken) return {
@@ -25041,9 +25547,9 @@ async function relayOwnerAnswer(request, { detached, session, facts, file, emit,
 * After a request gave up: whether the hooks module still says, within `ms`, that it took the answer
 * (true), that it didn't (false), or nothing at all (null).
 */
-async function lateTake(question, file, take, { sleep = wait$1, ms = LATE_MS } = {}) {
-	for (let waited = 0; waited < ms; waited += POLL_MS$1) {
-		await sleep(POLL_MS$1);
+async function lateTake(question, file, take, { sleep = wait, ms = LATE_MS } = {}) {
+	for (let waited = 0; waited < ms; waited += POLL_MS) {
+		await sleep(POLL_MS);
 		const taken = await takenFrom(take, file, question);
 		if (taken !== null) return taken.taken;
 	}
@@ -25105,72 +25611,6 @@ async function takenFrom(take, file, question) {
 		taken: taken.taken === true,
 		...taken.reason && taken.reason in NOT_TAKEN && { reason: taken.reason }
 	};
-}
-const wait$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-//#endregion
-//#region src/data-layer/owner-messages.ts
-const TAKEN_WAIT_MS = 1e4;
-const POLL_MS = 100;
-/** What the floor is told for each refusal. */
-const REFUSED$1 = {
-	"not-owner": "Only the session's owner can send it messages.",
-	detached: "This session runs without Isoplan's plugin loaded, so it can't take messages from the floor. Type the message in its terminal.",
-	"no-submit": "This session's version of Claude Code can't take messages from Isoplan. Update Claude Code, or type the message in its terminal.",
-	ended: "This session has ended, or carried on as a new one, so the message wasn't sent.",
-	dropped: "Claude Code didn't let the message in. Type it in the session's terminal.",
-	"no-answer": "The session didn't say whether it took the message, and it may have closed. Check its terminal before sending it again."
-};
-/** A reply once the hooks module says the message went in; a refusal saying why not otherwise. */
-async function relayOwnerMessage(request, { detached, takes, owner, session, file, emit, take, sleep = wait, waitMs = TAKEN_WAIT_MS }) {
-	const refuse = (code) => ({
-		type: "refusal",
-		v: 1,
-		id: request.id,
-		reason: "unavailable",
-		detail: REFUSED$1[code],
-		code
-	});
-	if (request.from.id !== owner) return refuse("not-owner");
-	if (detached) return refuse("detached");
-	if (!takes) return refuse("no-submit");
-	emit({
-		type: "owner-message",
-		session,
-		text: request.text,
-		file
-	});
-	for (let waited = 0; waited < waitMs; waited += POLL_MS) {
-		await sleep(POLL_MS);
-		const taken = parse$2(await take(file));
-		if (!taken) continue;
-		if (taken.taken) return {
-			type: "reply",
-			v: 1,
-			id: request.id,
-			kind: "owner-message",
-			...taken.queued ? { queued: true } : {}
-		};
-		return refuse(taken.reason);
-	}
-	return refuse("no-answer");
-}
-function parse$2(text) {
-	if (text === null) return null;
-	let said;
-	try {
-		said = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (said?.taken === true) return said.queued === true ? {
-		taken: true,
-		queued: true
-	} : { taken: true };
-	if (said?.taken === false && (said.reason === "no-submit" || said.reason === "ended" || said.reason === "dropped")) return {
-		taken: false,
-		reason: said.reason
-	};
-	return null;
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 //#endregion
@@ -25766,10 +26206,40 @@ async function reporting(o, c) {
 		clearTimeout(slow);
 		for (const run of runs) apply(run);
 		gatedOn = lists();
-		const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-		pending = runs.some((r) => !r.known);
+		const ids = homes.map((p) => p.id.toLowerCase());
+		const homed = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
+		const shares = new Map(homed.map((r) => [r, o.sharing ? o.sharing(r.office, config, ids) : true]));
+		const taking = homed.filter((r) => shares.get(r) === true);
+		const unheard = homed.some((r) => shares.get(r) === null);
+		for (const run of runs) {
+			const off = shares.get(run) === false;
+			if (off && !run.notShared) {
+				if (run.gate.current()) run.gate.drop();
+				run.emit({
+					type: "status",
+					server: run.office.server,
+					label: run.office.label,
+					state: "not-shared"
+				});
+				emit({
+					type: "log",
+					text: `session sharing is off for ${run.office.server}, so nothing of this session is sent to it`
+				});
+			} else if (!off && run.notShared && shares.has(run)) run.emit({
+				type: "status",
+				server: run.office.server,
+				label: run.office.label,
+				state: "waiting"
+			});
+			run.notShared = off;
+		}
+		pending = runs.some((r) => !r.known) || unheard;
 		dormant = taking.length ? null : pending ? "no-list" : runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved";
 		if (!taking.length) {
+			if (!hooked && homed.length && !unheard) {
+				stopping("session sharing is off for the offices that take it, so nothing of it is sent");
+				break;
+			}
 			if (!hooked && dormant === "not-approved") {
 				notApproved = candidates.projects.map((p) => p.id.toLowerCase());
 				stopping(`no office this reports to takes ${notApproved.join(", ") || cwd}, so it holds off until one does`);
@@ -26960,12 +27430,6 @@ async function leadFromMachine(a) {
 		await pairing.close();
 	}
 }
-//#endregion
-//#region src/lead/text.ts
-const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
-const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
-const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
-const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
 //#endregion
 //#region src/lead/start.ts
 const CREATE_MS = 2e4;
@@ -38964,6 +39428,8 @@ function compareVersions(a, b) {
 	return 0;
 }
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
+const isNotices = (m) => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
+const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
@@ -39104,6 +39570,28 @@ async function createPipeServer(o) {
 		}[woken]);
 		socket.end();
 	};
+	const notices = async (socket, request, of) => {
+		const line = {
+			type: "notices",
+			notices: await of(request.session, request.cwd).catch((err) => (o.log(`couldn't work out ${request.session}'s notices: ${String(err?.message ?? err)}`), []))
+		};
+		writeLine(socket, line);
+		socket.end();
+	};
+	const take = async (socket, request, run) => {
+		const told = registered.has(request.session) ? await run(request.session, request.code).catch((err) => ({
+			text: `The handover couldn't be taken: ${String(err?.message ?? err)}`,
+			failed: true
+		})) : {
+			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -39135,6 +39623,8 @@ async function createPipeServer(o) {
 			if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
 			if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
 			if (o.builderTool && isBuilderTool(m)) return void runFor(socket, m, o.builderTool, builderToolUnreachableText);
+			if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
+			if (o.take && isTake(m)) return void take(socket, m, o.take);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -39607,6 +40097,7 @@ async function worker() {
 		onEmail: (server, email) => status.email(server, email),
 		log
 	});
+	const sharedWith = (office, now, projects) => sharing.shares(office.server, now.sessionSharing, projects);
 	for (const office of answering) shared(office, first);
 	const paths = {
 		claudeDir,
@@ -39636,10 +40127,44 @@ async function worker() {
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
 	});
+	const sharing = await openSessionSharing({
+		file: path.join(isoplanDir, "runner", "sharing.json"),
+		hooked: () => (pipe?.all() ?? []).map((h) => ({
+			session: h.session,
+			cwd: h.cwd,
+			send: (line) => h.send(line)
+		})),
+		projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
+		choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
+		log
+	});
+	let chosenSharing = first.sessionSharing;
+	setInterval(() => void config().then((c) => {
+		if (c.sessionSharing === chosenSharing) return;
+		chosenSharing = c.sessionSharing;
+		answering.forEach((_, index) => live(index)({
+			type: "session-sharing-choice",
+			v: 1,
+			on: chosenSharing
+		}));
+	}, () => {}), 2e3).unref();
+	const git = createRunGit();
+	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
+	const takeInSession = createTakeInSession({
+		hooked: (session) => pipe?.hooked(session) ?? null,
+		dir: path.join(isoplanDir, "runner", "takes"),
+		isWaiting: (code) => sharing.isWaiting(code),
+		uncommitted: async (cwd, code) => {
+			const repos = sharing.reposOf(code);
+			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
+		},
+		log
+	});
+	const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
-		onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+		onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
 		ask: (request) => request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
 			...request,
 			appDir,
@@ -39688,6 +40213,17 @@ async function worker() {
 				text: told.text,
 				failed: true
 			} : { text: told.text };
+		},
+		notices: (session, cwd) => sharing.notices(session, cwd),
+		take: async (session, code) => {
+			const r = await takeInSession(session, code);
+			return "problem" in r ? {
+				text: r.problem,
+				failed: true
+			} : "notHere" in r ? {
+				text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+				failed: true
+			} : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
 		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
@@ -39704,7 +40240,7 @@ async function worker() {
 		isOff,
 		log,
 		patterns: errorPatterns,
-		ignored: (id, cwd) => expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
+		ignored: (id, cwd) => sharesNone() || expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
 		hooked: (id) => pipe?.hooked(id) ?? null,
 		removedFile: path.join(isoplanDir, "runner", "removed.json"),
 		held: (id, hooks) => {
@@ -39752,6 +40288,7 @@ async function worker() {
 					},
 					closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
 					shared,
+					sharing: sharedWith,
 					titled,
 					...expertCreationSuggestionSignals
 				}).finally(() => pairLinks.ended(sessionId, hooks.send));
@@ -39765,6 +40302,7 @@ async function worker() {
 					notWanted,
 					isOff: () => isOff(cwd),
 					shared,
+					sharing: sharedWith,
 					titled,
 					...expertCreationSuggestionSignals
 				});
@@ -39813,8 +40351,6 @@ async function worker() {
 		experts?.close();
 		employees?.close();
 	});
-	const git = createRunGit();
-	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
 	const hosted = createExperts({
 		expertsDir,
 		instancesDir: path.join(isoplanDir, "expert-instances"),
@@ -39951,7 +40487,9 @@ async function worker() {
 				isReported: async (session, lead) => {
 					const id = forkableId(session);
 					if (!id || reporting.heldOff(id) || hosted.isExpertSession(id) || employees?.isEmployeeSession(id)) return false;
-					if (Date.now() - lead.lastActive > askableMs(await config().catch(() => first))) return false;
+					const now = await config().catch(() => first);
+					const handedOver = sharing.askableUntil(id, now.handoverAskableDays);
+					if (Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
 					await approved.refresh();
 					return await approvedHome(lead.cwd, homeIo, approved.repos()) !== null;
 				},
@@ -40019,7 +40557,8 @@ async function worker() {
 					platform: process.platform,
 					orca: takeOrca,
 					log
-				})
+				}),
+				takeInSession
 			})
 		};
 	};
@@ -40488,12 +41027,15 @@ async function worker() {
 			const builderEmployeeLink = builderEmployeeLinks.get(office.server);
 			log(`the runner's worker ${process.pid} is answering for this machine through ${office.server}`);
 			status.opening(office.server);
+			const claudeAtOpen = claude.state();
 			return createLink({
 				url: office.server,
 				emit: emitFor(office),
 				pairing,
 				onMessage: (message) => runner.take(message),
 				onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+				onSharing: (message) => sharing.take(office.server, message),
+				onUnreadable: (type) => sharing.unreadable(office.server, type),
 				onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
 				onExpertCreationSuggestionMessages: (message) => {
 					if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();
@@ -40501,6 +41043,7 @@ async function worker() {
 				},
 				onOpen: () => {
 					status.opened(office.server);
+					sharing.linked(office.server);
 					drive.linked(office.server);
 					records.onOpen();
 					learned.onOpen();
@@ -40509,10 +41052,10 @@ async function worker() {
 					expertCreationSuggestions.linked(answering.indexOf(office));
 					readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
 				},
-				onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+				onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
 				onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
 				onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
-				hello: {
+				hello: () => ({
 					type: "runner",
 					v: 1,
 					account,
@@ -40520,7 +41063,7 @@ async function worker() {
 					...hasOrca ? { orca: true } : {},
 					...hasDesktop ? { desktop: true } : {},
 					drive: true,
-					claude: claude.state(),
+					claude: claudeAtOpen,
 					starts: startPlaces(process.platform, hasOrca, hasDesktop),
 					hiddenStarts: true,
 					canCreateExpertsFromSuggestions: true,
@@ -40528,8 +41071,9 @@ async function worker() {
 					expertInstances: true,
 					sharesWhatExpertInstancesLearn: true,
 					employees: true,
-					employeeBuilder: true
-				}
+					employeeBuilder: true,
+					sessionSharing: chosenSharing
+				})
 			});
 		},
 		paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,

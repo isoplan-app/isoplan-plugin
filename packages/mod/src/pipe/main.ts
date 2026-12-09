@@ -5,7 +5,9 @@
 // As it starts, unless a newer version of the plugin is on disk, it puts this version's wake hook
 // and the runner's copy in place and starts the runner (startMachine), as the plugin's data layer
 // did, so a session that loads a new version brings the machine's runner up to it, and, in the
-// background, the desktop app this version names (src/install/app.ts). Then it relays
+// background, the desktop app this version names (src/install/app.ts). Meanwhile it asks the runner
+// for the session's notices (notices.ts, isoplan-app#469), and passes the answer on unless the runner
+// has already sent them with its hello. Then it relays
 // the runner's lines for the session to stdout. Claude Code ends it with the session; as a backstop
 // it also ends when stdout breaks or its parent process has gone (on POSIX an orphan is re-parented,
 // so a changed ppid means gone even if the old pid is reused).
@@ -23,6 +25,7 @@ import { managedDir, newestDataLayer, pluginDirsOf, pluginsDir, type Place } fro
 import { startRunner } from "../runner/start.js";
 import { alive } from "../wake/lock.js";
 import { relay } from "./client.js";
+import { askNotices } from "./notices.js";
 import { sessionEnv } from "./pipe.js";
 
 // How often it checks that its parent is still there.
@@ -45,7 +48,9 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   const parent = process.ppid;
   let isOut = true;
   process.stdout.on("error", () => (isOut = false));
+  let noticed = false; // the runner sent the session's notices with its hello, or newer handovers since
   const out = (line: DataLayerLine) => {
+    if (line.type === "notices" || line.type === "handovers-waiting") noticed = true;
     if (isOut) process.stdout.write(JSON.stringify(line) + "\n");
   };
   const goOn = () => isOut && process.ppid === parent && alive(parent);
@@ -58,9 +63,21 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   // An outdated copy installs nothing, so it never hands the wake hook and the runner back to older code.
   const outdated = (await newestDataLayer(place.plugins, self, cwd).catch(() => self)) !== self;
   // The desktop app installs in the background while the session runs (startMachine's `app`).
-  if (!outdated) await startMachine({ place, here, spawn: spawnHidden, log: (text) => out({ type: "log", text }), ...systemPlaces(), app: appComputer() }).started;
+  const started = outdated ? Promise.resolve(null) : startMachine({ place, here, spawn: spawnHidden, log: (text) => out({ type: "log", text }), ...systemPlaces(), app: appComputer() }).started;
 
   const io = nodeIo();
+  const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+  void config()
+    .then((c) => askNotices({ claudeDir, session, cwd, started, waitMs: c.noticesWaitSeconds * 1000, retryMs: c.runnerRetrySeconds * 1000, out: (line) => noticed || out(line) }))
+    .then((how) => {
+      if (how === "answered") return;
+      // A runner from before notices never sends them: the band shows none rather than wait for them.
+      if (how === "unanswered" && !noticed) out({ type: "notices", notices: [] });
+      out({ type: "log", text: how === "unanswered" ? "the runner doesn't give a session's notices yet" : "the runner didn't answer for the session's notices in time; they come once it does" });
+    })
+    .catch((err: unknown) => out({ type: "log", text: `couldn't ask for the session's notices: ${String((err as Error)?.message ?? err)}` }));
+  await started;
+
   const version = await fs
     .readFile(path.join(appDir, ".claude-plugin", "plugin.json"), "utf8")
     .then((text) => String((JSON.parse(text) as { version?: unknown }).version ?? "0.0.0"))
@@ -74,7 +91,7 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
     goOn,
     startRunner: () => startRunner({ claudeDir, spawn: spawnHidden }),
     say: said.say,
-    retryMs: async () => (await loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))).runnerRetrySeconds * 1000,
+    retryMs: async () => (await config()).runnerRetrySeconds * 1000,
   });
   await said.flushed();
   return 0;

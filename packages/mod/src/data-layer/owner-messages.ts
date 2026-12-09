@@ -55,14 +55,20 @@ export async function relayOwnerMessage(request: OwnerMessage, { detached, takes
   if (detached) return refuse("detached");
   if (!takes) return refuse("no-submit");
   emit({ type: "owner-message", session, text: request.text, file });
+  const taken = await takenFrom(file, take, sleep, waitMs);
+  if (!taken) return refuse("no-answer");
+  if (taken.taken) return { type: "reply", v: PROTOCOL_VERSION, id: request.id, kind: "owner-message", ...(taken.queued ? { queued: true as const } : {}) };
+  return refuse(taken.reason);
+}
+
+/** The hooks module's word on an owner-message line, from the file it names, once it is there; null when none came within `waitMs`. */
+export async function takenFrom(file: string, take: (file: string) => Promise<string | null>, sleep = wait, waitMs = TAKEN_WAIT_MS): Promise<MessageTaken | null> {
   for (let waited = 0; waited < waitMs; waited += POLL_MS) {
     await sleep(POLL_MS);
     const taken = parse(await take(file));
-    if (!taken) continue;
-    if (taken.taken) return { type: "reply", v: PROTOCOL_VERSION, id: request.id, kind: "owner-message", ...(taken.queued ? { queued: true as const } : {}) };
-    return refuse(taken.reason);
+    if (taken) return taken;
   }
-  return refuse("no-answer");
+  return null;
 }
 
 // The hooks module's word, or null while there is none it could have meant.

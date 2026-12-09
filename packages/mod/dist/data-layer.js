@@ -6850,6 +6850,9 @@ const HelloMessageSchema = object({
 * flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
 * it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
 * runner that didn't say it.
+* `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
+* config.json, or null while it takes the office's default. A runner that says it, either way, takes
+* the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6868,7 +6871,8 @@ const RunnerHelloMessageSchema = object({
 	sharesWhatExpertInstancesLearn: literal(true).optional(),
 	taskStarts: literal(true).optional(),
 	employees: literal(true).optional(),
-	employeeBuilder: literal(true).optional()
+	employeeBuilder: literal(true).optional(),
+	sessionSharing: boolean().nullable().optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -6988,6 +6992,14 @@ const ReplyMessageSchema = discriminatedUnion("kind", [
 		v: Version,
 		id: RequestId,
 		kind: literal("focus")
+	}),
+	object({
+		type: literal("reply"),
+		v: Version,
+		id: RequestId,
+		kind: literal("take-in-session"),
+		queued: literal(true).optional(),
+		notHere: literal(true).optional()
 	})
 ]);
 /**
@@ -9036,6 +9048,32 @@ const ASKS_ABOUT_NO_EMPLOYEE = [
 	"make-employee",
 	"list-job-templates"
 ];
+/**
+* An employee builder's agent's ask with one of its tools (see "Employee builder",
+* EmployeeBuilderAskSchema), by the runner's `id` for it, answered `employee-builder-answer`. The
+* tools are served from the runner's local MCP endpoint, and the office knows who asks from the
+* runner's link: that runner's person. `session`: the session that asked, so the office marks what
+* its agent changed. `employee`: the employee it is about, on every ask but `list-employees`,
+* `make-employee` and `list-job-templates`. Each tool runs only when the person tells the agent to.
+* Before it leaves, the runner secret-checks every text in `change-job`'s operation, `make-employee`'s
+* name and `say-stage`'s stages: on a match nothing is sent, and the tool tells the agent in words
+* which field matched.
+*/
+const EmployeeBuilderRequestMessageSchema = object({
+	type: literal("employee-builder-request"),
+	v: Version,
+	id: uuid(),
+	session: DrivenSessionId.optional(),
+	employee: EmployeeIdSchema.optional(),
+	ask: EmployeeBuilderAskSchema
+}).superRefine((message, context) => {
+	if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
+		code: "custom",
+		path: ["employee"],
+		message: `the employee ${message.ask.tool} is about`
+	});
+	fitsInOneMessage(message, context);
+});
 discriminatedUnion("type", [
 	HelloMessageSchema,
 	RunnerHelloMessageSchema,
@@ -9051,6 +9089,11 @@ discriminatedUnion("type", [
 	AskCheckMessageSchema,
 	AskedAckMessageSchema,
 	DrivenMessageSchema,
+	object({
+		type: literal("session-sharing-choice"),
+		v: Version,
+		on: boolean().nullable()
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9095,21 +9138,7 @@ discriminatedUnion("type", [
 	EmployeeStorageRequestMessageSchema,
 	EmployeeBuilderSessionStartedMessageSchema,
 	EmployeeCreationSuggestionBuildEndedMessageSchema,
-	object({
-		type: literal("employee-builder-request"),
-		v: Version,
-		id: uuid(),
-		session: DrivenSessionId.optional(),
-		employee: EmployeeIdSchema.optional(),
-		ask: EmployeeBuilderAskSchema
-	}).superRefine((message, context) => {
-		if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
-			code: "custom",
-			path: ["employee"],
-			message: `the employee ${message.ask.tool} is about`
-		});
-		fitsInOneMessage(message, context);
-	})
+	EmployeeBuilderRequestMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -9201,6 +9230,14 @@ const RequestMessageSchema = discriminatedUnion("kind", [
 		id: RequestId,
 		kind: literal("focus"),
 		handoff: HandoffId
+	}),
+	object({
+		type: literal("request"),
+		v: Version,
+		id: RequestId,
+		kind: literal("take-in-session"),
+		session: string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+		code: string().min(1).max(20)
 	})
 ]);
 /**
@@ -9263,12 +9300,21 @@ const HandOverReadyMessageSchema = object({
 	handoff: HandoffId,
 	to: Account
 });
-/** The sender's hand-over reached the room: `to` is the receiver the server found for the name given. */
+/**
+* The sender's hand-over reached the room: `to` is the receiver the server found for the name given.
+* `notice` (isoplan-app#466), from a server that sends it: how the receiver is told, or, when the
+* office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
+* the link that invites them to join the office, while it is the sender's to pass on (the email
+* didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
+* session's transcript.
+*/
 const HandedOverMessageSchema = object({
 	type: literal("handed-over"),
 	v: Version,
 	handoff: HandoffId,
-	to: Account
+	to: Account,
+	notice: string().min(1).max(2e3).optional(),
+	invite: string().min(1).max(2e3).optional()
 });
 /**
 * Where a question asked of the room stands (#49), sent in answer to ask-room and ask-check, and
@@ -9322,6 +9368,67 @@ const AskRightsMessageSchema = object({
 	room: string().min(1),
 	owner: Account,
 	granted: boolean()
+});
+/**
+* The handovers of a runner's person (isoplan-app#466), the whole list each time: sent to each of
+* their runners after its hello, and whenever one of them changes. `waiting`: offered to them by
+* someone else, not taken yet, with the take code, the giver's name and the project (repo) it is in,
+* for the status line of their sessions, and `linkSecret`, from which the runner makes the key of
+* each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
+* that key opens the page, and takes the handover there, for that session alone, while it waits;
+* and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
+* changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+* (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
+* after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
+* room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+* Sent only to a runner whose hello says `sessionSharing`.
+*/
+const HandoversMessageSchema = object({
+	type: literal("handovers"),
+	v: Version,
+	waiting: array(object({
+		id: HandoffId,
+		from: string(),
+		code: string().min(1).max(20),
+		project: string().min(1).max(500),
+		linkSecret: string().min(16).max(200),
+		task: boolean(),
+		repos: array(HandoffRepoSchema.pick({
+			path: true,
+			remote: true
+		})).max(100).optional()
+	})).max(500),
+	given: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		open: boolean(),
+		takenAt: string().optional()
+	})).max(500),
+	took: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		room: string().min(1),
+		owner: Account,
+		granted: boolean()
+	})).max(500)
+});
+/**
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
+* their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
+* and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
+* offices, and `required` when every office on the server requires it. Sent to each runner first,
+* at once after its hello, before anything else, so a runner that hears something else first, or
+* nothing, knows the server is from before; and again whenever it changes. With `set`, the person
+* chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
+* to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+*/
+const SessionSharingMessageSchema = object({
+	type: literal("session-sharing"),
+	v: Version,
+	default: boolean(),
+	required: boolean(),
+	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
+	set: boolean().optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -10564,6 +10671,8 @@ discriminatedUnion("type", [
 	DropMessageSchema,
 	AskedMessageSchema,
 	AskRightsMessageSchema,
+	HandoversMessageSchema,
+	SessionSharingMessageSchema,
 	DriveMessageSchema,
 	DrivePolicyMessageSchema,
 	ExpertRightsMessageSchema,
@@ -10719,6 +10828,7 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -10749,7 +10859,8 @@ function isWebSocketUrl(value) {
 async function readJson$1(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
-		const value = JSON.parse(await io.read(p));
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
 		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 	} catch (err) {
 		if (optional) return {};
@@ -12619,14 +12730,14 @@ async function writeLog(file, text) {
 }
 //#endregion
 //#region src/pipe/client.ts
-const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleepFor$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const HELD = {
 	"held-off": "Isoplan's runner is holding off for now (runner.log says why), so this session isn't reported until it starts again",
 	"not-installed": "Isoplan's runner isn't installed here, so this session isn't reported; run the plugin's install script"
 };
 /** Relays the runner's lines for the session until it is superseded or should stop. */
 async function relay(o) {
-	const sleep = o.sleep ?? sleepFor;
+	const sleep = o.sleep ?? sleepFor$1;
 	const readInfo = o.readInfo ?? readPipeInfo;
 	let down = false;
 	let held = null;
@@ -12682,6 +12793,43 @@ async function relay(o) {
 	return "stopped";
 }
 //#endregion
+//#region src/pipe/notices.ts
+const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Asks once the runner can be reached: `answered`, `unanswered` by a runner from before notices, or `timed-out`. */
+async function askNotices(o) {
+	const now = o.now ?? Date.now;
+	const sleep = o.sleep ?? sleepFor;
+	const readInfo = o.readInfo ?? readPipeInfo;
+	const began = now();
+	for (let tries = 0;; tries++) {
+		const info = await readInfo(o.claudeDir);
+		let answer = null;
+		const socket = info && await openPipe(info, (value) => {
+			const line = value;
+			if (line?.type === "notices" && Array.isArray(line.notices)) answer = line;
+		});
+		if (socket && info) {
+			await new Promise((resolve) => {
+				socket.on("close", () => resolve());
+				writeLine(socket, {
+					type: "notices",
+					v: 1,
+					token: info.token,
+					session: o.session,
+					cwd: o.cwd
+				});
+			});
+			if (!answer) return "unanswered";
+			o.out(answer);
+			return "answered";
+		}
+		if (tries === 0) await o.started;
+		const left = o.waitMs - (now() - began);
+		if (left <= 0) return "timed-out";
+		await sleep(Math.min(o.retryMs, left));
+	}
+}
+//#endregion
 //#region src/pipe/main.ts
 const PARENT_CHECK_MS = 5e3;
 const value$1 = (argv, flag) => {
@@ -12700,7 +12848,9 @@ async function pipeMain(argv, appDir) {
 	const parent = process.ppid;
 	let isOut = true;
 	process.stdout.on("error", () => isOut = false);
+	let noticed = false;
 	const out = (line) => {
+		if (line.type === "notices" || line.type === "handovers-waiting") noticed = true;
 		if (isOut) process.stdout.write(JSON.stringify(line) + "\n");
 	};
 	const goOn = () => isOut && process.ppid === parent && alive(parent);
@@ -12713,7 +12863,7 @@ async function pipeMain(argv, appDir) {
 		pluginDirs: pluginDirsOf(process.env)
 	};
 	const self = path.join(here, "data-layer.js");
-	if (!(await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self)) await startMachine({
+	const started = await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self ? Promise.resolve(null) : startMachine({
 		place,
 		here,
 		spawn: spawnHidden,
@@ -12725,6 +12875,30 @@ async function pipeMain(argv, appDir) {
 		app: appComputer()
 	}).started;
 	const io = nodeIo();
+	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	config().then((c) => askNotices({
+		claudeDir,
+		session,
+		cwd,
+		started,
+		waitMs: c.noticesWaitSeconds * 1e3,
+		retryMs: c.runnerRetrySeconds * 1e3,
+		out: (line) => noticed || out(line)
+	})).then((how) => {
+		if (how === "answered") return;
+		if (how === "unanswered" && !noticed) out({
+			type: "notices",
+			notices: []
+		});
+		out({
+			type: "log",
+			text: how === "unanswered" ? "the runner doesn't give a session's notices yet" : "the runner didn't answer for the session's notices in time; they come once it does"
+		});
+	}).catch((err) => out({
+		type: "log",
+		text: `couldn't ask for the session's notices: ${String(err?.message ?? err)}`
+	}));
+	await started;
 	const version = await fs.readFile(path.join(appDir, ".claude-plugin", "plugin.json"), "utf8").then((text) => String(JSON.parse(text).version ?? "0.0.0")).catch(() => "0.0.0");
 	const said = sessionLog(claudeDir, session);
 	await relay({
@@ -12747,7 +12921,7 @@ async function pipeMain(argv, appDir) {
 			spawn: spawnHidden
 		}),
 		say: said.say,
-		retryMs: async () => (await loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))).runnerRetrySeconds * 1e3
+		retryMs: async () => (await config()).runnerRetrySeconds * 1e3
 	});
 	await said.flushed();
 	return 0;

@@ -106,3 +106,11 @@ test("menu: sessions: only a headless one can be closed, a driven one closed or 
     { type: "normal", label: "bg (headless)", enabled: false },
   ]);
 });
+
+test("menu: session sharing turns the other way from the menu, unless an office requires it on (isoplan-app#466)", () => {
+  expect(trayMenu(input({ sharing: { on: true, required: false, some: false } }))).toContainEqual({ type: "normal", label: "Sessions are shared · stop sharing", action: "sharing" });
+  expect(trayMenu(input({ sharing: { on: false, required: false, some: false } }))).toContainEqual({ type: "normal", label: "Sessions aren't shared · share them", action: "sharing" });
+  expect(trayMenu(input({ sharing: { on: true, required: true, some: false } }))).toContainEqual({ type: "normal", label: "Sessions are shared: the office requires it", enabled: false });
+  // Offices differ: the person's own choice, and that some require it anyway.
+  expect(trayMenu(input({ sharing: { on: false, required: false, some: true } }))).toContainEqual({ type: "normal", label: "Sessions aren't shared · share them (some offices require it)", action: "sharing" });
+});

@@ -6903,6 +6903,9 @@ const HelloMessageSchema = object({
 * flowcharts, and starts employee builder sessions, in the messages of "Employee builder". It says
 * it only beside `expertInstances`, `employees` and `drive`. The server sends none of them to a
 * runner that didn't say it.
+* `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
+* config.json, or null while it takes the office's default. A runner that says it, either way, takes
+* the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -6921,7 +6924,8 @@ const RunnerHelloMessageSchema = object({
 	sharesWhatExpertInstancesLearn: literal(true).optional(),
 	taskStarts: literal(true).optional(),
 	employees: literal(true).optional(),
-	employeeBuilder: literal(true).optional()
+	employeeBuilder: literal(true).optional(),
+	sessionSharing: boolean().nullable().optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -7041,6 +7045,14 @@ const ReplyMessageSchema = discriminatedUnion("kind", [
 		v: Version,
 		id: RequestId,
 		kind: literal("focus")
+	}),
+	object({
+		type: literal("reply"),
+		v: Version,
+		id: RequestId,
+		kind: literal("take-in-session"),
+		queued: literal(true).optional(),
+		notHere: literal(true).optional()
 	})
 ]);
 /**
@@ -9089,6 +9101,32 @@ const ASKS_ABOUT_NO_EMPLOYEE = [
 	"make-employee",
 	"list-job-templates"
 ];
+/**
+* An employee builder's agent's ask with one of its tools (see "Employee builder",
+* EmployeeBuilderAskSchema), by the runner's `id` for it, answered `employee-builder-answer`. The
+* tools are served from the runner's local MCP endpoint, and the office knows who asks from the
+* runner's link: that runner's person. `session`: the session that asked, so the office marks what
+* its agent changed. `employee`: the employee it is about, on every ask but `list-employees`,
+* `make-employee` and `list-job-templates`. Each tool runs only when the person tells the agent to.
+* Before it leaves, the runner secret-checks every text in `change-job`'s operation, `make-employee`'s
+* name and `say-stage`'s stages: on a match nothing is sent, and the tool tells the agent in words
+* which field matched.
+*/
+const EmployeeBuilderRequestMessageSchema = object({
+	type: literal("employee-builder-request"),
+	v: Version,
+	id: uuid(),
+	session: DrivenSessionId.optional(),
+	employee: EmployeeIdSchema.optional(),
+	ask: EmployeeBuilderAskSchema
+}).superRefine((message, context) => {
+	if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
+		code: "custom",
+		path: ["employee"],
+		message: `the employee ${message.ask.tool} is about`
+	});
+	fitsInOneMessage(message, context);
+});
 discriminatedUnion("type", [
 	HelloMessageSchema,
 	RunnerHelloMessageSchema,
@@ -9104,6 +9142,11 @@ discriminatedUnion("type", [
 	AskCheckMessageSchema,
 	AskedAckMessageSchema,
 	DrivenMessageSchema,
+	object({
+		type: literal("session-sharing-choice"),
+		v: Version,
+		on: boolean().nullable()
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9148,21 +9191,7 @@ discriminatedUnion("type", [
 	EmployeeStorageRequestMessageSchema,
 	EmployeeBuilderSessionStartedMessageSchema,
 	EmployeeCreationSuggestionBuildEndedMessageSchema,
-	object({
-		type: literal("employee-builder-request"),
-		v: Version,
-		id: uuid(),
-		session: DrivenSessionId.optional(),
-		employee: EmployeeIdSchema.optional(),
-		ask: EmployeeBuilderAskSchema
-	}).superRefine((message, context) => {
-		if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
-			code: "custom",
-			path: ["employee"],
-			message: `the employee ${message.ask.tool} is about`
-		});
-		fitsInOneMessage(message, context);
-	})
+	EmployeeBuilderRequestMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -9254,6 +9283,14 @@ const RequestMessageSchema = discriminatedUnion("kind", [
 		id: RequestId,
 		kind: literal("focus"),
 		handoff: HandoffId
+	}),
+	object({
+		type: literal("request"),
+		v: Version,
+		id: RequestId,
+		kind: literal("take-in-session"),
+		session: string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
+		code: string().min(1).max(20)
 	})
 ]);
 /**
@@ -9316,12 +9353,21 @@ const HandOverReadyMessageSchema = object({
 	handoff: HandoffId,
 	to: Account
 });
-/** The sender's hand-over reached the room: `to` is the receiver the server found for the name given. */
+/**
+* The sender's hand-over reached the room: `to` is the receiver the server found for the name given.
+* `notice` (isoplan-app#466), from a server that sends it: how the receiver is told, or, when the
+* office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
+* the link that invites them to join the office, while it is the sender's to pass on (the email
+* didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
+* session's transcript.
+*/
 const HandedOverMessageSchema = object({
 	type: literal("handed-over"),
 	v: Version,
 	handoff: HandoffId,
-	to: Account
+	to: Account,
+	notice: string().min(1).max(2e3).optional(),
+	invite: string().min(1).max(2e3).optional()
 });
 /**
 * Where a question asked of the room stands (#49), sent in answer to ask-room and ask-check, and
@@ -9375,6 +9421,67 @@ const AskRightsMessageSchema = object({
 	room: string().min(1),
 	owner: Account,
 	granted: boolean()
+});
+/**
+* The handovers of a runner's person (isoplan-app#466), the whole list each time: sent to each of
+* their runners after its hello, and whenever one of them changes. `waiting`: offered to them by
+* someone else, not taken yet, with the take code, the giver's name and the project (repo) it is in,
+* for the status line of their sessions, and `linkSecret`, from which the runner makes the key of
+* each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
+* that key opens the page, and takes the handover there, for that session alone, while it waits;
+* and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
+* changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+* (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
+* after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
+* room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+* Sent only to a runner whose hello says `sessionSharing`.
+*/
+const HandoversMessageSchema = object({
+	type: literal("handovers"),
+	v: Version,
+	waiting: array(object({
+		id: HandoffId,
+		from: string(),
+		code: string().min(1).max(20),
+		project: string().min(1).max(500),
+		linkSecret: string().min(16).max(200),
+		task: boolean(),
+		repos: array(HandoffRepoSchema.pick({
+			path: true,
+			remote: true
+		})).max(100).optional()
+	})).max(500),
+	given: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		open: boolean(),
+		takenAt: string().optional()
+	})).max(500),
+	took: array(object({
+		id: HandoffId,
+		session: string().min(1),
+		room: string().min(1),
+		owner: Account,
+		granted: boolean()
+	})).max(500)
+});
+/**
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
+* their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
+* and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
+* offices, and `required` when every office on the server requires it. Sent to each runner first,
+* at once after its hello, before anything else, so a runner that hears something else first, or
+* nothing, knows the server is from before; and again whenever it changes. With `set`, the person
+* chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
+* to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+*/
+const SessionSharingMessageSchema = object({
+	type: literal("session-sharing"),
+	v: Version,
+	default: boolean(),
+	required: boolean(),
+	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
+	set: boolean().optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -10617,6 +10724,8 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	DropMessageSchema,
 	AskedMessageSchema,
 	AskRightsMessageSchema,
+	HandoversMessageSchema,
+	SessionSharingMessageSchema,
 	DriveMessageSchema,
 	DrivePolicyMessageSchema,
 	ExpertRightsMessageSchema,
@@ -10819,6 +10928,7 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -10849,7 +10959,8 @@ function isWebSocketUrl(value) {
 async function readJson(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
-		const value = JSON.parse(await io.read(p));
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
 		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 	} catch (err) {
 		if (optional) return {};
@@ -10894,6 +11005,17 @@ function handOverOffice(taking, picked, refused, label) {
 		...taking[0],
 		several
 	} : { refused };
+}
+//#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
 }
 //#endregion
 //#region src/handoff/taken-office.ts
@@ -11422,7 +11544,7 @@ function machineHomeIo(workspaceRepos, names = null, machine = os.hostname(), st
 /**
 * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
 * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
-* no fresh copy, why nothing is sent.
+* no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
 */
 async function commandHome(folder, io, list) {
 	const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
@@ -11430,7 +11552,10 @@ async function commandHome(folder, io, list) {
 	const { projects, workspace } = await candidatesOf(folder, io);
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
-	return { refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.` };
+	return {
+		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.`,
+		unlisted: true
+	};
 }
 //#endregion
 //#region src/data-layer/remote-names.ts
@@ -12552,6 +12677,73 @@ async function resolved(run, cwd, ref, timeoutMs) {
 	return r.code === 0 ? r.stdout.trim() : null;
 }
 /**
+* Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): the repo it is in has uncommitted
+* changes to tracked files. Untracked files don't count: switching branches leaves them be. Null
+* when it has none, or `cwd` isn't in a repo. For an office that doesn't say which repos the
+* handover checks out; uncommittedFor when it does.
+*/
+async function uncommittedHere(run, cwd, timeoutMs) {
+	return uncommittedIn(run, cwd, timeoutMs, false);
+}
+/**
+* Why /isoplan:take changes nothing in `cwd` (isoplan-app#466): a repo the handover checks out
+* there (checkoutHere) has uncommitted changes to tracked files: the folder's own repo, when the
+* handover has one, and each of its repos under the folder that is there already. Changes in any
+* other repo, the folder's own included when the handover doesn't check it out, don't count, nor do
+* untracked files. Asked once the code is looked up, before anything changes and before the office
+* marks the code used, so the handover still waits.
+*/
+async function uncommittedFor(run, cwd, repos, timeoutMs, names = null) {
+	const subs = repos.filter((r) => r.path !== ".");
+	const { at, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+	if (repos.some((r) => r.path === ".") && at) {
+		const own = await uncommittedIn(run, base, timeoutMs, false);
+		if (own) return own;
+	}
+	for (const sub of subs) {
+		if (badPath(sub.path)) continue;
+		const why = await uncommittedIn(run, path.join(base, sub.path), timeoutMs, true);
+		if (why) return why;
+	}
+	return null;
+}
+async function uncommittedIn(run, dir, timeoutMs, own) {
+	if (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd: dir,
+		timeoutMs
+	});
+	if (top.code !== 0 || own && pathKey(top.stdout.trim()) !== pathKey(dir)) return null;
+	const status = await run([
+		"status",
+		"--porcelain",
+		"--untracked-files=no"
+	], {
+		cwd: dir,
+		timeoutMs
+	});
+	if (status.code !== 0) return `git status failed in ${top.stdout.trim()}, so the handover wasn't taken: ${tail(status.stderr)}`;
+	if (!status.stdout.trim()) return null;
+	return `${top.stdout.trim()} has uncommitted changes to tracked files, so the handover wasn't taken and nothing was changed. Commit or stash them first, then take it again.`;
+}
+async function takeFolder(run, cwd, subs, timeoutMs, names) {
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	const at = top.code === 0 ? top.stdout.trim() : null;
+	let inside;
+	for (const sub of at ? subs : []) {
+		if (pathKey(path.join(aboveOf(at, sub.path), sub.path)) !== pathKey(at)) continue;
+		if (await remoteFor(await remotesOf(run, at, timeoutMs), sub.remote, names)) inside = sub;
+	}
+	return {
+		at,
+		inside,
+		base: inside ? aboveOf(at, inside.path) : at ?? cwd
+	};
+}
+/**
 * The shortcut's checkout (/isoplan:take): the handoff's branch in the session's own folder, fetched
 * from the remote there that is the handoff's, with the repo's hooks off. A folder with uncommitted
 * changes to tracked files is left as it is, rather than carrying them over. A local branch of that
@@ -12568,6 +12760,7 @@ async function resolved(run, cwd, ref, timeoutMs) {
 async function checkoutHere(run, cwd, handoff, folder, timeoutMs, { cloneFrom = onTheWire, names = null } = {}) {
 	const repo = handoff.repos.find((r) => r.path === ".");
 	const subs = byDepth(handoff.repos.filter((r) => r.path !== "."));
+	const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
 	const refused = (output, remote = null) => ({
 		failures: [{
 			step: "checkout",
@@ -12576,17 +12769,6 @@ async function checkoutHere(run, cwd, handoff, folder, timeoutMs, { cloneFrom = 
 		remote,
 		dir: at ?? cwd
 	});
-	const top = await run(["rev-parse", "--show-toplevel"], {
-		cwd,
-		timeoutMs
-	});
-	const at = top.code === 0 ? top.stdout.trim() : null;
-	let inside;
-	for (const sub of at ? subs : []) {
-		if (pathKey(path.join(aboveOf(at, sub.path), sub.path)) !== pathKey(at)) continue;
-		if (await remoteFor(await remotesOf(run, at, timeoutMs), sub.remote, names)) inside = sub;
-	}
-	const base = inside ? aboveOf(at, inside.path) : at ?? cwd;
 	let remote = null;
 	if (repo) {
 		const own = at ? await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names) : {
@@ -12843,6 +13025,7 @@ async function officeHere(cwd, argv) {
 	const { offices, picked } = await officesNamed(argv);
 	const taking = [];
 	let refused = "";
+	let unlisted = true;
 	for (const office of offices) {
 		const here = await commandHome(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)), {
 			file: approvedPath(claudeDir, office.server),
@@ -12853,10 +13036,67 @@ async function officeHere(cwd, argv) {
 			office,
 			home: here.home
 		});
-		else refused ||= here.refused;
+		else {
+			refused ||= here.refused;
+			unlisted &&= here.unlisted === true;
+		}
 	}
 	const chosen = handOverOffice(taking, picked, refused, (o) => o.label);
-	return "refused" in chosen ? stop(chosen.refused) : chosen;
+	if ("refused" in chosen) stop(!taking.length && unlisted ? `${chosen.refused} ${APPROVE_HINT}` : chosen.refused);
+	return chosen;
+}
+const APPROVE_HINT = "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.";
+/**
+* approve-repo [--office <label>] [--repo <name>] [--add-to <office>]: adds the repo this session
+* hands over from to the office, as the Repos panel would, so a hand-over from it can go
+* (isoplan-app#466): the repo the session is in, or in a folder of several repos, the one `--repo`
+* names. A server with several offices asks which one with `--add-to`. The office allows it for an
+* admin alone, and tells anyone else which admins to ask. The office's list it answers with is kept
+* as this machine's copy.
+*/
+async function approveRepoCommand(argv) {
+	const config = await loadOwnConfig();
+	const { offices, picked } = await officesNamed(argv);
+	const office = picked ?? (offices.length === 1 ? offices[0] : stop(`More than one office is set up: run approve-repo again with --office "<label>", one of ${offices.map((o) => o.label).join(", ")}.`));
+	const { projects, workspace } = await candidatesOf(sessionDir(), machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
+	const named = flag(argv, "--repo");
+	const project = !workspace ? projects[0] ?? stop("This folder isn't in a git repo, so there is no repo to add to the office.") : named === null ? stop(`This folder has several repos: ${projects.map((p) => p.name).join(", ")}. Ask which one to add, then run approve-repo again with --repo "<name>".`) : projects.find((p) => p.name.toLowerCase() === named.toLowerCase() || p.id.toLowerCase() === named.toLowerCase()) ?? stop(`"${named}" isn't one of the repos in this folder: ${projects.map((p) => p.name).join(", ")}.`);
+	const addTo = flag(argv, "--add-to");
+	let token;
+	try {
+		token = await (await pairingWith(office.server)).token(false);
+	} catch (err) {
+		stop(err instanceof PairingRefused ? err.message : String(err));
+	}
+	const answer = await fetch(httpUrl(office.server, "/repos/approve"), {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			...token ? { authorization: `Bearer ${token}` } : {}
+		},
+		body: JSON.stringify({
+			project: project.id,
+			...addTo ? { office: addTo } : {}
+		}),
+		signal: AbortSignal.timeout(ANSWER_MS)
+	}).catch(() => null);
+	if (!answer) return stop(`The office server at ${office.server} couldn't be reached.`);
+	const body = await answer.json().catch(() => ({}));
+	if (answer.status === 401) stop(NEEDS_PAIRING);
+	if (answer.status === 400 && Array.isArray(body.offices)) stop(`${addTo ? `"${addTo}" isn't one of the offices` : "There are several offices"} at ${office.server}: ${body.offices.join(", ")}. Ask which one to add ${project.id} to, then run approve-repo again with --add-to "<office>".`);
+	if (answer.status !== 200 || typeof body.version !== "string" || !Array.isArray(body.repos)) stop(`The office server says: ${typeof body.error === "string" ? body.error : `it answered ${answer.status}`}`);
+	const now = Date.now();
+	const file = approvedPath(claudeDir, office.server);
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs.writeFile(file, `${JSON.stringify({
+		server: office.server,
+		version: body.version,
+		repos: body.repos,
+		fetched: now,
+		checked: now
+	}, null, 2)}
+`, { mode: 384 });
+	return `${project.id} is in the ${addTo ? `${addTo} office at ${office.label}` : `${office.label} office`} now. Run the hand-over again.`;
 }
 /** Which repos under `cwd` a handoff may take: the office's alone, by this machine's fresh copy of its list. */
 async function takesHere(server) {
@@ -13037,8 +13277,16 @@ async function handOverCommand(argv) {
 		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
 		const what = task ? "Spun off, with its new task," : "Handed over";
 		const carryOn = task ? " This session carries on with its own work." : "";
-		if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}. Open it from the floor with Take handoff, or copy its prompt there into a session you have.${carryOn}`;
-		return `${what} to ${name}, on ${branch}${inRepos}. They will see a Take handoff button on the floor.${carryOn}`;
+		const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
+		if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}.${carryOn} Take it from a new session in ${home.name}, or open ${page}.`;
+		const { notice, invite } = answer;
+		const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
+		if (inviteFile) {
+			await fs.mkdir(outDir(id), { recursive: true });
+			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
+		}
+		const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
+		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
 	} finally {
 		await link.close();
 	}
@@ -13046,7 +13294,8 @@ async function handOverCommand(argv) {
 /**
 * The project of the room `code` takes into (POST <server>/handoff-room), which the take says hello
 * from: whatever folder the session is in, its own id isn't sent, and the session joins that room
-* (#91); or what the office said when it doesn't know the code.
+* (#91); and the repos the handover checks out, when the office says (isoplan-app#466); or what the
+* office said when it doesn't know the code.
 */
 async function roomOf(server, code, cwd) {
 	const pairing = await pairingWith(server);
@@ -13076,7 +13325,14 @@ async function roomOf(server, code, cwd) {
 	const body = await answer.json().catch(() => ({}));
 	if (answer.status === 401) return { unknown: NEEDS_PAIRING };
 	if (answer.status !== 200 || typeof body.project !== "string") return { unknown: `The office server says: ${typeof body.error === "string" ? body.error : `it answered ${answer.status}`}` };
-	return { project: body.project };
+	const repos = HandoffRepoSchema.pick({
+		path: true,
+		remote: true
+	}).array().safeParse(body.repos);
+	return {
+		project: body.project,
+		...repos.success && { repos: repos.data }
+	};
 }
 async function takeCommand(argv) {
 	const code = (argv[0] ?? "").trim();
@@ -13086,13 +13342,21 @@ async function takeCommand(argv) {
 	const timeoutMs = (await settings()).gitTimeoutSeconds * 1e3;
 	const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
 	const config = await loadOwnConfig();
+	const looked = /* @__PURE__ */ new Map();
 	const room = await findRoom(offices, picked, code, {
-		ask: (o, c) => roomOf(o.server, c, cwd),
+		ask: async (o, c) => {
+			const answer = await roomOf(o.server, c, cwd);
+			if ("project" in answer) looked.set(o, answer.repos);
+			return answer;
+		},
 		takes: async (o, project) => !!(await cachedRepos(approvedPath(claudeDir, o.server), o.server, config.approvedMaxAgeMinutes * 6e4))?.has(project.toLowerCase()),
 		label: (o) => o.label
 	});
 	if ("refused" in room) stop(room.refused);
 	const { office, project } = room;
+	const repos = looked.get(office);
+	const uncommitted = repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
+	if (uncommitted) stop(uncommitted);
 	const { link, answer } = await exchange(office.server, cwd, {
 		type: "take",
 		v: 1,
@@ -13133,7 +13397,7 @@ async function takeCommand(argv) {
 			`You have taken Isoplan spin-off ${handoff.id}: a new task of your own, and this session has it now.`,
 			checkout,
 			...setupNote,
-			"To ask the session it came from a question, use the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins); it carries on with its own work.",
+			"Read your task and its brief below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything; that session carries on with its own work.",
 			"",
 			"Your task:",
 			"",
@@ -13147,7 +13411,7 @@ async function takeCommand(argv) {
 			`You have taken Isoplan handoff ${handoff.id}, and this session has the work now.`,
 			checkout,
 			...setupNote,
-			"To ask the session it came from a question, use the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins).",
+			"Read the brief below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything.",
 			"",
 			"The brief:",
 			"",
@@ -13160,7 +13424,7 @@ async function takeCommand(argv) {
 async function main(argv) {
 	const [command, ...rest] = argv;
 	try {
-		const out = command === "prepare" ? await prepareCommand(rest) : command === "hand-over" ? await handOverCommand(rest) : command === "take" ? await takeCommand(rest) : stop("usage: handoff.js prepare | hand-over | take");
+		const out = command === "prepare" ? await prepareCommand(rest) : command === "hand-over" ? await handOverCommand(rest) : command === "take" ? await takeCommand(rest) : command === "approve-repo" ? await approveRepoCommand(rest) : stop("usage: handoff.js prepare | hand-over | take | approve-repo");
 		process.stdout.write(out + "\n");
 		return 0;
 	} catch (err) {
