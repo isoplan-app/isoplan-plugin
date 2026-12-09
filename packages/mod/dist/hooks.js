@@ -254,6 +254,21 @@ function steeredText(a) {
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
 const SUPERSEDED_RECHECK_MS = 6e4;
 //#endregion
+//#region src/hooks/band.ts
+function bandRows(s) {
+	if (!s.known) return s.held ? [] : [{ kind: "starting" }];
+	return s.waiting.map((w) => ({
+		kind: w.here && !s.turned ? "take" : "elsewhere",
+		...w
+	}));
+}
+const STARTING_TEXT = "Isoplan is starting…";
+/** Before the row's Take it and See summary. */
+const takeText = (w) => `Handover from ${w.from} · ${w.repo} · `;
+const elsewhereText = (w) => `Handover from ${w.from} waiting: start a new session in ${w.repo} to take it`;
+const TAKE_LABEL = "Take it";
+const SUMMARY_LABEL = "See summary";
+//#endregion
 //#region src/hooks/register.ts
 const RETRY_CAP_MS = 3e4;
 const STABLE_MS = 6e4;
@@ -297,8 +312,10 @@ let toolName = null;
 let toolAdded = false;
 const mayAsk = /* @__PURE__ */ new Map();
 const waitingHandovers = /* @__PURE__ */ new Map();
+let noticesKnown = false;
+let runnerHeld = false;
+const taking = /* @__PURE__ */ new Set();
 let turned = false;
-let takesMessages = false;
 const expertRights = /* @__PURE__ */ new Map();
 let expertToolName = null;
 let expertListed = null;
@@ -430,6 +447,7 @@ function register(on) {
 			return r;
 		}
 	}).catch(($, e, next) => next(e));
+	on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
 }
 async function askBoth($, e, next) {
 	const ran = next(e);
@@ -645,7 +663,6 @@ async function run($) {
 	let failures = 0;
 	const since = await $.clock.now();
 	const can = [...await submits($) ? ["--messages"] : [], ...await endsTurns($) ? ["--ends-turns"] : []];
-	takesMessages = can.includes("--messages");
 	for (;;) {
 		if (!await isThere($, script)) {
 			updated = true;
@@ -656,6 +673,9 @@ async function run($) {
 		const cwd = await $.session.cwd();
 		if (session !== running) {
 			turned = false;
+			noticesKnown = false;
+			waitingHandovers.clear();
+			redraw($);
 			notes.clear();
 			reports.clear();
 			leadQuestions.clear();
@@ -783,6 +803,8 @@ function handle($, text) {
 			openExpertSetUpOffers.clear();
 			openEmployeeCreationSuggestions.clear();
 			show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
+			runnerHeld = line.state === "down" && !!line.held;
+			redraw($);
 			break;
 		case "title-ask":
 			writeTitle($, line);
@@ -843,7 +865,11 @@ function handle($, text) {
 			break;
 		case "handovers-waiting":
 			waitingHandovers.set(line.server, line.waiting);
-			show($, statusText());
+			noticesKnown = true;
+			redraw($);
+			break;
+		case "notices":
+			noticesCame($, line);
 			break;
 		case "expert-rights":
 			expertRights.set(line.server ?? "", line.experts);
@@ -940,25 +966,89 @@ function statusText() {
 		linked.add(suggestion.id);
 		parts.push(expertCreationSuggestionStatusLineText(suggestion));
 	}
-	for (const waiting of waitingHandovers.values()) for (const w of waiting) {
-		const fresh = w.here && !turned;
-		parts.push(handoverWaitingText(w, fresh, fresh && takesMessages ? w.link ?? null : null));
-	}
 	return parts.length ? `Isoplan: ${parts.join(" · ")}` : void 0;
-}
-/**
-* The status line's words for a handover waiting for this session's person (isoplan-app#466): in a
-* brand-new session in its repo (`fresh`), the link that takes it, or the command where there is
-* none; anywhere else, where to take it.
-*/
-function handoverWaitingText(waiting, fresh, link) {
-	if (fresh) return link ? `Handover from ${waiting.from} · take it: ${link}` : `Handover from ${waiting.from}: /isoplan:take ${waiting.code}`;
-	return `Handover from ${waiting.from}: start a new session in ${waiting.repo} to take it`;
 }
 function hadTurn($) {
 	if (turned) return;
 	turned = true;
-	if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) show($, statusText());
+	if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) redraw($);
+}
+function noticesCame($, line) {
+	waitingHandovers.clear();
+	for (const notice of line.notices) {
+		if (notice.kind !== "handover-waiting") continue;
+		const { kind: _, server, ...waiting } = notice;
+		waitingHandovers.set(server, [...waitingHandovers.get(server) ?? [], waiting]);
+	}
+	noticesKnown = true;
+	redraw($);
+}
+function redraw($) {
+	try {
+		$.ui.invalidate("ui.render");
+	} catch {}
+}
+function band($, e, next) {
+	const rows = bandRows({
+		known: noticesKnown,
+		held: runnerHeld,
+		turned,
+		waiting: [...waitingHandovers.values()].flat()
+	});
+	if (e.props.hasSurvey || !rows.length) return next(e);
+	const { Box, Text, Button, Link } = $.ui.resolve(e);
+	return Box({
+		flexDirection: "column",
+		children: rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
+			if (row.kind === "starting") return Text({
+				dimColor: true,
+				children: [STARTING_TEXT]
+			});
+			if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row)] });
+			return Box({
+				key: `handover-${row.code}`,
+				flexDirection: "row",
+				children: [
+					Text({ children: [takeText(row)] }),
+					Button({
+						key: `take-${row.code}`,
+						label: TAKE_LABEL,
+						variant: "primary",
+						onPress: () => void takeHere($, row.code)
+					}),
+					...row.link ? [Text({ children: [" ", Link({
+						href: row.link,
+						label: SUMMARY_LABEL
+					})] })] : []
+				]
+			});
+		})
+	});
+}
+async function takeHere($, code) {
+	if (taking.has(code)) return;
+	taking.add(code);
+	try {
+		const cwd = await $.session.cwd();
+		const r = await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--take",
+			code
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+		if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
+	} catch (err) {
+		$.ui.log(`Isoplan: the handover couldn't be taken (${message(err)}): type /isoplan:take ${code}`);
+	} finally {
+		taking.delete(code);
+	}
 }
 /** The status line's words for an employee creation suggestion: its skill's, or a prompt's job. */
 const employeeCreationSuggestionText = (suggestion) => `${suggestion.skill ? `Your /${suggestion.skill}` : "This job"} could run on its own · make an employee: ${suggestion.url}`;
@@ -2055,4 +2145,4 @@ async function isThere($, file) {
 }
 const message = (err) => String(err && err.message || err);
 //#endregion
-export { employeeCreationSuggestionText, expertToolDescription, handoverWaitingText, register };
+export { employeeCreationSuggestionText, expertToolDescription, register };

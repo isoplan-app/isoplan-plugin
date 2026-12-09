@@ -10137,7 +10137,7 @@ const HandoversMessageSchema = object({
 	})).max(500)
 });
 /**
-* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0015): whether
+* Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
 * their sessions go into its offices unless their machine says otherwise (`default`, from the plan),
 * and which offices an admin requires it on in: `requiredRepos`, the repos (project ids) of those
 * offices, and `required` when every office on the server requires it. Sent to each runner first,

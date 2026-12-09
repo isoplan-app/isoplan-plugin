@@ -160,13 +160,20 @@
 // went in, or waits its turn (it hasn't gone in after SUBMIT_WAIT_MS), or why not, goes back through
 // the file the line names. One for a session id the process has left (a /clear) is not submitted.
 //
-// A handover waiting for this session's person (a `handovers-waiting` line, isoplan-app#466) is in
-// the status line, shared session or not. A brand-new session in the handover's repo, which hasn't
-// had a turn of the main loop or a tool call since its id began, shows the runner's link to the
-// office's page for it (runner/take-in-session.ts), whose Accept has the runner submit
-// `/isoplan:take <code>` here as an owner-message line. Where Claude Code can't submit a prompt for a
-// plugin, or there is no link, it shows the command to type instead. Any other session says to start
-// a new session in that repo to take it.
+// The band above the prompt (`AbovePrompt`, isoplan-app#469) shows this session's notices from the
+// moment it starts, before any prompt: the status line can't, since its office parts come only once
+// the runner reports the session, which it does once Claude Code has written the session's transcript,
+// at the first prompt. The pipe's end asks the runner for them as it starts (a `notices` line, which
+// doesn't need the transcript), starting it with no window when it isn't running; until they come the
+// band says Isoplan is starting, unless the runner won't start. The first kind is a handover waiting
+// for this session's person (isoplan-app#466), kept up to date by `handovers-waiting` lines, so its row
+// goes once it is taken, expires or is cancelled. A brand-new session in the handover's repo, which
+// hasn't had a turn of the main loop or a tool call since its id began, can take it there: Take it has
+// the runner take it as Accept on the office's page does (dist/ask.js --take: it checks the code still
+// waits and nothing tracked is uncommitted, then submits `/isoplan:take <code>` here as an
+// owner-message line), and See summary links to that page (runner/take-in-session.ts). Any other
+// session says to start a new session in that repo to take it. A take that couldn't go says why in the
+// transcript.
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
@@ -175,8 +182,9 @@ import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
 import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
-import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoversWaitingLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
-import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
+import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { bandRows, elsewhereText, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText } from "./band.js";
+import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
 // A run that stayed up this long was healthy: the next failure starts the backoff over.
@@ -252,11 +260,13 @@ let toolName: string | null = null; // the ask_earlier_session tool's full name,
 let toolAdded = false; // registered for this session
 // Whether each office server last said this session may ask, by its address ("" from a line that names none).
 const mayAsk = new Map<string, boolean>();
-// The handovers waiting for this session's person, by office, for the status line (isoplan-app#466).
+// The handovers waiting for this session's person, by office, for the band (isoplan-app#466, #469).
 const waitingHandovers = new Map<string, HandoversWaitingLine["waiting"]>();
-// This session id has had a turn of the main loop, or a tool call: its status line no longer offers a take link.
+let noticesKnown = false; // this session id's notices came: the band no longer says Isoplan is starting
+let runnerHeld = false; // the runner won't start (held off, or not installed): the band says nothing of it
+const taking = new Set<string>(); // the take codes the band's Take it is taking now
+// This session id has had a turn of the main loop, or a tool call: the band no longer offers to take a handover here.
 let turned = false;
-let takesMessages = false; // the pipe's end was started with --messages: Claude Code can submit a prompt for a plugin
 // The experts each office server last said this session may ask, by its address ("" from a line that names none).
 const expertRights = new Map<string, ExpertRight[]>();
 let expertToolName: string | null = null; // the ask_expert tool's full name, as registering it answered
@@ -406,6 +416,9 @@ export function register(on: On): void {
       return r;
     }
   }).catch(($, e, next) => next(e));
+
+  // The band above the prompt (isoplan-app#469); a drawing that fails leaves the band to the rest.
+  on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
 }
 
 // Runs the question's call, so the terminal shows it, and answers it with the floor's answers if
@@ -624,7 +637,6 @@ async function run($: Host): Promise<void> {
   let failures = 0;
   const since = await $.clock.now();
   const can = [...((await submits($)) ? ["--messages"] : []), ...((await endsTurns($)) ? ["--ends-turns"] : [])];
-  takesMessages = can.includes("--messages");
   for (;;) {
     if (!(await isThere($, script))) {
       updated = true;
@@ -634,8 +646,11 @@ async function run($: Host): Promise<void> {
     const session = await $.session.id();
     const cwd = await $.session.cwd();
     if (session !== running) {
-      // A new id (a /clear) is a brand-new session again.
+      // A new id (a /clear) is a brand-new session again, whose notices its pipe's end asks for afresh.
       turned = false;
+      noticesKnown = false;
+      waitingHandovers.clear();
+      redraw($);
       notes.clear();
       reports.clear();
       leadQuestions.clear();
@@ -763,6 +778,8 @@ function handle($: Host, text: string): void {
       openExpertSetUpOffers.clear();
       openEmployeeCreationSuggestions.clear();
       show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
+      runnerHeld = line.state === "down" && !!line.held;
+      redraw($);
       break;
     case "title-ask":
       writeTitle($, line);
@@ -821,7 +838,11 @@ function handle($: Host, text: string): void {
       break;
     case "handovers-waiting":
       waitingHandovers.set(line.server, line.waiting);
-      show($, statusText());
+      noticesKnown = true;
+      redraw($);
+      break;
+    case "notices":
+      noticesCame($, line);
       break;
     case "expert-rights":
       expertRights.set(line.server ?? "", line.experts);
@@ -918,30 +939,71 @@ function statusText(): string | undefined {
     linked.add(suggestion.id);
     parts.push(expertCreationSuggestionStatusLineText(suggestion));
   }
-  // Shown whether or not this session is shared with the office (isoplan-app#466).
-  for (const waiting of waitingHandovers.values())
-    for (const w of waiting) {
-      const fresh = w.here && !turned;
-      parts.push(handoverWaitingText(w, fresh, fresh && takesMessages ? (w.link ?? null) : null));
-    }
   return parts.length ? `Isoplan: ${parts.join(" · ")}` : undefined;
 }
 
-/**
- * The status line's words for a handover waiting for this session's person (isoplan-app#466): in a
- * brand-new session in its repo (`fresh`), the link that takes it, or the command where there is
- * none; anywhere else, where to take it.
- */
-export function handoverWaitingText(waiting: Pick<HandoversWaitingLine["waiting"][number], "from" | "code" | "repo">, fresh: boolean, link: string | null): string {
-  if (fresh) return link ? `Handover from ${waiting.from} · take it: ${link}` : `Handover from ${waiting.from}: /isoplan:take ${waiting.code}`;
-  return `Handover from ${waiting.from}: start a new session in ${waiting.repo} to take it`;
-}
-
-// The session has had a turn: a take link in the status line becomes where to take it.
+// The session has had a turn: a handover the band offered to take here becomes where to take it.
 function hadTurn($: Host): void {
   if (turned) return;
   turned = true;
-  if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) show($, statusText());
+  if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) redraw($);
+}
+
+// The session's notices, every office's: they replace what the band had. A kind this module doesn't know is passed over.
+function noticesCame($: Host, line: NoticesLine): void {
+  waitingHandovers.clear();
+  for (const notice of line.notices) {
+    if (notice.kind !== "handover-waiting") continue;
+    const { kind: _, server, ...waiting } = notice;
+    waitingHandovers.set(server, [...(waitingHandovers.get(server) ?? []), waiting]);
+  }
+  noticesKnown = true;
+  redraw($);
+}
+
+// Has the band drawn again. A build without $.ui.invalidate draws it again only when it would anyway.
+function redraw($: Host): void {
+  try {
+    $.ui.invalidate!("ui.render"); // throws when the host has no invalidate
+  } catch {
+    // Drawn again at its next draw.
+  }
+}
+
+// The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
+function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
+  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers.values()].flat() });
+  if (e.props.hasSurvey || !rows.length) return next(e);
+  const { Box, Text, Button, Link } = $.ui.resolve(e);
+  const drawn = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
+    if (row.kind === "starting") return Text({ dimColor: true, children: [STARTING_TEXT] });
+    if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row)] });
+    return Box({
+      key: `handover-${row.code}`,
+      flexDirection: "row",
+      children: [
+        Text({ children: [takeText(row)] }),
+        Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", onPress: () => void takeHere($, row.code) }),
+        ...(row.link ? [Text({ children: [" ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : []),
+      ],
+    });
+  });
+  return Box({ flexDirection: "column", children: drawn });
+}
+
+// The band's Take it: the runner takes the handover here as Accept on its page does, checks and all; one that couldn't go says why in the transcript.
+async function takeHere($: Host, code: string): Promise<void> {
+  if (taking.has(code)) return;
+  taking.add(code);
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--take", code], { cwd, timeoutMs: 60000 });
+    if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
+  } catch (err) {
+    $.ui.log(`Isoplan: the handover couldn't be taken (${message(err)}): type /isoplan:take ${code}`);
+  } finally {
+    taking.delete(code);
+  }
 }
 
 /** The status line's words for an employee creation suggestion: its skill's, or a prompt's job. */

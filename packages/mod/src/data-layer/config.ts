@@ -43,6 +43,12 @@ export interface Config {
   /** How often a session's hooks module tries the runner's pipe again while it can't be reached (src/pipe/client.ts). */
   runnerRetrySeconds: number;
   /**
+   * How long a session's start waits for the Isoplan app to answer with its notices (src/pipe/notices.ts,
+   * isoplan-app#469), starting it first when it isn't running; the band above the prompt says Isoplan is
+   * starting meanwhile, and after this the notices come once the app is reached.
+   */
+  noticesWaitSeconds: number;
+  /**
    * Whether this machine's sessions go into the office (session sharing, isoplan-app#466): true or
    * false, set from the tray menu or the floor; null takes the office's default from its plan. An
    * office that requires it shares them whatever this says.
