@@ -146,7 +146,10 @@ const textsOf = (blocks: Block[]) => blocks.flatMap((x) => (x.type === "text" &&
 const resultText = (c: Block) => {
   const text = typeof c.content === "string" ? c.content : textsOf((c.content as Block[] | undefined) ?? []);
   const saved = /^<persisted-output>\nOutput too large .*\. Full output saved to: (.+)\n/.exec(text)?.[1];
-  return saved ? textsOf(JSON.parse(fs.readFileSync(saved.trim(), "utf8")) as Block[]) : text;
+  if (!saved) return text;
+  // Claude Code up to 2.1.340 saves the result's content blocks as JSON; 2.1.341 saves its text as it is.
+  const file = fs.readFileSync(saved.trim(), "utf8");
+  return file.trimStart().startsWith("[") ? textsOf(JSON.parse(file) as Block[]) : file;
 };
 /** What the builder's tools said in `b` from message `from` on, in order. */
 const builderResults = (b: Body, from = 0) => {
