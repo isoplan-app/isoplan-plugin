@@ -39,6 +39,10 @@
 // `--to me` (or `myself`) hands the room to a new session of the person's own (isoplan-app/isoplan#109):
 // the office server takes it as the sender when nobody in the office is called that, the brief is
 // asked for as written for that new session, and what is printed says so.
+//
+// What hand-over prints ends with the handover's page on the office (isoplan-app#469), by its id alone,
+// the same whoever it went to: it opens for its receiver alone, signed in, so it is safe in the
+// session's transcript, as an invite link is not.
 
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -47,6 +51,7 @@ import { fileURLToPath } from "node:url";
 import { HandoffRepoSchema, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
 import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { findRoom, handOverOffice } from "./offices.js";
+import { floorUrl } from "../lead/text.js";
 import { recordTakenOffice } from "./taken-office.js";
 
 import { approvedPath, cachedRepos } from "../data-layer/approved.js";
@@ -366,7 +371,8 @@ async function handOverCommand(argv: string[]): Promise<string> {
     const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => (r.branch === branch ? r.path : `${r.path} (as ${r.branch})`)).join(", ")}` : "";
     const what = task ? "Spun off, with its new task," : "Handed over";
     const carryOn = task ? " This session carries on with its own work." : "";
-    if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}. Open it from the floor with Take handoff, or copy its prompt there into a session you have.${carryOn}`;
+    const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
+    if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}.${carryOn} Take it from a new session in ${home.name}, or open ${page}.`;
     // How they are told, or what to pass on to them, when the office says (isoplan-app#466). An invite
     // link to pass on goes in a file, never in what this prints, which the session's transcript keeps.
     const { notice, invite } = answer as HandedOverMessage;
@@ -376,7 +382,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
       await fs.writeFile(inviteFile, `${invite}\n`, { mode: 0o600 });
     }
     const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-    return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn}`;
+    return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
   } finally {
     await link.close();
   }

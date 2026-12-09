@@ -155,6 +155,19 @@ test("a session's notices are every office's handovers waiting, from what they l
   ]);
 });
 
+test("a handover to a new session of the person's own waits in every session but the one it was handed over from (isoplan-app#469)", async () => {
+  const s = await sharing(await folder());
+  s.take(OFFICE, {
+    type: "handovers",
+    v: 1,
+    waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false }],
+    given: [{ id: "h1", session: "claude-code:s2", open: true }],
+    took: [],
+  });
+  expect(await s.notices("s2", `/work/${S1}`)).toEqual([]);
+  expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }]);
+});
+
 test("the tray's toggle writes config.json's sessionSharing whole, keeping the rest, from a file with a byte order mark too, and reads it back", async () => {
   const dir = await folder();
   await fs.writeFile(path.join(dir, "config.json"), `${String.fromCharCode(0xfeff)}${JSON.stringify({ server: "wss://office.test/data-layer" })}`);

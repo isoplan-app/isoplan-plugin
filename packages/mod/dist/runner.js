@@ -16907,7 +16907,9 @@ async function openSessionSharing(o) {
 	let saving = Promise.resolve();
 	const save = () => saving = saving.then(() => writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)));
 	const waitingLine = async (server, session, cwd) => {
-		const waiting = handovers.get(server)?.waiting ?? [];
+		const message = handovers.get(server);
+		const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
+		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
 		const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
 		return {
 			type: "handovers-waiting",
