@@ -76,6 +76,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, type DrivenMessage, type RefusalMessage, type ReplyMessage, type SessionSharingChoiceMessage, type TakenMessage } from "@isoplan/protocol";
+import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { askingRemoteNames } from "../data-layer/remote-names.js";
@@ -95,6 +96,7 @@ import { createTakeInSession } from "./take-in-session.js";
 import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
 import { fill, loadPrompts } from "./prompts.js";
+import { builderMcpFor, createBuilderSessions } from "./builder-session.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, prepare, pushHandoff, type Prepared } from "../handoff/git.js";
 import { focusHandoff } from "../handoff/focus.js";
 import { findOrca, orcaRunner } from "../handoff/orca.js";
@@ -131,17 +133,22 @@ import { createExpertRightsOnThisComputer, type ExpertRightsOnThisComputer } fro
 import { createExperts, expertIgnored, type Experts } from "./experts.js";
 import { createCheckBeforeItLeaves } from "./what-was-learned-before-it-leaves.js";
 import { createWhatWasLearnedLink, type WhatWasLearnedLink } from "./what-was-learned-link.js";
+import { createBuilderEmployeeLink, computerJobDefaultsOf, type BuilderEmployeeLink } from "./builder-employee-link.js";
+import { createBuilderEmployeeRuns } from "./builder-employee-runs.js";
+import { createBuilderTools, type BuilderTools } from "./builder-tools.js";
+import { createBuilderToolsOffered } from "./builder-tools-offered.js";
+import { inEmployeeBuilderFolder } from "./employee-builder-folder.js";
+import { createBuilderEmployees, type BuilderEmployees } from "./builder-employees.js";
+import { createConnectedToolsHere } from "./connected-tools-here.js";
 import { createEmployeeLink, type EmployeeLink } from "./employee-link.js";
 import { createEmployeeTies } from "./employee-ties.js";
 import { createEmployeeTools } from "./employee-tools.js";
 import type { EmployeesSettings } from "./employee.js";
 import { createEmployees, employeeIgnored, type Employees } from "./employees.js";
-import { createJobFromSessionsModelCall } from "./job-from-sessions-model-call.js";
 import { createJobsStartedByHand, type JobsStartedByHand } from "./jobs-started-by-hand.js";
 import { createMakeAnEmployee } from "./make-an-employee.js";
 import { createEmployeeCreationSuggestions, employeeDoesIt, type EmployeeCreationSuggestions } from "./employee-creation-suggestions.js";
 import { bindWhatEmployeesLearned, whatWasLearnedOfExpertsAndEmployees } from "./what-was-learned-of-employees.js";
-import { readJson } from "./expert-state.js";
 import { createPipeServer, type Hooked } from "../pipe/server.js";
 import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
@@ -300,6 +307,11 @@ async function worker(): Promise<number> {
   let rehookOffers = (_session: string) => {};
   // Rights a session's office sent before those were made, given to them once they are.
   const rightsBeforeStart: Parameters<ExpertRightsOnThisComputer["tap"]>[] = [];
+  // Which offices give each ordinary session the employee builder's tools (builder-tools-offered.ts, isoplan-app#456):
+  // an office's family is looked up once the builder's links are made, and a call is answered once its tools are.
+  let builderFamilyCarried = (_server: string) => false;
+  let builderToolsOnceStarted: BuilderTools | null = null;
+  const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
   // Session sharing (isoplan-app#466): each office's default and requirement, and the person's handovers, for the status line and asks.
@@ -343,7 +355,7 @@ async function worker(): Promise<number> {
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
-    onChange: (session) => (rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+    onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
@@ -360,6 +372,14 @@ async function worker(): Promise<number> {
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
+    // A call of the employee builder's tools from an ordinary session (isoplan-app#456): to the first office that gives it them, as that session.
+    builderTool: async (request) => {
+      const server = builderToolsOffered.servers(request.session)[0];
+      if (server === undefined) return { text: NO_OFFICE_GIVES_BUILDER_TOOLS, failed: true };
+      if (!builderToolsOnceStarted) return { text: builderToolUnreachableText("Isoplan's runner is still starting; try again in a minute"), failed: true };
+      const told = await builderToolsOnceStarted.call({ server, session: request.session }, request.tool, request.input);
+      return told.isError ? { text: told.text, failed: true } : { text: told.text };
+    },
     // The session's notices as it starts (isoplan-app#469): from what the offices already sent.
     notices: (session, cwd) => sharing.notices(session, cwd),
     // The band's Take it (isoplan-app#469): as Accept on the handover's page.
@@ -431,6 +451,7 @@ async function worker(): Promise<number> {
               }
               hooks.send(line);
               pairLinks.sent(sessionId, line, hooks.send);
+              if (line.type === "status") builderToolsOffered.status(sessionId, line, inEmployeeBuilderFolder(claudeDir, cwd));
             },
             closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
             shared,
@@ -470,8 +491,6 @@ async function worker(): Promise<number> {
   const namer = createNamer({ binary, settings, system: () => fs.readFile(path.join(appDir, "prompts", "naming.md"), "utf8"), log });
   // An expert creation suggestion's draft and the correction check, local model calls as naming is (expert-creation-suggestion-model-calls.ts).
   const expertCreationSuggestionModelCalls = createExpertCreationSuggestionModelCalls({ binary, prompt: (name) => fs.readFile(path.join(appDir, "prompts", name), "utf8"), log });
-  // The job an employee creation suggestion writes from its sessions, a local model call as those are (job-from-sessions-model-call.ts).
-  const jobFromSessions = createJobFromSessionsModelCall({ binary, prompt: () => fs.readFile(path.join(appDir, "prompts", "employee-job-from-sessions.md"), "utf8"), log });
   let driver: Driver | null = null;
   // However the worker ends, its forks, naming calls, expert creation suggestions' model calls and driven sessions end with it.
   process.on("exit", () => {
@@ -482,7 +501,6 @@ async function worker(): Promise<number> {
     driver?.close();
     experts?.close();
     employees?.close();
-    jobFromSessions.close();
   });
   // Ready once the expert files and their states are read; checkouts and groundings go on in the background.
   const hosted = createExperts({
@@ -878,26 +896,16 @@ async function worker(): Promise<number> {
     }
     return null;
   };
+  // The builder-made employees (builder-employees.ts), made below; looked up when a suggestion is weighed.
+  let builderEmployeesOnceStarted: BuilderEmployees | null = null;
   const employeeCreationSuggestions = createEmployeeCreationSuggestions({
     file: path.join(isoplanDir, "runner", "employee-creation-suggestions.json"),
-    projectsDir: path.join(claudeDir, "projects"),
-    claudeDir,
-    account,
     settings: async () => (await settings()).employees,
     officeFor,
     send: (server, m) => employeeLinks.get(server)?.sendNow(m) ?? false,
-    write: async (input) => {
-      const s = (await settings()).employees;
-      return jobFromSessions.write(input, { model: s.jobFromSessionsModel, timeoutSeconds: s.jobFromSessionsTimeoutSeconds });
-    },
-    check: checkBeforeItLeaves,
-    // The experts the sessions asked, from the asking module's own file.
-    expertsAsked: async (sessions) => {
-      const read = (await readJson(path.join(isoplanDir, "runner", "expert-questions-asked-here.json"))) as { questions?: { session?: string; key?: string }[] } | null;
-      return [...new Set((read?.questions ?? []).filter((q) => q.session && sessions.includes(q.session) && q.key).map((q) => q.key!))];
-    },
-    // An employee here whose job names the skill the job was started with does it already.
-    anEmployeeHereDoesIt: (startedWith) => employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)),
+    // An employee here whose job names the skill the job was started with does it already: made with the card or in the builder.
+    anEmployeeHereDoesIt: (startedWith) =>
+      employeesOnThisComputer.all().some((e) => !!e.file && employeeDoesIt(e.file.job, startedWith)) || (builderEmployeesOnceStarted?.all().some((e) => employeeDoesIt(e.file.job, startedWith)) ?? false),
     hooked: (session) => pipe?.hooked(session) ?? null,
     log,
   });
@@ -939,16 +947,102 @@ async function worker(): Promise<number> {
   for (const [server, link] of employeeLinks) {
     link.handle({
       suggestionEnded: (m) => employeeCreationSuggestions.ended(server, m),
-      suggestionJobWanted: (m) => void employeeCreationSuggestions.jobWanted(server, m).catch((err: Error) => log(`couldn't send the job of an employee creation suggestion: ${err.message}`)),
+      suggestionJobWanted: (m) => employeeCreationSuggestions.jobWanted(server, m),
       make: (m) => void makeAnEmployee.take(server, m, (x) => link.sendNow(x)).catch((err: Error) => log(`couldn't make an employee: ${err.message}`)),
       opened: () => (employeeCreationSuggestions.opened(server), makeAnEmployee.opened(server, (x) => link.sendNow(x))),
     });
   }
+  // This computer's builder-made employees (builder-employees.ts, isoplan-app#450): their jobs written from each office's saves, over that office's own link.
+  // The tools connected on this computer (connected-tools-here.ts): read once an office that takes builder-made employees links.
+  const connectedTools = createConnectedToolsHere({
+    binary,
+    env: process.env,
+    claudeDir,
+    claudeConfigFile: claudeJson,
+    folder: path.join(isoplanDir, "runner", "connected-tools"),
+    scan: scanText,
+    timeoutMs: async () => (await settings()).employees.connectedToolsTimeoutSeconds * 1000,
+    lookMs: (await settings()).employees.connectedToolsLookSeconds * 1000,
+    log,
+  });
+  const builderEmployees = createBuilderEmployees({
+    employeesDir,
+    expertHasKey,
+    cardMadeHasKey: (key) => employeesOnThisComputer.get(key) !== null,
+    connectedTools: () => connectedTools.settled(),
+    scan: scanText,
+    log,
+  });
+  await builderEmployees.start();
+  builderEmployeesOnceStarted = builderEmployees;
+  const builderEmployeeLinks = new Map<string, BuilderEmployeeLink>();
+  // Their trunks, schedules and runs (builder-employee-runs.ts): what the runner stopped during resumes or ends now.
+  const builderEmployeeRuns = createBuilderEmployeeRuns({
+    employees: builderEmployees,
+    employeesDir,
+    logsDir: path.join(isoplanDir, "logs"),
+    projectsDir: path.join(claudeDir, "projects"),
+    appDir,
+    binary,
+    settings,
+    git,
+    gitTimeoutMs: gitMs,
+    checkoutOf: (server, repo) => checkoutFor(indexOf(server), { id: repo }),
+    tools: employeeTools,
+    account: account.id,
+    expertSubject: (expert) => hosted.running(expert)?.file.subject ?? "not set up on this computer yet",
+    ask: async (server, key, run, expert, question, deadline) => {
+      if (!askForARun) return `Expert ${expert}: Isoplan's runner can't ask it now. Carry on without it.`;
+      const waitMs = Math.min((await settings()).employees.expertAnswerWaitMinutes * 60000, deadline - Date.now() - 120000);
+      return (await askForARun({ employee: key, server, run, expert, question, waitMs })).text;
+    },
+    connectedTools: () => connectedTools.current(),
+    send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+    scan: scanText,
+    check: checkBeforeItLeaves,
+    track: registry.track,
+    log,
+  });
+  await builderEmployeeRuns.start();
+  // An employee builder's agent's tools (builder-tools.ts, isoplan-app#456): its asks go to an office over that office's own link.
+  const builderTools = createBuilderTools({
+    send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+    scan: scanText,
+    check: checkBeforeItLeaves,
+    waitSeconds: async () => (await settings()).employees.builderToolWaitSeconds,
+    log,
+  });
+  // An employee builder's sessions (builder-session.ts, isoplan-app#456), started by the driver below, each in its employee's builder folder;
+  // one from an employee creation suggestion's click (isoplan-app#458) with what that suggestion saw.
+  const builderSessions = createBuilderSessions({
+    claudeDir,
+    file: path.join(isoplanDir, "runner", "employee-creation-suggestion-builds.json"),
+    machine: os.hostname(),
+    account,
+    ask: builderTools.ask,
+    driver: { startBuilder: (...start) => driver?.startBuilder(...start), builderSessionsOf: (server) => driver?.builderSessionsOf(server) ?? [] },
+    model: async () => (await settings()).employees.builderModel,
+    prompt: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+    suggestion: (id) => employeeCreationSuggestions.get(id),
+    promptFromSuggestion: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "employee-builder-from-suggestion.md"), "utf8"), values).trim(),
+    send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+    log,
+  });
+  await builderSessions.load();
+  answering.forEach((office, index) => {
+    builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({ server: office.server, recordLink: recordLinks.get(office.server)!, employees: builderEmployees, defaults: async () => computerJobDefaultsOf((await settings()).employees), connectedTools, reviews: builderEmployeeRuns.reviews, runs: builderEmployeeRuns, records: builderEmployeeRuns.records, storage: builderEmployeeRuns.storage, builderTools, builderSessions, send: (m) => live(index)(m), log, checkMs: first.approvedRefreshMinutes * 60000 }));
+    recordLinks.get(office.server)!.onDirectory(() => builderToolsOffered.changed());
+  });
+  builderFamilyCarried = (server) => builderEmployeeLinks.get(server)?.open() ?? false;
+  builderToolsOnceStarted = builderTools;
+  builderToolsOffered.changed();
   const drive: Driver = createDriver({
     claudeDir,
     account,
     // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
     taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+    // An employee builder's session's tools, for each of its processes: each call goes to the office it started from (isoplan-app#456).
+    builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), employeeTools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
     offices: drives,
     registry,
     binary,
@@ -1048,6 +1142,7 @@ async function worker(): Promise<number> {
       const records = recordLinks.get(office.server)!;
       const learned = learnedLinks.get(office.server)!;
       const employeeLink = employeeLinks.get(office.server)!;
+      const builderEmployeeLink = builderEmployeeLinks.get(office.server)!;
       log(`the runner's worker ${process.pid} is answering for this machine through ${office.server}`);
       status.opening(office.server);
       const claudeAtOpen = claude.state();
@@ -1076,11 +1171,12 @@ async function worker(): Promise<number> {
           records.onOpen();
           learned.onOpen();
           employeeLink.onOpen();
+          builderEmployeeLink.onOpen();
           expertCreationSuggestions.linked(answering.indexOf(office));
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
@@ -1101,16 +1197,17 @@ async function worker(): Promise<number> {
           expertInstances: true,
           sharesWhatExpertInstancesLearn: true,
           employees: true,
+          employeeBuilder: true,
           sessionSharing: chosenSharing,
         }),
       });
     },
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
     // Nor while it reports sessions: their links, and the pairing they share, would end with it.
-    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
+    idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && builderEmployeeRuns.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
     lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
-    // An employee tied to a published record keeps its runner up for its runs.
-    keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || (await settings()).startAtLogin,
+    // An employee tied to a published record, or made in the employee builder, keeps its runner up for its runs.
+    keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
     gone,
     log,
     checkMs: CHECK_MS,
@@ -1122,7 +1219,10 @@ async function worker(): Promise<number> {
   for (const link of recordLinks.values()) link.stop();
   for (const link of learnedLinks.values()) link.stop();
   for (const link of employeeLinks.values()) link.stop();
+  for (const link of builderEmployeeLinks.values()) link.stop();
+  connectedTools.stop();
   employeesOnThisComputer.close();
+  builderEmployeeRuns.close();
   await employeeTools.stop();
   expertQuestions.close();
   outbox.stop();

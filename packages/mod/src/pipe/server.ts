@@ -24,10 +24,13 @@
 // module submits it itself. A wake whose script has gone meanwhile starts nothing. A start of a session
 // for a task (the start_session script, isoplan-app#253) is answered as a question for an expert is, by
 // a runner given `startSession`, in that session's folder, and so is a report of a task (the report
-// tool's script, isoplan-app#360), by a runner given `report`. A hooks module's end that asks for its
-// session's notices (isoplan-app#469) is answered by a runner given `notices`, whether or not that
-// session is registered yet, since it asks as the session starts; a take from the band's Take it, by a
-// runner given `take`, for a session whose hooks module is registered now.
+// tool's script, isoplan-app#360), by a runner given `report`. A call of one of the employee builder's
+// tools (its script, isoplan-app#456) is answered the same way, by a runner given `builderTool`; an
+// older runner closes the connection, and the script tells the agent to update Isoplan. A hooks
+// module's end that asks for its session's notices (isoplan-app#469) is answered by a runner given
+// `notices`, whether or not that session is registered yet, since it asks as the session starts; a
+// take from the band's Take it, by a runner given `take`, for a session whose hooks module is
+// registered now.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -36,9 +39,10 @@ import { timingSafeEqual } from "node:crypto";
 import net, { type Socket } from "node:net";
 import { expertText } from "../ask/expert-text.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
+import { builderToolUnreachableText } from "../builder-tool/text.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -72,6 +76,8 @@ export interface PipeServerOptions {
   startSession?(request: PipeStartSession): Promise<Told>;
   /** Sends a task's report from a session whose hooks module is registered (isoplan-app#360): what the agent is told. */
   report?(request: PipeReport): Promise<Told>;
+  /** Calls one of the employee builder's tools from a session whose hooks module is registered (isoplan-app#456): what the agent is told. */
+  builderTool?(request: PipeBuilderTool): Promise<Told>;
   /** The notices of the session (a bare id) in `cwd`, from what the offices already sent (isoplan-app#469). */
   notices?(session: string, cwd: string): Promise<SessionNotice[]>;
   /** Takes the handover with take code `code` in a session whose hooks module is registered, as Accept on its page does: what the band says. */
@@ -150,6 +156,9 @@ const isReport = (m: Partial<PipeReport>): m is PipeReport =>
   typeof m.text === "string" &&
   (m.files === undefined || (Array.isArray(m.files) && m.files.every((f) => typeof f === "string"))) &&
   (m.pr === undefined || typeof m.pr === "string");
+
+const isBuilderTool = (m: Partial<PipeBuilderTool>): m is PipeBuilderTool =>
+  m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 
 const isWake = (m: Partial<PipeWake>): m is PipeWake => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 
@@ -237,8 +246,8 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     await shown?.(written);
   };
 
-  // A start or a report: answered for a session whose hooks module is registered, in its folder.
-  const runFor = async <R extends PipeStartSession | PipeReport>(socket: Socket, request: R, run: (request: R) => Promise<Told>, unreachable: (words: string) => string) => {
+  // A start, a report or a builder tool's call: answered for a session whose hooks module is registered, in its folder.
+  const runFor = async <R extends PipeStartSession | PipeReport | PipeBuilderTool>(socket: Socket, request: R, run: (request: R) => Promise<Told>, unreachable: (words: string) => string) => {
     const hooked = registered.get(request.session);
     const told: Told = hooked
       ? await run({ ...request, cwd: hooked.cwd }).catch((err: unknown) => ({ text: unreachable(String((err as Error)?.message ?? err)), failed: true as const }))
@@ -287,7 +296,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     let said = false;
     let greeted = false;
     readLines(socket, (value) => {
-      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake>;
+      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake> & Partial<PipeBuilderTool>;
       const hi = m as Partial<PipeHi>;
       if (!said && !greeted && hi.type === "hi" && typeof hi.nonce === "string" && hi.nonce.length <= 200) {
         greeted = true;
@@ -301,6 +310,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
       if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
       if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
+      if (o.builderTool && isBuilderTool(m)) return void runFor(socket, m, o.builderTool, builderToolUnreachableText);
       if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
       if (o.take && isTake(m)) return void take(socket, m, o.take);
       if (isClose(m)) return void close(socket, m);

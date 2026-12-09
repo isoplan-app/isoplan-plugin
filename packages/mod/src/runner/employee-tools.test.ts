@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, test } from "vitest";
-import { createEmployeeTools, type EmployeeTools } from "./employee-tools.js";
+import { createEmployeeTools, toolsList, type EmployeeTools } from "./employee-tools.js";
 
 let tools: EmployeeTools | null = null;
 afterEach(async () => void (await tools?.stop()));
@@ -30,4 +31,26 @@ test("the endpoint's initialize and tools/list are the same bytes for the same j
   expect((await fetch(first.url, { headers: { authorization: `Bearer ${first.token}` } })).status).toBe(405);
   first.close();
   expect((await post(first.url, first.token, list)).status).toBe(404);
+});
+
+test("a flowchart job's tools are ask_expert and give_outputs, whose answers its step gives; a card-made job's list stays byte for byte, with no give_outputs to call", async () => {
+  // The bytes card-made trunks were grounded with before give_outputs existed.
+  expect(createHash("sha256").update(JSON.stringify(toolsList(["adams-writing", "lead-generation"]))).digest("hex")).toBe("6a088d651b29206400d5c484527e73d979c952cb2f41f7d9fe40d442c4fbe524");
+  const flowchart = toolsList(["adams-writing"], true) as { name: string }[];
+  expect(flowchart.map((t) => t.name)).toEqual(["ask_expert", "give_outputs"]);
+  expect(flowchart[0]).toEqual(toolsList(["adams-writing"])[0]);
+
+  tools = createEmployeeTools({ log: () => {} });
+  await tools.start();
+  const given: Record<string, unknown>[] = [];
+  const handlers = { askExpert: async () => "", leaveDraft: async () => "Left draft 1 of 10.", giveOutputs: async (o: Record<string, unknown>) => (given.push(o), { text: "\"Size\" holds a number.", isError: true }) };
+  const step = tools.open("brightwater-follow-ups", ["adams-writing"], handlers, true);
+  const card = tools.open("adams-outreach", ["adams-writing"], handlers);
+  const call = async (p: { url: string; token: string }, name: string, args: unknown) => JSON.parse((await post(p.url, p.token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).text).result;
+  expect(await call(step, "give_outputs", { outputs: { Size: "twelve" } })).toEqual({ content: [{ type: "text", text: '"Size" holds a number.' }], isError: true });
+  expect(given).toEqual([{ Size: "twelve" }]);
+  expect((await call(step, "give_outputs", { outputs: ["twelve"] })).isError).toBe(true);
+  expect((await call(step, "leave_draft", { text: "Hello" })).isError).toBe(true);
+  expect((await call(card, "give_outputs", { outputs: {} })).isError).toBe(true);
+  expect(given).toHaveLength(1);
 });

@@ -2,7 +2,7 @@
 // file with protocol and zod inlined, so the plugin runs from a git checkout with no install step,
 // plus dist/data-layer.js (kept for older code: src/data-layer/main.ts), the
 // wake hook (which install copies into the config folder), the install script, the runner, the
-// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script and /isoplan:review-expert-suggestion's.
+// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script, /isoplan:review-expert-suggestion's and the employee builder's tools' script.
 // dist/ is committed: rebuild it with every change to src/.
 
 import { build } from "rolldown";
@@ -25,4 +25,5 @@ await build([
   { ...common, input: "src/connect/main.ts", output: { ...output, file: "dist/connect.js" } },
   { ...common, input: "src/repos/main.ts", output: { ...output, file: "dist/repos.js" } },
   { ...common, input: "src/expert-creation-suggestion/main.ts", output: { ...output, file: "dist/review-expert-creation-suggestion.js" } },
+  { ...common, input: "src/builder-tool/main.ts", output: { ...output, file: "dist/builder-tool.js" } },
 ]);

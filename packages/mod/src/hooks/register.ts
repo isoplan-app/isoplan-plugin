@@ -113,6 +113,10 @@
 // wakes the session that put it up. Once either went in, it is acked (dist/ask.js --ack-escalation,
 // --ack-gate), as a report is.
 //
+// Once an office that takes the session's repo takes the employee builder too (an
+// `employee-builder-tools` line, isoplan-app#456), the agent gets the builder's tools, served through
+// dist/builder-tool.js (builder-tools-register.ts).
+//
 // In a session working on an attempt, AskUserQuestion is refused, saying to use ask_lead: nobody
 // sees its terminal, and its lead can't see the prompt (ADR 0014).
 //
@@ -184,6 +188,7 @@ import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscr
 import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { bandRows, elsewhereText, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -381,6 +386,8 @@ export function register(on: On): void {
     if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
     if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
     if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
+    const builderTool = builderToolCall($, e);
+    if (builderTool) return builderTool;
     // A session working on an attempt never asks with a local prompt: its lead can't see it (ADR 0014).
     if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
@@ -674,8 +681,9 @@ async function run($: Host): Promise<void> {
       // The report tool stays registered too, and refuses until an office says the new session id works on an attempt.
       attemptRights = null;
     }
-    // A pipe's end that starts has its offices named again, and the session's open expert creation suggestions and set-up offers.
+    // A pipe's end that starts has its offices named again, and the session's open expert creation suggestions and set-up offers, and the offices that give it the employee builder's tools.
     offices.clear();
+    builderToolsForgotten();
     openExpertCreationSuggestionsByOffice.clear();
     openExpertSetUpOffers.clear();
     openEmployeeCreationSuggestions.clear();
@@ -772,12 +780,13 @@ function handle($: Host, text: string): void {
       superseded = line.reason;
       break;
     case "runner":
-      // Each office's part comes again once the runner reports the session afresh, and its open expert creation suggestions and set-up offers.
+      // Each office's part comes again once the runner reports the session afresh, and its open expert creation suggestions and set-up offers, and the offices that give it the employee builder's tools.
       offices.clear();
       pairings.clear();
       openExpertCreationSuggestionsByOffice.clear();
       openExpertSetUpOffers.clear();
       openEmployeeCreationSuggestions.clear();
+      builderToolsForgotten();
       show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
       runnerHeld = line.state === "down" && !!line.held;
       redraw($);
@@ -829,6 +838,9 @@ function handle($: Host, text: string): void {
     case "employee-creation-suggestion-ended":
       openEmployeeCreationSuggestions.delete(`${line.server}\n${line.id}`);
       show($, statusText());
+      break;
+    case "employee-builder-tools":
+      builderToolsLine($, line);
       break;
     case "asked":
       addReply($, line);

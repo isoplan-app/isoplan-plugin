@@ -181,7 +181,7 @@ type Of<K extends Kind> = Extract<DrivenMessage, { kind: K }>;
 
 // `policy`: the drive-policy the office's server sends first on the connection, as a server that
 // drives sessions does; null for none yet. What it sends with it (holding) isn't kept in `sent`.
-async function setUp({ settings = {}, linger = false, records = [] as ProcessRecord[], spawn, policy: first = [] as string[] | null, setup, elsewhere, namer, hiddenClones = false }: { settings?: Partial<DriveSettings>; linger?: boolean; records?: ProcessRecord[]; spawn?: Spawn; policy?: string[] | null; setup?: DriverOptions["setup"]; elsewhere?: DriverOptions["elsewhere"]; namer?: DriverOptions["namer"]; hiddenClones?: boolean } = {}) {
+async function setUp({ settings = {}, linger = false, records = [] as ProcessRecord[], spawn, policy: first = [] as string[] | null, setup, elsewhere, namer, hiddenClones = false, builderMcp }: { settings?: Partial<DriveSettings>; linger?: boolean; records?: ProcessRecord[]; spawn?: Spawn; policy?: string[] | null; setup?: DriverOptions["setup"]; elsewhere?: DriverOptions["elsewhere"]; namer?: DriverOptions["namer"]; hiddenClones?: boolean; builderMcp?: DriverOptions["builderMcp"] } = {}) {
   const root = tempRoot();
   const claudeDir = path.join(root, ".claude");
   const state = path.join(root, "state");
@@ -250,6 +250,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
     ...(setup ? { setup } : {}),
     ...(elsewhere ? { elsewhere } : {}),
     ...(namer ? { namer } : {}),
+    ...(builderMcp ? { builderMcp } : {}),
     // Isoplan's own clones made with real git, from a local origin standing in for GitHub; worktrees too.
     ...(hiddenClones ? { isoplanClone: createIsoplanClones({ git: createRunGit(), claudeDir, timeoutMs: async () => 30000, log, cloneFrom: () => true }) } : {}),
     removed: async (session) => void removed.push(session),
@@ -358,6 +359,47 @@ test("start for a task: a new worktree beside the lead's folder, under the uuid 
   t.drive({ id: "d2", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-2", attempt: "a-2", spec: "Build part 2.", lead: "claude-code:elsewhere", session: UUIDS[1] } });
   await t.until(() => t.of("refused").length === 1);
   expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "no-folder" });
+});
+
+test("an employee builder's session: it opens in the folder its start names, in no repo, on its model with the builder's tools allowed; it is answered before it is held, never `started`; its tools close as its process ends (isoplan-app#456)", async () => {
+  const employee = "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const closed: string[] = [];
+  const t = await setUp({ builderMcp: async ({ session }) => ({ config: path.join(t.root, "builder-mcp.json"), allowedTools: ["mcp__isoplan-employee-builder"], close: () => void closed.push(session) }) });
+  const folder = path.join(t.root, "builder", employee);
+  fs.mkdirSync(folder, { recursive: true });
+  const answered: [unknown, number][] = [];
+  const firstTurns: unknown[] = [];
+  t.driver.startBuilder(SERVER, { id: "b1", employee, owner: ADA.id, folder, project: `local:m/employee-builder/${employee}`, model: "sonnet", instruction: "Build a job that writes to new leads." }, (started) => answered.push([started, t.sent.length]), (ended) => firstTurns.push(ended));
+  await t.until(() => t.of("turn-ended").length === 1);
+  expect(answered).toEqual([[{ session: S1 }, 0]]);
+  expect(firstTurns).toEqual([{ outcome: "done" }]);
+  expect(t.of("started")).toEqual([]);
+  expect(t.of("held")[0]).toMatchObject({ session: S1, why: "started" });
+  const ran = t.fakeLog().find((l) => l.argv)!;
+  expect(fs.realpathSync(ran.cwd)).toBe(fs.realpathSync(folder));
+  const flag = (name: string) => ran.argv[ran.argv.indexOf(name) + 1];
+  expect([flag("--model"), flag("--mcp-config"), flag("--allowedTools")]).toEqual(["sonnet", path.join(t.root, "builder-mcp.json"), "mcp__isoplan-employee-builder"]);
+  expect(t.fakeLog().find((l) => l.turn)!.turn).toBe("Build a job that writes to new leads.");
+
+  t.drive({ id: "d2", kind: "stop", session: S1 });
+  await t.until(() => closed.length === 1);
+  expect(closed).toEqual([S1]);
+  // Held with no process, it is still its office's builder's session, to be said again on a new link.
+  expect(t.driver.builderSessionsOf(SERVER)).toEqual([{ employee, session: S1 }]);
+  expect(t.driver.builderSessionsOf("wss://other.example")).toEqual([]);
+  // Told of its first turn alone, once.
+  expect(firstTurns).toHaveLength(1);
+});
+
+test("an employee builder's session whose process ends by itself in its first turn: its caller is told once that it failed, and why (isoplan-app#458)", async () => {
+  const employee = "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const t = await setUp({ builderMcp: async () => ({ config: path.join(t.root, "builder-mcp.json"), allowedTools: ["mcp__isoplan-employee-builder"], close: () => {} }) });
+  const folder = path.join(t.root, "builder", employee);
+  fs.mkdirSync(folder, { recursive: true });
+  const firstTurns: unknown[] = [];
+  t.driver.startBuilder(SERVER, { id: "b1", employee, owner: ADA.id, folder, project: `local:m/employee-builder/${employee}`, model: "sonnet", instruction: "crash now" }, () => {}, (ended) => firstTurns.push(ended));
+  await t.until(() => t.of("released").length === 1);
+  expect(firstTurns).toEqual([{ outcome: "failed", why: expect.stringContaining("stopped running") }]);
 });
 
 // The person's clone of a repo with a branch on its remote, listed for new sessions, for a hidden start.

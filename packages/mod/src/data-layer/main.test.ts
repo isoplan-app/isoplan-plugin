@@ -11,6 +11,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { approvedPath, createApproved } from "./approved.js";
@@ -731,4 +732,29 @@ test("the runner hears a pass's file readings and areas for an office only in th
   const s = seen.at(-1)!;
   expect(s.readings.map((r) => [r.file, r.project?.id ?? null])).toEqual([["docs/a.md", null]]);
   expect(s.areas.map((a) => [a.folder, a.project?.id ?? null])).toEqual([["docs", null]]);
+});
+
+test("a session in an employee builder's folder is never reported as an ordinary session: its hello names its employee and the builder's project, its link opens to that employee's office alone, and nothing of it goes to a suggestion", async () => {
+  const ours = await office();
+  const other = await office();
+  // Neither office takes any repo: the builder's session reports all the same, to its own office.
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const employee = "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const folder = path.join(claudeDir, "isoplan", "employee-builder", employee);
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "employee-builder", `${employee}.json`), JSON.stringify({ server: ours.url, employee, key: "fernwood-outreach" }));
+  const now = new Date().toISOString();
+  const transcript = path.join(claudeDir, "projects", folder.replace(/[^a-zA-Z0-9]/g, "-"), "s1.jsonl");
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, jsonl(turn(folder, now)));
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ servers: [{ label: "ours", server: ours.url }, { label: "other", server: other.url }] }));
+  const told: string[] = [];
+  void inRunner(claudeDir, folder, { areas: () => void told.push("areas"), startedByHand: () => void told.push("started by hand") });
+  await until(() => ours.state.connections[0]?.messages.some((m) => m.type === "hello") ?? false);
+  const hello = ours.state.connections[0]!.messages.find((m) => m.type === "hello");
+  expect(hello).toMatchObject({ employee, project: { id: `local:${os.hostname()}/employee-builder/${employee}`, name: "fernwood-outreach" } });
+  await wait(1500);
+  expect(other.state.connections).toEqual([]);
+  expect(told).toEqual([]);
 });

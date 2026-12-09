@@ -15,7 +15,8 @@
 // - The folder is watched as the experts' is (expert-files.ts). A file that doesn't parse is logged
 //   to runner.log and the employee's health log, and one already running keeps running. A key an
 //   expert file or instance file here has doesn't run, and its listing says that, not that its job
-//   file is gone.
+//   file is gone. A job file of `version: 2` is an employee's made in the employee builder, and is
+//   left to that registry without a log line (builder-employee-file.ts).
 // - A job file removed by hand stops its runs on this computer and nothing else: its folder, its
 //   record and its drafts stay, decisions still apply, and its listing says `jobFileGone`; put back,
 //   it carries on. Deleting it for good is the floor's (`remove`): its run under way ends first, then
@@ -27,6 +28,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { EmployeeDraftDecidedMessage, EmployeeRunsMessage } from "@isoplan/protocol";
 import { openLedger, type Ledger } from "./caps.js";
+import { isBuilderEmployeeFileText } from "./builder-employee-file.js";
 import type { Spawn, Track } from "./claude.js";
 import { createEmployeeDraftsHere, type DecisionApplied, type EmployeeDraftsHere, type KeptDraft, type RunAnswer } from "./employee-drafts-here.js";
 import { WHY_HELD } from "./employee-runs.js";
@@ -34,7 +36,7 @@ import { parseEmployeeFile, type EmployeeFile } from "./employee-file.js";
 import { dayTokensSpent, endOfRun, limitsOf, runOnce, type EmployeeRunDeps } from "./employee-run.js";
 import { createEmployeeRuns, type EmployeeRuns } from "./employee-runs.js";
 import type { EmployeeTools } from "./employee-tools.js";
-import { createEmployeeTrunk, loadEmployeePrompt, removeTrunkTranscripts, type Correction, type EmployeeSettings, type EmployeeTrunk, type TrunkState } from "./employee.js";
+import { createEmployeeTrunk, loadEmployeePrompt, removeTrunkTranscripts, trunkJobOfCardMadeFile, type Correction, type EmployeeSettings, type EmployeeTrunk, type TrunkState } from "./employee.js";
 import { inside } from "./expert-claude.js";
 import { watchExpertFiles, type ExpertFiles } from "./expert-files.js";
 import { createHealthLog, type HealthLog } from "./expert-health.js";
@@ -205,11 +207,12 @@ export function createEmployees(o: EmployeesOptions): Employees {
   async function startRunning(e: EmployeeHere) {
     const key = e.key;
     const file = () => e.file!;
+    const read = readFolder(key);
     e.trunk = createEmployeeTrunk({
       key,
-      file,
+      job: () => trunkJobOfCardMadeFile(file(), read),
       dir: dir(key),
-      read: readFolder(key),
+      read,
       health: e.health,
       projectsDir: o.projectsDir,
       appDir: o.appDir,
@@ -362,6 +365,8 @@ export function createEmployees(o: EmployeesOptions): Employees {
 
   // What the key's job file says now.
   async function apply(key: string, text: string | null) {
+    // A builder-made employee's job file is its own registry's (builder-employee-file.ts).
+    if (text !== null && isBuilderEmployeeFileText(text)) return;
     let file: EmployeeFile | null = null;
     if (text !== null) {
       const parsed = parseEmployeeFile(text, `${key}.json`);

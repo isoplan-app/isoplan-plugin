@@ -12266,8 +12266,15 @@ const RUNNER_FILES = [
 	"prompts/employee-correction.md",
 	"prompts/employee-what-it-learned.md",
 	"prompts/expert-correction.md",
-	"prompts/employee-job-from-sessions.md",
 	"prompts/employee-after-approval.md",
+	"prompts/employee-flowchart-grounding.md",
+	"prompts/employee-flowchart-step.md",
+	"prompts/employee-flowchart-tool-step.md",
+	"prompts/employee-flowchart-give-outputs-again.md",
+	"prompts/employee-flowchart-step-only-show.md",
+	"prompts/employee-feedback-step.md",
+	"prompts/employee-builder-session.md",
+	"prompts/employee-builder-from-suggestion.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

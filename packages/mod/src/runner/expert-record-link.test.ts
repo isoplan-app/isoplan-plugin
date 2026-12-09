@@ -6,8 +6,9 @@ import path from "node:path";
 import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import { expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
+import type { ServerExpertRecordMessage } from "../data-layer/link.js";
 import { until } from "./expert-fixture.js";
-import { computer, DEFINITION, directoryOf, entryOf, OTHER_SERVER, PROJECT, SERVER, writeExpertFile } from "./expert-stack-fixture.js";
+import { computer, DEFINITION, directoryOf, entryOf, OTHER_SERVER, PROJECT, RECORD, SAM, SERVER, writeExpertFile } from "./expert-stack-fixture.js";
 
 // The empty folder git runs with as its hooks (handoff/take.ts noHooks) is made in the Claude folder: a temp one, never this machine's.
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
@@ -117,6 +118,22 @@ test("with no approved list, or while git can't read an expert repo's remote, no
     await c.experts.refresh("adr");
     await until(() => c.of("expert-definition").length === 2);
     expect(c.of("expert-definition")[1]!.definition.subject).toBe("Changed once all is well.");
+  } finally {
+    await c.close();
+  }
+});
+
+test("an employee's storage answer is handed on at once, not behind an expert's set-up still cloning", async () => {
+  const c = await computer({ checkout: null, clone: () => new Promise(() => {}) });
+  const answers: unknown[] = [];
+  c.links.get(SERVER)!.onEmployeeBuilderMessage((m) => void (m.type === "employee-storage-answer" && answers.push(m)));
+  try {
+    c.take(directoryOf([entryOf()]));
+    c.take({ type: "set-up-expert-instance", v: PROTOCOL_VERSION, request: "r-1", key: "adr", expertRecordId: RECORD, by: SAM });
+    await until(() => c.cloned.length === 1);
+    const answer: ServerExpertRecordMessage = { type: "employee-storage-answer", v: PROTOCOL_VERSION, id: "c3e5a7b9-1d2f-4a6b-8c0e-2a4c6e8f0b1d", found: true, value: 4 };
+    c.take(answer);
+    expect(answers).toEqual([answer]);
   } finally {
     await c.close();
   }

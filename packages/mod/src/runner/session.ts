@@ -52,6 +52,12 @@
 //   room's sessions this machine has its own record of: Claude Code's transcript of that session
 //   says the folder it ran in (`office.folder`, which also needs the folder to be there and in a
 //   repo the office takes). Never a path from the server. None: refused `no-folder`.
+// - An employee builder's session (isoplan-app#456, `startBuilder`) opens in the folder its start
+//   names, which is in no repo: never refused `no-folder`, not under the per-project cap, and
+//   answered by its caller, not `started`. Each time its process opens it gets `--model` and, from
+//   `builderMcp`, `--mcp-config` with the builder's tools, which it may call without a prompt; they
+//   are closed as the process ends. Its caller may be told once how its first turn ended (#458), but
+//   not as the runner closes, when nothing is left to send it: its caller keeps on disk what it needs.
 // - Where a new session can start (#67): with each connection's first drive-policy, after
 //   `holding`, and again whenever a check every `repoFoldersCheckMinutes` finds it changed, the
 //   office is sent `folders`, the folders sessions on this machine ran in for each repo it takes
@@ -235,6 +241,30 @@ export interface DriveSettings {
   gitTimeoutSeconds: number;
 }
 
+/** An employee builder's session to start (isoplan-app#456): in `folder`, as the project `project`, on `model`, with `instruction` its first turn, for `owner`. */
+export interface BuilderSessionStart {
+  id: string;
+  employee: string;
+  owner: string;
+  folder: string;
+  project: string;
+  model: string;
+  instruction: string;
+}
+
+/** How an employee builder's session's first turn ended: `done`, `failed` with why in words, or `stopped` by its person (interrupted, stopped, closed or handed back). */
+export interface BuilderFirstTurnEnded {
+  outcome: "done" | "failed" | "stopped";
+  why?: string;
+}
+
+/** The builder's tools for one process of an employee builder's session: its --mcp-config file, the tools it may call without a prompt, and what closes them. */
+export interface BuilderMcp {
+  config: string;
+  allowedTools: string[];
+  close(): void;
+}
+
 /** One office server's side of the driver. */
 export interface DriveOffice {
   /** The office's address, as the registry records a session's office. */
@@ -304,6 +334,8 @@ export interface DriverOptions {
   removed?: (session: string) => Promise<void>;
   /** The session was ended and removed: what it started that is still running in its folder is ended (strays.ts, #144). */
   endStrays?: (session: string, folder: string) => Promise<void>;
+  /** The builder's tools for a process of an employee builder's session (builder-session.ts); without it, none can open. */
+  builderMcp?: (about: { server: string; employee: string; session: string }) => Promise<BuilderMcp>;
   /** Installs Claude Code, or signs it in, for a request whose `by` is the runner's own person (claude-setup.ts). */
   setup?: (m: Extract<DriveMessage, { kind: "install-claude" | "sign-in-claude" }>) => void;
   spawn?: Spawn;
@@ -326,6 +358,14 @@ export interface Driver {
   held(): number;
   /** Why this runner won't take a handoff as a driven session for `by`, or null. */
   takeProblem(by: { id: string } | undefined): string | null;
+  /**
+   * Starts an employee builder's session for the office at `server` (isoplan-app#456). `answer` is
+   * given its session before anything of it goes to the office, or why it didn't start. `firstTurnEnded`
+   * is told once how its first turn, the start's instruction, ended, when it started.
+   */
+  startBuilder(server: string, start: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void, firstTurnEnded?: (ended: BuilderFirstTurnEnded) => void): void;
+  /** The employee builder's sessions held for office `server`, with a process or without, each with its employee. */
+  builderSessionsOf(server: string): { employee: string; session: string }[];
   /** Readies a driven take whose worktree is made: null, or why it can't be opened. */
   prepareTake(server: string, take: PreparedTake): Promise<string | null>;
   /** The take has ended: with `opens` (its `taken` was handed to the link, and it wasn't dropped or given up) its session opens now; without, its place under the cap is freed. */
@@ -363,7 +403,7 @@ export function permissionArgs(mode: DrivePermissions): string[] {
 }
 
 /** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-export function drivenArgs({ uuid, resume, permissions, name, addDir }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string }): string[] {
+export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string; model?: string; mcpConfig?: string; allowedTools?: string[] }): string[] {
   return [
     "-p",
     ...(resume ? ["--resume", uuid] : ["--session-id", uuid]),
@@ -373,6 +413,9 @@ export function drivenArgs({ uuid, resume, permissions, name, addDir }: { uuid: 
     "stream-json",
     "--verbose",
     ...permissionArgs(permissions),
+    ...(model ? ["--model", model] : []),
+    ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
+    ...(allowedTools?.length ? ["--allowedTools", ...allowedTools] : []),
     ...(name && !resume ? ["--name", name] : []),
     ...(addDir ? ["--add-dir", addDir] : []),
   ];
@@ -412,6 +455,7 @@ const NO_LEAD_FOLDER = "This computer has no folder for the lead session that as
 const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
 const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
+const NO_BUILDER_TOOLS = "The employee builder's tools couldn't be given to Claude Code on this computer, so the session wasn't opened. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
 const BUSY = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
@@ -495,6 +539,8 @@ interface Session {
   out: Promise<void>;
   /** Called once the running turn has ended, for the wakes waiting on it. */
   turnOver: (() => void)[];
+  /** An employee builder's session's tools, while its process runs. */
+  builderMcp: BuilderMcp | null;
 }
 
 const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
@@ -656,6 +702,14 @@ export function createDriver(o: DriverOptions): Driver {
   const policies = new Map<string, Set<string>>();
   const takes = new Map<string, PreparedTake & { server: string; project: string }>();
   const starts = new Set<string>();
+  // A builder's session's first turn (named by its start's id) → who is told how it ended, once.
+  const firstTurnEnds = new Map<string, (ended: BuilderFirstTurnEnded) => void>();
+  const firstTurnEnded = (turn: string, ended: BuilderFirstTurnEnded) => {
+    const tell = firstTurnEnds.get(turn);
+    if (!tell) return;
+    firstTurnEnds.delete(turn);
+    tell(ended);
+  };
   // Office -> what its last `folders` said: the message as sent, and for each project its folders, pathKey -> the folder as listed, and its branches.
   const listed = new Map<string, { said: string; repos: Map<string, { folders: Map<string, string>; branches: Set<string> }> }>();
   let foldersOut = Promise.resolve();
@@ -663,7 +717,7 @@ export function createDriver(o: DriverOptions): Driver {
   let closed = false;
 
   function newSession(record: ProcessRecord & { driven: DrivenFields }, fromBefore: boolean): Session {
-    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [] };
+    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [], builderMcp: null };
   }
 
   const bypassAllowed = (server: string, project: string) => policies.get(server)?.has(project) === true;
@@ -724,7 +778,7 @@ export function createDriver(o: DriverOptions): Driver {
 
   function heldIn(project: string): number {
     let n = 0;
-    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task) n++;
+    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task && !s.record.driven.builder) n++;
     for (const t of takes.values()) if (t.project === project) n++;
     return n;
   }
@@ -791,18 +845,31 @@ export function createDriver(o: DriverOptions): Driver {
       bin ??= await o.binary();
       if (!bin) return { reason: "no-claude", detail: NO_CLAUDE };
       const d = s.record.driven;
+      // An employee builder's session's tools, made afresh for each process: the runner's endpoint and its token change as it restarts.
+      if (d.builder) {
+        if (!o.builderMcp) return { reason: "unavailable", detail: NO_BUILDER_TOOLS };
+        try {
+          s.builderMcp = await o.builderMcp({ server: d.office, employee: d.builder.employee, session: s.record.session });
+        } catch (err) {
+          o.log(`couldn't give ${s.record.session} the employee builder's tools: ${(err as Error).message}`);
+          return { reason: "unavailable", detail: NO_BUILDER_TOOLS };
+        }
+      }
       const uuid = uuidOf(s.record.session);
       // A session that crashed in its first turn has a transcript too. One that had a turn end but
       // whose transcript is gone is resumed all the same, and Claude Code says it can't find it.
       const resume = d.transcript || (await transcriptOf(o.claudeDir, s.record.folder, uuid)) !== null;
       // Decided with no await before the spawn, so a drive-policy can't come between the two.
       const mode = modeFor(s);
-      const argv = [...claudeCommand(bin), ...drivenArgs({ uuid, resume, permissions: mode, ...(d.name ? { name: d.name } : {}), ...(d.addDir ? { addDir: d.addDir } : {}) })];
+      const mcp = s.builderMcp;
+      const builder = d.builder && mcp ? { model: d.builder.model, mcpConfig: mcp.config, allowedTools: mcp.allowedTools } : {};
+      const argv = [...claudeCommand(bin), ...drivenArgs({ uuid, resume, permissions: mode, ...builder, ...(d.name ? { name: d.name } : {}), ...(d.addDir ? { addDir: d.addDir } : {}) })];
       let child: ChildProcessWithoutNullStreams;
       try {
         child = spawn(argv, { cwd: s.record.folder, env: { ...forkEnv(env), [SESSION_MARKER]: s.record.session } });
       } catch (err) {
         o.log(`couldn't start claude for ${s.record.session} in ${s.record.folder}: ${(err as Error).message}`);
+        closeBuilderMcp(s);
         return { reason: "unavailable", detail: NOT_STARTED };
       }
       wire(s, child);
@@ -814,6 +881,11 @@ export function createDriver(o: DriverOptions): Driver {
     } finally {
       s.opening = false;
     }
+  }
+
+  function closeBuilderMcp(s: Session): void {
+    s.builderMcp?.close();
+    s.builderMcp = null;
   }
 
   function wire(s: Session, child: ChildProcessWithoutNullStreams): void {
@@ -991,6 +1063,7 @@ export function createDriver(o: DriverOptions): Driver {
       emit(s, () => ({ ...driven, kind: "turn-ended", session: s.record.session, turn, outcome: "stopped" }));
       save(s, { state: "idle", driven: { ...s.record.driven, transcript: true } });
       armIdle(s);
+      firstTurnEnded(turn, { outcome: "stopped" });
       return;
     }
     const missing = Array.isArray(e.errors) && e.errors.some((x) => typeof x === "string" && x.includes("No conversation found"));
@@ -999,7 +1072,9 @@ export function createDriver(o: DriverOptions): Driver {
     else if (failed) {
       const kind = typeof e.subtype === "string" && /^[a-z_]+$/.test(e.subtype) ? ` (${e.subtype})` : "";
       emit(s, () => ({ ...driven, kind: "error", session, turn, text: `Claude Code stopped this instruction with an error${kind}.` }));
+      firstTurnEnded(turn, { outcome: "failed", why: `Claude Code stopped with an error${kind}.` });
     }
+    if (missing) firstTurnEnded(turn, { outcome: "failed", why: MISSING });
     const text = !failed && typeof e.result === "string" ? e.result.trim() : "";
     if (text) {
       emit(s, async () => {
@@ -1015,11 +1090,13 @@ export function createDriver(o: DriverOptions): Driver {
     emit(s, () => ({ ...driven, kind: "turn-ended", session, turn, outcome: failed ? "failed" : "done" }));
     save(s, { state: "idle", driven: { ...s.record.driven, transcript: s.record.driven.transcript || !missing } });
     armIdle(s);
+    if (!failed) firstTurnEnded(turn, { outcome: "done" });
   }
 
   function ended(s: Session, child: ChildProcessWithoutNullStreams, code: number | null): void {
     if (s.child !== child) return;
     s.child = null;
+    closeBuilderMcp(s);
     clearIdle(s);
     if (s.starting) clearTimeout(s.starting);
     s.starting = null;
@@ -1035,6 +1112,7 @@ export function createDriver(o: DriverOptions): Driver {
     if (why) {
       if (turn) emit(s, () => ({ ...driven, kind: "turn-ended", session, turn, outcome: "stopped" }));
       save(s);
+      if (turn && !closed) firstTurnEnded(turn, { outcome: "stopped" });
       return;
     }
     const missing = s.failure === MISSING || /No conversation found/i.test(s.stderr);
@@ -1046,6 +1124,7 @@ export function createDriver(o: DriverOptions): Driver {
     emit(s, () => ({ ...driven, kind: "released", session, why: "crashed" }));
     if (missing) forget(s);
     else save(s);
+    if (turn) firstTurnEnded(turn, { outcome: "failed", why: said });
   }
 
   async function within(p: Promise<void>, ms: number): Promise<boolean> {
@@ -1187,6 +1266,38 @@ export function createDriver(o: DriverOptions): Driver {
     });
   }
 
+  // An employee builder's session (isoplan-app#456): a new session in the folder its start names, with
+  // no repo and no cap; its caller answers the start, so the office knows the session before `held`.
+  function startBuilder(server: string, b: BuilderSessionStart, answer: (started: { session: string } | { refused: string }) => void, ended?: (ended: BuilderFirstTurnEnded) => void): void {
+    if (starts.has(b.id)) return o.log(`start ${b.id} was handled already, so it isn't run again`);
+    starts.add(b.id);
+    if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value!);
+    const at = iso(now());
+    const session = `claude-code:${newId()}`;
+    const room = `room:${session}`;
+    const s = newSession(
+      { kind: "driven", pid: null, spawned: null, session, folder: b.folder, started: at, lastActivity: at, state: "closed", driven: { room, project: b.project.toLowerCase(), office: server, owner: b.owner, permissions: DRIVEN_PERMISSIONS, asked: DRIVEN_PERMISSIONS, transcript: false, builder: { employee: b.employee, model: b.model } } },
+      false,
+    );
+    s.opening = true;
+    sessions.set(session, s);
+    queue(s, async () => {
+      const problem = await open(s);
+      if (problem) {
+        forget(s);
+        return answer({ refused: problem.detail });
+      }
+      prune();
+      answer({ session });
+      emit(s, () => ({ ...driven, kind: "held", session, room, why: "started", permissions: s.record.driven.permissions }));
+      sayPromptsOn(s);
+      if (ended) firstTurnEnds.set(b.id, ended);
+      await beginTurn(s, b.id, b.instruction);
+      // Its process ended before the turn could begin.
+      if (s.turn !== b.id && !closed) firstTurnEnded(b.id, { outcome: "failed", why: "Claude Code stopped running before it began." });
+    });
+  }
+
   // A start that opens outside the floor (#85), in the folder checked above: answered `opened`, in a
   // room of its own, or refused `unavailable` with why, through the secret scan. Not held here, so
   // not under the cap: its data layer reports it, as any session its person opened.
@@ -1248,7 +1359,7 @@ export function createDriver(o: DriverOptions): Driver {
     }
     if (!s.child) {
       const cap = capOf(await o.settings());
-      if (!s.record.driven.task && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
+      if (!s.record.driven.task && !s.record.driven.builder && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
       const why = s.fromBefore ? "restored" : "reopened";
       const problem = await open(s);
       if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });
@@ -1479,6 +1590,8 @@ export function createDriver(o: DriverOptions): Driver {
   prune();
 
   return {
+    startBuilder,
+    builderSessionsOf: (server) => [...sessions.values()].flatMap(({ record: r }) => (r.driven.office === server && r.driven.builder ? [{ employee: r.driven.builder.employee, session: r.session }] : [])),
     take(server, m) {
       if (!offices.has(server)) return;
       if (m.type === "drive-policy") {

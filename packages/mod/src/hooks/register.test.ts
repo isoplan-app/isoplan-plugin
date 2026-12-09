@@ -1072,6 +1072,31 @@ test("hooks: ask_expert checks the expert and its arguments itself, then runs th
   expect(await ask({ expert: "pairing", question: "Why?", blocking: false })).toEqual({ result: expect.stringContaining("(EXPERT_RUNNER_UNREACHABLE)"), isError: true });
 });
 
+test("hooks: a session in a repo the office takes gets the employee builder's tools once the runner names an office that takes them, deferred, and read_job runs the script as this session with what the agent gave", async () => {
+  const more = feed();
+  const h = await start([connected], { stays: true, feed: more });
+  await vi.waitFor(() => expect(h.spawned).toHaveLength(1));
+  more.push([{ type: "employee-builder-tools", servers: [] }]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(h.tools).toEqual([]);
+
+  more.push([{ type: "employee-builder-tools", servers: [INTERNAL] }]);
+  const names = ["list_employees", "make_employee", "list_job_templates", "start_from_job_template", "read_job", "change_job", "check_job", "list_tools", "save", "set_on", "start_trial_run", "run_now", "read_run_record", "say_stage"];
+  await vi.waitFor(() => expect(h.tools).toEqual(names));
+  expect(h.specs.every((s) => s.isDeferred === true)).toBe(true);
+
+  h.$.process.run = async (argv, init) => (h.ran.push({ argv, stdin: init?.stdin }), { exitCode: 0, stdout: "The job as you have it, at rev 3:\n{}\n", stderr: "" });
+  const read = () => hooks["tool.call"]!(h.$, { tool: "mcp__plugin_isoplan__read_job", tool_use_id: "k1", employee: "e-1" }, vi.fn()) as Promise<ToolCallResult>;
+  expect(await read()).toEqual({ result: "The job as you have it, at rev 3:\n{}" });
+  expect(h.ran).toEqual([{ argv: ["node", "C:/plugins/isoplan/dist/builder-tool.js", "--session", "s1", "--cwd", "C:/w/repo", "--tool", "read_job"], stdin: JSON.stringify({ employee: "e-1" }) }]);
+
+  // A registered tool stays: with no office left it runs nothing.
+  more.push([{ type: "employee-builder-tools", servers: [] }]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(await read()).toEqual({ result: expect.stringContaining("no office this session reports to takes the employee builder's tools"), isError: true });
+  expect(h.ran).toHaveLength(1);
+});
+
 test("hooks: an ask_expert script that runs until its timeout ends it may have asked already, so the agent is told not to ask again", async () => {
   const h = await start([connected, expertRights(INTERNAL, "reporting")], { stays: true });
   await vi.waitFor(() => expect(h.tools).toEqual(["ask_expert"]));

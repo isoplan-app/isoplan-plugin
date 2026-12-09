@@ -60,6 +60,13 @@
 // repo, ends with a hold-off naming that office (`Ended`), which the runner keeps (reporting.ts).
 // The runner gives it its own pairing and list for each office, so a machine pairs once per office.
 //
+// A session in an employee builder's folder (isoplan-app#456, src/runner/employee-builder-folder.ts)
+// is reported like any other session, but never as an ordinary one: its hello names its `employee`
+// and its project is the builder's (no folder, named by the employee's key), both from its folder,
+// which is in no repo and stands as its own checkout;
+// its link opens to that employee's own office alone, without asking whether the office takes a
+// repo; and nothing of it goes to the runner for an expert or employee creation suggestion.
+//
 // The runner reports a session once, with the hooks module the pipe has registered for it, if any
 // (src/pipe/server.ts decides between two windows). It still takes <claude dir>/isoplan/live/
 // <session>.json (src/wake/lock.ts) and refreshes it each pass, only so the data layer process of an
@@ -87,6 +94,7 @@ import type { ContextWindow, DataLayerLine, TitleReply, WaitMark } from "../line
 import { claudeBinary, claudeCommand, findClaude } from "../runner/claude-binary.js";
 import { SESSION_ENV } from "../pipe/pipe.js";
 import { drivenName, registryPath } from "../runner/registry.js";
+import { employeeBuilderFolderOf, employeeBuilderProject } from "../runner/employee-builder-folder.js";
 import { errorText, loadPatterns, type Pattern } from "../runner/scan.js";
 import { startRunner, type StartOptions, type Started } from "../runner/start.js";
 import { checkForUpdate, commandEnv, gitChoices, START_GAP_MS, updatesOffBy } from "../update/update.js";
@@ -95,9 +103,10 @@ import { approvedPath, cachedRepos, createApproved, createSessionGate, type Appr
 import { forOffice } from "./attribution.js";
 import { candidatesOf, inRepos } from "./home.js";
 import { createClaudeCode, type FileReading, type FirstMessage, type SourceRead } from "./claude-code.js";
+import { createEmployeeBuilderSessionGate } from "./employee-builder-session-gate.js";
 import { loadConfig, officesOf, type Config, type Office } from "./config.js";
 import { detachedStop } from "./detached.js";
-import { createGit, pathKey, type Where } from "./git.js";
+import { createGit, normalize, pathKey, type Where } from "./git.js";
 import { accountOf, claudePaths, projectOf } from "./identity.js";
 import { nodeIo } from "./io.js";
 import { createLink, type Link, type ServerAsk } from "./link.js";
@@ -366,6 +375,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   const modPatterns = path.join(o.appDir, "secret-patterns.json");
   const ownerPatterns = path.join(claudeDir, "isoplan", "secret-patterns.json");
   const machine = os.hostname();
+  // The employee builder's session this is, from its folder; null for any other session.
+  const builder = await employeeBuilderFolderOf(claudeDir, cwd);
 
   const io = nodeIo();
   const git = createGit(io);
@@ -586,6 +597,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         machine: { name: machine },
         session: factsSession,
         project: home,
+        ...(builder && { employee: builder.employee }),
       },
     }));
   // Each office's link, opened by its gate only while that office takes the session's home
@@ -634,7 +646,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
           log: (text) => emit({ type: "log", text }),
         });
       }
-      run.gate = createSessionGate({ approved: run.approved, open: (home, mayConnect) => openLink(run, home, mayConnect) });
+      const open = (home: Project, mayConnect: () => Promise<boolean>) => openLink(run, home, mayConnect);
+      run.gate = builder ? createEmployeeBuilderSessionGate({ ours: server === builder.server, open }) : createSessionGate({ approved: run.approved, open });
       return run;
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
@@ -712,8 +725,11 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     if (!outdated && (outdated = await isOutdated())) emit({ type: "updated" });
     if (now - checkedAt >= config.updateCheckHours * 3600000) checkUpdate(config.updateCheckHours * 3600000);
     const gitOpts = { now, maxAgeMs: config.gitCacheSeconds * 1000 };
-    const resolve = (dir: string) => git.resolve(dir, gitOpts);
+    // A builder's folder is in no repo: git can't place it, so it stands as its own checkout, of the builder's project.
+    const builderPlace: Where | null = builder && { toplevel: normalize(cwd), commonDir: "", branch: null };
+    const resolve = (dir: string) => (builderPlace && pathKey(dir) === pathKey(cwd) ? Promise.resolve(builderPlace) : git.resolve(dir, gitOpts));
     const projectOfRepo = (where: Where) => {
+      if (builder && where.commonDir === "" && pathKey(where.toplevel) === pathKey(cwd)) return Promise.resolve(employeeBuilderProject(machine, builder));
       const key = pathKey(where.commonDir);
       const hit = projects.get(key);
       if (hit && now - hit.at <= gitOpts.maxAgeMs) return hit.project;
@@ -724,7 +740,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     // Only a repo the office takes is reported (#91): for any other, no link opens and nothing is
     // sent, not even a hello; one already open closes. A workspace reports as the first of its repos
     // the office takes. It connects once the list has one.
-    if (!candidates || now - candidatesAt > gitOpts.maxAgeMs) {
+    if (builder) candidates = { projects: [employeeBuilderProject(machine, builder)], workspace: false };
+    else if (!candidates || now - candidatesAt > gitOpts.maxAgeMs) {
       const io2 = { resolve, projectOf: (where: Where | null, dir: string) => projectOf(io.run, where, dir, machine, { names }), stat: (f: string) => io.stat(f), listDir: (d: string) => io.listDir(d) };
       candidates = await candidatesOf(cwd, { ...io2, home: os.homedir(), workspaceRepos: config.workspaceRepos });
       candidatesAt = now;
@@ -856,7 +873,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }
     // The areas each office may be told of, for the runner's expert creation suggestions: in a workspace only its
     // repos', and another repo's only once this connection's welcome names it; its files' readings the same way.
-    if (o.areas && (facts.areas?.length || read.readings?.length)) {
+    if (o.areas && !builder && (facts.areas?.length || read.readings?.length)) {
       const model = facts.agents.find((a) => a.id === facts.session.lead)?.usage?.model ?? null;
       for (const run of taking) {
         const link = run.gate.current();
@@ -875,7 +892,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }
     // The person's first messages, for the runner's employee creation suggestions: only where an office takes the repo.
     const first = read.firstMessages;
-    if (o.startedByHand && first?.messages.length) {
+    if (o.startedByHand && !builder && first?.messages.length) {
       for (const run of taking) {
         if (!run.home || !run.gate.current()) continue;
         try {

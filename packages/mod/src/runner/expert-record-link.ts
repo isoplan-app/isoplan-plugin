@@ -12,7 +12,8 @@
 // - What it receives goes to the instances (expert-instance.ts), the set-up offers and the store
 //   of what each office last said (expert-records-per-office.ts). `set-up-expert-instance` starts
 //   anything only when its `by` is the account this runner says hello as, and the key isn't another
-//   expert's here (the X1 guard); otherwise runner.log says why.
+//   expert's here (the X1 guard); otherwise runner.log says why. The messages of employees and of
+//   builder-made employees are passed on, in order, to their own links.
 // - Its definitions: each expert file not tied to someone else's record, whose repo is in a project
 //   the office's approved list takes (`home`) and has a remote. Its areas are those the protocol
 //   takes (at most MAX_AREA_PATHS); then the whole definition is checked for secrets (a match: the
@@ -29,7 +30,7 @@
 
 import { ExpertDefinitionSchema, ExpertInstanceStatesMessageSchema, PROTOCOL_VERSION, type ExpertDefinition, type ExpertDirectoryEntry, type ExpertDirectoryMessage, type ExpertInstanceStatesMessage, type ExpertQuestionsAskedOnYourOtherComputersMessage, type ExpertSetUpOfferEndedMessage, type Project } from "@isoplan/protocol";
 import type { Approved } from "../data-layer/approved.js";
-import type { RunnerExpertRecordMessage, ServerEmployeeMessage, ServerExpertRecordMessage } from "../data-layer/link.js";
+import type { RunnerExpertRecordMessage, ServerEmployeeBuilderMessage, ServerEmployeeMessage, ServerExpertRecordMessage } from "../data-layer/link.js";
 import type { EmployeeTies } from "./employee-ties.js";
 import { definitionOf, sameDefinition } from "./expert-instance-file.js";
 import type { ExpertInstances } from "./expert-instance.js";
@@ -87,6 +88,8 @@ export interface ExpertRecordLink {
   onWhatWasLearned(listener: (m: WhatWasLearnedServerMessage) => void): void;
   /** Given the office's messages of employees. */
   onEmployeeMessage(listener: (m: ServerEmployeeMessage) => void): void;
+  /** Given the office's messages of builder-made employees (builder-employee-link.ts). */
+  onEmployeeBuilderMessage(listener: (m: ServerEmployeeBuilderMessage) => void): void;
 }
 
 // A definition's fields, each checked for secrets, the first that matches named. Only this
@@ -118,6 +121,7 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
   const listingListeners: (() => void)[] = [];
   const learnedListeners: ((m: WhatWasLearnedServerMessage) => void)[] = [];
   const employeeListeners: ((m: ServerEmployeeMessage) => void)[] = [];
+  const builderListeners: ((m: ServerEmployeeBuilderMessage) => void)[] = [];
   let stopped = false;
   let chain: Promise<void> = Promise.resolve();
   let saidNoList = false;
@@ -354,6 +358,20 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
       case "make-an-employee":
         // Employees, in the same order: after the directory that opened them.
         return queue(async () => void employeeListeners.forEach((l) => l(m)));
+      case "employee-job":
+      case "employees-on-this-computer":
+      case "employee-review-waiting-received":
+      case "employee-review-answered":
+      case "employee-run-now":
+      case "employee-trial-run":
+      case "employee-run-record-received":
+      case "employee-builder-session-start":
+        // Builder-made employees, in the same order: after the directory that opened them.
+        return queue(async () => void builderListeners.forEach((l) => l(m)));
+      case "employee-storage-answer":
+      case "employee-builder-answer":
+        // Answers a request sent on this link, waited for with a time limit: never behind a clone or a sync.
+        return void builderListeners.forEach((l) => l(m));
     }
   }
 
@@ -383,6 +401,7 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
     onListingSent: (listener) => void listingListeners.push(listener),
     onWhatWasLearned: (listener) => void learnedListeners.push(listener),
     onEmployeeMessage: (listener) => void employeeListeners.push(listener),
+    onEmployeeBuilderMessage: (listener) => void builderListeners.push(listener),
   };
 }
 

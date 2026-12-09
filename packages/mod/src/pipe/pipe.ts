@@ -103,6 +103,21 @@ export interface PipeAskExpert {
   key: string;
 }
 
+/**
+ * What the employee builder's tools' script sends (isoplan-app#456): a call of one of the tools,
+ * `tool` by its name, with what the agent gave. The runner sends it to the first office that gives the
+ * session the tools (runner/builder-tools-offered.ts), as this session.
+ */
+export interface PipeBuilderTool {
+  type: "builder-tool";
+  v: 1;
+  token: string;
+  session: string;
+  cwd: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
+
 /** What the start_session script sends (isoplan-app#253): start a session for a new task (`spec`) or another attempt at one of the session's (`task`). */
 export interface PipeStartSession {
   type: "start-session";
