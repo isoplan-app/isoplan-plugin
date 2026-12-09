@@ -1620,6 +1620,7 @@ const RUNNER_FILES = [
 	"prompts/employee-flowchart-give-outputs-again.md",
 	"prompts/employee-flowchart-step-only-show.md",
 	"prompts/employee-feedback-step.md",
+	"prompts/employee-builder-session.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

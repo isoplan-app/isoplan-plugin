@@ -28,6 +28,10 @@
 //   `employee-run-record-received` goes to it.
 // - A run's requests to its employee's storage (employee-storage-client.ts) go through `sendNow`;
 //   each `employee-storage-answer` goes to it.
+// - An employee builder's agent's asks with its tools (builder-tools.ts, isoplan-app#456) go through
+//   `sendNow`; each `employee-builder-answer` goes to them. `employee-builder-session-start` goes to
+//   the builder's sessions (builder-session.ts), which answer `employee-builder-session-started`
+//   through `sendNow`, and say each one held again after each connection's first directory.
 // - Every message is parsed with its protocol schema before it is sent; one that fails is logged and
 //   not sent.
 
@@ -35,6 +39,8 @@ import { ComputerJobDefaultsMessageSchema, ConnectedToolsMessageSchema, Employee
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
 import type { BuilderEmployeeRuns } from "./builder-employee-runs.js";
 import type { BuilderEmployees } from "./builder-employees.js";
+import type { BuilderSessions } from "./builder-session.js";
+import type { BuilderTools } from "./builder-tools.js";
 import type { ConnectedToolsHere } from "./connected-tools-here.js";
 import type { EmployeesSettings } from "./employee.js";
 import type { EmployeeStorageClient } from "./employee-storage-client.js";
@@ -66,6 +72,10 @@ export interface BuilderEmployeeLinkOptions {
   records?: Pick<FlowchartRunRecords, "linked" | "received">;
   /** Its runs' requests to their employee's storage; without it, an answer is logged as not handled. */
   storage?: Pick<EmployeeStorageClient, "answered">;
+  /** An employee builder's agent's asks; without them, an answer is logged as not handled. */
+  builderTools?: Pick<BuilderTools, "answered">;
+  /** An employee builder's sessions; without them, a start is logged as not handled. */
+  builderSessions?: Pick<BuilderSessions, "start" | "linked">;
   send: (m: RunnerEmployeeBuilderMessage) => boolean;
   log: (text: string) => void;
   checkMs: number;
@@ -130,6 +140,7 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
     void o.connectedTools.refresh().then(sendTools);
     o.reviews?.linked(o.server);
     o.records?.linked(o.server);
+    o.builderSessions?.linked(o.server);
   });
 
   o.recordLink.onEmployeeBuilderMessage((m) => {
@@ -189,6 +200,12 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
       case "employee-storage-answer":
         if (!o.storage) return o.log(`${o.server} answered a request to an employee's storage, which isn't handled on this computer yet`);
         return o.storage.answered(o.server, m);
+      case "employee-builder-answer":
+        if (!o.builderTools) return o.log(`${o.server} answered an employee builder's agent, which isn't handled on this computer yet`);
+        return o.builderTools.answered(o.server, m);
+      case "employee-builder-session-start":
+        if (!o.builderSessions) return o.log(`${o.server} asked for an employee builder's session, which isn't handled on this computer yet`);
+        return void o.builderSessions.start(o.server, m).catch((err: Error) => o.log(`couldn't start an employee builder's session for ${m.employee}: ${err.message}`));
     }
   });
 

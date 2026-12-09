@@ -9250,6 +9250,32 @@ const ASKS_ABOUT_NO_EMPLOYEE = [
 	"make-employee",
 	"list-job-templates"
 ];
+/**
+* An employee builder's agent's ask with one of its tools (see "Employee builder",
+* EmployeeBuilderAskSchema), by the runner's `id` for it, answered `employee-builder-answer`. The
+* tools are served from the runner's local MCP endpoint, and the office knows who asks from the
+* runner's link: that runner's person. `session`: the session that asked, so the office marks what
+* its agent changed. `employee`: the employee it is about, on every ask but `list-employees`,
+* `make-employee` and `list-job-templates`. Each tool runs only when the person tells the agent to.
+* Before it leaves, the runner secret-checks every text in `change-job`'s operation, `make-employee`'s
+* name and `say-stage`'s stages: on a match nothing is sent, and the tool tells the agent in words
+* which field matched.
+*/
+const EmployeeBuilderRequestMessageSchema = object({
+	type: literal$1("employee-builder-request"),
+	v: Version,
+	id: uuid(),
+	session: DrivenSessionId.optional(),
+	employee: EmployeeIdSchema.optional(),
+	ask: EmployeeBuilderAskSchema
+}).superRefine((message, context) => {
+	if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
+		code: "custom",
+		path: ["employee"],
+		message: `the employee ${message.ask.tool} is about`
+	});
+	fitsInOneMessage(message, context);
+});
 discriminatedUnion("type", [
 	HelloMessageSchema,
 	RunnerHelloMessageSchema,
@@ -9309,21 +9335,7 @@ discriminatedUnion("type", [
 	EmployeeStorageRequestMessageSchema,
 	EmployeeBuilderSessionStartedMessageSchema,
 	EmployeeCreationSuggestionBuildEndedMessageSchema,
-	object({
-		type: literal$1("employee-builder-request"),
-		v: Version,
-		id: uuid(),
-		session: DrivenSessionId.optional(),
-		employee: EmployeeIdSchema.optional(),
-		ask: EmployeeBuilderAskSchema
-	}).superRefine((message, context) => {
-		if (message.employee === void 0 && !ASKS_ABOUT_NO_EMPLOYEE.includes(message.ask.tool)) context.addIssue({
-			code: "custom",
-			path: ["employee"],
-			message: `the employee ${message.ask.tool} is about`
-		});
-		fitsInOneMessage(message, context);
-	})
+	EmployeeBuilderRequestMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -11293,6 +11305,12 @@ function splitRemote(remote) {
 }
 new Set(JOB_BUILT_IN_TOOLS);
 //#endregion
+//#region src/builder-tool/text.ts
+/** The runner couldn't be reached, or failed, before anything was sent. */
+const builderToolUnreachableText = (words) => `Nothing was sent: Isoplan couldn't reach the office (${words}). Try again later.`;
+/** No office the session's link is connected to gives it the tools now. */
+const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session reports to takes the employee builder's tools now.";
+//#endregion
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
@@ -12955,7 +12973,9 @@ const SERVER_EXPERT_RECORD_TYPES = /* @__PURE__ */ new Set([
 	"employee-run-now",
 	"employee-trial-run",
 	"employee-run-record-received",
-	"employee-storage-answer"
+	"employee-storage-answer",
+	"employee-builder-answer",
+	"employee-builder-session-start"
 ]);
 function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
 	const outbox = [];
@@ -17191,6 +17211,130 @@ async function loadPrompts(dir) {
 /** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
 function fill(template, values) {
 	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
+}
+//#endregion
+//#region src/runner/employee-builder-folder.ts
+const builderDir = (claudeDir) => path.join(claudeDir, "isoplan", "employee-builder");
+/** The folder an employee builder's session for `employee` runs in. */
+const employeeBuilderFolderPath = (claudeDir, employee) => path.join(builderDir(claudeDir), employee);
+/** Whether `cwd` is in the place employee builder sessions run, whatever its folder says. */
+const inEmployeeBuilderFolder = (claudeDir, cwd) => pathKey(path.dirname(path.resolve(cwd))) === pathKey(builderDir(claudeDir));
+/** Makes the folder for `about.employee`'s builder sessions and writes what it says beside it: the folder. */
+async function writeEmployeeBuilderFolder(claudeDir, about) {
+	const folder = employeeBuilderFolderPath(claudeDir, about.employee);
+	await fs$1.mkdir(folder, { recursive: true });
+	await fs$1.writeFile(path.join(builderDir(claudeDir), `${about.employee}.json`), JSON.stringify(about, null, 2) + "\n");
+	return folder;
+}
+/** What `cwd` says of its session when it is an employee builder's folder; null for any other folder. */
+async function employeeBuilderFolderOf(claudeDir, cwd) {
+	const folder = path.resolve(cwd);
+	if (pathKey(path.dirname(folder)) !== pathKey(builderDir(claudeDir))) return null;
+	const employee = path.basename(folder);
+	if (!EmployeeIdSchema.safeParse(employee).success) return null;
+	const text = await fs$1.readFile(path.join(builderDir(claudeDir), `${employee}.json`), "utf8").catch(() => null);
+	if (text === null) return null;
+	let about;
+	try {
+		about = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (about?.employee !== employee || typeof about.server !== "string" || !about.server || !ExpertNameSchema.safeParse(about.key).success) return null;
+	return {
+		server: about.server,
+		employee,
+		key: about.key
+	};
+}
+/** The project an employee builder's session on `machine` reports as: no folder, its employee's id, named by its key. */
+const employeeBuilderProject = (machine, about) => ({
+	id: `local:${machine}/employee-builder/${about.employee}`,
+	name: about.key
+});
+//#endregion
+//#region src/runner/builder-session.ts
+/** The name the builder's tools have in an employee builder's session: not the plugin's own `isoplan`, so the two never clash. */
+const EMPLOYEE_BUILDER_MCP_SERVER = "isoplan-employee-builder";
+const NOT_YOURS = "This computer's Isoplan runs for someone else, so the employee builder's session wasn't started here.";
+const NOT_FOUND = "The office doesn't list this employee as one you can change, so the employee builder's session wasn't started.";
+const NO_ANSWER = "The office didn't say which employee this is in time, so the employee builder's session wasn't started. Try again in a moment.";
+const NO_FOLDER$1 = "The employee builder's folder couldn't be made on this computer, so its session wasn't started. Its runner log says why.";
+function createBuilderSessions(o) {
+	const say = (server, id, employee, started) => {
+		const parsed = EmployeeBuilderSessionStartedMessageSchema.safeParse({
+			type: "employee-builder-session-started",
+			v: 1,
+			id,
+			employee,
+			...started
+		});
+		if (!parsed.success) return o.log(`employee-builder-session-started ${id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
+		if (!o.send(server, parsed.data)) o.log(`${server}'s link didn't take employee-builder-session-started ${id}`);
+	};
+	const answer = (server, m, started) => say(server, m.id, m.employee, started);
+	return {
+		async start(server, m) {
+			if (m.by.id !== o.account.id) return answer(server, m, { refused: NOT_YOURS });
+			const listed = await o.ask(server, { tool: "list-employees" });
+			if (!listed) return answer(server, m, { refused: NO_ANSWER });
+			const found = listed.answer?.tool === "list-employees" ? listed.answer.employees.find((e) => e.employee === m.employee) : void 0;
+			if (!found) return answer(server, m, { refused: NOT_FOUND });
+			const about = {
+				server,
+				employee: m.employee,
+				key: found.key
+			};
+			let folder;
+			try {
+				folder = await writeEmployeeBuilderFolder(o.claudeDir, about);
+			} catch (err) {
+				o.log(`couldn't make the employee builder's folder for ${m.employee}: ${err.message}`);
+				return answer(server, m, { refused: NO_FOLDER$1 });
+			}
+			const instruction = await o.prompt({
+				employee: m.employee,
+				key: found.key,
+				instruction: m.instruction ?? ""
+			});
+			o.driver.startBuilder(server, {
+				id: m.id,
+				employee: m.employee,
+				owner: m.by.id,
+				folder,
+				project: employeeBuilderProject(o.machine, about).id,
+				model: await o.model(),
+				instruction
+			}, (started) => answer(server, m, started));
+		},
+		linked(server) {
+			for (const { employee, session } of o.driver.builderSessionsOf(server)) say(server, randomUUID(), employee, { session });
+		}
+	};
+}
+/** The builder's tools for one process of an employee builder's session: served by `tools`, each call handed to `call`, with the --mcp-config file that names them under `dir`. */
+async function builderMcpFor(dir, tools, employee, call) {
+	const served = tools.openBuilder(employee, call);
+	const config = path.join(dir, `${randomUUID()}.json`);
+	try {
+		await fs$1.mkdir(dir, { recursive: true });
+		await fs$1.writeFile(config, JSON.stringify({ mcpServers: { [EMPLOYEE_BUILDER_MCP_SERVER]: {
+			type: "http",
+			url: served.url,
+			headers: { Authorization: `Bearer ${served.token}` }
+		} } }, null, 2) + "\n");
+	} catch (err) {
+		served.close();
+		throw err;
+	}
+	return {
+		config,
+		allowedTools: [`mcp__${EMPLOYEE_BUILDER_MCP_SERVER}`],
+		close() {
+			served.close();
+			fs$1.rm(config, { force: true }).catch(() => {});
+		}
+	};
 }
 //#endregion
 //#region src/handoff/git.ts
@@ -22437,7 +22581,7 @@ function permissionArgs(mode) {
 	];
 }
 /** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-function drivenArgs({ uuid, resume, permissions, name, addDir }) {
+function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }) {
 	return [
 		"-p",
 		...resume ? ["--resume", uuid] : ["--session-id", uuid],
@@ -22447,6 +22591,9 @@ function drivenArgs({ uuid, resume, permissions, name, addDir }) {
 		"stream-json",
 		"--verbose",
 		...permissionArgs(permissions),
+		...model ? ["--model", model] : [],
+		...mcpConfig ? ["--mcp-config", mcpConfig] : [],
+		...allowedTools?.length ? ["--allowedTools", ...allowedTools] : [],
 		...name && !resume ? ["--name", name] : [],
 		...addDir ? ["--add-dir", addDir] : []
 	];
@@ -22467,6 +22614,7 @@ const NO_LEAD_FOLDER = "This computer has no folder for the lead session that as
 const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made beside the lead's folder on this computer, so nothing was started. Its runner log says why.";
 const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
+const NO_BUILDER_TOOLS = "The employee builder's tools couldn't be given to Claude Code on this computer, so the session wasn't opened. Its runner log says why.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
 const BUSY = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
@@ -22690,7 +22838,8 @@ function createDriver(o) {
 			prompts: /* @__PURE__ */ new Map(),
 			work: Promise.resolve(),
 			out: Promise.resolve(),
-			turnOver: []
+			turnOver: [],
+			builderMcp: null
 		};
 	}
 	const bypassAllowed = (server, project) => policies.get(server)?.has(project) === true;
@@ -22743,7 +22892,7 @@ function createDriver(o) {
 	}
 	function heldIn(project) {
 		let n = 0;
-		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task) n++;
+		for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task && !s.record.driven.builder) n++;
 		for (const t of takes.values()) if (t.project === project) n++;
 		return n;
 	}
@@ -22809,13 +22958,39 @@ function createDriver(o) {
 				detail: NO_CLAUDE
 			};
 			const d = s.record.driven;
+			if (d.builder) {
+				if (!o.builderMcp) return {
+					reason: "unavailable",
+					detail: NO_BUILDER_TOOLS
+				};
+				try {
+					s.builderMcp = await o.builderMcp({
+						server: d.office,
+						employee: d.builder.employee,
+						session: s.record.session
+					});
+				} catch (err) {
+					o.log(`couldn't give ${s.record.session} the employee builder's tools: ${err.message}`);
+					return {
+						reason: "unavailable",
+						detail: NO_BUILDER_TOOLS
+					};
+				}
+			}
 			const uuid = uuidOf$1(s.record.session);
 			const resume = d.transcript || await transcriptOf(o.claudeDir, s.record.folder, uuid) !== null;
 			const mode = modeFor(s);
+			const mcp = s.builderMcp;
+			const builder = d.builder && mcp ? {
+				model: d.builder.model,
+				mcpConfig: mcp.config,
+				allowedTools: mcp.allowedTools
+			} : {};
 			const argv = [...claudeCommand(bin), ...drivenArgs({
 				uuid,
 				resume,
 				permissions: mode,
+				...builder,
 				...d.name ? { name: d.name } : {},
 				...d.addDir ? { addDir: d.addDir } : {}
 			})];
@@ -22830,6 +23005,7 @@ function createDriver(o) {
 				});
 			} catch (err) {
 				o.log(`couldn't start claude for ${s.record.session} in ${s.record.folder}: ${err.message}`);
+				closeBuilderMcp(s);
 				return {
 					reason: "unavailable",
 					detail: NOT_STARTED
@@ -22853,6 +23029,10 @@ function createDriver(o) {
 		} finally {
 			s.opening = false;
 		}
+	}
+	function closeBuilderMcp(s) {
+		s.builderMcp?.close();
+		s.builderMcp = null;
 	}
 	function wire(s, child) {
 		s.child = child;
@@ -23133,6 +23313,7 @@ function createDriver(o) {
 	function ended(s, child, code) {
 		if (s.child !== child) return;
 		s.child = null;
+		closeBuilderMcp(s);
 		clearIdle(s);
 		if (s.starting) clearTimeout(s.starting);
 		s.starting = null;
@@ -23363,6 +23544,58 @@ function createDriver(o) {
 			}
 		});
 	}
+	function startBuilder(server, b, answer) {
+		if (starts.has(b.id)) return o.log(`start ${b.id} was handled already, so it isn't run again`);
+		starts.add(b.id);
+		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
+		const at = iso$4(now());
+		const session = `claude-code:${newId()}`;
+		const room = `room:${session}`;
+		const s = newSession({
+			kind: "driven",
+			pid: null,
+			spawned: null,
+			session,
+			folder: b.folder,
+			started: at,
+			lastActivity: at,
+			state: "closed",
+			driven: {
+				room,
+				project: b.project.toLowerCase(),
+				office: server,
+				owner: b.owner,
+				permissions: DRIVEN_PERMISSIONS,
+				asked: DRIVEN_PERMISSIONS,
+				transcript: false,
+				builder: {
+					employee: b.employee,
+					model: b.model
+				}
+			}
+		}, false);
+		s.opening = true;
+		sessions.set(session, s);
+		queue(s, async () => {
+			const problem = await open(s);
+			if (problem) {
+				forget(s);
+				return answer({ refused: problem.detail });
+			}
+			prune();
+			answer({ session });
+			emit(s, () => ({
+				...driven,
+				kind: "held",
+				session,
+				room,
+				why: "started",
+				permissions: s.record.driven.permissions
+			}));
+			sayPromptsOn(s);
+			await beginTurn(s, b.id, b.instruction);
+		});
+	}
 	async function startElsewhere(server, m, mode, folder, bin) {
 		if (!o.elsewhere || m.instruction === void 0) return refuse(server, m.id, "unavailable", { detail: NOT_ELSEWHERE });
 		const uuid = newId();
@@ -23425,7 +23658,7 @@ function createDriver(o) {
 		}
 		if (!s.child) {
 			const cap = capOf(await o.settings());
-			if (!s.record.driven.task && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
+			if (!s.record.driven.task && !s.record.driven.builder && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", {
 				limit: cap,
 				detail: capReached(cap)
 			});
@@ -23736,6 +23969,11 @@ function createDriver(o) {
 	for (const r of o.registry.list()) if (r.kind === "driven" && r.driven) sessions.set(r.session, newSession(r, true));
 	prune();
 	return {
+		startBuilder,
+		builderSessionsOf: (server) => [...sessions.values()].flatMap(({ record: r }) => r.driven.office === server && r.driven.builder ? [{
+			employee: r.driven.builder.employee,
+			session: r.session
+		}] : []),
 		take(server, m) {
 			if (!offices.has(server)) return;
 			if (m.type === "drive-policy") {
@@ -24452,6 +24690,42 @@ async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, e
 const lastLine = (output) => output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
 const isObject$4 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
+//#region src/data-layer/employee-builder-session-gate.ts
+function createEmployeeBuilderSessionGate({ ours, open }) {
+	let link = null;
+	let home = null;
+	const mayConnect = async () => true;
+	return {
+		async home(candidates) {
+			home = ours ? candidates[0] ?? null : null;
+			if (!home) {
+				link?.close();
+				link = null;
+				return {
+					home: null,
+					dormancy: "not-approved"
+				};
+			}
+			return {
+				home,
+				dormancy: null
+			};
+		},
+		link() {
+			if (!home) return null;
+			link ??= open(home, mayConnect);
+			return link;
+		},
+		current: () => link,
+		drop() {
+			link?.close();
+			link = null;
+		},
+		notWanted() {},
+		mayConnect
+	};
+}
+//#endregion
 //#region src/data-layer/detached.ts
 const LINK_DOWN_MS = 3e5;
 /**
@@ -24828,6 +25102,7 @@ async function reporting(o, c) {
 	const modPatterns = path.join(o.appDir, "secret-patterns.json");
 	const ownerPatterns = path.join(claudeDir, "isoplan", "secret-patterns.json");
 	const machine = os.hostname();
+	const builder = await employeeBuilderFolderOf(claudeDir, cwd);
 	const io = nodeIo();
 	const git = createGit(io);
 	const projects = /* @__PURE__ */ new Map();
@@ -25098,7 +25373,8 @@ async function reporting(o, c) {
 			account,
 			machine: { name: machine },
 			session: factsSession,
-			project: home
+			project: home,
+			...builder && { employee: builder.employee }
 		}
 	}));
 	const runs = await Promise.all(offices.filter((o) => !o.plainRefused).map(async (office) => {
@@ -25170,9 +25446,13 @@ async function reporting(o, c) {
 				})
 			});
 		}
-		run.gate = createSessionGate({
+		const open = (home, mayConnect) => openLink(run, home, mayConnect);
+		run.gate = builder ? createEmployeeBuilderSessionGate({
+			ours: server === builder.server,
+			open
+		}) : createSessionGate({
 			approved: run.approved,
-			open: (home, mayConnect) => openLink(run, home, mayConnect)
+			open
 		});
 		return run;
 	}));
@@ -25268,8 +25548,14 @@ async function reporting(o, c) {
 			now,
 			maxAgeMs: config.gitCacheSeconds * 1e3
 		};
-		const resolve = (dir) => git.resolve(dir, gitOpts);
+		const builderPlace = builder && {
+			toplevel: normalize(cwd),
+			commonDir: "",
+			branch: null
+		};
+		const resolve = (dir) => builderPlace && pathKey(dir) === pathKey(cwd) ? Promise.resolve(builderPlace) : git.resolve(dir, gitOpts);
 		const projectOfRepo = (where) => {
+			if (builder && where.commonDir === "" && pathKey(where.toplevel) === pathKey(cwd)) return Promise.resolve(employeeBuilderProject(machine, builder));
 			const key = pathKey(where.commonDir);
 			const hit = projects.get(key);
 			if (hit && now - hit.at <= gitOpts.maxAgeMs) return hit.project;
@@ -25280,7 +25566,11 @@ async function reporting(o, c) {
 			});
 			return project;
 		};
-		if (!candidates || now - candidatesAt > gitOpts.maxAgeMs) {
+		if (builder) candidates = {
+			projects: [employeeBuilderProject(machine, builder)],
+			workspace: false
+		};
+		else if (!candidates || now - candidatesAt > gitOpts.maxAgeMs) {
 			candidates = await candidatesOf(cwd, {
 				resolve,
 				projectOf: (where, dir) => projectOf(io.run, where, dir, machine, { names }),
@@ -25440,7 +25730,7 @@ async function reporting(o, c) {
 				text: `couldn't send this session's facts to ${run.office.server}: ${await c.message(err)}`
 			});
 		}
-		if (o.areas && (facts.areas?.length || read.readings?.length)) {
+		if (o.areas && !builder && (facts.areas?.length || read.readings?.length)) {
 			const model = facts.agents.find((a) => a.id === facts.session.lead)?.usage?.model ?? null;
 			for (const run of taking) {
 				const link = run.gate.current();
@@ -25472,7 +25762,7 @@ async function reporting(o, c) {
 			}
 		}
 		const first = read.firstMessages;
-		if (o.startedByHand && first?.messages.length) for (const run of taking) {
+		if (o.startedByHand && !builder && first?.messages.length) for (const run of taking) {
 			if (!run.home || !run.gate.current()) continue;
 			try {
 				o.startedByHand({
@@ -28631,8 +28921,10 @@ function createExpertRecordLink(o) {
 			case "employee-review-answered":
 			case "employee-run-now":
 			case "employee-trial-run":
-			case "employee-run-record-received": return queue(async () => void builderListeners.forEach((l) => l(m)));
+			case "employee-run-record-received":
+			case "employee-builder-session-start": return queue(async () => void builderListeners.forEach((l) => l(m)));
 			case "employee-storage-answer":
+			case "employee-builder-answer":
 				builderListeners.forEach((l) => l(m));
 				return;
 		}
@@ -31671,6 +31963,7 @@ function createBuilderEmployeeLink(o) {
 		o.connectedTools.refresh().then(sendTools);
 		o.reviews?.linked(o.server);
 		o.records?.linked(o.server);
+		o.builderSessions?.linked(o.server);
 	});
 	o.recordLink.onEmployeeBuilderMessage((m) => {
 		if (stopped) return;
@@ -31721,6 +32014,13 @@ function createBuilderEmployeeLink(o) {
 			case "employee-storage-answer":
 				if (!o.storage) return o.log(`${o.server} answered a request to an employee's storage, which isn't handled on this computer yet`);
 				return o.storage.answered(o.server, m);
+			case "employee-builder-answer":
+				if (!o.builderTools) return o.log(`${o.server} answered an employee builder's agent, which isn't handled on this computer yet`);
+				return o.builderTools.answered(o.server, m);
+			case "employee-builder-session-start":
+				if (!o.builderSessions) return o.log(`${o.server} asked for an employee builder's session, which isn't handled on this computer yet`);
+				o.builderSessions.start(o.server, m).catch((err) => o.log(`couldn't start an employee builder's session for ${m.employee}: ${err.message}`));
+				return;
 		}
 	});
 	const timer = setInterval(defaults, o.checkMs);
@@ -36283,6 +36583,312 @@ function createBuilderEmployeeRuns(o) {
 	};
 }
 //#endregion
+//#region src/runner/builder-tool-definitions.ts
+/** The asks that name no employee. */
+const ABOUT_NO_EMPLOYEE = /* @__PURE__ */ new Set([
+	"list-employees",
+	"make-employee",
+	"list-job-templates"
+]);
+const EMPLOYEE = {
+	type: "string",
+	description: "The employee's id, from list_employees. Leave it out in the employee builder, where it is the employee being built."
+};
+const REV = {
+	type: "integer",
+	minimum: 0,
+	description: "The rev of your unsaved changes, from read_job or your last change."
+};
+/** One tool's definition, as `tools/list` gives it. */
+const tool = (ask, description, properties = {}, required = []) => ({
+	name: ask.replaceAll("-", "_"),
+	description,
+	inputSchema: {
+		type: "object",
+		properties: ABOUT_NO_EMPLOYEE.has(ask) ? properties : {
+			employee: EMPLOYEE,
+			...properties
+		},
+		required,
+		additionalProperties: false
+	}
+});
+/** The fourteen tools, in a fixed order: the same bytes for every session. */
+const BUILDER_TOOLS = [
+	tool("list-employees", "The employees you may change, in every office of this server, with their ids, and the offices you may make one in."),
+	tool("make-employee", "Make a new employee, off and with nothing saved, owned by you and running on this computer. Its job starts as a start step alone, as your unsaved changes at rev 0.", {
+		name: {
+			type: "string",
+			description: "Its name, as people read it. Its key is made from it once and never changes."
+		},
+		office: {
+			type: "string",
+			description: "The office's id, from list_employees."
+		}
+	}, ["name", "office"]),
+	tool("list-job-templates", "The job templates the office has: each one's id, name and what it does."),
+	tool("start-from-job-template", "Replace your unsaved changes with a job template's flowchart. Gives the template's stages, and what is missing until each stage is settled.", {
+		rev: REV,
+		template: {
+			type: "string",
+			description: "The job template's id, from list_job_templates."
+		}
+	}, ["rev", "template"]),
+	tool("read-job", "Read the job as you have it: your unsaved changes, else the latest save, with its rev, whether it is on, the latest save, what is missing, and the defaults of the computer it runs on. Read it before you change it."),
+	tool("change-job", "Make one change to your unsaved changes at rev, and get the new rev, the steps it changed and what is missing. The person sees each change marked until they save or discard. One operation, by `op`: add-step { step, from?: { step, wayOut } } (a new step with a new id; `from` joins that way out to it); change-step { step } (replaces the step with the same id whole; leave out waysOut to keep its ways out); remove-step { step: id }; join-way-out { step, wayOut, to }; unjoin-way-out { step, wayOut }; add-variable { variable: { id, name, type } }; change-variable { variable }; remove-variable { variable: id }; add-section { section: { id, title } }; rename-section { section: id, title }; remove-section { section: id }; change-job-settings { settings: any of name, whatItDoes, schedule, rules, examples, limits }. A step is written as read_job shows one, with a kind of start, ai, tool, review, if-else, switch, for-each, counter, feedback, get, set or remove.", {
+		rev: REV,
+		operation: {
+			type: "object",
+			description: "The change, by `op`, with that operation's fields.",
+			additionalProperties: true
+		}
+	}, ["rev", "operation"]),
+	tool("check-job", "What is missing before the job can run, with the tools of the computer it runs on, in the words the builder shows. An empty list means it can run."),
+	tool("list-tools", "The tools connected on the computer the employee runs on, by the name a tool step or an AI step gives them. Pick from these by name."),
+	tool("save", "Save your unsaved changes as the job the employee runs. Only when the person tells you to. Refused when it can't run yet, or when someone saved since your changes started, unless `over` names that save.", { over: {
+		type: "string",
+		description: "The latest save's id, to save over it."
+	} }),
+	tool("set-on", "Turn the employee on or off. Only when the person tells you to.", { on: { type: "boolean" } }, ["on"]),
+	tool("start-trial-run", "Start a trial run of your unsaved changes: it sends and changes nothing outside, except through a tool step set to do it. Its owner's alone, and only when they tell you to.", {
+		firstOfEachList: {
+			type: "integer",
+			minimum: 1,
+			description: "How many of each list it goes through."
+		},
+		stepsInTrialRun: {
+			type: "object",
+			description: "What each AI and tool step does, by its id: do-it or only-show.",
+			additionalProperties: {
+				type: "string",
+				enum: ["do-it", "only-show"]
+			}
+		}
+	}),
+	tool("run-now", "Run the saved job now, for real. Its owner's alone, and only when they tell you to."),
+	tool("read-run-record", "Read a run's record: the latest run, or `run`, and its piece `n` of lines.", {
+		run: {
+			type: "string",
+			description: "The run's id; leave it out for the latest."
+		},
+		n: {
+			type: "integer",
+			minimum: 0,
+			description: "Which piece of its lines, from 0."
+		}
+	}),
+	tool("say-stage", "Show the person, beside the conversation, the job template's stages as you have them now: each one on or settled, with a line on where it stands.", { stages: {
+		type: "array",
+		items: {
+			type: "object",
+			properties: {
+				stage: { type: "string" },
+				state: {
+					type: "string",
+					enum: ["on", "settled"]
+				},
+				says: { type: "string" }
+			},
+			required: ["stage", "state"],
+			additionalProperties: false
+		}
+	} }, ["stages"])
+];
+//#endregion
+//#region src/runner/builder-tools.ts
+const TOOL_BY_NAME = new Map(EmployeeBuilderAskSchema.options.map((o) => [o.shape.tool.value.replaceAll("-", "_"), o.shape.tool.value]));
+const json = (value) => JSON.stringify(value, null, 2);
+const lines = (...parts) => parts.filter((p) => !!p).join("\n");
+const missing = (problems) => problems.length ? `What is missing:\n${problems.map((p) => `- ${p.says}${p.step || p.field ? ` (${[p.step && `step ${p.step}`, p.field && `field ${p.field}`].filter(Boolean).join(", ")})` : ""}`).join("\n")}` : "Nothing is missing: the job can run.";
+/** The office's answer in words. */
+function toldOf(a) {
+	switch (a.tool) {
+		case "list-employees": return lines(`Employees you may change:\n${json(a.employees)}`, `Offices you may make one in:\n${json(a.offices)}`);
+		case "make-employee": return `Made ${a.key}, off and with nothing saved. Its id is ${a.employee}; your unsaved changes are at rev ${a.rev}.`;
+		case "list-job-templates": return a.templates.length ? `Job templates:\n${json(a.templates)}` : "The office has no job templates yet.";
+		case "start-from-job-template": return lines(`Your unsaved changes are the job template's flowchart now, at rev ${a.rev}. Its stages:\n${json(a.stages)}`, missing(a.problems));
+		case "read-job": {
+			const { tool: _, problems, ...job } = a;
+			return lines(`The job as you have it, at rev ${a.rev}:\n${json(job)}`, missing(problems));
+		}
+		case "change-job": return lines(`Changed: your unsaved changes are at rev ${a.rev} now. Steps changed: ${a.changed.join(", ") || "none"}.`, missing(a.problems));
+		case "check-job": return missing(a.problems);
+		case "list-tools": return a.tools.length ? `Tools connected on that computer:\n${json(a.tools)}` : "That computer has no tools connected that the office knows of.";
+		case "save": return `Saved, as save ${a.save}. The employee runs this job now.`;
+		case "set-on": return a.on ? "The employee is on." : "The employee is off.";
+		case "start-trial-run": return `Trial run ${a.run} started. Read its record with read_run_record.`;
+		case "run-now": return `Run ${a.run} started. Read its record with read_run_record.`;
+		case "read-run-record": {
+			const { tool: _, ...record } = a;
+			return `The run's record:\n${json(record)}`;
+		}
+		case "say-stage": return "The person sees the stages beside the conversation.";
+	}
+}
+/** The office's refusal in words. */
+function refusalOf(r) {
+	return lines(r.says, r.rev !== void 0 && `Your unsaved changes are at rev ${r.rev} now.`, r.latest && `The latest save is ${r.latest.save}, by ${r.latest.by.name || r.latest.by.id} at ${r.latest.at}. To save over it, save with over: ${r.latest.save}.`, r.problems && missing(r.problems));
+}
+/** Every text in `value`, with its path from `at`. */
+function textsIn(value, at) {
+	if (typeof value === "string") return [{
+		path: at,
+		text: value
+	}];
+	if (Array.isArray(value)) return value.flatMap((v, i) => textsIn(v, `${at}.${i}`));
+	if (value && typeof value === "object") return Object.entries(value).flatMap(([k, v]) => textsIn(v, `${at}.${k}`));
+	return [];
+}
+function createBuilderTools(o) {
+	const waiting = /* @__PURE__ */ new Map();
+	const error = (text) => ({
+		text,
+		isError: true
+	});
+	async function matchIn(ask) {
+		if (ask.tool === "say-stage") {
+			for (const { path, text } of textsIn(ask.stages, "stages")) {
+				const hit = await o.scan(text);
+				if (hit === "unreadable patterns: everything is held") return UNREADABLE;
+				if (hit) return {
+					path,
+					pattern: hit
+				};
+			}
+			return null;
+		}
+		const checked = ask.tool === "make-employee" ? textsIn(ask.name, "name") : ask.tool === "change-job" ? textsIn(ask.operation, "operation") : [];
+		for (const { path, text } of checked) {
+			const r = await o.check({
+				text,
+				files: []
+			});
+			if ("unreadable" in r) return UNREADABLE;
+			if ("matched" in r) return {
+				path,
+				pattern: r.pattern,
+				...r.matched === "personal-data" && { personal: true }
+			};
+		}
+		return null;
+	}
+	async function call(where, name, input) {
+		const tool = TOOL_BY_NAME.get(name);
+		if (!tool) return error(`There is no tool ${name} here.`);
+		const { employee: named, ...rest } = input;
+		if (named !== void 0 && typeof named !== "string") return error("Give the employee by its id, from list_employees.");
+		const asked = EmployeeBuilderAskSchema.safeParse({
+			...rest,
+			tool
+		});
+		if (!asked.success) {
+			const issue = asked.error.issues[0];
+			return error(`Nothing was sent: ${[...issue.path.map(String), issue.message].join(": ")}.`);
+		}
+		const employee = ABOUT_NO_EMPLOYEE.has(tool) ? void 0 : named ?? where.employee;
+		if (!ABOUT_NO_EMPLOYEE.has(tool) && employee === void 0) return error(`Name the employee: give its id as employee, from list_employees.`);
+		const parsed = EmployeeBuilderRequestMessageSchema.safeParse({
+			type: "employee-builder-request",
+			v: 1,
+			id: randomUUID(),
+			...where.session !== void 0 && { session: where.session },
+			...employee !== void 0 && { employee },
+			ask: asked.data
+		});
+		if (!parsed.success) {
+			const issue = parsed.error.issues[0];
+			return error(`Nothing was sent: ${[...issue.path.map(String), issue.message].join(": ")}.`);
+		}
+		const m = parsed.data;
+		const unreadable = "The secret or personal-data patterns on this computer can't be read, so nothing was sent.";
+		const hit = await matchIn(m.ask);
+		if (hit === "unreadable patterns: everything is held") return error(unreadable);
+		if (hit) {
+			o.log(`an employee builder's agent's ${name}: ${hit.path} matched the ${hit.personal ? "personal-data" : "secret"} pattern ${hit.pattern}, so nothing was sent`);
+			return error(`Nothing was sent: ${hit.path} looks like it holds ${hit.personal ? "personal data" : "a secret"}. Write it again without that.`);
+		}
+		const seconds = await o.waitSeconds();
+		const relayed = await relay(where.server, m, seconds);
+		if (relayed === "unreached") return error(`The office couldn't be reached within ${seconds} seconds, so nothing was sent.`);
+		if (relayed === "unanswered") return error(`The office didn't answer within ${seconds} seconds. Read the job again before you go on.`);
+		return relayed.answer ? { text: toldOf(relayed.answer) } : error(refusalOf(relayed.refused));
+	}
+	function relay(server, m, seconds) {
+		return new Promise((resolve) => {
+			let sent = false;
+			const done = (result) => {
+				if (!waiting.delete(m.id)) return;
+				clearTimeout(timer);
+				clearInterval(again);
+				resolve(result);
+			};
+			const offer = () => {
+				if (!sent && waiting.has(m.id)) sent = o.send(server, m);
+			};
+			waiting.set(m.id, {
+				server,
+				answer: done
+			});
+			const timer = setTimeout(() => done(sent ? "unanswered" : "unreached"), seconds * 1e3);
+			const again = setInterval(offer, SEND_AGAIN_MS);
+			offer();
+		});
+	}
+	return {
+		call,
+		async ask(server, ask) {
+			const relayed = await relay(server, {
+				type: "employee-builder-request",
+				v: 1,
+				id: randomUUID(),
+				ask
+			}, await o.waitSeconds());
+			return typeof relayed === "string" ? null : relayed;
+		},
+		answered(server, m) {
+			const w = waiting.get(m.id);
+			if (!w) return o.log(`${server} answered an employee builder's agent's ask that nothing here waits for (${m.id})`);
+			if (w.server !== server) return o.log(`${server} answered an employee builder's agent's ask that went to ${w.server}, so it is not taken`);
+			w.answer(m);
+		}
+	};
+}
+//#endregion
+//#region src/runner/builder-tools-offered.ts
+function createBuilderToolsOffered(o) {
+	const connected = /* @__PURE__ */ new Map();
+	const sent = /* @__PURE__ */ new Map();
+	const servers = (session) => o.offices.filter((server) => connected.get(session)?.has(server) && o.offers(server));
+	const look = (session) => {
+		const now = servers(session);
+		const text = JSON.stringify(now);
+		if ((sent.get(session) ?? "[]") === text) return;
+		sent.set(session, text);
+		o.send(session, {
+			type: "employee-builder-tools",
+			servers: now
+		});
+	};
+	return {
+		status(session, line, builder) {
+			if (builder) return;
+			const set = connected.get(session) ?? /* @__PURE__ */ new Set();
+			connected.set(session, set);
+			if (line.state === "connected") set.add(line.server);
+			else set.delete(line.server);
+			look(session);
+		},
+		changed() {
+			for (const session of connected.keys()) look(session);
+		},
+		rehooked(session) {
+			connected.delete(session);
+			sent.delete(session);
+		},
+		servers
+	};
+}
+//#endregion
 //#region src/runner/connected-tools-here.ts
 /** The hidden process's command line: no prompt, no model request, nothing saved. */
 const CONNECTED_TOOLS_ARGS = [
@@ -37007,6 +37613,7 @@ function toolsList(experts, flowchart = false) {
 }
 function createEmployeeTools(o) {
 	const open = /* @__PURE__ */ new Map();
+	const builders = /* @__PURE__ */ new Map();
 	let server = null;
 	let port = 0;
 	const reply = (res, status, body) => {
@@ -37050,9 +37657,12 @@ function createEmployeeTools(o) {
 	}
 	async function handle(req, res) {
 		const parts = (req.url ?? "").split("?")[0].split("/");
-		const process = parts.length === 4 && parts[1] === "employee" ? open.get(`${parts[2]}/${parts[3]}`) : void 0;
-		if (!process) return reply(res, 404);
-		if (req.headers.authorization !== `Bearer ${process.token}`) return reply(res, 401);
+		const id = parts.length === 4 ? `${parts[2]}/${parts[3]}` : "";
+		const process = parts[1] === "employee" ? open.get(id) : void 0;
+		const builder = parts[1] === "builder" ? builders.get(id) : void 0;
+		if (!process && !builder) return reply(res, 404);
+		const token = (process ?? builder).token;
+		if (req.headers.authorization !== `Bearer ${token}`) return reply(res, 401);
 		if (req.method !== "POST") return reply(res, 405);
 		let body = "";
 		for await (const piece of req) {
@@ -37083,8 +37693,19 @@ function createEmployeeTools(o) {
 				}
 			});
 			case "ping": return ok({});
-			case "tools/list": return ok({ tools: toolsList(process.experts, process.flowchart) });
-			case "tools/call": return ok(await call(process, params));
+			case "tools/list": return ok({ tools: process ? toolsList(process.experts, process.flowchart) : BUILDER_TOOLS });
+			case "tools/call": {
+				if (process) return ok(await call(process, params));
+				const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+				const told = await builder.call(String(params.name), args);
+				return ok({
+					content: [{
+						type: "text",
+						text: told.text
+					}],
+					...told.isError && { isError: true }
+				});
+			}
 			default: return reply(res, 200, error(m.id, -32601, `no method ${String(m.method)}`));
 		}
 	}
@@ -37115,6 +37736,19 @@ function createEmployeeTools(o) {
 				url: `http://127.0.0.1:${port}/employee/${id}`,
 				token,
 				close: () => void open.delete(id)
+			};
+		},
+		openBuilder(employee, call) {
+			const id = `${employee}/${randomUUID()}`;
+			const token = randomBytes(24).toString("hex");
+			builders.set(id, {
+				token,
+				call
+			});
+			return {
+				url: `http://127.0.0.1:${port}/builder/${id}`,
+				token,
+				close: () => void builders.delete(id)
 			};
 		},
 		stop: () => new Promise((resolve) => {
@@ -38318,6 +38952,7 @@ const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.cl
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
+const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
 async function createPipeServer(o) {
@@ -38483,6 +39118,7 @@ async function createPipeServer(o) {
 			if (o.askExpert && isAskExpert(m)) return void answerExpert(socket, m, o.askExpert);
 			if (o.startSession && isStartSession(m)) return void runFor(socket, m, o.startSession, unreachableText);
 			if (o.report && isReport(m)) return void runFor(socket, m, o.report, unreachableReportText);
+			if (o.builderTool && isBuilderTool(m)) return void runFor(socket, m, o.builderTool, builderToolUnreachableText);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -38973,6 +39609,13 @@ async function worker() {
 	let expertRightsOnceStarted = null;
 	let rehookOffers = (_session) => {};
 	const rightsBeforeStart = [];
+	let builderFamilyCarried = (_server) => false;
+	let builderToolsOnceStarted = null;
+	const builderToolsOffered = createBuilderToolsOffered({
+		offices: answering.map((office) => office.server),
+		offers: (server) => builderFamilyCarried(server),
+		send: (session, line) => pipe?.hooked(session)?.send(line)
+	});
 	const outbox = createOutbox({
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
@@ -38980,7 +39623,7 @@ async function worker() {
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
-		onChange: (session) => (rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+		onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
 		ask: (request) => request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
 			...request,
 			appDir,
@@ -39010,7 +39653,26 @@ async function worker() {
 			scan: scanText
 		})),
 		close: (close, remove) => closeFor(close, remove),
-		wake: (session, text, gone) => wakeFor(session, text, gone)
+		wake: (session, text, gone) => wakeFor(session, text, gone),
+		builderTool: async (request) => {
+			const server = builderToolsOffered.servers(request.session)[0];
+			if (server === void 0) return {
+				text: NO_OFFICE_GIVES_BUILDER_TOOLS,
+				failed: true
+			};
+			if (!builderToolsOnceStarted) return {
+				text: builderToolUnreachableText("Isoplan's runner is still starting; try again in a minute"),
+				failed: true
+			};
+			const told = await builderToolsOnceStarted.call({
+				server,
+				session: request.session
+			}, request.tool, request.input);
+			return told.isError ? {
+				text: told.text,
+				failed: true
+			} : { text: told.text };
+		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();
 	const expertsDir = path.join(isoplanDir, "experts");
@@ -39070,6 +39732,7 @@ async function worker() {
 						}
 						hooks.send(line);
 						pairLinks.sent(sessionId, line, hooks.send);
+						if (line.type === "status") builderToolsOffered.status(sessionId, line, inEmployeeBuilderFolder(claudeDir, cwd));
 					},
 					closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
 					shared,
@@ -39679,6 +40342,27 @@ async function worker() {
 		log
 	});
 	await builderEmployeeRuns.start();
+	const builderTools = createBuilderTools({
+		send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+		scan: scanText,
+		check: checkBeforeItLeaves,
+		waitSeconds: async () => (await settings()).employees.builderToolWaitSeconds,
+		log
+	});
+	const builderSessions = createBuilderSessions({
+		claudeDir,
+		machine: os.hostname(),
+		account,
+		ask: builderTools.ask,
+		driver: {
+			startBuilder: (...start) => driver?.startBuilder(...start),
+			builderSessionsOf: (server) => driver?.builderSessionsOf(server) ?? []
+		},
+		model: async () => (await settings()).employees.builderModel,
+		prompt: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "employee-builder-session.md"), "utf8"), values).trim(),
+		send: (server, m) => builderEmployeeLinks.get(server)?.sendNow(m) ?? false,
+		log
+	});
 	answering.forEach((office, index) => {
 		builderEmployeeLinks.set(office.server, createBuilderEmployeeLink({
 			server: office.server,
@@ -39690,15 +40374,26 @@ async function worker() {
 			runs: builderEmployeeRuns,
 			records: builderEmployeeRuns.records,
 			storage: builderEmployeeRuns.storage,
+			builderTools,
+			builderSessions,
 			send: (m) => live(index)(m),
 			log,
 			checkMs: first.approvedRefreshMinutes * 6e4
 		}));
+		recordLinks.get(office.server).onDirectory(() => builderToolsOffered.changed());
 	});
+	builderFamilyCarried = (server) => builderEmployeeLinks.get(server)?.open() ?? false;
+	builderToolsOnceStarted = builderTools;
+	builderToolsOffered.changed();
 	const drive = createDriver({
 		claudeDir,
 		account,
 		taskBrief: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+		builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), employeeTools, employee, (name, input) => builderTools.call({
+			server,
+			session,
+			employee
+		}, name, input)),
 		offices: drives,
 		registry,
 		binary,
@@ -39813,7 +40508,7 @@ async function worker() {
 					expertCreationSuggestions.linked(answering.indexOf(office));
 					readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
 				},
-				onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), expertCreationSuggestions.linked(answering.indexOf(office))),
+				onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
 				onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
 				onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
 				hello: {

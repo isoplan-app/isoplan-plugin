@@ -68,6 +68,8 @@
     "stepTries": 2,
     "reviewWaitsForHours": 48,
     "storageWaitSeconds": 10,
+    "builderToolWaitSeconds": 20,
+    "builderModel": "sonnet",
     "whatAStepLearnedMaxCharacters": 6000,
     "recordPieceSeconds": 5,
     "connectedToolsLookSeconds": 30,

@@ -254,6 +254,185 @@ function steeredText(a) {
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
 const SUPERSEDED_RECHECK_MS = 6e4;
 //#endregion
+//#region src/builder-tool/text.ts
+/** No office the session's link is connected to gives it the tools now. */
+const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session reports to takes the employee builder's tools now.";
+/** The hooks module couldn't run the script, or it printed nothing. */
+const BUILDER_TOOL_SCRIPT_FAILED = "Isoplan's script couldn't run here (Node.js is needed on PATH), or ended without saying how the call went. If it ran, the change may have been made: read the job again before you go on.";
+//#endregion
+//#region src/runner/builder-tool-definitions.ts
+/** The asks that name no employee. */
+const ABOUT_NO_EMPLOYEE = /* @__PURE__ */ new Set([
+	"list-employees",
+	"make-employee",
+	"list-job-templates"
+]);
+const EMPLOYEE = {
+	type: "string",
+	description: "The employee's id, from list_employees. Leave it out in the employee builder, where it is the employee being built."
+};
+const REV = {
+	type: "integer",
+	minimum: 0,
+	description: "The rev of your unsaved changes, from read_job or your last change."
+};
+/** One tool's definition, as `tools/list` gives it. */
+const tool = (ask, description, properties = {}, required = []) => ({
+	name: ask.replaceAll("-", "_"),
+	description,
+	inputSchema: {
+		type: "object",
+		properties: ABOUT_NO_EMPLOYEE.has(ask) ? properties : {
+			employee: EMPLOYEE,
+			...properties
+		},
+		required,
+		additionalProperties: false
+	}
+});
+/** The fourteen tools, in a fixed order: the same bytes for every session. */
+const BUILDER_TOOLS = [
+	tool("list-employees", "The employees you may change, in every office of this server, with their ids, and the offices you may make one in."),
+	tool("make-employee", "Make a new employee, off and with nothing saved, owned by you and running on this computer. Its job starts as a start step alone, as your unsaved changes at rev 0.", {
+		name: {
+			type: "string",
+			description: "Its name, as people read it. Its key is made from it once and never changes."
+		},
+		office: {
+			type: "string",
+			description: "The office's id, from list_employees."
+		}
+	}, ["name", "office"]),
+	tool("list-job-templates", "The job templates the office has: each one's id, name and what it does."),
+	tool("start-from-job-template", "Replace your unsaved changes with a job template's flowchart. Gives the template's stages, and what is missing until each stage is settled.", {
+		rev: REV,
+		template: {
+			type: "string",
+			description: "The job template's id, from list_job_templates."
+		}
+	}, ["rev", "template"]),
+	tool("read-job", "Read the job as you have it: your unsaved changes, else the latest save, with its rev, whether it is on, the latest save, what is missing, and the defaults of the computer it runs on. Read it before you change it."),
+	tool("change-job", "Make one change to your unsaved changes at rev, and get the new rev, the steps it changed and what is missing. The person sees each change marked until they save or discard. One operation, by `op`: add-step { step, from?: { step, wayOut } } (a new step with a new id; `from` joins that way out to it); change-step { step } (replaces the step with the same id whole; leave out waysOut to keep its ways out); remove-step { step: id }; join-way-out { step, wayOut, to }; unjoin-way-out { step, wayOut }; add-variable { variable: { id, name, type } }; change-variable { variable }; remove-variable { variable: id }; add-section { section: { id, title } }; rename-section { section: id, title }; remove-section { section: id }; change-job-settings { settings: any of name, whatItDoes, schedule, rules, examples, limits }. A step is written as read_job shows one, with a kind of start, ai, tool, review, if-else, switch, for-each, counter, feedback, get, set or remove.", {
+		rev: REV,
+		operation: {
+			type: "object",
+			description: "The change, by `op`, with that operation's fields.",
+			additionalProperties: true
+		}
+	}, ["rev", "operation"]),
+	tool("check-job", "What is missing before the job can run, with the tools of the computer it runs on, in the words the builder shows. An empty list means it can run."),
+	tool("list-tools", "The tools connected on the computer the employee runs on, by the name a tool step or an AI step gives them. Pick from these by name."),
+	tool("save", "Save your unsaved changes as the job the employee runs. Only when the person tells you to. Refused when it can't run yet, or when someone saved since your changes started, unless `over` names that save.", { over: {
+		type: "string",
+		description: "The latest save's id, to save over it."
+	} }),
+	tool("set-on", "Turn the employee on or off. Only when the person tells you to.", { on: { type: "boolean" } }, ["on"]),
+	tool("start-trial-run", "Start a trial run of your unsaved changes: it sends and changes nothing outside, except through a tool step set to do it. Its owner's alone, and only when they tell you to.", {
+		firstOfEachList: {
+			type: "integer",
+			minimum: 1,
+			description: "How many of each list it goes through."
+		},
+		stepsInTrialRun: {
+			type: "object",
+			description: "What each AI and tool step does, by its id: do-it or only-show.",
+			additionalProperties: {
+				type: "string",
+				enum: ["do-it", "only-show"]
+			}
+		}
+	}),
+	tool("run-now", "Run the saved job now, for real. Its owner's alone, and only when they tell you to."),
+	tool("read-run-record", "Read a run's record: the latest run, or `run`, and its piece `n` of lines.", {
+		run: {
+			type: "string",
+			description: "The run's id; leave it out for the latest."
+		},
+		n: {
+			type: "integer",
+			minimum: 0,
+			description: "Which piece of its lines, from 0."
+		}
+	}),
+	tool("say-stage", "Show the person, beside the conversation, the job template's stages as you have them now: each one on or settled, with a line on where it stands.", { stages: {
+		type: "array",
+		items: {
+			type: "object",
+			properties: {
+				stage: { type: "string" },
+				state: {
+					type: "string",
+					enum: ["on", "settled"]
+				},
+				says: { type: "string" }
+			},
+			required: ["stage", "state"],
+			additionalProperties: false
+		}
+	} }, ["stages"])
+];
+//#endregion
+//#region src/hooks/builder-tools-register.ts
+const BUILDER_TOOL_TIMEOUT_MS = 12e4;
+let servers = [];
+let registering = false;
+const registered = /* @__PURE__ */ new Map();
+/** The runner said which offices give this session the tools. */
+function builderToolsLine($, line) {
+	servers = line.servers;
+	if (!servers.length || registering) return;
+	registering = true;
+	for (const tool of BUILDER_TOOLS) $.tool.register({
+		...tool,
+		isDeferred: true
+	}).then(({ tool: full }) => void registered.set(full, tool.name)).catch((err) => $.ui.log(`isoplan: the employee builder's ${tool.name} tool couldn't be added: ` + String(err?.message ?? err), { to: "debug" }));
+}
+/** A new session id, or a pipe's end that starts: no office gives it the tools until the runner says so again. */
+function builderToolsForgotten() {
+	servers = [];
+}
+/** Serves a call of one of the tools; null for any other tool. */
+function builderToolCall($, e) {
+	const name = registered.get(e.tool);
+	return name === void 0 ? null : call($, name, e);
+}
+async function call($, name, e) {
+	if (!servers.length) return {
+		result: NO_OFFICE_GIVES_BUILDER_TOOLS,
+		isError: true
+	};
+	const { tool: _, tool_use_id: __, agentId: ___, ...input } = e;
+	try {
+		const cwd = await $.session.cwd();
+		const script = $.plugin.root.replace(/\\/g, "/") + "/dist/builder-tool.js";
+		const r = await $.process.run([
+			"node",
+			script,
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--tool",
+			name
+		], {
+			cwd,
+			stdin: JSON.stringify(input),
+			timeoutMs: BUILDER_TOOL_TIMEOUT_MS
+		});
+		if (r.stdout.trim()) return r.exitCode === 0 ? { result: r.stdout.trim() } : {
+			result: r.stdout.trim(),
+			isError: true
+		};
+		$.ui.log(`isoplan: ${name}: ` + (r.stderr.trim() || `node exited with code ${r.exitCode}`), { to: "debug" });
+	} catch (err) {
+		$.ui.log(`isoplan: ${name} couldn't run: ` + String(err?.message ?? err), { to: "debug" });
+	}
+	return {
+		result: BUILDER_TOOL_SCRIPT_FAILED,
+		isError: true
+	};
+}
+//#endregion
 //#region src/hooks/register.ts
 const RETRY_CAP_MS = 3e4;
 const STABLE_MS = 6e4;
@@ -381,6 +560,8 @@ function register(on) {
 		if (messageToolName !== null && e.tool === messageToolName) return messageSession($, e);
 		if (escalateToolName !== null && e.tool === escalateToolName) return escalate($, e);
 		if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
+		const builderTool = builderToolCall($, e);
+		if (builderTool) return builderTool;
 		if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
@@ -667,6 +848,7 @@ async function run($) {
 			attemptRights = null;
 		}
 		offices.clear();
+		builderToolsForgotten();
 		openExpertCreationSuggestionsByOffice.clear();
 		openExpertSetUpOffers.clear();
 		openEmployeeCreationSuggestions.clear();
@@ -773,6 +955,7 @@ function handle($, text) {
 			openExpertCreationSuggestionsByOffice.clear();
 			openExpertSetUpOffers.clear();
 			openEmployeeCreationSuggestions.clear();
+			builderToolsForgotten();
 			show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
 			break;
 		case "title-ask":
@@ -824,6 +1007,9 @@ function handle($, text) {
 		case "employee-creation-suggestion-ended":
 			openEmployeeCreationSuggestions.delete(`${line.server}\n${line.id}`);
 			show($, statusText());
+			break;
+		case "employee-builder-tools":
+			builderToolsLine($, line);
 			break;
 		case "asked":
 			addReply($, line);

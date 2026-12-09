@@ -1,7 +1,7 @@
 // The runner's pipe (ADR 0007 step 2) on a real pipe: a named pipe with a name of its own for each
 // test on Windows (a Unix socket elsewhere), in a throwaway config folder. The hooks module's end
 // (client.ts) against the runner's (server.ts), and the ask_earlier_session script (dist/ask.js, rebuilt with
-// every change) against the runner's, and the ask_expert script's runAskExpert, in this process.
+// every change) against the runner's, and the ask_expert and employee builder's tools' scripts' runAskExpert and runBuilderTool, in this process.
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -11,6 +11,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { DataLayerLine } from "../lines.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { runAskExpert } from "../ask/expert-main.js";
+import { runBuilderTool } from "../builder-tool/main.js";
+import { BUILDER_TOOL_NO_ANSWER } from "../builder-tool/text.js";
 import { relay } from "./client.js";
 import { closeSession, openPipe, pipeAddress, pipeInfoPath, preparePipe, proofOf, readLines, readPipeInfo, writeLine, writePipeInfo, type Woken } from "./pipe.js";
 import { createPipeServer, keeps, type PipeServer } from "./server.js";
@@ -307,6 +309,32 @@ test("pipe: a question for an expert is answered only for a session whose hooks 
   const ask = rawClient(older.server.address, { type: "ask-expert", v: 1, token: (await readPipeInfo(older.claudeDir))!.token, session: "s1", cwd: "C:/w", servers: [], expert: "reporting", question: "How?", blocking: true, key: "k3" });
   await ask.closed;
   expect(ask.got).toEqual([]);
+});
+
+test("pipe: an employee builder's tool is called only for a session whose hooks module is connected, in its folder, with what the agent gave; a runner without the tools closes the connection, and the agent is told to update Isoplan", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const called: unknown[] = [];
+  const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), builderTool: async (request) => (called.push(request), request.tool === "read_job" ? { text: "The job as you have it, at rev 3." } : { text: "Name the employee.", failed: true }) });
+  closing.push(() => server.close());
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  closing.push(async () => vi.unstubAllEnvs());
+  const argv = (tool: string) => ["--session", "s1", "--cwd", "C:/elsewhere", "--tool", tool];
+  expect(await runBuilderTool(argv("read_job"), '{"employee":"e-1"}')).toEqual({ text: "Nothing was sent: Isoplan couldn't reach the office (this session isn't connected to Isoplan's runner). Try again later.", code: 2 });
+  expect(called).toEqual([]);
+
+  const { token } = (await readPipeInfo(claudeDir))!;
+  const hooks = rawClient(server.address, { type: "hello", v: 1, token, session: "s1", cwd: "C:/w/repo", since: 1, root: "C:/p", version: "0.14.0" });
+  await until(() => !!server.hooked("s1"));
+  expect(await runBuilderTool(argv("read_job"), '{"employee":"e-1"}')).toEqual({ text: "The job as you have it, at rev 3.", code: 0 });
+  expect(called).toEqual([{ type: "builder-tool", v: 1, token, session: "s1", cwd: "C:/w/repo", tool: "read_job", input: { employee: "e-1" } }]);
+  expect(await runBuilderTool(argv("check_job"), "{}")).toEqual({ text: "Name the employee.", code: 2 });
+  hooks.socket.destroy();
+
+  const older = await runnerEnd();
+  hooksEnd(older.claudeDir);
+  await until(() => !!older.server.hooked("s1"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", older.claudeDir);
+  expect(await runBuilderTool(argv("read_job"), "{}")).toEqual({ text: BUILDER_TOOL_NO_ANSWER, code: 2 });
 });
 
 test("pipe: an expert's end is shown as written only once its line reached the script; a script that has gone gets none, so the end isn't acked", async () => {

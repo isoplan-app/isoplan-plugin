@@ -103,6 +103,10 @@ export interface EmployeesSettings {
   reviewWaitsForHours: number;
   /** How long a builder-made employee's get, set or remove step waits for its office's answer before it fails. */
   storageWaitSeconds: number;
+  /** How long an employee builder's agent's tool waits for its office's answer: longer than the office waits for a computer to start a run. */
+  builderToolWaitSeconds: number;
+  /** The model of an employee builder's session, the agent a person builds a job with. */
+  builderModel: string;
   /** The most characters of what a feedback step keeps as what one AI step learned, its rules and examples together. */
   whatAStepLearnedMaxCharacters: number;
   /** How often, at most, a piece of a builder-made employee's run's record is cut while its lines wait to be sent. */

@@ -16,10 +16,14 @@
 // - A flowchart job's are `ask_expert` and `give_outputs { outputs }`, one fixed definition for every
 //   step (an object of named values), so a step's own outputs never change the request's tools: the
 //   step's handler checks them (flowchart-step-outputs.ts). A card-made job's list is unchanged.
+// - An employee builder's session (isoplan-app#456) gets the builder's tools (builder-tools.ts) on a
+//   path of its own, `/builder/<employee>/<process>`, registered the same way (`openBuilder`): the
+//   same fixed definitions for every such session, each call handed to its process's `call`.
 
 import { randomBytes, randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { BUILDER_TOOLS, type BuilderToolTold } from "./builder-tools.js";
 
 /** What one process's tools do. */
 export interface EmployeeToolHandlers {
@@ -40,6 +44,8 @@ export interface EmployeeTools {
   start(): Promise<void>;
   /** Registers one process of the employee `key`, whose job lists `experts`; a flowchart job's has give_outputs in place of leave_draft. */
   open(key: string, experts: readonly string[], handlers: EmployeeToolHandlers, flowchart?: boolean): OpenTools;
+  /** Registers one process of an employee builder's session for `employee`, whose tool calls go to `call`. */
+  openBuilder(employee: string, call: (name: string, input: Record<string, unknown>) => Promise<BuilderToolTold>): OpenTools;
   stop(): Promise<void>;
 }
 
@@ -101,6 +107,7 @@ export function toolsList(experts: readonly string[], flowchart = false): object
 
 export function createEmployeeTools(o: { log: (text: string) => void }): EmployeeTools {
   const open = new Map<string, { token: string; experts: readonly string[]; handlers: EmployeeToolHandlers; flowchart: boolean }>();
+  const builders = new Map<string, { token: string; call: (name: string, input: Record<string, unknown>) => Promise<BuilderToolTold> }>();
   let server: http.Server | null = null;
   let port = 0;
 
@@ -131,9 +138,12 @@ export function createEmployeeTools(o: { log: (text: string) => void }): Employe
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const parts = (req.url ?? "").split("?")[0]!.split("/");
-    const process = parts.length === 4 && parts[1] === "employee" ? open.get(`${parts[2]}/${parts[3]}`) : undefined;
-    if (!process) return reply(res, 404);
-    if (req.headers.authorization !== `Bearer ${process.token}`) return reply(res, 401);
+    const id = parts.length === 4 ? `${parts[2]}/${parts[3]}` : "";
+    const process = parts[1] === "employee" ? open.get(id) : undefined;
+    const builder = parts[1] === "builder" ? builders.get(id) : undefined;
+    if (!process && !builder) return reply(res, 404);
+    const token = (process ?? builder)!.token;
+    if (req.headers.authorization !== `Bearer ${token}`) return reply(res, 401);
     if (req.method !== "POST") return reply(res, 405);
     let body = "";
     for await (const piece of req) {
@@ -158,9 +168,13 @@ export function createEmployeeTools(o: { log: (text: string) => void }): Employe
       case "ping":
         return ok({});
       case "tools/list":
-        return ok({ tools: toolsList(process.experts, process.flowchart) });
-      case "tools/call":
-        return ok(await call(process, params));
+        return ok({ tools: process ? toolsList(process.experts, process.flowchart) : BUILDER_TOOLS });
+      case "tools/call": {
+        if (process) return ok(await call(process, params));
+        const args = params.arguments && typeof params.arguments === "object" ? (params.arguments as Record<string, unknown>) : {};
+        const told = await builder!.call(String(params.name), args);
+        return ok({ content: [{ type: "text", text: told.text }], ...(told.isError && { isError: true }) });
+      }
       default:
         return reply(res, 200, error(m.id, -32601, `no method ${String(m.method)}`));
     }
@@ -186,6 +200,12 @@ export function createEmployeeTools(o: { log: (text: string) => void }): Employe
       const token = randomBytes(24).toString("hex");
       open.set(id, { token, experts: [...experts], handlers, flowchart });
       return { url: `http://127.0.0.1:${port}/employee/${id}`, token, close: () => void open.delete(id) };
+    },
+    openBuilder(employee, call) {
+      const id = `${employee}/${randomUUID()}`;
+      const token = randomBytes(24).toString("hex");
+      builders.set(id, { token, call });
+      return { url: `http://127.0.0.1:${port}/builder/${id}`, token, close: () => void builders.delete(id) };
     },
     stop: () =>
       new Promise<void>((resolve) => {
