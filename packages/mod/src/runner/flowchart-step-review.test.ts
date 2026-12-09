@@ -72,6 +72,7 @@ async function walked(job: FlowchartJob, companies = COMPANIES, scan = async (te
       employeesDir,
       keys: () => [KEY],
       employeeOf: (key) => (key === KEY ? file : null),
+      employeeOfRun: (runDir) => (path.basename(path.dirname(path.dirname(runDir))) === KEY ? file : null),
       account: ACCOUNT,
       reviewWaitsForHours: async () => 48,
       send: (_server, m) => (sent.push(m), true),

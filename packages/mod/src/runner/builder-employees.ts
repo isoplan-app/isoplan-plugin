@@ -8,7 +8,7 @@
 //   again is answered again with nothing written.
 // - It is refused in words, the file left as it was, when its key is held here by an expert, an
 //   employee made with the card, or another builder-made employee (from another office server, since
-//   a key is unique on its own); when this computer holds the employee under another key; when the
+//   a key is unique on its own), a trial run of one kept here included; when this computer holds the employee under another key; when the
 //   job holds a step this computer can't run yet; or when the check finds a problem, with this
 //   computer's connected tools (connected-tools-here.ts) once they are read. A save this computer
 //   already holds from that office isn't checked again: only its `on` is written. Every refusal is
@@ -24,6 +24,7 @@ import path from "node:path";
 import { checkFlowchartJob, employeeDisplayName, expertDisplayName, JobScheduleSchema, MAX_DETAIL_LENGTH, PROTOCOL_VERSION, type EmployeeId, type ConnectedTool, type EmployeeJobAppliedMessage, type EmployeeJobMessage } from "@isoplan/protocol";
 import { builderEmployeeFilePath, isBuilderEmployeeFileText, parseBuilderEmployeeFile, whyTheJobCantRunHere, writeBuilderEmployeeFile, type BuilderEmployeeFile } from "./builder-employee-file.js";
 import { scheduledAfter } from "./employee-schedule.js";
+import { readJson } from "./expert-state.js";
 import { UNREADABLE } from "./scan.js";
 
 /** What a refusal says when its own words matched a secret pattern. */
@@ -58,6 +59,8 @@ export interface BuilderEmployees {
   get(key: string): BuilderEmployeeHere | null;
   /** Office `server`'s saved job: written, or refused in words; null when nothing may be answered now. */
   apply(server: string, m: EmployeeJobMessage): Promise<EmployeeJobAppliedMessage | null>;
+  /** Why office `server`'s employee `employee` can't be key `key` here, in words, or null: a trial run's folder (isoplan-app#451) is checked as a save is. */
+  whyNotThisKey(server: string, employee: EmployeeId, key: string): Promise<string | null>;
   /** Office `server`'s builder-made employees on this computer: every other one of that office is removed. */
   listed(server: string, employees: readonly EmployeeId[]): Promise<void>;
   /** Something of an employee changed: its job file written or removed. */
@@ -82,14 +85,27 @@ export function createBuilderEmployees(o: BuilderEmployeesOptions): BuilderEmplo
     return next;
   };
 
+  // A trial run kept under the key, as its trial.json names it, of an employee other than office `server`'s `m.employee`.
+  async function trialRunOfAnotherEmployee(server: string, m: Pick<EmployeeJobMessage, "employee" | "key">): Promise<{ server: string } | null> {
+    const runs = path.join(dir(m.key), "trial-runs");
+    for (const run of await fs.promises.readdir(runs).catch(() => [] as string[])) {
+      const trial = (await readJson(path.join(runs, run, "trial.json"))) as { server: string; employee: EmployeeId } | null;
+      if (trial && (trial.server !== server || trial.employee !== m.employee)) return trial;
+    }
+    return null;
+  }
+
   // Why the key can't be this employee's here, in words, or null.
-  async function whyNotThisKey(server: string, m: EmployeeJobMessage): Promise<string | null> {
+  async function whyNotThisKey(server: string, m: Pick<EmployeeJobMessage, "employee" | "key">): Promise<string | null> {
     const held = [...here.values()].find((e) => e.file.employee === m.employee);
     if (held && held.key !== m.key) return `This computer runs this employee as ${employeeDisplayName(held.key)}, so it can't take it as ${employeeDisplayName(m.key)}.`;
     if (o.expertHasKey(m.key)) return `An expert called ${expertDisplayName(m.key)} is on this computer, so an employee can't be called ${employeeDisplayName(m.key)} here.`;
     const other = here.get(m.key);
     // Named by the key both offices hold: never anything of another office's job.
     if (other && other.file.employee !== m.employee) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer${other.file.server === server ? "" : ", from another office server"}.`;
+    // A trial run kept under the key (flowchart-trial-run.ts) is another employee's too, until it is over.
+    const trial = await trialRunOfAnotherEmployee(server, m);
+    if (trial) return `Another employee called ${employeeDisplayName(m.key)} has a trial run on this computer${trial.server === server ? "" : ", from another office server"}.`;
     const text = await fs.promises.readFile(builderEmployeeFilePath(o.employeesDir, m.key), "utf8").catch(() => null);
     if (o.cardMadeHasKey(m.key) || (text !== null && !isBuilderEmployeeFileText(text))) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer.`;
     return null;
@@ -154,6 +170,7 @@ export function createBuilderEmployees(o: BuilderEmployeesOptions): BuilderEmplo
         changed(m.key);
         return applied(file);
       }),
+    whyNotThisKey: (server, employee, key) => whyNotThisKey(server, { employee, key }),
     listed: (server, employees) =>
       queue(async () => {
         const keep = new Set(employees);

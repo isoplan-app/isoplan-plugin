@@ -61,7 +61,7 @@ async function respond(text) {
       await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } });
       mcp = (await rpc("tools/list", {})).tools.map((t) => "mcp__isoplan__" + t.name).filter((t) => !(rule.dropTools || []).includes(t));
     }
-    out({ type: "system", subtype: "init", model: rule.model || "claude-sonnet-5-5", tools: [...tools, ...mcp, ...(rule.initTools || [])], mcp_servers: [{ name: "isoplan", status: rule.mcp === "failed" ? "failed" : "connected" }] });
+    out({ type: "system", subtype: "init", model: rule.model || "claude-sonnet-5-5", tools: [...tools, ...mcp, ...(rule.initTools || [])], mcp_servers: [{ name: "isoplan", status: rule.mcp === "failed" ? "failed" : "connected" }, ...(rule.initServers || []).map((name) => ({ name, status: "connected" }))] });
   }
   if (rule.exit) process.exit(1);
   let context = rule.context || 1000;
@@ -116,6 +116,8 @@ export interface EmployeeRule {
   subagentTools?: string[];
   /** Tools its init lists beside its own and Isoplan's. */
   initTools?: string[];
+  /** MCP servers its init lists as connected beside Isoplan's, by name. */
+  initServers?: string[];
   /** Isoplan's tools it leaves out of its init. */
   dropTools?: string[];
   mcp?: "failed";

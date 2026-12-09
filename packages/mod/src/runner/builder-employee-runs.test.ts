@@ -1,9 +1,10 @@
 // A builder-made employee's schedule (builder-employee-runs.ts) on the fake claude: what holds back
-// or stops its next scheduled run.
+// or stops its next scheduled run, and Run now.
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { FlowchartJobSchema, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, withTheWaysOutOfItsKind, type EmployeeReviewWaitingMessage, type FlowchartJob, type FlowchartStep, type FlowchartStepInput, type FlowchartStepKind } from "@isoplan/protocol";
+import { DataLayerMessageSchema, FlowchartJobSchema, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, withTheWaysOutOfItsKind, type EmployeeReviewWaitingMessage, type EmployeeRunNowMessage, type EmployeeRunRecordMessage, type FlowchartJob, type FlowchartStep, type FlowchartStepInput, type FlowchartStepKind } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
@@ -52,6 +53,13 @@ const JOB: FlowchartJob = FlowchartJobSchema.parse({
   ],
 });
 
+/** Each day at 09:00, a job that can run: its one step logs the answer, which takes a few seconds. */
+const LOGS: FlowchartJob = FlowchartJobSchema.parse({
+  ...newFlowchartJob("Brightwater follow-ups"),
+  schedule: { every: "day", at: "09:00", timeZone: "UTC" },
+  steps: [s("start", "start", { next: "log" }), s("ai", "log", {}, { title: "Log the answer", brief: "Log the answer.", outputs: [] })],
+});
+
 async function setUp() {
   const root = tempRoot();
   const claudeDir = path.join(root, "claude");
@@ -74,7 +82,7 @@ async function setUp() {
     const tools = createEmployeeTools({ log: () => {} });
     await tools.start();
     const runs = createBuilderEmployeeRuns({
-      employees: { all: () => [{ key: KEY, file }], get: (key) => (key === KEY ? { key, file } : null), dir: (key) => path.join(employeesDir, key), onChange: () => {}, onRemoving: () => {} },
+      employees: { all: () => [{ key: KEY, file }], get: (key) => (key === KEY ? { key, file } : null), dir: (key) => path.join(employeesDir, key), onChange: () => {}, onRemoving: () => {}, whyNotThisKey: async () => null },
       employeesDir,
       logsDir: path.join(claudeDir, "isoplan", "logs"),
       projectsDir: path.join(claudeDir, "projects"),
@@ -119,7 +127,7 @@ async function setUp() {
     const answer = (m: EmployeeReviewWaitingMessage, wayOut: string) => runs.reviews.answered(SERVER, { type: "employee-review-answered", v: PROTOCOL_VERSION, id: m.id, employee: EMPLOYEE, wayOut, by: { id: ACCOUNT, name: "Adam" }, at: new Date(clock.t).toISOString() });
     return { runs, e, close, tickAt, answer };
   }
-  return { clock, file, waits, runFolders, runner };
+  return { clock, file, waits, runFolders, runner, sent: () => sent };
 }
 
 test("the start step's hold: a draft of its last run that waits holds back each next scheduled run, more than a week on too, until it is answered", async () => {
@@ -179,4 +187,67 @@ test("no scheduled run starts while the employee is off, nor while a path carrie
   await r.runs.settled();
   await r.tickAt(day(2));
   expect(s.runFolders()).toHaveLength(2);
+});
+
+test("Run now starts a run at once while the employee is off, answered with its id; it is refused for anyone but its owner, for an employee this computer has no job file of, and while a run is under way", async () => {
+  const s = await setUp();
+  Object.assign(s.file, { on: false, job: LOGS });
+  const r = await s.runner();
+  const ask = (more: Partial<EmployeeRunNowMessage> = {}, server = SERVER) => r.runs.runNow(server, { type: "employee-run-now", v: PROTOCOL_VERSION, id: randomUUID(), employee: EMPLOYEE, by: { id: ACCOUNT, name: "Adam" }, ...more });
+  expect(await ask({ by: { id: "acct-sam", name: "Sam" } })).toMatchObject({ refused: "not-yours" });
+  expect(await ask({ employee: randomUUID() })).toMatchObject({ refused: "no-job-here" });
+  expect(await ask({}, "https://office.elsewhere.example")).toMatchObject({ refused: "no-job-here" });
+
+  // Two asks at once: one starts the run, whichever gets there first, and the other is refused.
+  const answers = await Promise.all([ask(), ask()]);
+  const started = answers.filter((a) => "run" in a);
+  const refused = answers.filter((a) => "refused" in a);
+  expect(started).toEqual([{ type: "employee-run-started", v: PROTOCOL_VERSION, id: expect.any(String), employee: EMPLOYEE, run: expect.any(String) }]);
+  expect(refused).toMatchObject([{ type: "employee-run-started", employee: EMPLOYEE, refused: "run-under-way" }]);
+  for (const answer of answers) expect(DataLayerMessageSchema.safeParse(answer).success).toBe(true);
+  const run = (started[0] as { run: string }).run;
+  await r.runs.settled();
+  expect(s.runFolders()).toEqual([run]);
+  expect(r.e().runs.listing().ended).toMatchObject([{ run, outcome: "ran" }]);
+  expect(s.file.on).toBe(false);
+});
+
+test("Run now while the employee is off and its job's tools changed is refused until its trunk is grounded again for the job as saved, which asking starts", async () => {
+  const s = await setUp();
+  Object.assign(s.file, { on: false, job: LOGS });
+  const r = await s.runner();
+  const ask = () => r.runs.runNow(SERVER, { type: "employee-run-now", v: PROTOCOL_VERSION, id: randomUUID(), employee: EMPLOYEE, by: { id: ACCOUNT, name: "Adam" } });
+  s.file.job = { ...LOGS, steps: LOGS.steps.map((x) => (x.kind === "ai" ? { ...x, tools: ["Read"] } : x)) } as FlowchartJob;
+  expect(await ask()).toMatchObject({ refused: "cannot-run", says: expect.stringContaining("getting ready") });
+  expect(r.e().runs.running()).toBe(false);
+
+  await until(() => r.e().trunk.state().state === "ready", 60000, "its trunk grounded again");
+  const started = await ask();
+  expect(started).toMatchObject({ run: expect.any(String) });
+  await r.runs.settled();
+  expect(r.e().runs.listing().ended).toMatchObject([{ run: started.run, outcome: "ran" }]);
+});
+
+test("each run's record goes to its office: a scheduled run's piece 0 says its schedule started it, and its last how it ended; Run now's says a person did; a time missed is recorded, but not while the employee is off", async () => {
+  const s = await setUp();
+  Object.assign(s.file, { job: LOGS });
+  const r = await s.runner();
+  const pieces = (run?: string) => s.sent().filter((m): m is EmployeeRunRecordMessage => m.type === "employee-run-record" && (run === undefined || m.run === run));
+  await r.tickAt(day(1));
+  const [scheduled] = s.runFolders();
+  expect(pieces(scheduled)[0]).toMatchObject({ employee: EMPLOYEE, save: s.file.save, n: 0, scheduledFor: "2026-12-08T09:00:00.000Z", started: { at: "2026-12-08T09:01:00.000Z", by: "schedule" } });
+  expect(pieces(scheduled).flatMap((p) => p.steps.map((l) => `${l.step}→${l.wayOut}`))).toEqual(["start→next", "log→next"]);
+  expect(pieces(scheduled).at(-1)!.ended).toEqual({ at: "2026-12-08T09:01:00.000Z", how: "ran" });
+
+  const started = await r.runs.runNow(SERVER, { type: "employee-run-now", v: PROTOCOL_VERSION, id: randomUUID(), employee: EMPLOYEE, by: { id: ACCOUNT, name: "Adam" } });
+  await r.runs.settled();
+  expect(pieces(started.run)[0]).toMatchObject({ n: 0, started: { by: "person" } });
+  expect(pieces(started.run)[0]).not.toHaveProperty("scheduledFor");
+
+  s.file.on = false;
+  await r.tickAt(day(2) + 13 * 3600000);
+  s.file.on = true;
+  await r.tickAt(day(3) + 13 * 3600000);
+  const missed = pieces().filter((p) => p.ended?.how === "missed");
+  expect(missed).toEqual([{ type: "employee-run-record", v: PROTOCOL_VERSION, employee: EMPLOYEE, run: expect.any(String), save: s.file.save, n: 0, scheduledFor: "2026-12-10T09:00:00.000Z", steps: [], ended: { at: "2026-12-10T22:01:00.000Z", how: "missed", nextRunAt: "2026-12-11T09:00:00.000Z" } }]);
 });

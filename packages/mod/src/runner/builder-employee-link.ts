@@ -19,15 +19,24 @@
 //   directory; `employee-review-waiting-received` and `employee-review-answered` go to it, and each
 //   answer is answered `employee-review-answer-applied`, which, not taken, the office's next sending
 //   of the answer gets again.
+// - Run now (`employee-run-now`, isoplan-app#451) and a trial run (`employee-trial-run`) go to the
+//   runs (builder-employee-runs.ts) and are answered `employee-run-started`; an answer the link
+//   doesn't take is lost, and the office, which waits a short time for it, tells its owner it had
+//   none. `employees-on-this-computer` also ends the trial runs of each employee it doesn't list.
+// - The record of each run (flowchart-run-record.ts) goes through `sendNow` as it is cut, and every
+//   piece the office hasn't got again after each connection's first directory;
+//   `employee-run-record-received` goes to it.
 // - Every message is parsed with its protocol schema before it is sent; one that fails is logged and
 //   not sent.
 
-import { ComputerJobDefaultsMessageSchema, ConnectedToolsMessageSchema, EmployeeJobAppliedMessageSchema, EmployeeReviewAnswerAppliedMessageSchema, PROTOCOL_VERSION, type ComputerJobDefaults, type ConnectedTool } from "@isoplan/protocol";
+import { ComputerJobDefaultsMessageSchema, ConnectedToolsMessageSchema, EmployeeJobAppliedMessageSchema, EmployeeReviewAnswerAppliedMessageSchema, EmployeeRunStartedMessageSchema, PROTOCOL_VERSION, type ComputerJobDefaults, type ConnectedTool } from "@isoplan/protocol";
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
+import type { BuilderEmployeeRuns } from "./builder-employee-runs.js";
 import type { BuilderEmployees } from "./builder-employees.js";
 import type { ConnectedToolsHere } from "./connected-tools-here.js";
 import type { EmployeesSettings } from "./employee.js";
 import type { ExpertRecordLink } from "./expert-record-link.js";
+import type { FlowchartRunRecords } from "./flowchart-run-record.js";
 import type { FlowchartReviews } from "./flowchart-step-review.js";
 
 /** This computer's defaults for a builder-made employee's job, from runner.json's `employees` block. */
@@ -48,6 +57,10 @@ export interface BuilderEmployeeLinkOptions {
   connectedTools: Pick<ConnectedToolsHere, "refresh" | "current" | "onChange">;
   /** What waits at review steps on this computer; without it, its messages are logged as not handled. */
   reviews?: Pick<FlowchartReviews, "linked" | "received" | "answered">;
+  /** Its runs, which Run now starts; without them, Run now is logged as not handled. */
+  runs?: Pick<BuilderEmployeeRuns, "runNow" | "trialRun" | "trialRunsListed">;
+  /** The record of its runs; without it, what the office says of it is logged as not handled. */
+  records?: Pick<FlowchartRunRecords, "linked" | "received">;
   send: (m: RunnerEmployeeBuilderMessage) => boolean;
   log: (text: string) => void;
   checkMs: number;
@@ -108,6 +121,7 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
     sendTools(o.connectedTools.current());
     void o.connectedTools.refresh().then(sendTools);
     o.reviews?.linked(o.server);
+    o.records?.linked(o.server);
   });
 
   o.recordLink.onEmployeeBuilderMessage((m) => {
@@ -125,7 +139,10 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
           })
           .catch((err: Error) => o.log(`builder-made employee ${m.key}: couldn't apply save ${m.save}: ${err.message}`));
       case "employees-on-this-computer":
-        return void o.employees.listed(o.server, m.employees).catch((err: Error) => o.log(`couldn't remove the builder-made employees ${o.server} no longer lists: ${err.message}`));
+        return void o.employees
+          .listed(o.server, m.employees)
+          .then(() => o.runs?.trialRunsListed(o.server, m.employees))
+          .catch((err: Error) => o.log(`couldn't remove the builder-made employees ${o.server} no longer lists: ${err.message}`));
       case "employee-review-waiting-received":
         return void o.reviews?.received(o.server, m);
       case "employee-review-answered":
@@ -138,6 +155,29 @@ export function createBuilderEmployeeLink(o: BuilderEmployeeLinkOptions): Builde
             if (open()) o.send(parsed.data);
           })
           .catch((err: Error) => o.log(`couldn't apply an answer to what waits at a review step: ${err.message}`));
+      case "employee-run-now":
+        if (!o.runs) return o.log(`${o.server} asked for a run now, which isn't handled on this computer yet`);
+        return void o.runs
+          .runNow(o.server, m)
+          .then((answer) => {
+            const parsed = EmployeeRunStartedMessageSchema.safeParse(answer);
+            if (!parsed.success) return o.log(`the answer to Run now ${m.id} doesn't fit the protocol (${parsed.error.issues[0]!.path.join(".")}: ${parsed.error.issues[0]!.message}), so it isn't sent`);
+            if (open()) o.send(parsed.data);
+          })
+          .catch((err: Error) => o.log(`couldn't start a run now for ${m.employee}: ${err.message}`));
+      case "employee-trial-run":
+        if (!o.runs) return o.log(`${o.server} asked for a trial run, which isn't handled on this computer yet`);
+        return void o.runs
+          .trialRun(o.server, m)
+          .then((answer) => {
+            const parsed = EmployeeRunStartedMessageSchema.safeParse(answer);
+            if (!parsed.success) return o.log(`the answer to trial run ${m.id} doesn't fit the protocol (${parsed.error.issues[0]!.path.join(".")}: ${parsed.error.issues[0]!.message}), so it isn't sent`);
+            if (open()) o.send(parsed.data);
+          })
+          .catch((err: Error) => o.log(`couldn't start a trial run for ${m.employee}: ${err.message}`));
+      case "employee-run-record-received":
+        if (!o.records) return o.log(`${o.server} said it has a piece of a run's record, which isn't handled on this computer yet`);
+        return void o.records.received(o.server, m).catch((err: Error) => o.log(`couldn't let go of piece ${m.n} of run ${m.run}'s record: ${err.message}`));
     }
   });
 

@@ -4,7 +4,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { DataLayerMessageSchema, JOB_BUILT_IN_TOOLS, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, type ConnectedTool, type CounterStep, type EmployeeReviewsStillWaitingMessage, type EmployeeJobMessage, type FlowchartJob, type ToolStep } from "@isoplan/protocol";
+import { DataLayerMessageSchema, JOB_BUILT_IN_TOOLS, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, type ConnectedTool, type CounterStep, type EmployeeReviewsStillWaitingMessage, type EmployeeJobMessage, type EmployeeRunNowMessage, type EmployeeRunRecordReceivedMessage, type FlowchartJob, type ToolStep } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { computerJobDefaultsOf, createBuilderEmployeeLink, type BuilderEmployeeLinkOptions } from "./builder-employee-link.js";
@@ -59,7 +59,7 @@ function connectedToolsStandIn() {
 }
 const BUILT_INS: ConnectedTool[] = JOB_BUILT_IN_TOOLS.map((name) => ({ name, onlyReads: true }));
 
-async function stack(reviews?: BuilderEmployeeLinkOptions["reviews"]) {
+async function stack(reviews?: BuilderEmployeeLinkOptions["reviews"], runs?: BuilderEmployeeLinkOptions["runs"], records?: BuilderEmployeeLinkOptions["records"]) {
   const c = await computer({ servers: [SERVER, OTHER_SERVER] });
   const tools = connectedToolsStandIn();
   closing.push(c.close);
@@ -69,7 +69,7 @@ async function stack(reviews?: BuilderEmployeeLinkOptions["reviews"]) {
   const employees = registry();
   await employees.start();
   const links = [SERVER, OTHER_SERVER].map((server) => {
-    const link = createBuilderEmployeeLink({ server, recordLink: c.links.get(server)!, employees, defaults: async () => computerJobDefaultsOf(settings), connectedTools: tools, reviews, send: (m) => (c.sent.get(server)!.push(m), true), log: (t) => void c.logs.push(t), checkMs: 100 });
+    const link = createBuilderEmployeeLink({ server, recordLink: c.links.get(server)!, employees, defaults: async () => computerJobDefaultsOf(settings), connectedTools: tools, reviews, runs, records, send: (m) => (c.sent.get(server)!.push(m), true), log: (t) => void c.logs.push(t), checkMs: 100 });
     link.onOpen();
     closing.push(async () => link.stop());
     return link;
@@ -114,7 +114,7 @@ test("nothing of the family goes, and a saved job changes nothing, on a connecti
   for (const m of t.c.sent.get(SERVER)!.filter((x) => x.type === "computer-job-defaults" || x.type === "employee-job-applied")) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
 });
 
-test("a key this computer holds for an expert, a card-made employee, another office's builder-made employee, or this employee under another key is refused in words, as is a job it can't run; the job file stays as it was, and words matching a secret pattern are held", async () => {
+test("a key this computer holds for an expert, a card-made employee, another office's builder-made employee or a trial run of it, or this employee under another key is refused in words, as is a job it can't run; the job file stays as it was, and words matching a secret pattern are held", async () => {
   const t = await stack();
   t.c.take(builderDirectory(), SERVER);
   t.c.take(builderDirectory(), OTHER_SERVER);
@@ -132,6 +132,13 @@ test("a key this computer holds for an expert, a card-made employee, another off
   fs.writeFileSync(t.jobFile("adams-outreach"), cardMade);
   expect(await refused(jobMessage({ key: "adams-outreach" }))).toBe("Another employee called Adams Outreach already runs on this computer.");
   expect(fs.readFileSync(t.jobFile("adams-outreach"), "utf8")).toBe(cardMade);
+
+  // A trial run kept under the key is the other office's employee's until it is over.
+  const trial = path.join(t.employeesDir, "kestrel-outreach", "trial-runs", "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+  fs.mkdirSync(trial, { recursive: true });
+  fs.writeFileSync(path.join(trial, "trial.json"), JSON.stringify({ version: 1, server: OTHER_SERVER, employee: HARBOUR }));
+  expect(await refused(jobMessage({ key: "kestrel-outreach" }))).toBe("Another employee called Kestrel Outreach has a trial run on this computer, from another office server.");
+  expect(fs.existsSync(t.jobFile("kestrel-outreach"))).toBe(false);
 
   expect((await t.save(jobMessage({ employee: HARBOUR, job: jobNamed("Harbour Design outreach") }), OTHER_SERVER)).on).toBe(true);
   // Named by the key both offices hold, never by the other office's job name.
@@ -230,4 +237,44 @@ test("what waits at review steps goes after the first directory that says employ
   expect(t.c.of("employee-review-answer-applied")[0]).toEqual({ type: "employee-review-answer-applied", v: PROTOCOL_VERSION, id: ID, employee: BRIGHTWATER, tooLate: true });
   expect(received).toEqual([ID]);
   expect(t.c.of("employee-reviews-still-waiting", OTHER_SERVER)).toEqual([]);
+});
+
+test("Run now and a trial run from an office whose directory says employeeBuilder reach the runs, and their answers go back to that office; on a connection that doesn't say it, nothing starts", async () => {
+  const asked: string[] = [];
+  const RUN = "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f";
+  const t = await stack(undefined, {
+    runNow: async (server, m) => (asked.push(server), { type: "employee-run-started", v: PROTOCOL_VERSION, id: m.id, employee: m.employee, run: RUN }),
+    trialRun: async (server, m) => (asked.push(`${server} trial`), { type: "employee-run-started", v: PROTOCOL_VERSION, id: m.id, employee: m.employee, run: m.id }),
+    trialRunsListed: async () => {},
+  });
+  const runNow: Omit<EmployeeRunNowMessage, "id"> = { type: "employee-run-now", v: PROTOCOL_VERSION, employee: BRIGHTWATER, by: { id: "acct-adam", name: "Adam" } };
+  t.c.take({ ...directoryOf([]), employees: true }, OTHER_SERVER);
+  t.c.take({ ...runNow, id: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f" }, OTHER_SERVER);
+  t.c.take(builderDirectory());
+  t.c.take({ ...runNow, id: "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a" });
+  await until(() => t.c.of("employee-run-started").length === 1, 10000, "its answer");
+  expect(t.c.of("employee-run-started")[0]).toEqual({ type: "employee-run-started", v: PROTOCOL_VERSION, id: "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", employee: BRIGHTWATER, run: RUN });
+  expect(asked).toEqual([SERVER]);
+  expect(t.c.of("employee-run-started", OTHER_SERVER)).toEqual([]);
+
+  const TRIAL = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b";
+  t.c.take({ type: "employee-trial-run", v: PROTOCOL_VERSION, id: TRIAL, employee: BRIGHTWATER, key: "brightwater-follow-ups", by: { id: "acct-adam", name: "Adam" }, job: newFlowchartJob("Brightwater follow-ups"), stepsInTrialRun: {}, firstOfEachList: 2 });
+  await until(() => t.c.of("employee-run-started").length === 2, 10000, "the trial run's answer");
+  expect(t.c.of("employee-run-started")[1]).toEqual({ type: "employee-run-started", v: PROTOCOL_VERSION, id: TRIAL, employee: BRIGHTWATER, run: TRIAL });
+  expect(asked).toEqual([SERVER, `${SERVER} trial`]);
+});
+
+test("the record of runs goes again after the first directory that says employeeBuilder, and what that office has of it reaches the record; on a connection that doesn't say it, nothing does", async () => {
+  const linked: string[] = [];
+  const received: string[] = [];
+  const RUN = "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f";
+  const t = await stack(undefined, undefined, { linked: (server) => void linked.push(server), received: async (server, m) => void received.push(`${server} ${m.run} ${m.n}`) });
+  const has: Omit<EmployeeRunRecordReceivedMessage, "n"> = { type: "employee-run-record-received", v: PROTOCOL_VERSION, employee: BRIGHTWATER, run: RUN };
+  t.c.take({ ...directoryOf([]), employees: true }, OTHER_SERVER);
+  t.c.take({ ...has, n: 0 }, OTHER_SERVER);
+  t.c.take(builderDirectory());
+  t.c.take({ ...has, n: 1 });
+  await until(() => received.length === 1, 10000, "the record told");
+  expect(linked).toEqual([SERVER]);
+  expect(received).toEqual([`${SERVER} ${RUN} 1`]);
 });

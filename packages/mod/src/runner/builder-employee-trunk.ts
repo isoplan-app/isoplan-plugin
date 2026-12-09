@@ -38,8 +38,8 @@ export function reposOf(job: FlowchartJob): Repo[] {
   return [...repos.values()];
 }
 
-/** A builder-made employee's trunk, in its folder `dir`, grounded with `model`. */
-export function trunkJobOfBuilderEmployee(f: BuilderEmployeeFile, dir: string, model: string): TrunkJob {
+/** A builder-made employee's trunk, in its folder `dir`, grounded with `model`: of its job file's job, or of a trial run's (isoplan-app#451). */
+export function trunkJobOfBuilderEmployee(f: Pick<BuilderEmployeeFile, "job">, dir: string, model: string): TrunkJob {
   const job = f.job;
   const steps = stepsWithTools(job);
   const tools = Object.fromEntries(steps.map((s) => [s.id, toolsOfStep(s)]));

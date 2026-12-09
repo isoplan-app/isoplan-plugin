@@ -7,7 +7,8 @@
 //   (longer than one message among others), or when it matches a secret pattern.
 // - `employee-review-waiting` goes to the employee's office as the path starts to wait, and again on
 //   each link and every REVIEW_SENT_AGAIN_AFTER_MS, until `employee-review-waiting-received` names
-//   it. `employee-reviews-still-waiting`, that office's whole list, goes on each link and each change.
+//   it; a trial run's says `trial` in place of its save (isoplan-app#451), and the office takes it to
+//   the builder page alone. `employee-reviews-still-waiting`, that office's whole list, goes on each link and each change.
 // - An answer (`employee-review-answered`) is refused `unknown` when nothing waits here by its id for
 //   that office and employee, `not-yours` when another person gave it, and `does-not-fit`, in words,
 //   for a way out the step doesn't have, or a change to a variable it doesn't let be changed or that
@@ -65,6 +66,8 @@ export interface FlowchartReviewsOptions {
   keys: () => string[];
   /** Builder-made employee `key`'s job file, or null when it is gone. */
   employeeOf: (key: string) => Pick<BuilderEmployeeFile, "employee" | "server" | "job"> | null;
+  /** The office and the office's id for the employee of the run kept in `runDir`: a trial run's own, else its job file's; null when it is gone. */
+  employeeOfRun: (runDir: string) => Pick<BuilderEmployeeFile, "employee" | "server"> | null;
   /** The id of the account this runner says hello as: only its answers are applied. */
   account: string;
   /** runner.json's `employees.reviewWaitsForHours`. */
@@ -123,7 +126,7 @@ const shown = (job: FlowchartJob, variables: readonly string[], values: Flowchar
   variables.map((variable) => ({ name: nameOf(job, variable), variable, ...(values[variable] !== undefined && { value: values[variable] }) }));
 
 /** What waits at `step`, as the office is sent it. */
-function waitingMessageOf(w: { id: string; employee: EmployeeId; run: string; save: string; job: FlowchartJob; step: ReviewStep; of: WhichOfEachList; values: Readonly<FlowchartValues>; expiresAt: number }): EmployeeReviewWaitingMessage {
+function waitingMessageOf(w: { id: string; employee: EmployeeId; run: string; save?: string; trial?: true; job: FlowchartJob; step: ReviewStep; of: WhichOfEachList; values: Readonly<FlowchartValues>; expiresAt: number }): EmployeeReviewWaitingMessage {
   const { job, step, values } = w;
   return {
     type: "employee-review-waiting",
@@ -131,7 +134,7 @@ function waitingMessageOf(w: { id: string; employee: EmployeeId; run: string; sa
     id: w.id,
     employee: w.employee,
     run: w.run,
-    save: w.save,
+    ...(w.trial ? { trial: true as const } : { save: w.save! }),
     step: step.id,
     title: step.title,
     ...(w.of.length > 0 && { of: w.of.map(({ forEach, n }) => ({ forEach, n })) }),
@@ -199,15 +202,15 @@ export function createFlowchartReviews(o: FlowchartReviewsOptions): FlowchartRev
   };
   const pathOf = (w: Waiting) => w.state.paths().find((p) => p.id === w.path && p.waits);
   const stepOf = (w: Waiting, p: FlowchartPath) => w.state.started.job.steps.find((s) => s.id === p.at) as ReviewStep;
-  const serverOf = (w: Waiting) => o.employeeOf(w.key)?.server ?? null;
+  const serverOf = (w: Waiting) => o.employeeOfRun(w.state.dir)?.server ?? null;
 
   function sendWaiting(id: string, w: Waiting, again: boolean) {
-    const here = o.employeeOf(w.key);
+    const here = o.employeeOfRun(w.state.dir);
     const p = pathOf(w);
     if (stopped || !here || !p?.waits || w.received) return;
     if (w.sentAt !== undefined && !(again && now() - w.sentAt >= REVIEW_SENT_AGAIN_AFTER_MS)) return;
-    const { run, save, job } = w.state.started;
-    const m = waitingMessageOf({ id, employee: here.employee, run, save, job, step: stepOf(w, p), of: p.forEaches, values: p.variables ?? {}, expiresAt: p.waits.expiresAt });
+    const { run, save, trial, job } = w.state.started;
+    const m = waitingMessageOf({ id, employee: here.employee, run, save, trial, job, step: stepOf(w, p), of: p.forEaches, values: p.variables ?? {}, expiresAt: p.waits.expiresAt });
     if (o.send(here.server, m)) w.sentAt = now();
   }
 
@@ -254,7 +257,7 @@ export function createFlowchartReviews(o: FlowchartReviewsOptions): FlowchartRev
   async function tickNow() {
     for (const [id, w] of [...waiting]) {
       const p = pathOf(w);
-      if (!p?.waits || !o.employeeOf(w.key)) {
+      if (!p?.waits || !o.employeeOfRun(w.state.dir)) {
         waiting.delete(id);
         continue;
       }
@@ -269,11 +272,11 @@ export function createFlowchartReviews(o: FlowchartReviewsOptions): FlowchartRev
   const tick = () => queue(tickNow);
 
   const handler: StepHandler<ReviewStep> = async (c) => {
-    const here = o.employeeOf(c.key);
+    const here = o.employeeOfRun(path.join(o.employeesDir, c.key, c.trial ? "trial-runs" : "runs", c.run));
     if (!here) return { failed: "This employee is no longer on this computer, so nothing can wait for its owner." };
     if (waiting.size >= MAX_REVIEWS_WAITING) return { failed: `${MAX_REVIEWS_WAITING} reviews already wait for their owners on this computer, so this one can't wait too.` };
     const expiresAt = now() + (c.step.waitsForHours ?? (await o.reviewWaitsForHours())) * 3600000;
-    const m = waitingMessageOf({ id: randomUUID(), employee: here.employee, run: c.run, save: c.save, job: c.job, step: c.step, of: c.of, values: c.variables, expiresAt });
+    const m = waitingMessageOf({ id: randomUUID(), employee: here.employee, run: c.run, save: c.save, trial: c.trial, job: c.job, step: c.step, of: c.of, values: c.variables, expiresAt });
     const parsed = EmployeeReviewWaitingMessageSchema.safeParse(m);
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
@@ -307,7 +310,7 @@ export function createFlowchartReviews(o: FlowchartReviewsOptions): FlowchartRev
     waited(key, state, p) {
       waiting.set(p.id, { key, state, path: p.id });
       sendWaiting(p.id, waiting.get(p.id)!, false);
-      sendStillWaiting(o.employeeOf(key)?.server ?? null);
+      sendStillWaiting(o.employeeOfRun(state.dir)?.server ?? null);
     },
     linked(server) {
       for (const [id, w] of waiting) {
@@ -329,7 +332,7 @@ export function createFlowchartReviews(o: FlowchartReviewsOptions): FlowchartRev
         const done = over.get(m.id);
         if (done) return { ...base, ...(done === "too-late" && { tooLate: true as const }) };
         const w = waiting.get(m.id);
-        const here = w && o.employeeOf(w.key);
+        const here = w && o.employeeOfRun(w.state.dir);
         const p = w && pathOf(w);
         if (!w || !p || !here || here.server !== server || here.employee !== m.employee) return { ...base, refused: "unknown" as const };
         if (m.by.id !== o.account) return { ...base, refused: "not-yours" as const };

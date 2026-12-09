@@ -9,14 +9,16 @@
 // if/else, a switch, counters and a review step: one step fails and takes its way out for failing,
 // the review step is answered each way, and the runner is restarted twice, each time while paths
 // wait: once while an AI step that only reads runs, which runs again, and once while the tool step
-// runs, which doesn't. No process is started for the tools, so none could open a window.
+// runs, which doesn't. A trial run of the same job, before any save (isoplan-app#451), sends
+// nothing: its tool step on the stand-in MCP server only shows, and its record says what it would
+// have sent. No process is started for the tools, so none could open a window.
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { DataLayerMessageSchema, FlowchartJobSchema, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, withTheWaysOutOfItsKind, type EmployeeReviewWaitingMessage, type FlowchartStep, type FlowchartStepInput, type FlowchartStepKind, type FlowchartVariable, type RunRecordStep } from "@isoplan/protocol";
+import { DataLayerMessageSchema, FlowchartJobSchema, newFlowchartJob, newFlowchartStep, PROTOCOL_VERSION, whatAStepDoesInATrialRun, withTheWaysOutOfItsKind, type EmployeeReviewWaitingMessage, type FlowchartStep, type FlowchartStepInput, type FlowchartStepKind, type FlowchartVariable, type RunRecordStep } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import type { RunnerEmployeeBuilderMessage } from "../data-layer/link.js";
@@ -45,6 +47,7 @@ afterEach(async () => {
 const KEY = "harbour-outreach";
 const EMPLOYEE = "3f6b1c2d-8a4e-4b7f-9c1d-2e3f4a5b6c7d";
 const SAVE = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const TRIAL = "5c4d3e2f-1a0b-4c9d-8e7f-6a5b4c3d2e1f";
 const CRM_TOOL = "mcp__crm__log_email";
 /** What each company's research finds; Northgate's site is down, so its research fails. */
 const COMPANIES: Record<string, { size: number; stage: "new" | "met" } | "fails"> = {
@@ -200,7 +203,8 @@ const JOB = FlowchartJobSchema.parse({
 /** Each line as `step[which one of the list]→way out`, or why it has none. */
 const went = (lines: RunRecordStep[]) => lines.map((l) => `${l.step}${l.of ? `[${l.of.map((x) => x.n).join(".")}]` : ""}→${l.cutShortByARestart ? (l.failed ? "cut short, ended" : "cut short, runs again") : (l.wayOut ?? (l.waits ? "waits" : "ends"))}`);
 
-test("a builder-made employee with real Claude Code: its saved job reaches the computer and its trunk grounds; its run walks a for each through an AI step, an if/else, a switch, counters and a review step, a failing step takes its way out for failing, each answer carries its path on, a tool step uses its owner's own MCP tool, and a runner restarted while a step runs resumes it when it only reads and ends it when it may send, the record lines saying which", async () => {
+/** The rig, set up once a test: real Claude Code with a Claude folder of its own, the stand-in API, its owner's own stand-in MCP server, and everything sent to the stand-in office. */
+async function rig() {
   const binary = await findClaude(process.env, process.platform, os.homedir());
   if (!binary) throw new Error("this test runs real Claude Code, and none was found on this computer");
   const api = await messagesApi();
@@ -258,7 +262,7 @@ test("a builder-made employee with real Claude Code: its saved job reaches the c
       tickMs: null,
     });
     await runs.start();
-    link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: registry, defaults: async () => computerJobDefaultsOf(settings.employees), connectedTools: connected, reviews: runs.reviews, send: (m) => (office.push(m), true), log, checkMs: 3600000 });
+    link = createBuilderEmployeeLink({ server: SERVER, recordLink: c.links.get(SERVER)!, employees: registry, defaults: async () => computerJobDefaultsOf(settings.employees), connectedTools: connected, reviews: runs.reviews, runs, records: runs.records, send: (m) => (office.push(m), true), log, checkMs: 3600000 });
     link.onOpen();
     // The office's first directory says it takes builder-made employees.
     c.take({ ...directoryOf([]), employees: true, employeeBuilder: true });
@@ -273,18 +277,24 @@ test("a builder-made employee with real Claude Code: its saved job reaches the c
     return { c, runs, close, running: () => runs.get(KEY) };
   }
 
-  const runDir = () => {
-    const runs = path.join(claudeDir, "isoplan", "employees", KEY, "runs");
-    return flowchartRunDir(path.join(claudeDir, "isoplan", "employees", KEY), fs.readdirSync(runs)[0]!);
-  };
-  const lines = async () => (await readFlowchartRun(runDir(), () => {}))!.lines();
+  type Runner = Awaited<ReturnType<typeof runner>>;
   const waitingFor = (company: string) => of("employee-review-waiting").filter((m) => m.shows.some((x) => x.value === company));
-  const answer = async (r: Awaited<ReturnType<typeof runner>>, waiting: EmployeeReviewWaitingMessage, wayOut: string, more: Record<string, unknown> = {}) => {
+  const answer = async (r: Runner, waiting: EmployeeReviewWaitingMessage, wayOut: string, more: Record<string, unknown> = {}) => {
     r.c.take({ type: "employee-review-answered", v: PROTOCOL_VERSION, id: waiting.id, employee: EMPLOYEE, wayOut, by: SAM, at: new Date(clock.t).toISOString(), ...more });
     await until(() => of("employee-review-answer-applied").some((m) => m.id === waiting.id), 30000, `${wayOut} applied`);
     expect(of("employee-review-answer-applied").filter((m) => m.id === waiting.id).at(-1)).toEqual({ type: "employee-review-answer-applied", v: PROTOCOL_VERSION, id: waiting.id, employee: EMPLOYEE });
   };
 
+  return { api, crm, claudeDir, clock, office, of, runner, waitingFor, answer };
+}
+
+test("a builder-made employee with real Claude Code: its saved job reaches the computer and its trunk grounds; its run walks a for each through an AI step, an if/else, a switch, counters and a review step, a failing step takes its way out for failing, each answer carries its path on, a tool step uses its owner's own MCP tool, and a runner restarted while a step runs resumes it when it only reads and ends it when it may send, the record lines saying which", async () => {
+  const { api, crm, claudeDir, clock, office, of, runner, waitingFor, answer } = await rig();
+  const runDir = () => {
+    const runs = path.join(claudeDir, "isoplan", "employees", KEY, "runs");
+    return flowchartRunDir(path.join(claudeDir, "isoplan", "employees", KEY), fs.readdirSync(runs)[0]!);
+  };
+  const lines = async () => (await readFlowchartRun(runDir(), () => {}))!.lines();
   let r = await runner();
   // The tools connected here are read with no model request.
   await until(() => of("connected-tools").some((m) => m.tools.some((t) => t.name === CRM_TOOL)), 120000, "the connected tools sent");
@@ -362,4 +372,60 @@ test("a builder-made employee with real Claude Code: its saved job reaches the c
   expect((await readFlowchartRun(runDir(), () => {}))!.variables()).toMatchObject({ failures: 1, small: 1, met: 1, logged: 0, unanswered: 0 });
   expect(of("employee-reviews-still-waiting").at(-1)).toMatchObject({ ids: [] });
   for (const m of office) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
+});
+
+test("a trial run with real Claude Code sends nothing: the tool step that would log each email in its owner's own CRM makes no call there and asks no model, its record line showing what it would have logged; the steps that only read or write run, each list goes through its first two, what its review steps show waits marked trial and carries on as answered; and once the office has its record, nothing of it is left on the computer", async () => {
+  const { api, crm, claudeDir, of, runner, waitingFor, answer } = await rig();
+  const r = await runner();
+  await until(() => of("connected-tools").some((m) => m.tools.some((t) => t.name === CRM_TOOL)), 120000, "the connected tools sent");
+
+  // As the office fills it: the steps that only read or write do it, the one using the CRM only shows.
+  const tools = of("connected-tools").at(-1)!.tools;
+  const stepsInTrialRun = Object.fromEntries(JOB.steps.flatMap((x) => (x.kind === "ai" || x.kind === "tool" ? [[x.id, whatAStepDoesInATrialRun(x, tools)] as const] : [])));
+  expect(stepsInTrialRun).toEqual({ find: "do-it", research: "do-it", write: "do-it", rewrite: "do-it", log: "only-show" });
+
+  // Tried before any save: no job file on this computer.
+  r.c.take({ type: "employee-trial-run", v: PROTOCOL_VERSION, id: TRIAL, employee: EMPLOYEE, key: KEY, by: SAM, job: JOB, stepsInTrialRun, firstOfEachList: 2 });
+  await until(() => of("employee-run-started").length === 1, 30000, "the trial run started");
+  expect(of("employee-run-started")[0]).toEqual({ type: "employee-run-started", v: PROTOCOL_VERSION, id: TRIAL, employee: EMPLOYEE, run: TRIAL });
+  await until(() => waitingFor("Brightwater Studio").length > 0 && waitingFor("Harbour & Pine").length > 0, 240000, "both emails wait");
+  for (const m of of("employee-review-waiting")) expect(m).toMatchObject({ run: TRIAL, trial: true });
+  expect(of("employee-review-waiting").some((m) => "save" in m)).toBe(false);
+
+  const pieces = () => [...new Map(of("employee-run-record").filter((m) => m.run === TRIAL).map((m) => [m.n, m])).values()].sort((a, b) => a.n - b.n);
+  const lines = () => pieces().flatMap((m) => m.steps);
+  await answer(r, waitingFor("Brightwater Studio")[0]!, "approve");
+  await until(() => lines().some((l) => l.step === "count-logged"), 60000, "Brightwater's path ended");
+  await answer(r, waitingFor("Harbour & Pine")[0]!, "approve");
+  await until(() => lines().filter((l) => l.step === "count-logged").length === 2, 60000, "Harbour's path ended");
+
+  expect(went(lines())).toEqual([
+    "start→next", "find→next",
+    "each[0]→each", "research[0]→next", "big[0]→true", "stage[0]→new", "write[0]→next", "review[0]→waits",
+    "each[1]→each", "research[1]→next", "big[1]→true", "stage[1]→new", "write[1]→next", "review[1]→waits",
+    "each→done",
+    "review[0]→approve", "log[0]→next", "count-logged[0]→next",
+    "review[1]→approve", "log[1]→next", "count-logged[1]→next",
+  ]);
+  // Nothing was logged in the CRM, and the step that would have was never put to a model: its record shows what it would have sent.
+  expect(crm.logged).toEqual([]);
+  expect(api.asking("Log the email")).toEqual([]);
+  expect(lines().filter((l) => l.step === "log")).toEqual([
+    expect.objectContaining({ onlyShown: true, tookIn: [{ name: "text", variable: "email", value: "Hello Brightwater Studio, a question about your work." }], gaveOut: [] }),
+    expect.objectContaining({ onlyShown: true, tookIn: [{ name: "text", variable: "email", value: "Hello Harbour & Pine, a question about your work." }], gaveOut: [] }),
+  ]);
+  expect(lines().filter((l) => l.onlyShown).map((l) => l.step)).toEqual(["log", "log"]);
+  expect(api.asking("Research the company")).not.toHaveLength(0);
+  // A trial run's record: marked trial, with no save and no scheduled time, started by its person.
+  expect(pieces().every((p) => p.trial === true && p.save === undefined && p.scheduledFor === undefined)).toBe(true);
+  expect(pieces()[0]!.started).toMatchObject({ by: "person" });
+  expect(pieces().some((p) => p.ended?.how === "ran")).toBe(true);
+
+  // Once the office has every piece, the trial run, its own trunk and its employee's folder go.
+  const employeeDir = path.join(claudeDir, "isoplan", "employees", KEY);
+  expect(fs.existsSync(path.join(employeeDir, "trial-runs", TRIAL))).toBe(true);
+  for (const p of pieces()) r.c.take({ type: "employee-run-record-received", v: PROTOCOL_VERSION, employee: EMPLOYEE, run: TRIAL, n: p.n });
+  await until(async () => (await r.runs.tick(), !fs.existsSync(employeeDir)), 30000, "the trial run's folder removed");
+  expect(fs.existsSync(path.join(claudeDir, "isoplan", "employees", `${KEY}.json`))).toBe(false);
+  for (const m of of("employee-run-record")) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
 });

@@ -362,6 +362,9 @@ export function createExpertRecordLink(o: ExpertRecordLinkOptions): ExpertRecord
       case "employees-on-this-computer":
       case "employee-review-waiting-received":
       case "employee-review-answered":
+      case "employee-run-now":
+      case "employee-trial-run":
+      case "employee-run-record-received":
         // Builder-made employees, in the same order: after the directory that opened them.
         return queue(async () => void builderListeners.forEach((l) => l(m)));
     }

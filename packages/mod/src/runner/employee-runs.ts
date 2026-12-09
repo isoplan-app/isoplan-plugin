@@ -4,12 +4,14 @@
 // - Checked every minute and at start, against the wall clock (a computer that slept fires late
 //   timers): the latest scheduled time at or before now that has neither run nor been passed over is
 //   due. Inside its missed-run window it runs, once; past it, it is `missed`. Only the latest runs,
-//   never one per time missed.
+//   never one per time missed. A time missed or held back is told (`neverStarted`), for the record
+//   of a builder-made employee's runs.
 // - A schedule change (its every, at, on or zone) passes over every scheduled time before the change,
 //   and so does the employee's first look, so it runs from its next scheduled time on.
 // - Not before its job file is tied to a published record and a generation is ready; a due time
 //   waits for those inside its window. No overlapping runs: a time due during a run waits for it, and
-//   a run started now (`runNow`) while a tick looks makes that tick start none.
+//   a run started now (`runNow`, or `startNow`, which gives its id at once) while a tick looks makes
+//   that tick start none. A run started now runs whether the employee is ready or not.
 // - Held back: while more of its drafts wait for its owner than one run leaves, a due time waits;
 //   once decisions or expiry bring them down inside its window, it runs; past it, `held-back`.
 // - Its day's minutes and tokens (rolling 24 hours, this file and its ledger) stop a run starting
@@ -62,8 +64,10 @@ export interface EmployeeRunsOptions {
   waiting: () => number;
   draftsPerRun: () => Promise<number>;
   tryAgainAfterMinutes: () => Promise<number>;
-  /** `closed`: whether the runner is stopping, so the run leaves its end to the next start. */
-  run: (run: string, scheduledFor: number, closed: () => boolean) => Promise<RunOutcome>;
+  /** `closed`: whether the runner is stopping, so the run leaves its end to the next start; `by`: its schedule, or a person (Run now). */
+  run: (run: string, scheduledFor: number, closed: () => boolean, by: "schedule" | "person") => Promise<RunOutcome>;
+  /** A scheduled time that passed its window without a run: `missed`, or `held-back`; `nextRunAt`, when it runs next. */
+  neverStarted?: (run: string, scheduledFor: number, how: "missed" | "held-back", at: number, nextRunAt: number) => void;
   /** The end of a run the runner died in; how it ended when that isn't failed, as a builder-made employee's run resumed to its end says. */
   endLeftover: (run: string) => Promise<{ drafts: number; heldBySecretCheck: number } & Partial<Pick<RunOutcome, "outcome" | "limit" | "why">>>;
   scan: (text: string) => Promise<string | null>;
@@ -82,6 +86,8 @@ export interface EmployeeRuns {
   jobChanged(): Promise<void>;
   /** Runs now, outside the schedule: an employee made on the floor's first run. */
   runNow(): Promise<void>;
+  /** Starts a run now, outside the schedule, and gives its id; null while one is under way, before `start` or once stopped. */
+  startNow(): string | null;
   /** Its row in `employee-runs`, but its key, record and the facts of its job file and tracker. */
   listing(): Pick<EmployeeRunsMessage["employees"][number], "running" | "heldBack" | "ended" | "nextRunAt">;
   /** The minutes it ran in the last 24 hours. */
@@ -126,8 +132,7 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     return (await o.scan(text)) ? WHY_HELD : text.slice(0, 1000);
   }
 
-  async function start(scheduledFor: number, wasTheTryAgain: boolean) {
-    const run = randomUUID();
+  async function start(scheduledFor: number, wasTheTryAgain: boolean, run: string, by: "schedule" | "person") {
     const since = now();
     s().running = { run, scheduledFor, since, ...(wasTheTryAgain && { wasTheTryAgain: true as const }) };
     if (!wasTheTryAgain) s().lastScheduledFor = Math.max(s().lastScheduledFor ?? 0, scheduledFor);
@@ -137,7 +142,7 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     o.onChange();
     let out: RunOutcome;
     try {
-      out = await o.run(run, scheduledFor, () => closed);
+      out = await o.run(run, scheduledFor, () => closed, by);
     } catch (err) {
       out = { outcome: "failed", why: `the runner failed: ${(err as Error).message}`, drafts: 0, heldBySecretCheck: 0, startedAt: since };
     }
@@ -155,9 +160,9 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
   }
 
   // Never two at once: a run asked for while one is under way is that one.
-  const go = (scheduledFor: number, again: boolean): Promise<void> => {
+  const go = (scheduledFor: number, again: boolean, run = randomUUID(), by: "schedule" | "person" = "schedule"): Promise<void> => {
     if (running || stopped) return running ?? Promise.resolve();
-    running = start(scheduledFor, again).finally(() => (running = null));
+    running = start(scheduledFor, again, run, by).finally(() => (running = null));
     return running;
   };
 
@@ -203,9 +208,11 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     if (t >= windowEnd(due)) {
       const outcome = heldBack?.scheduledFor === due ? "held-back" : "missed";
       s().lastScheduledFor = due;
-      end({ run: randomUUID(), scheduledFor: due, endedAt: t, outcome, drafts: 0, heldBySecretCheck: 0 });
+      const run = randomUUID();
+      end({ run, scheduledFor: due, endedAt: t, outcome, drafts: 0, heldBySecretCheck: 0 });
       heldBack = null;
       await save();
+      o.neverStarted?.(run, due, outcome, t, scheduledAfter(schedule(), t));
       o.log(`its run for ${new Date(due).toISOString()} was ${outcome === "missed" ? "missed: the runner wasn't running, or the employee wasn't ready, inside its window" : "held back until its window passed: too many drafts waited for its owner"}`);
       return o.onChange();
     }
@@ -245,7 +252,13 @@ export function createEmployeeRuns(o: EmployeeRunsOptions): EmployeeRuns {
     jobChanged,
     async runNow() {
       if (running || stopped) return;
-      await go(now(), false);
+      await go(now(), false, randomUUID(), "person");
+    },
+    startNow() {
+      if (running || stopped || !state) return null;
+      const run = randomUUID();
+      void go(now(), false, run, "person");
+      return run;
     },
     listing() {
       if (!state) return { ended: [] };

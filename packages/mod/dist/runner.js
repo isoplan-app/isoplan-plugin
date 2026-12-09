@@ -12951,7 +12951,10 @@ const SERVER_EXPERT_RECORD_TYPES = /* @__PURE__ */ new Set([
 	"employee-job",
 	"employees-on-this-computer",
 	"employee-review-waiting-received",
-	"employee-review-answered"
+	"employee-review-answered",
+	"employee-run-now",
+	"employee-trial-run",
+	"employee-run-record-received"
 ]);
 function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
 	const outbox = [];
@@ -14414,8 +14417,8 @@ function viewWorkflow(input) {
 				...p.detail ? { detail: cut$2(p.detail, 500) } : {}
 			})),
 			status,
-			startedAt: iso$3(startedAt, files.lastActive),
-			...record ? { endedAt: iso$3(record.endedAt, files.record.mtimeMs) } : {},
+			startedAt: iso$6(startedAt, files.lastActive),
+			...record ? { endedAt: iso$6(record.endedAt, files.record.mtimeMs) } : {},
 			...tokens > 0 ? { usage: { tokens } } : {},
 			...input.more ? { moreAgents: input.more } : {}
 		},
@@ -14668,7 +14671,7 @@ function cut$2(s, max) {
 	if (code >= 55296 && code <= 56319) end--;
 	return s.slice(0, end);
 }
-function iso$3(ms, fallback) {
+function iso$6(ms, fallback) {
 	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
 }
 //#endregion
@@ -14929,7 +14932,7 @@ function createClaudeCode(io) {
 				const item = {
 					with: agentId(to),
 					kind: c.kind,
-					since: iso$2(c.at, fallbackMs)
+					since: iso$5(c.at, fallbackMs)
 				};
 				if (!list.some((x) => x.with === item.with && x.kind === item.kind && x.since === item.since)) list.push(item);
 			}
@@ -15001,7 +15004,7 @@ function createClaudeCode(io) {
 				titleFrom: main.title ? "source" : "branch",
 				branch,
 				checkout: where.toplevel,
-				lastActive: iso$2(c.lastActive),
+				lastActive: iso$5(c.lastActive),
 				status: now - c.lastActive <= config.activeMinutes * 6e4 ? "active" : "idle",
 				lights: c.lights,
 				...main.todos ? { openTodos: main.todos } : {}
@@ -15023,15 +15026,15 @@ function createClaudeCode(io) {
 			agentType: null,
 			task: null,
 			status: leadWorking ? "working" : "idle",
-			statusSince: iso$2(leadWorking ? main.turnAt : main.lastMessageAt, c.ownMtime),
-			lastActive: iso$2(c.ownMtime),
+			statusSince: iso$5(leadWorking ? main.turnAt : main.lastMessageAt, c.ownMtime),
+			lastActive: iso$5(c.ownMtime),
 			doing: leadWorking ? await doingOf(main, place, c.ownMtime, config) : null,
 			...checkInsOf(lead, main, c.ownMtime),
 			usage: usageOf$1(main, c.ownMtime)
 		});
 		if (main.answer) facts.reports.push({
 			agent: lead,
-			at: iso$2(main.answer.at, c.ownMtime),
+			at: iso$5(main.answer.at, c.ownMtime),
 			text: main.answer.text
 		});
 		main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
@@ -15064,8 +15067,8 @@ function createClaudeCode(io) {
 				agentType: type,
 				task: typeof a.meta.description === "string" && a.meta.description ? a.meta.description : null,
 				status: s.status,
-				statusSince: iso$2(s.since, a.mtimeMs),
-				lastActive: iso$2(a.mtimeMs),
+				statusSince: iso$5(s.since, a.mtimeMs),
+				lastActive: iso$5(a.mtimeMs),
 				doing: live ? await doingOf(a.t, place, a.mtimeMs, config) : null,
 				...checkInsOf(id, a.t, a.mtimeMs),
 				usage: usageOf$1(a.t, a.mtimeMs),
@@ -15082,18 +15085,18 @@ function createClaudeCode(io) {
 			if (live && !wf) facts.waits.push({
 				waiter: startedBy,
 				on: id,
-				since: iso$2(spawn ? spawn.at : a.t.firstAt, a.mtimeMs)
+				since: iso$5(spawn ? spawn.at : a.t.firstAt, a.mtimeMs)
 			});
 			if (live) addQuestions(facts.questions, id, a.t, results, a.mtimeMs);
 			if (wf) {
 				if (wf.status === "done" && wf.report !== null) facts.reports.push({
 					agent: id,
-					at: iso$2(wf.since, a.mtimeMs),
+					at: iso$5(wf.since, a.mtimeMs),
 					text: wf.report
 				});
 			} else if ((s.status === "done" || s.status === "failed") && a.t.lastText !== null) facts.reports.push({
 				agent: id,
-				at: iso$2(a.t.lastTextAt, a.mtimeMs),
+				at: iso$5(a.t.lastTextAt, a.mtimeMs),
 				text: a.t.lastText
 			});
 			a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
@@ -15212,14 +15215,14 @@ function addQuestions(list, agent, t, results, mtimeMs) {
 		if (questions.length) list.push({
 			id,
 			agent,
-			at: iso$2(ask.at, mtimeMs),
+			at: iso$5(ask.at, mtimeMs),
 			questions,
 			...incomplete ? { extra: { incomplete: true } } : {}
 		});
 	}
 }
 const message = (err) => String(err && err.message || err);
-function iso$2(ms, fallback) {
+function iso$5(ms, fallback) {
 	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
 }
 async function addFiles(list, agent, touches, tools, now, config, place) {
@@ -15239,7 +15242,7 @@ async function addFiles(list, agent, touches, tools, now, config, place) {
 	for (const { placed, at } of newest.values()) list.push({
 		agent,
 		...placed,
-		at: iso$2(at)
+		at: iso$5(at)
 	});
 	return kept;
 }
@@ -15511,7 +15514,7 @@ function usageOf$1(st, fallbackMs) {
 		context: st.usage.context,
 		...st.totals,
 		over100k: { ...st.over100k },
-		at: iso$2(st.usage.at, fallbackMs)
+		at: iso$5(st.usage.at, fallbackMs)
 	};
 }
 function setTurn(st, open, at) {
@@ -15645,7 +15648,7 @@ async function doingOf(st, place, fallbackMs, config) {
 	return {
 		kind,
 		...t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null,
-		since: iso$2(t.at, fallbackMs)
+		since: iso$5(t.at, fallbackMs)
 	};
 }
 const AREA_TOOLS = {
@@ -22484,7 +22487,7 @@ const TIMED_OUT_TO_CLAUDE = "No answer to this permission request came from the 
 const UNSUPPORTED_TO_CLAUDE = "Not supported: the Isoplan runner driving this session answers only permission requests.";
 const capOf = (st) => Math.max(1, Math.floor(st.drivenPerProject));
 const uuidOf$1 = (session) => session.slice(session.indexOf(":") + 1);
-const iso$1 = (ms) => new Date(ms).toISOString();
+const iso$4 = (ms) => new Date(ms).toISOString();
 /** `text` within `max`, its start kept, and whether it was cut. */
 function cutStart(text, max) {
 	return text.length <= max ? {
@@ -22832,7 +22835,7 @@ function createDriver(o) {
 				};
 			}
 			wire(s, child);
-			const at = iso$1(now());
+			const at = iso$4(now());
 			save(s, {
 				pid: child.pid ?? null,
 				spawned: at,
@@ -22891,7 +22894,7 @@ function createDriver(o) {
 		if (s.child !== child) return;
 		if (s.starting) clearTimeout(s.starting);
 		s.starting = null;
-		s.record.lastActivity = iso$1(now());
+		s.record.lastActivity = iso$4(now());
 		o.registry.touch(s.record.session, now());
 		if (e.type === "control_request") return ask(s, child, e);
 		if (e.type === "control_cancel_request") {
@@ -22995,7 +22998,7 @@ function createDriver(o) {
 				tool: toolHeld ? "tool" : tool,
 				description: descriptionHeld ? PROMPT_WITHHELD : description,
 				...toolHeld || descriptionHeld ? { withheld: true } : {},
-				expires: iso$1(expires)
+				expires: iso$4(expires)
 			};
 			return w.message;
 		});
@@ -23221,7 +23224,7 @@ function createDriver(o) {
 		s.starting.unref?.();
 		save(s, {
 			state: "working",
-			lastActivity: iso$1(now())
+			lastActivity: iso$4(now())
 		});
 		emit(s, () => ({
 			...driven,
@@ -23303,7 +23306,7 @@ function createDriver(o) {
 			limit: cap,
 			detail: capReached(cap)
 		});
-		const at = iso$1(now());
+		const at = iso$4(now());
 		const session = `claude-code:${uuid ?? newId()}`;
 		const room = m.room ?? `room:${session}`;
 		const s = newSession({
@@ -23802,7 +23805,7 @@ function createDriver(o) {
 				o.log(`driven take ${uuid} won't open: the server dropped it, it was given up, or its taken wasn't sent`);
 				return;
 			}
-			const at = iso$1(now());
+			const at = iso$4(now());
 			const s = newSession({
 				kind: "driven",
 				pid: null,
@@ -28624,7 +28627,10 @@ function createExpertRecordLink(o) {
 			case "employee-job":
 			case "employees-on-this-computer":
 			case "employee-review-waiting-received":
-			case "employee-review-answered": return queue(async () => void builderListeners.forEach((l) => l(m)));
+			case "employee-review-answered":
+			case "employee-run-now":
+			case "employee-trial-run":
+			case "employee-run-record-received": return queue(async () => void builderListeners.forEach((l) => l(m)));
 		}
 	}
 	return {
@@ -31660,6 +31666,7 @@ function createBuilderEmployeeLink(o) {
 		sendTools(o.connectedTools.current());
 		o.connectedTools.refresh().then(sendTools);
 		o.reviews?.linked(o.server);
+		o.records?.linked(o.server);
 	});
 	o.recordLink.onEmployeeBuilderMessage((m) => {
 		if (stopped) return;
@@ -31674,7 +31681,7 @@ function createBuilderEmployeeLink(o) {
 				}).catch((err) => o.log(`builder-made employee ${m.key}: couldn't apply save ${m.save}: ${err.message}`));
 				return;
 			case "employees-on-this-computer":
-				o.employees.listed(o.server, m.employees).catch((err) => o.log(`couldn't remove the builder-made employees ${o.server} no longer lists: ${err.message}`));
+				o.employees.listed(o.server, m.employees).then(() => o.runs?.trialRunsListed(o.server, m.employees)).catch((err) => o.log(`couldn't remove the builder-made employees ${o.server} no longer lists: ${err.message}`));
 				return;
 			case "employee-review-waiting-received":
 				o.reviews?.received(o.server, m);
@@ -31686,6 +31693,26 @@ function createBuilderEmployeeLink(o) {
 					if (!parsed.success) return o.log(`the answer to ${m.id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
 					if (open()) o.send(parsed.data);
 				}).catch((err) => o.log(`couldn't apply an answer to what waits at a review step: ${err.message}`));
+				return;
+			case "employee-run-now":
+				if (!o.runs) return o.log(`${o.server} asked for a run now, which isn't handled on this computer yet`);
+				o.runs.runNow(o.server, m).then((answer) => {
+					const parsed = EmployeeRunStartedMessageSchema.safeParse(answer);
+					if (!parsed.success) return o.log(`the answer to Run now ${m.id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
+					if (open()) o.send(parsed.data);
+				}).catch((err) => o.log(`couldn't start a run now for ${m.employee}: ${err.message}`));
+				return;
+			case "employee-trial-run":
+				if (!o.runs) return o.log(`${o.server} asked for a trial run, which isn't handled on this computer yet`);
+				o.runs.trialRun(o.server, m).then((answer) => {
+					const parsed = EmployeeRunStartedMessageSchema.safeParse(answer);
+					if (!parsed.success) return o.log(`the answer to trial run ${m.id} doesn't fit the protocol (${parsed.error.issues[0].path.join(".")}: ${parsed.error.issues[0].message}), so it isn't sent`);
+					if (open()) o.send(parsed.data);
+				}).catch((err) => o.log(`couldn't start a trial run for ${m.employee}: ${err.message}`));
+				return;
+			case "employee-run-record-received":
+				if (!o.records) return o.log(`${o.server} said it has a piece of a run's record, which isn't handled on this computer yet`);
+				o.records.received(o.server, m).catch((err) => o.log(`couldn't let go of piece ${m.n} of run ${m.run}'s record: ${err.message}`));
 				return;
 		}
 	});
@@ -31708,6 +31735,77 @@ function createBuilderEmployeeLink(o) {
 	};
 }
 //#endregion
+//#region src/runner/builder-employee-file.ts
+const KINDS_NOT_RUN_HERE_YET = /* @__PURE__ */ new Set([
+	"get",
+	"set",
+	"remove",
+	"feedback"
+]);
+const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+/** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
+function isBuilderEmployeeFileText(text) {
+	try {
+		const value = JSON.parse(text);
+		return isObject$2(value) && value.version === 2;
+	} catch {
+		return false;
+	}
+}
+/** Why the Isoplan app on this computer can't run `job`, in words, or null when it can. */
+function whyTheJobCantRunHere(job) {
+	const step = job.steps.find((s) => KINDS_NOT_RUN_HERE_YET.has(s.kind));
+	return step ? `The step "${step.title}" is a ${step.kind} step, which the Isoplan app on this computer can't run yet.` : null;
+}
+/** `text` as the job file named `fileName`, whose base name is the employee's key. */
+function parseBuilderEmployeeFile(text, fileName) {
+	let o;
+	try {
+		o = JSON.parse(text);
+	} catch (err) {
+		return {
+			ok: false,
+			field: "(file)",
+			reason: `isn't valid JSON: ${err.message}`
+		};
+	}
+	const bad = (field, reason) => ({
+		ok: false,
+		field,
+		reason
+	});
+	if (!isObject$2(o)) return bad("(file)", "must be a JSON object");
+	if (!ExpertNameSchema.safeParse(path.basename(fileName, ".json")).success) return bad("(file)", "its name must be the employee's key: lowercase letters, digits and dashes");
+	if (o.version === void 0) return bad("version", "is required");
+	if (typeof o.version === "number" && Number.isInteger(o.version) && o.version > 2) return bad("version", `is ${o.version}: written for a newer runner; update the Isoplan plugin on this computer`);
+	if (o.version !== 2) return bad("version", "must be 2");
+	if (typeof o.server !== "string" || !o.server) return bad("server", o.server === void 0 ? "is required" : "must be the office server's address");
+	if (!EmployeeIdSchema.safeParse(o.employee).success) return bad("employee", o.employee === void 0 ? "is required" : "must be the office's id for the employee");
+	if (!EmployeeSaveIdSchema.safeParse(o.save).success) return bad("save", o.save === void 0 ? "is required" : "must be the office's id for the save");
+	if (typeof o.on !== "boolean") return bad("on", o.on === void 0 ? "is required" : "must be true or false");
+	const job = FlowchartJobSchema.safeParse(o.job);
+	if (!job.success) {
+		const issue = job.error.issues[0];
+		return bad(["job", ...issue.path].join("."), issue.code === "invalid_type" && issue.input === void 0 ? "is required" : issue.message);
+	}
+	const why = whyTheJobCantRunHere(job.data);
+	if (why) return bad("job.steps", why);
+	return {
+		ok: true,
+		employee: {
+			version: 2,
+			server: o.server,
+			employee: o.employee,
+			save: o.save,
+			on: o.on,
+			job: job.data
+		}
+	};
+}
+const builderEmployeeFilePath = (employeesDir, key) => path.join(employeesDir, `${key}.json`);
+/** Writes the job file of employee `key` whole. */
+const writeBuilderEmployeeFile = (employeesDir, key, f) => writeJson(builderEmployeeFilePath(employeesDir, key), f);
+//#endregion
 //#region src/runner/job-tools-on-this-computer.ts
 /** The plugin a process's copies of its owner's skills load as: `Skill(outreach)` is called `owner:outreach`. */
 const OWNER_SKILLS_PLUGIN = "owner";
@@ -31724,7 +31822,7 @@ function jobToolsPlaces(env, repo) {
 const mcpNameOf = (server) => server.replace(/[^A-Za-z0-9_-]/g, "_");
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/;
 const SKILL_TOOL = /^Skill\(([^()]*)\)$/;
-const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const samePath = (a, b) => {
 	const norm = (p) => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
 	return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
@@ -31738,10 +31836,10 @@ async function readJson(file) {
 	}
 }
 function serverOf(config, repo, name) {
-	const projects = isObject$2(config.projects) ? config.projects : {};
+	const projects = isObject$1(config.projects) ? config.projects : {};
 	const local = Object.entries(projects).find(([p]) => samePath(p, repo))?.[1];
-	for (const servers of [isObject$2(local) ? local.mcpServers : void 0, config.mcpServers]) {
-		if (!isObject$2(servers)) continue;
+	for (const servers of [isObject$1(local) ? local.mcpServers : void 0, config.mcpServers]) {
+		if (!isObject$1(servers)) continue;
 		const found = Object.entries(servers).find(([n]) => mcpNameOf(n) === name);
 		if (found) return {
 			name: found[0],
@@ -32066,7 +32164,7 @@ var Bad = class extends Error {
 		this.reason = reason;
 	}
 };
-const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** Whether this computer knows `zone` as a time zone. */
 function knownTimeZone(zone) {
 	try {
@@ -32100,7 +32198,7 @@ function parseEmployeeFile(text, fileName) {
 	}
 }
 function parse(value, base) {
-	if (!isObject$1(value)) throw new Bad("(file)", "must be a JSON object");
+	if (!isObject(value)) throw new Bad("(file)", "must be a JSON object");
 	const o = value;
 	const words = (field, v) => {
 		if (v === void 0) throw new Bad(field, "is required");
@@ -32121,7 +32219,7 @@ function parse(value, base) {
 	if (o.promoteAtTokens !== void 0 && !(Number.isInteger(o.promoteAtTokens) && o.promoteAtTokens > 0)) throw new Bad("promoteAtTokens", "must be a whole number of at least 1");
 	const folders = (v) => Array.isArray(v) ? v.map((x) => typeof x === "string" && x.length > 1 ? x.replace(/\/+$/, "") : x) : v;
 	if (Array.isArray(o.tools) && !o.tools.includes("Read")) throw new Bad("tools", JOB_NEEDS_READ);
-	if (isObject$1(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
+	if (isObject(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
 	const job = Object.fromEntries(JOB_FIELDS.filter((f) => o[f] !== void 0).map((f) => [f, f === "documents" || f === "examples" ? folders(o[f]) : o[f]]));
 	const parsed = JobSchema.safeParse({
 		rules: [],
@@ -32147,9 +32245,9 @@ function parse(value, base) {
 		},
 		unknown: [
 			...Object.keys(o).filter((k) => !ORDER.includes(k)),
-			...isObject$1(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
-			...isObject$1(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
-			...isObject$1(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
+			...isObject(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
+			...isObject(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
+			...isObject(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
 		]
 	};
 }
@@ -33023,7 +33121,7 @@ function reposOf(job) {
 	for (const s of stepsWithTools(job)) if (s.kind === "ai" && s.repo && !repos.has(s.repo.id)) repos.set(s.repo.id, s.repo);
 	return [...repos.values()];
 }
-/** A builder-made employee's trunk, in its folder `dir`, grounded with `model`. */
+/** A builder-made employee's trunk, in its folder `dir`, grounded with `model`: of its job file's job, or of a trial run's (isoplan-app#451). */
 function trunkJobOfBuilderEmployee(f, dir, model) {
 	const job = f.job;
 	const steps = stepsWithTools(job);
@@ -33320,8 +33418,7 @@ function createEmployeeRuns(o) {
 		if (!text) return void 0;
 		return await o.scan(text) ? WHY_HELD : text.slice(0, 1e3);
 	}
-	async function start(scheduledFor, wasTheTryAgain) {
-		const run = randomUUID();
+	async function start(scheduledFor, wasTheTryAgain, run, by) {
 		const since = now();
 		s().running = {
 			run,
@@ -33336,7 +33433,7 @@ function createEmployeeRuns(o) {
 		o.onChange();
 		let out;
 		try {
-			out = await o.run(run, scheduledFor, () => closed);
+			out = await o.run(run, scheduledFor, () => closed, by);
 		} catch (err) {
 			out = {
 				outcome: "failed",
@@ -33376,9 +33473,9 @@ function createEmployeeRuns(o) {
 		o.log(`its run for ${new Date(scheduledFor).toISOString()} ended ${out.outcome}${out.limit ? ` at its limit ${out.limit}` : ""}: ${out.drafts} drafts${retries ? `; tried again at ${new Date(tryAgainAt).toISOString()}` : ""}`);
 		o.onChange();
 	}
-	const go = (scheduledFor, again) => {
+	const go = (scheduledFor, again, run = randomUUID(), by = "schedule") => {
 		if (running || stopped) return running ?? Promise.resolve();
-		running = start(scheduledFor, again).finally(() => running = null);
+		running = start(scheduledFor, again, run, by).finally(() => running = null);
 		return running;
 	};
 	async function endLeftover(left) {
@@ -33436,8 +33533,9 @@ function createEmployeeRuns(o) {
 		if (t >= windowEnd(due)) {
 			const outcome = heldBack?.scheduledFor === due ? "held-back" : "missed";
 			s().lastScheduledFor = due;
+			const run = randomUUID();
 			end({
-				run: randomUUID(),
+				run,
 				scheduledFor: due,
 				endedAt: t,
 				outcome,
@@ -33446,6 +33544,7 @@ function createEmployeeRuns(o) {
 			});
 			heldBack = null;
 			await save();
+			o.neverStarted?.(run, due, outcome, t, scheduledAfter(schedule(), t));
 			o.log(`its run for ${new Date(due).toISOString()} was ${outcome === "missed" ? "missed: the runner wasn't running, or the employee wasn't ready, inside its window" : "held back until its window passed: too many drafts waited for its owner"}`);
 			return o.onChange();
 		}
@@ -33491,7 +33590,13 @@ function createEmployeeRuns(o) {
 		jobChanged,
 		async runNow() {
 			if (running || stopped) return;
-			await go(now(), false);
+			await go(now(), false, randomUUID(), "person");
+		},
+		startNow() {
+			if (running || stopped || !state) return null;
+			const run = randomUUID();
+			go(now(), false, run, "person");
+			return run;
 		},
 		listing() {
 			if (!state) return { ended: [] };
@@ -33616,10 +33721,477 @@ async function goOn(state, p, to) {
 	return state.setPath(p);
 }
 //#endregion
+//#region src/runner/builder-employees.ts
+/** What a refusal says when its own words matched a secret pattern. */
+const REFUSAL_HELD = "why matched a secret pattern, so only the runner log on this computer says it";
+/** What a refusal says when this computer couldn't write the job file. */
+const COULD_NOT_WRITE = "this computer couldn't write the job file; the runner log there says why";
+function createBuilderEmployees(o) {
+	const now = o.now ?? Date.now;
+	const here = /* @__PURE__ */ new Map();
+	const listeners = [];
+	const removing = [];
+	let chain = Promise.resolve();
+	const dir = (key) => path.join(o.employeesDir, key);
+	const changed = (key) => listeners.forEach((l) => l(key));
+	const queue = (work) => {
+		const next = chain.then(work);
+		chain = next.catch(() => {});
+		return next;
+	};
+	async function trialRunOfAnotherEmployee(server, m) {
+		const runs = path.join(dir(m.key), "trial-runs");
+		for (const run of await fs.promises.readdir(runs).catch(() => [])) {
+			const trial = await readJson$2(path.join(runs, run, "trial.json"));
+			if (trial && (trial.server !== server || trial.employee !== m.employee)) return trial;
+		}
+		return null;
+	}
+	async function whyNotThisKey(server, m) {
+		const held = [...here.values()].find((e) => e.file.employee === m.employee);
+		if (held && held.key !== m.key) return `This computer runs this employee as ${employeeDisplayName(held.key)}, so it can't take it as ${employeeDisplayName(m.key)}.`;
+		if (o.expertHasKey(m.key)) return `An expert called ${expertDisplayName(m.key)} is on this computer, so an employee can't be called ${employeeDisplayName(m.key)} here.`;
+		const other = here.get(m.key);
+		if (other && other.file.employee !== m.employee) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer${other.file.server === server ? "" : ", from another office server"}.`;
+		const trial = await trialRunOfAnotherEmployee(server, m);
+		if (trial) return `Another employee called ${employeeDisplayName(m.key)} has a trial run on this computer${trial.server === server ? "" : ", from another office server"}.`;
+		const text = await fs.promises.readFile(builderEmployeeFilePath(o.employeesDir, m.key), "utf8").catch(() => null);
+		if (o.cardMadeHasKey(m.key) || text !== null && !isBuilderEmployeeFileText(text)) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer.`;
+		return null;
+	}
+	const whyNotThisJob = async (m) => whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, await o.connectedTools() ?? void 0)[0]?.says ?? null;
+	function nextRunAt(f) {
+		const { every, at, on, timeZone } = f.job.schedule;
+		const schedule = JobScheduleSchema.safeParse({
+			every,
+			at,
+			...on !== void 0 && { on },
+			...timeZone !== void 0 && { timeZone }
+		});
+		return f.on && schedule.success ? new Date(scheduledAfter(schedule.data, now())).toISOString() : void 0;
+	}
+	const applied = (f) => {
+		const next = nextRunAt(f);
+		return {
+			type: "employee-job-applied",
+			v: 1,
+			employee: f.employee,
+			save: f.save,
+			on: f.on,
+			...next && { nextRunAt: next }
+		};
+	};
+	async function refused(m, why) {
+		o.log(`builder-made employee ${m.key}: save ${m.save} refused: ${why}`);
+		const hit = await o.scan(why);
+		if (hit === "unreadable patterns: everything is held") return o.log(`builder-made employee ${m.key}: the secret patterns can't be read, so the refusal isn't sent`), null;
+		return {
+			type: "employee-job-applied",
+			v: 1,
+			employee: m.employee,
+			save: m.save,
+			refused: hit ? REFUSAL_HELD : why.slice(0, MAX_DETAIL_LENGTH)
+		};
+	}
+	return {
+		async start() {
+			for (const name of await fs.promises.readdir(o.employeesDir).catch(() => [])) {
+				if (!name.endsWith(".json")) continue;
+				const text = await fs.promises.readFile(path.join(o.employeesDir, name), "utf8").catch(() => null);
+				if (text === null || !isBuilderEmployeeFileText(text)) continue;
+				const parsed = parseBuilderEmployeeFile(text, name);
+				if (!parsed.ok) {
+					o.log(`job file ${name}: ${parsed.field}: ${parsed.reason}`);
+					continue;
+				}
+				here.set(path.basename(name, ".json"), {
+					key: path.basename(name, ".json"),
+					file: parsed.employee
+				});
+			}
+		},
+		all: () => [...here.values()].sort((a, b) => a.key.localeCompare(b.key)),
+		get: (key) => here.get(key) ?? null,
+		apply: (server, m) => queue(async () => {
+			const was = here.get(m.key)?.file;
+			const held = was !== void 0 && was.server === server && was.employee === m.employee && was.save === m.save;
+			const why = await whyNotThisKey(server, m) ?? (held ? null : await whyNotThisJob(m));
+			if (why) return refused(m, why);
+			if (held && was.on === m.on) return applied(was);
+			const file = {
+				version: 2,
+				server,
+				employee: m.employee,
+				save: m.save,
+				on: m.on,
+				job: m.job
+			};
+			try {
+				await writeBuilderEmployeeFile(o.employeesDir, m.key, file);
+			} catch (err) {
+				o.log(`builder-made employee ${m.key}: couldn't write its job file: ${err.message}`);
+				return refused(m, COULD_NOT_WRITE);
+			}
+			here.set(m.key, {
+				key: m.key,
+				file
+			});
+			o.log(`builder-made employee ${m.key}: save ${m.save} from ${server} written, ${m.on ? "on" : "off"}`);
+			changed(m.key);
+			return applied(file);
+		}),
+		whyNotThisKey: (server, employee, key) => whyNotThisKey(server, {
+			employee,
+			key
+		}),
+		listed: (server, employees) => queue(async () => {
+			const keep = new Set(employees);
+			for (const e of [...here.values()]) {
+				if (e.file.server !== server || keep.has(e.file.employee)) continue;
+				await Promise.all(removing.map((l) => l(e.key).catch((err) => o.log(`builder-made employee ${e.key}: couldn't stop it before removing it: ${err.message}`))));
+				try {
+					await fs.promises.rm(builderEmployeeFilePath(o.employeesDir, e.key), {
+						force: true,
+						maxRetries: 5,
+						retryDelay: 200
+					});
+					await fs.promises.rm(dir(e.key), {
+						recursive: true,
+						force: true,
+						maxRetries: 5,
+						retryDelay: 200
+					});
+				} catch (err) {
+					o.log(`builder-made employee ${e.key}: couldn't remove it: ${err.message}`);
+					continue;
+				}
+				here.delete(e.key);
+				o.log(`builder-made employee ${e.key}: ${server} no longer lists it on this computer, so its job file and folder are removed`);
+				changed(e.key);
+			}
+		}),
+		onChange: (l) => void listeners.push(l),
+		onRemoving: (l) => void removing.push(l),
+		dir
+	};
+}
+const iso$3 = (t) => new Date(t).toISOString();
+const jsonLength = (value) => JSON.stringify(value).length;
+/** `text` cut to take at most `room` characters as JSON. */
+function textCutToFit(text, room) {
+	let n = Math.min(text.length, room);
+	for (let over = jsonLength(text.slice(0, n)) - room; over > 0; over = jsonLength(text.slice(0, n)) - room) n -= over;
+	return text.slice(0, n);
+}
+/** `value` cut to MAX_RUN_RECORD_VALUE_LENGTH characters of JSON: a text's end, a list's last items. */
+function valueCutToFit(value) {
+	if (jsonLength(value) <= 4e3) return {
+		value,
+		cut: false
+	};
+	if (typeof value === "string") return {
+		value: textCutToFit(value, MAX_RUN_RECORD_VALUE_LENGTH),
+		cut: true
+	};
+	if (!Array.isArray(value)) return {
+		value,
+		cut: false
+	};
+	const kept = [];
+	let length = 2;
+	for (const item of value) {
+		const more = jsonLength(item) + (kept.length > 0 ? 1 : 0);
+		if (length + more > 4e3) break;
+		kept.push(item);
+		length += more;
+	}
+	if (kept.length === 0) kept.push(textCutToFit(value[0], 3998));
+	return {
+		value: kept,
+		cut: true
+	};
+}
+/** Run `started`'s piece 0 fields: when and by whom it started, and its scheduled time when its schedule started it. */
+function startedFieldsOf(started) {
+	const by = started.by ?? "schedule";
+	return {
+		...by === "schedule" && { scheduledFor: iso$3(started.scheduledFor) },
+		started: {
+			at: iso$3(started.startedAt),
+			by
+		}
+	};
+}
+function createFlowchartRunRecords(o) {
+	/** Each piece kept on disk, by its file. */
+	const kept = /* @__PURE__ */ new Map();
+	const cuts = /* @__PURE__ */ new Map();
+	const chains = /* @__PURE__ */ new Map();
+	const timers = /* @__PURE__ */ new Map();
+	const lastCutAt = /* @__PURE__ */ new Map();
+	let stopped = false;
+	const runDirOf = (key, run) => path.join(o.employeesDir, key, "runs", run);
+	const keyOf = (runDir) => path.basename(path.dirname(path.dirname(runDir)));
+	/** The folders a run of an employee may be kept in: its runs, and its trial runs. */
+	const RUN_FOLDERS = ["runs", "trial-runs"];
+	const pieceFile = (runDir, n) => path.join(runDir, "record", `${n}.json`);
+	const queue = (runDir, work) => {
+		const next = (chains.get(runDir) ?? Promise.resolve()).then(work).catch((err) => o.log(`builder-made employee ${keyOf(runDir)}: the record of run ${path.basename(runDir)} couldn't be kept: ${err.message}`));
+		chains.set(runDir, next);
+		return next;
+	};
+	async function cutOf(runDir) {
+		const known = cuts.get(runDir);
+		if (known) return known;
+		const read = await readJson$2(path.join(runDir, "record", "cut.json"));
+		const cut = read?.version === 1 ? read : {
+			version: 1,
+			lines: 0,
+			next: 0
+		};
+		cuts.set(runDir, cut);
+		return cut;
+	}
+	async function hitIn(texts) {
+		for (const text of texts) {
+			const hit = await o.scan(text);
+			if (hit) return hit;
+		}
+		return null;
+	}
+	const matched = (hit) => hit === "unreadable patterns: everything is held" ? "the secret patterns can't be read" : `it matched the secret pattern ${hit}`;
+	async function valueShown(key, run, step, v) {
+		if (v.value === void 0) return v;
+		const hit = await hitIn(typeof v.value === "string" ? [v.value] : Array.isArray(v.value) ? v.value : [String(v.value)]);
+		if (hit) {
+			o.log(`builder-made employee ${key}: run ${run}: the record of step ${step} withholds "${v.name}": ${matched(hit)}`);
+			const { value: _, cut: __, ...rest } = v;
+			return {
+				...rest,
+				withheld: true
+			};
+		}
+		const shown = valueCutToFit(v.value);
+		return {
+			...v,
+			value: shown.value,
+			...shown.cut && { cut: true }
+		};
+	}
+	async function wordsShown(key, run, what, text) {
+		const hit = await o.scan(text);
+		if (!hit) return text.slice(0, MAX_DETAIL_LENGTH);
+		o.log(`builder-made employee ${key}: run ${run}: ${what} isn't in its record, since ${matched(hit)}: ${text}`);
+		return REFUSAL_HELD;
+	}
+	async function lineShown(key, run, line) {
+		const shown = async (values) => Promise.all(values.map((v) => valueShown(key, run, line.step, v)));
+		return {
+			...line,
+			tookIn: await shown(line.tookIn),
+			gaveOut: await shown(line.gaveOut),
+			...line.failed !== void 0 && { failed: await wordsShown(key, run, `why step ${line.step} failed`, line.failed) }
+		};
+	}
+	const endedShown = async (key, run, ended) => ({
+		...ended,
+		...ended.why !== void 0 && { why: await wordsShown(key, run, "why it ended", ended.why) }
+	});
+	async function keep(key, runDir, pieces, cut) {
+		const here = o.employeeOfRun(runDir);
+		for (const piece of pieces) {
+			const file = pieceFile(runDir, piece.n);
+			await writeJson(file, piece);
+			kept.set(file, {
+				key,
+				run: piece.run,
+				n: piece.n,
+				runDir
+			});
+		}
+		await writeJson(path.join(runDir, "record", "cut.json"), cut);
+		cuts.set(runDir, cut);
+		if (here && !stopped) for (const piece of pieces) o.send(here.server, piece);
+	}
+	async function cut(state, ended) {
+		const key = keyOf(state.dir);
+		const here = o.employeeOfRun(state.dir);
+		if (!here || stopped) return;
+		lastCutAt.set(state.dir, Date.now());
+		await state.written();
+		const before = await cutOf(state.dir);
+		const { run, save, trial } = state.started;
+		const lines = state.lines().slice(before.lines);
+		const end = before.ended ? void 0 : ended && await endedShown(key, run, ended);
+		if (before.next > 0 && lines.length === 0 && !end) return;
+		const shown = [];
+		for (const line of lines) shown.push(await lineShown(key, run, line));
+		const first = before.next === 0 ? startedFieldsOf(state.started) : {};
+		const pieceOf = (n, steps, last) => ({
+			type: "employee-run-record",
+			v: 1,
+			employee: here.employee,
+			run,
+			...trial ? { trial } : { save },
+			n,
+			...n === 0 && first,
+			steps,
+			...last && end && { ended: end }
+		});
+		const room = MAX_RUN_RECORD_PIECE_LENGTH - jsonLength({
+			...pieceOf(0, [], true),
+			n: Number.MAX_SAFE_INTEGER
+		});
+		const groups = [[]];
+		let used = 0;
+		for (const line of shown) {
+			const size = jsonLength(line) + 1;
+			const group = groups.at(-1);
+			if (group.length > 0 && (group.length === 200 || used + size > room)) {
+				groups.push([line]);
+				used = size;
+			} else {
+				group.push(line);
+				used += size;
+			}
+		}
+		const pieces = [];
+		let n = before.next;
+		for (const [i, steps] of groups.entries()) {
+			const parsed = EmployeeRunRecordMessageSchema.safeParse(pieceOf(n, steps, i === groups.length - 1));
+			if (!parsed.success) {
+				const issue = parsed.error.issues[0];
+				o.log(`builder-made employee ${key}: run ${run}: ${steps.length} lines of its record don't fit the protocol (${[...issue.path.map(String), issue.message].join(": ")}), so they aren't sent`);
+				continue;
+			}
+			pieces.push(parsed.data);
+			n++;
+		}
+		await keep(key, state.dir, pieces, {
+			version: 1,
+			lines: before.lines + lines.length,
+			next: n,
+			...(before.ended || end) && { ended: true }
+		});
+	}
+	function cutSoon(state) {
+		if (stopped || timers.has(state.dir)) return;
+		timers.set(state.dir, null);
+		o.recordPieceSeconds().then((seconds) => {
+			if (!timers.has(state.dir) || stopped) return;
+			const wait = Math.max(0, (lastCutAt.get(state.dir) ?? 0) + seconds * 1e3 - Date.now());
+			const timer = setTimeout(() => {
+				timers.delete(state.dir);
+				queue(state.dir, () => cut(state));
+			}, wait);
+			timer.unref?.();
+			timers.set(state.dir, timer);
+		});
+	}
+	function cancelSoon(runDir) {
+		const timer = timers.get(runDir);
+		if (timer) clearTimeout(timer);
+		timers.delete(runDir);
+	}
+	return {
+		async load() {
+			for (const key of o.keys()) for (const folder of RUN_FOLDERS) {
+				const runs = path.join(o.employeesDir, key, folder);
+				for (const run of await fs.promises.readdir(runs).catch(() => [])) for (const name of await fs.promises.readdir(path.join(runs, run, "record")).catch(() => [])) {
+					const n = /^(\d+)\.json$/.exec(name)?.[1];
+					if (n !== void 0) kept.set(path.join(runs, run, "record", name), {
+						key,
+						run,
+						n: Number(n),
+						runDir: path.join(runs, run)
+					});
+				}
+			}
+		},
+		started: (state) => queue(state.dir, () => cut(state)),
+		lineAdded: cutSoon,
+		ended(state, ended) {
+			cancelSoon(state.dir);
+			return queue(state.dir, () => cut(state, ended));
+		},
+		cutLinesLeft(state) {
+			cancelSoon(state.dir);
+			return queue(state.dir, () => cut(state));
+		},
+		alone(key, piece) {
+			const runDir = runDirOf(key, piece.run);
+			return queue(runDir, async () => {
+				const here = o.employeeOfRun(runDir);
+				if (!here || stopped) return;
+				const m = {
+					type: "employee-run-record",
+					v: 1,
+					employee: here.employee,
+					...piece,
+					n: 0,
+					steps: [],
+					ended: await endedShown(key, piece.run, piece.ended)
+				};
+				const parsed = EmployeeRunRecordMessageSchema.safeParse(m);
+				if (!parsed.success) return o.log(`builder-made employee ${key}: the record of run ${piece.run} doesn't fit the protocol (${parsed.error.issues[0].message}), so it isn't sent`);
+				await keep(key, runDir, [parsed.data], {
+					version: 1,
+					lines: 0,
+					next: 1,
+					ended: true
+				});
+			});
+		},
+		linked(server) {
+			const waiting = [...kept].filter(([, k]) => o.employeeOfRun(k.runDir)?.server === server).sort(([, a], [, b]) => a.run.localeCompare(b.run) || a.n - b.n);
+			for (const [file, k] of waiting) queue(k.runDir, async () => {
+				const piece = kept.has(file) ? await readJson$2(file) : null;
+				if (piece && !stopped && o.employeeOfRun(k.runDir)?.server === server) o.send(server, piece);
+			});
+		},
+		received(server, m) {
+			const entry = [...kept].find(([, k]) => {
+				const here = o.employeeOfRun(k.runDir);
+				return k.run === m.run && k.n === m.n && here?.server === server && here.employee === m.employee;
+			});
+			if (entry === void 0) return Promise.resolve();
+			const [file, { key, runDir }] = entry;
+			return queue(runDir, async () => {
+				if (!kept.delete(file)) return;
+				await fs.promises.rm(file, { force: true });
+				if (!fs.existsSync(path.join(runDir, "run.json")) && ![...kept.values()].some((k) => k.key === key && k.run === m.run)) {
+					await fs.promises.rm(runDir, {
+						recursive: true,
+						force: true
+					});
+					cuts.delete(runDir);
+				}
+			});
+		},
+		employeeChanged(key) {
+			if (o.employeeOf(key)) return;
+			for (const [file, k] of [...kept]) if (k.key === key) kept.delete(file);
+			for (const runDir of [...timers.keys()]) if (keyOf(runDir) === key) cancelSoon(runDir);
+		},
+		keeps: (runDir) => [...kept.values()].some((k) => k.runDir === runDir),
+		forget(runDir) {
+			cancelSoon(runDir);
+			cuts.delete(runDir);
+			lastCutAt.delete(runDir);
+			for (const [file, k] of [...kept]) if (k.runDir === runDir) kept.delete(file);
+		},
+		settled: async () => void await Promise.all(chains.values()),
+		stop() {
+			stopped = true;
+			for (const runDir of [...timers.keys()]) cancelSoon(runDir);
+		}
+	};
+}
+//#endregion
 //#region src/runner/flowchart-run-state.ts
 /** Run `run`'s folder, in its employee's folder. */
 const flowchartRunDir = (employeeDir, run) => path.join(employeeDir, "runs", run);
-function stateOf(dir, started, now, log) {
+function stateOf(dir, started, now, log, onLine) {
 	const chains = /* @__PURE__ */ new Map();
 	const write = (name, value) => {
 		const copy = structuredClone(value);
@@ -33628,7 +34200,7 @@ function stateOf(dir, started, now, log) {
 		return next;
 	};
 	const writePaths = () => write("paths.json", { paths: now.paths });
-	return {
+	const state = {
 		dir,
 		started,
 		variables: () => now.variables,
@@ -33649,13 +34221,16 @@ function stateOf(dir, started, now, log) {
 		},
 		addLine(line) {
 			now.lines = [...now.lines, line];
-			return write("record.json", { lines: now.lines });
+			const written = write("record.json", { lines: now.lines });
+			onLine(state);
+			return written;
 		},
 		written: async () => void await Promise.all(chains.values())
 	};
+	return state;
 }
 /** Starts run `started.run` in `dir`: one path, at the job's start step, with no variables set. */
-async function startFlowchartRun(dir, started, log) {
+async function startFlowchartRun(dir, started, log, onLine = () => {}) {
 	const fixed = {
 		version: 1,
 		...started
@@ -33667,7 +34242,7 @@ async function startFlowchartRun(dir, started, log) {
 		variables: {},
 		paths: [],
 		lines: []
-	}, log);
+	}, log, onLine);
 	await Promise.all([state.setVariables({}), state.setPath({
 		id: started.run,
 		at: start.id,
@@ -33676,14 +34251,14 @@ async function startFlowchartRun(dir, started, log) {
 	return state;
 }
 /** The run kept in `dir`, or null when it has no run.json this runner wrote. */
-async function readFlowchartRun(dir, log) {
+async function readFlowchartRun(dir, log, onLine = () => {}) {
 	const started = await readJson$2(path.join(dir, "run.json"));
 	if (started?.version !== 1) return null;
 	return stateOf(dir, started, {
 		variables: (await readJson$2(path.join(dir, "variables.json")))?.values ?? {},
 		paths: (await readJson$2(path.join(dir, "paths.json")))?.paths ?? [],
 		lines: (await readJson$2(path.join(dir, "record.json")))?.lines ?? []
-	}, log);
+	}, log, onLine);
 }
 //#endregion
 //#region src/runner/flowchart-step-outputs.ts
@@ -33803,19 +34378,21 @@ async function forkAStep(d, c, f) {
 }
 //#endregion
 //#region src/runner/flowchart-step-ai.ts
+/** Forks the AI step `c.step` as `step` has it (its tools, and whether it runs commands), told `more` after its prompt. */
+async function forkAnAiStep(d, c, step = c.step, more = "") {
+	const { job, variables } = c;
+	const unset = step.inputs.find((id) => variables[id] === void 0);
+	if (unset !== void 0) return { failed: `"${step.title}" can't use "${job.variables.find((v) => v.id === unset)?.name ?? unset}": no step has set it on this path.` };
+	const repo = step.repo ? `${step.repo.name}, at ${flowchartRepoFolder(d.dir, step.repo)}` : null;
+	return forkAStep(d, c, {
+		prompt: await aiStepPrompt(d.appDir, job, step, variables, repo) + more,
+		tools: step.tools,
+		experts: step.experts,
+		runsCommandsAndWritesFiles: step.runsCommandsAndWritesFiles === true
+	});
+}
 function aiStepHandler(d) {
-	return async (c) => {
-		const { job, step, variables } = c;
-		const unset = step.inputs.find((id) => variables[id] === void 0);
-		if (unset !== void 0) return { failed: `"${step.title}" can't use "${job.variables.find((v) => v.id === unset)?.name ?? unset}": no step has set it on this path.` };
-		const repo = step.repo ? `${step.repo.name}, at ${flowchartRepoFolder(d.dir, step.repo)}` : null;
-		return forkAStep(d, c, {
-			prompt: await aiStepPrompt(d.appDir, job, step, variables, repo),
-			tools: step.tools,
-			experts: step.experts,
-			runsCommandsAndWritesFiles: step.runsCommandsAndWritesFiles === true
-		});
-	};
+	return (c) => forkAnAiStep(d, c);
 }
 //#endregion
 //#region src/runner/flowchart-step-logic.ts
@@ -33936,219 +34513,7 @@ function flowchartStepHandlers(forks, review) {
 		...review && { review }
 	};
 }
-//#endregion
-//#region src/runner/builder-employee-file.ts
-const KINDS_NOT_RUN_HERE_YET = /* @__PURE__ */ new Set([
-	"get",
-	"set",
-	"remove",
-	"feedback"
-]);
-const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-/** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
-function isBuilderEmployeeFileText(text) {
-	try {
-		const value = JSON.parse(text);
-		return isObject(value) && value.version === 2;
-	} catch {
-		return false;
-	}
-}
-/** Why the Isoplan app on this computer can't run `job`, in words, or null when it can. */
-function whyTheJobCantRunHere(job) {
-	const step = job.steps.find((s) => KINDS_NOT_RUN_HERE_YET.has(s.kind));
-	return step ? `The step "${step.title}" is a ${step.kind} step, which the Isoplan app on this computer can't run yet.` : null;
-}
-/** `text` as the job file named `fileName`, whose base name is the employee's key. */
-function parseBuilderEmployeeFile(text, fileName) {
-	let o;
-	try {
-		o = JSON.parse(text);
-	} catch (err) {
-		return {
-			ok: false,
-			field: "(file)",
-			reason: `isn't valid JSON: ${err.message}`
-		};
-	}
-	const bad = (field, reason) => ({
-		ok: false,
-		field,
-		reason
-	});
-	if (!isObject(o)) return bad("(file)", "must be a JSON object");
-	if (!ExpertNameSchema.safeParse(path.basename(fileName, ".json")).success) return bad("(file)", "its name must be the employee's key: lowercase letters, digits and dashes");
-	if (o.version === void 0) return bad("version", "is required");
-	if (typeof o.version === "number" && Number.isInteger(o.version) && o.version > 2) return bad("version", `is ${o.version}: written for a newer runner; update the Isoplan plugin on this computer`);
-	if (o.version !== 2) return bad("version", "must be 2");
-	if (typeof o.server !== "string" || !o.server) return bad("server", o.server === void 0 ? "is required" : "must be the office server's address");
-	if (!EmployeeIdSchema.safeParse(o.employee).success) return bad("employee", o.employee === void 0 ? "is required" : "must be the office's id for the employee");
-	if (!EmployeeSaveIdSchema.safeParse(o.save).success) return bad("save", o.save === void 0 ? "is required" : "must be the office's id for the save");
-	if (typeof o.on !== "boolean") return bad("on", o.on === void 0 ? "is required" : "must be true or false");
-	const job = FlowchartJobSchema.safeParse(o.job);
-	if (!job.success) {
-		const issue = job.error.issues[0];
-		return bad(["job", ...issue.path].join("."), issue.code === "invalid_type" && issue.input === void 0 ? "is required" : issue.message);
-	}
-	const why = whyTheJobCantRunHere(job.data);
-	if (why) return bad("job.steps", why);
-	return {
-		ok: true,
-		employee: {
-			version: 2,
-			server: o.server,
-			employee: o.employee,
-			save: o.save,
-			on: o.on,
-			job: job.data
-		}
-	};
-}
-const builderEmployeeFilePath = (employeesDir, key) => path.join(employeesDir, `${key}.json`);
-/** Writes the job file of employee `key` whole. */
-const writeBuilderEmployeeFile = (employeesDir, key, f) => writeJson(builderEmployeeFilePath(employeesDir, key), f);
-//#endregion
-//#region src/runner/builder-employees.ts
-/** What a refusal says when its own words matched a secret pattern. */
-const REFUSAL_HELD = "why matched a secret pattern, so only the runner log on this computer says it";
-/** What a refusal says when this computer couldn't write the job file. */
-const COULD_NOT_WRITE = "this computer couldn't write the job file; the runner log there says why";
-function createBuilderEmployees(o) {
-	const now = o.now ?? Date.now;
-	const here = /* @__PURE__ */ new Map();
-	const listeners = [];
-	const removing = [];
-	let chain = Promise.resolve();
-	const dir = (key) => path.join(o.employeesDir, key);
-	const changed = (key) => listeners.forEach((l) => l(key));
-	const queue = (work) => {
-		const next = chain.then(work);
-		chain = next.catch(() => {});
-		return next;
-	};
-	async function whyNotThisKey(server, m) {
-		const held = [...here.values()].find((e) => e.file.employee === m.employee);
-		if (held && held.key !== m.key) return `This computer runs this employee as ${employeeDisplayName(held.key)}, so it can't take it as ${employeeDisplayName(m.key)}.`;
-		if (o.expertHasKey(m.key)) return `An expert called ${expertDisplayName(m.key)} is on this computer, so an employee can't be called ${employeeDisplayName(m.key)} here.`;
-		const other = here.get(m.key);
-		if (other && other.file.employee !== m.employee) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer${other.file.server === server ? "" : ", from another office server"}.`;
-		const text = await fs.promises.readFile(builderEmployeeFilePath(o.employeesDir, m.key), "utf8").catch(() => null);
-		if (o.cardMadeHasKey(m.key) || text !== null && !isBuilderEmployeeFileText(text)) return `Another employee called ${employeeDisplayName(m.key)} already runs on this computer.`;
-		return null;
-	}
-	const whyNotThisJob = async (m) => whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, await o.connectedTools() ?? void 0)[0]?.says ?? null;
-	function nextRunAt(f) {
-		const { every, at, on, timeZone } = f.job.schedule;
-		const schedule = JobScheduleSchema.safeParse({
-			every,
-			at,
-			...on !== void 0 && { on },
-			...timeZone !== void 0 && { timeZone }
-		});
-		return f.on && schedule.success ? new Date(scheduledAfter(schedule.data, now())).toISOString() : void 0;
-	}
-	const applied = (f) => {
-		const next = nextRunAt(f);
-		return {
-			type: "employee-job-applied",
-			v: 1,
-			employee: f.employee,
-			save: f.save,
-			on: f.on,
-			...next && { nextRunAt: next }
-		};
-	};
-	async function refused(m, why) {
-		o.log(`builder-made employee ${m.key}: save ${m.save} refused: ${why}`);
-		const hit = await o.scan(why);
-		if (hit === "unreadable patterns: everything is held") return o.log(`builder-made employee ${m.key}: the secret patterns can't be read, so the refusal isn't sent`), null;
-		return {
-			type: "employee-job-applied",
-			v: 1,
-			employee: m.employee,
-			save: m.save,
-			refused: hit ? REFUSAL_HELD : why.slice(0, MAX_DETAIL_LENGTH)
-		};
-	}
-	return {
-		async start() {
-			for (const name of await fs.promises.readdir(o.employeesDir).catch(() => [])) {
-				if (!name.endsWith(".json")) continue;
-				const text = await fs.promises.readFile(path.join(o.employeesDir, name), "utf8").catch(() => null);
-				if (text === null || !isBuilderEmployeeFileText(text)) continue;
-				const parsed = parseBuilderEmployeeFile(text, name);
-				if (!parsed.ok) {
-					o.log(`job file ${name}: ${parsed.field}: ${parsed.reason}`);
-					continue;
-				}
-				here.set(path.basename(name, ".json"), {
-					key: path.basename(name, ".json"),
-					file: parsed.employee
-				});
-			}
-		},
-		all: () => [...here.values()].sort((a, b) => a.key.localeCompare(b.key)),
-		get: (key) => here.get(key) ?? null,
-		apply: (server, m) => queue(async () => {
-			const was = here.get(m.key)?.file;
-			const held = was !== void 0 && was.server === server && was.employee === m.employee && was.save === m.save;
-			const why = await whyNotThisKey(server, m) ?? (held ? null : await whyNotThisJob(m));
-			if (why) return refused(m, why);
-			if (held && was.on === m.on) return applied(was);
-			const file = {
-				version: 2,
-				server,
-				employee: m.employee,
-				save: m.save,
-				on: m.on,
-				job: m.job
-			};
-			try {
-				await writeBuilderEmployeeFile(o.employeesDir, m.key, file);
-			} catch (err) {
-				o.log(`builder-made employee ${m.key}: couldn't write its job file: ${err.message}`);
-				return refused(m, COULD_NOT_WRITE);
-			}
-			here.set(m.key, {
-				key: m.key,
-				file
-			});
-			o.log(`builder-made employee ${m.key}: save ${m.save} from ${server} written, ${m.on ? "on" : "off"}`);
-			changed(m.key);
-			return applied(file);
-		}),
-		listed: (server, employees) => queue(async () => {
-			const keep = new Set(employees);
-			for (const e of [...here.values()]) {
-				if (e.file.server !== server || keep.has(e.file.employee)) continue;
-				await Promise.all(removing.map((l) => l(e.key).catch((err) => o.log(`builder-made employee ${e.key}: couldn't stop it before removing it: ${err.message}`))));
-				try {
-					await fs.promises.rm(builderEmployeeFilePath(o.employeesDir, e.key), {
-						force: true,
-						maxRetries: 5,
-						retryDelay: 200
-					});
-					await fs.promises.rm(dir(e.key), {
-						recursive: true,
-						force: true,
-						maxRetries: 5,
-						retryDelay: 200
-					});
-				} catch (err) {
-					o.log(`builder-made employee ${e.key}: couldn't remove it: ${err.message}`);
-					continue;
-				}
-				here.delete(e.key);
-				o.log(`builder-made employee ${e.key}: ${server} no longer lists it on this computer, so its job file and folder are removed`);
-				changed(e.key);
-			}
-		}),
-		onChange: (l) => void listeners.push(l),
-		onRemoving: (l) => void removing.push(l),
-		dir
-	};
-}
-const iso = (t) => new Date(t).toISOString();
+const iso$2 = (t) => new Date(t).toISOString();
 const nameOf = (job, variable) => job.variables.find((v) => v.id === variable)?.name ?? variable;
 const shown = (job, variables, values) => variables.map((variable) => ({
 	name: nameOf(job, variable),
@@ -34164,7 +34529,7 @@ function waitingMessageOf(w) {
 		id: w.id,
 		employee: w.employee,
 		run: w.run,
-		save: w.save,
+		...w.trial ? { trial: true } : { save: w.save },
 		step: step.id,
 		title: step.title,
 		...w.of.length > 0 && { of: w.of.map(({ forEach, n }) => ({
@@ -34188,7 +34553,7 @@ function waitingMessageOf(w) {
 			label: x.label,
 			...step.correctionOn.includes(x.id) && { asksForACorrection: true }
 		})),
-		expiresAt: iso(w.expiresAt)
+		expiresAt: iso$2(w.expiresAt)
 	};
 }
 /** Each piece of text a person reads in what waits, as they read it: its title, each shown variable's name, options and value (a list's items each), and each answer's label. */
@@ -34235,18 +34600,19 @@ function createFlowchartReviews(o) {
 	};
 	const pathOf = (w) => w.state.paths().find((p) => p.id === w.path && p.waits);
 	const stepOf = (w, p) => w.state.started.job.steps.find((s) => s.id === p.at);
-	const serverOf = (w) => o.employeeOf(w.key)?.server ?? null;
+	const serverOf = (w) => o.employeeOfRun(w.state.dir)?.server ?? null;
 	function sendWaiting(id, w, again) {
-		const here = o.employeeOf(w.key);
+		const here = o.employeeOfRun(w.state.dir);
 		const p = pathOf(w);
 		if (stopped || !here || !p?.waits || w.received) return;
 		if (w.sentAt !== void 0 && !(again && now() - w.sentAt >= 12e4)) return;
-		const { run, save, job } = w.state.started;
+		const { run, save, trial, job } = w.state.started;
 		const m = waitingMessageOf({
 			id,
 			employee: here.employee,
 			run,
 			save,
+			trial,
 			job,
 			step: stepOf(w, p),
 			of: p.forEaches,
@@ -34292,8 +34658,8 @@ function createFlowchartReviews(o) {
 				forEach,
 				n
 			})) },
-			startedAt: iso(p.waits.since),
-			endedAt: iso(now()),
+			startedAt: iso$2(p.waits.since),
+			endedAt: iso$2(now()),
 			tookIn: [],
 			gaveOut: shown(job, Object.keys(sets), values),
 			wayOut
@@ -34316,7 +34682,7 @@ function createFlowchartReviews(o) {
 	async function tickNow() {
 		for (const [id, w] of [...waiting]) {
 			const p = pathOf(w);
-			if (!p?.waits || !o.employeeOf(w.key)) {
+			if (!p?.waits || !o.employeeOfRun(w.state.dir)) {
 				waiting.delete(id);
 				continue;
 			}
@@ -34329,7 +34695,7 @@ function createFlowchartReviews(o) {
 	}
 	const tick = () => queue(tickNow);
 	const handler = async (c) => {
-		const here = o.employeeOf(c.key);
+		const here = o.employeeOfRun(path.join(o.employeesDir, c.key, c.trial ? "trial-runs" : "runs", c.run));
 		if (!here) return { failed: "This employee is no longer on this computer, so nothing can wait for its owner." };
 		if (waiting.size >= 1e3) return { failed: `${MAX_REVIEWS_WAITING} reviews already wait for their owners on this computer, so this one can't wait too.` };
 		const expiresAt = now() + (c.step.waitsForHours ?? await o.reviewWaitsForHours()) * 36e5;
@@ -34338,6 +34704,7 @@ function createFlowchartReviews(o) {
 			employee: here.employee,
 			run: c.run,
 			save: c.save,
+			trial: c.trial,
 			job: c.job,
 			step: c.step,
 			of: c.of,
@@ -34387,7 +34754,7 @@ function createFlowchartReviews(o) {
 				path: p.id
 			});
 			sendWaiting(p.id, waiting.get(p.id), false);
-			sendStillWaiting(o.employeeOf(key)?.server ?? null);
+			sendStillWaiting(o.employeeOfRun(state.dir)?.server ?? null);
 		},
 		linked(server) {
 			for (const [id, w] of waiting) {
@@ -34416,7 +34783,7 @@ function createFlowchartReviews(o) {
 				...done === "too-late" && { tooLate: true }
 			};
 			const w = waiting.get(m.id);
-			const here = w && o.employeeOf(w.key);
+			const here = w && o.employeeOfRun(w.state.dir);
 			const p = w && pathOf(w);
 			if (!w || !p || !here || here.server !== server || here.employee !== m.employee) return {
 				...base,
@@ -34458,6 +34825,68 @@ function createFlowchartReviews(o) {
 			stopped = true;
 			if (timer) clearInterval(timer);
 		}
+	};
+}
+//#endregion
+//#region src/runner/flowchart-step-only-show.ts
+/** A tool step that only shows: no call, its inputs as it would have used its tool with them. */
+const onlyShownToolStep = (c) => {
+	const { job, step, variables } = c;
+	if (step.tool === void 0) return { failed: `"${step.title}" has no tool to use.` };
+	const tookIn = [];
+	for (const { name, from } of step.inputs) {
+		if (from === void 0) return { failed: `"${step.title}" has no value for its input "${name}".` };
+		if ("fixed" in from) {
+			tookIn.push({
+				name,
+				value: from.fixed
+			});
+			continue;
+		}
+		const value = variables[from.variable];
+		if (value === void 0) return { failed: `"${step.title}" can't use "${job.variables.find((v) => v.id === from.variable)?.name ?? from.variable}": no step has set it on this path.` };
+		tookIn.push({
+			name,
+			variable: from.variable,
+			value
+		});
+	}
+	return {
+		wayOut: WAY_OUT.next,
+		tookIn,
+		onlyShown: true
+	};
+};
+/** An AI step that only shows: allowed only its tools that only read, told of the others. */
+function onlyShownAiStep(d, toolOnlyReads) {
+	return async (c) => {
+		const { step } = c;
+		const heldBack = step.tools.filter((t) => !toolOnlyReads(t));
+		const commands = step.runsCommandsAndWritesFiles === true;
+		const more = heldBack.length > 0 || commands ? `\n\n${fill(await loadEmployeePrompt(d.appDir, "employee-flowchart-step-only-show"), {
+			withheld: listOrNone(heldBack),
+			commands: commands ? "yes" : "no"
+		})}` : "";
+		const { runsCommandsAndWritesFiles: _, ...rest } = step;
+		const r = await forkAnAiStep(d, c, {
+			...rest,
+			tools: step.tools.filter(toolOnlyReads)
+		}, more);
+		return "wayOut" in r ? {
+			...r,
+			onlyShown: true
+		} : r;
+	};
+}
+/** The handlers of a trial run: each AI and tool step does what `stepsInTrialRun` says (absent: only show), the rest as in a real run. */
+function trialRunStepHandlers(forks, review, stepsInTrialRun, toolOnlyReads) {
+	const real = flowchartStepHandlers(forks, review);
+	const onlyShows = (step) => stepsInTrialRun[step] !== "do-it";
+	const ai = onlyShownAiStep(forks, toolOnlyReads);
+	return {
+		...real,
+		ai: (c) => onlyShows(c.step.id) ? ai(c) : real.ai(c),
+		tool: (c) => onlyShows(c.step.id) ? onlyShownToolStep(c) : real.tool(c)
 	};
 }
 //#endregion
@@ -34567,7 +34996,7 @@ async function walkFlowchartRun(o) {
 			p.forEaches = [...p.forEaches, {
 				forEach: step.id,
 				n: 0,
-				list: [...list]
+				list: list.slice(0, state.started.firstOfEachList ?? list.length)
 			}];
 		}
 		const place = p.forEaches.at(-1);
@@ -34605,7 +35034,8 @@ async function walkFlowchartRun(o) {
 				r = handler ? await handler({
 					key: o.key,
 					run,
-					save: state.started.save,
+					...state.started.save !== void 0 && { save: state.started.save },
+					...state.started.trial && { trial: true },
 					job,
 					step,
 					variables: before,
@@ -34664,7 +35094,8 @@ async function walkFlowchartRun(o) {
 				tookIn: r.tookIn ?? tookIn,
 				gaveOut: shown(Object.keys(r.sets ?? {}), values),
 				wayOut: r.wayOut,
-				...triesTaken
+				...triesTaken,
+				...r.onlyShown && { onlyShown: true }
 			});
 			return goes(p, wayOf(step, r.wayOut));
 		}
@@ -34694,6 +35125,248 @@ async function walkFlowchartRun(o) {
 	}
 }
 //#endregion
+//#region src/runner/flowchart-trial-run.ts
+/** Why a trial run ended when the runner stopped during it. */
+const TRIAL_RUN_STOPPED = "The Isoplan app stopped during the trial run: try it again.";
+const iso$1 = (t) => new Date(t).toISOString();
+const trialRunsDir = (employeeDir) => path.join(employeeDir, "trial-runs");
+function createFlowchartTrialRuns(o) {
+	const now = o.now ?? Date.now;
+	const trials = /* @__PURE__ */ new Map();
+	let starting = Promise.resolve();
+	let closed = false;
+	const log = (key, text) => o.log(`builder-made employee ${key}: ${text}`);
+	const ofKey = (key) => [...trials.values()].filter((t) => t.key === key);
+	const endedOf = (w) => ({
+		at: iso$1(now()),
+		how: w.outcome,
+		...w.outcome === "stopped" && { limit: w.limit }
+	});
+	async function walk(t, p) {
+		const s = await o.settings();
+		return walkFlowchartRun({
+			key: t.key,
+			state: t.state,
+			handlers: t.handlers,
+			stepTries: s.employees.stepTries,
+			limits: flowchartLimitsOf(t.job, s.employees),
+			dayMinutesSpent: o.dayMinutes(t.key),
+			dayTokensSpent: dayTokensSpent(t.forks.ledger, now(), s),
+			closed: () => closed || t.stopping,
+			...p !== void 0 && { path: p },
+			waited: (x) => o.reviews.waited(t.key, t.state, x),
+			now,
+			log: o.log
+		});
+	}
+	function walkNext(t, work) {
+		t.walking++;
+		t.walks = t.walks.then(work).catch((err) => log(t.key, `trial run ${path.basename(t.dir)} failed: ${err.message}`)).finally(() => {
+			t.walking--;
+			return tidy(t);
+		});
+		return t.walks;
+	}
+	async function go(t, m) {
+		try {
+			const startedAt = now();
+			const state = await startFlowchartRun(t.dir, {
+				run: m.id,
+				trial: true,
+				firstOfEachList: m.firstOfEachList,
+				scheduledFor: startedAt,
+				startedAt,
+				by: "person",
+				job: m.job
+			}, o.log, o.records.lineAdded);
+			t.state = state;
+			o.records.started(state);
+			t.forks = await o.forks(t.server, t.key, m.job, t.dir);
+			const why = await t.forks.ready();
+			if (closed || t.stopping) return;
+			if (why) {
+				log(t.key, `trial run ${m.id} can't run: its trunk couldn't be grounded: ${why}`);
+				await state.removePath(m.id);
+				return end(t, {
+					at: iso$1(now()),
+					how: "failed",
+					why: `Its steps couldn't run: ${why}`
+				});
+			}
+			t.handlers = trialRunStepHandlers(t.forks.deps, o.reviews.handler, m.stepsInTrialRun, o.toolOnlyReads);
+			const w = await walk(t);
+			if (w.outcome !== "left") await end(t, endedOf(w));
+		} catch (err) {
+			if (t.state) await end(t, {
+				at: iso$1(now()),
+				how: "failed",
+				why: `the runner failed: ${err.message}`
+			});
+			else t.ended = true;
+			throw err;
+		}
+	}
+	async function end(t, ended) {
+		t.ended = true;
+		await o.records.ended(t.state, ended);
+	}
+	const over = (t) => trials.has(t.dir) && t.walking === 0 && t.ended && (t.state?.paths().length ?? 0) === 0;
+	async function tidy(t) {
+		if (!over(t)) return;
+		if (t.state) await o.records.cutLinesLeft(t.state);
+		if (over(t) && !o.records.keeps(t.dir)) await remove(t);
+	}
+	async function remove(t) {
+		trials.delete(t.dir);
+		t.stopping = true;
+		if (t.walking > 0) await t.walks;
+		await t.state?.written();
+		if (t.forks) await t.forks.done();
+		else await removeTrunkTranscripts(t.dir, o.projectsDir).catch(() => {});
+		o.records.forget(t.dir);
+		await fs.promises.rm(t.dir, {
+			recursive: true,
+			force: true,
+			maxRetries: 5,
+			retryDelay: 200
+		}).catch((err) => log(t.key, `couldn't remove trial run ${path.basename(t.dir)}: ${err.message}`));
+		const employeeDir = path.dirname(path.dirname(t.dir));
+		for (const dir of [trialRunsDir(employeeDir), employeeDir]) await fs.promises.rmdir(dir).catch(() => {});
+	}
+	const answer = (m, more) => ({
+		type: "employee-run-started",
+		v: 1,
+		id: m.id,
+		employee: m.employee,
+		...more
+	});
+	async function start(server, m) {
+		if (m.by.id !== o.account) return answer(m, { refused: "not-yours" });
+		const why = await o.whyNotThisKey(server, m.employee, m.key) ?? whyTheJobCantRunHere(m.job) ?? checkFlowchartJob(m.job, o.connectedTools() ?? void 0)[0]?.says ?? null;
+		if (why) return answer(m, {
+			refused: "cannot-run",
+			says: why.slice(0, MAX_DETAIL_LENGTH)
+		});
+		const dir = path.join(trialRunsDir(path.join(o.employeesDir, m.key)), m.id);
+		if (trials.has(dir)) return answer(m, { run: m.id });
+		if (o.runUnderWay(m.key) || ofKey(m.key).some((t) => t.walking > 0)) return answer(m, { refused: "run-under-way" });
+		const t = {
+			key: m.key,
+			dir,
+			server,
+			employee: m.employee,
+			job: m.job,
+			state: null,
+			forks: null,
+			handlers: null,
+			walks: Promise.resolve(),
+			walking: 0,
+			ended: false,
+			stopping: false
+		};
+		trials.set(dir, t);
+		await writeJson(path.join(dir, "trial.json"), {
+			version: 1,
+			server,
+			employee: m.employee
+		});
+		log(m.key, `trial run ${m.id} started, as ${server} asked for its owner`);
+		walkNext(t, () => go(t, m));
+		return answer(m, { run: m.id });
+	}
+	return {
+		async load() {
+			for (const key of await fs.promises.readdir(o.employeesDir).catch(() => [])) {
+				const runs = trialRunsDir(path.join(o.employeesDir, key));
+				for (const run of await fs.promises.readdir(runs).catch(() => [])) {
+					const dir = path.join(runs, run);
+					const file = await readJson$2(path.join(dir, "trial.json"));
+					const state = file?.version === 1 ? await readFlowchartRun(dir, o.log, o.records.lineAdded) : null;
+					if (!file || !state) {
+						await fs.promises.rm(dir, {
+							recursive: true,
+							force: true
+						}).catch(() => {});
+						continue;
+					}
+					trials.set(dir, {
+						key,
+						dir,
+						server: file.server,
+						employee: file.employee,
+						job: state.started.job,
+						state,
+						forks: null,
+						handlers: null,
+						walks: Promise.resolve(),
+						walking: 0,
+						ended: false,
+						stopping: false
+					});
+				}
+			}
+		},
+		async endLeftovers() {
+			for (const t of [...trials.values()]) {
+				const state = t.state;
+				if (state.paths().length > 0) log(t.key, `trial run ${state.started.run} was under way when the runner stopped, so it ends`);
+				for (const p of state.paths()) await state.removePath(p.id);
+				await end(t, {
+					at: iso$1(now()),
+					how: "failed",
+					why: TRIAL_RUN_STOPPED
+				});
+				await tidy(t);
+			}
+		},
+		start: (server, m) => {
+			const next = starting.then(() => start(server, m));
+			starting = next.catch(() => {});
+			return next;
+		},
+		underWay: (key) => ofKey(key).some((t) => t.walking > 0),
+		employeeOf(key) {
+			const t = ofKey(key).at(-1);
+			return t ? {
+				employee: t.employee,
+				server: t.server,
+				job: t.job
+			} : null;
+		},
+		employeeOfRun(dir) {
+			const t = trials.get(dir);
+			return t ? {
+				employee: t.employee,
+				server: t.server
+			} : null;
+		},
+		keys: () => [...new Set([...trials.values()].map((t) => t.key))],
+		carryOn(key, state, p) {
+			const t = trials.get(state.dir);
+			if (!t?.handlers) return log(key, `a path of trial run ${state.started.run} can't carry on: it isn't walked on this computer now`), Promise.resolve();
+			return walkNext(t, async () => void await walk(t, p));
+		},
+		async listed(server, employees) {
+			for (const t of [...trials.values()]) {
+				if (t.server !== server || employees.includes(t.employee)) continue;
+				log(t.key, `${server} no longer lists it on this computer, so its trial run ${path.basename(t.dir)} goes`);
+				await remove(t);
+			}
+		},
+		async removing(key) {
+			for (const t of ofKey(key)) await remove(t);
+		},
+		async tick() {
+			for (const t of [...trials.values()]) await tidy(t);
+		},
+		settled: async () => void await Promise.all([...trials.values()].map((t) => t.walks)),
+		close() {
+			closed = true;
+			for (const t of trials.values()) t.forks?.close();
+		}
+	};
+}
+//#endregion
 //#region src/runner/builder-employee-runs.ts
 /** A builder-made employee has no expert record, so what its trunk learned is tied to none. */
 const NO_RECORD = {
@@ -34704,6 +35377,12 @@ const NO_RECORD = {
 	waiting: () => {}
 };
 const RUNNER_STOPPED = "the runner stopped during the run";
+/** What Run now is refused with while an employee with a job file here isn't running: its schedule can't be read, or it is still starting. */
+const NOT_RUNNING_HERE = "It doesn't run on this computer just now; the runner log there says why.";
+/** What Run now is refused with while its trunk isn't grounded for its job as saved: a new employee, or one whose job changed. */
+const GETTING_READY = "It is still getting ready on this computer: try again in a few minutes.";
+/** Why a trunk failed, as the office is told it (ADR 0015, as employee-ties.ts tells it): fixed words, never its detail, which the runner and health logs keep. */
+const trunkFailureShown = (st) => st.why === "clone" ? "its own clone of a repo couldn't be made or fetched on this computer" : st.shown ?? "its grounding failed; this computer's health log for it says why";
 /** A flowchart job's schedule as employee-runs.ts reads one, or null when it doesn't parse. */
 function scheduleOf(job) {
 	const { every, at, on, timeZone, missedRunWindowMinutes } = job.schedule;
@@ -34718,6 +35397,7 @@ function scheduleOf(job) {
 		...missedRunWindowMinutes !== void 0 && { missedRunWindowMinutes }
 	} : null;
 }
+const iso = (t) => new Date(t).toISOString();
 const outcomeOf = (w, startedAt) => w.outcome === "ran" ? {
 	outcome: "ran",
 	drafts: 0,
@@ -34744,7 +35424,25 @@ function createBuilderEmployeeRuns(o) {
 	let walking = 0;
 	let closed = false;
 	const log = (key, text) => o.log(`builder-made employee ${key}: ${text}`);
-	const readRun = (dir) => opened.get(dir) ?? (opened.set(dir, readFlowchartRun(dir, o.log)), opened.get(dir));
+	const keys = () => [.../* @__PURE__ */ new Set([...o.employees.all().map((e) => e.key), ...trials.keys()])];
+	const employeeOf = (key) => o.employees.get(key)?.file ?? trials.employeeOf(key);
+	const employeeOfRun = (runDir) => path.basename(path.dirname(runDir)) === "trial-runs" ? trials.employeeOfRun(runDir) : o.employees.get(path.basename(path.dirname(path.dirname(runDir))))?.file ?? null;
+	const records = createFlowchartRunRecords({
+		employeesDir: o.employeesDir,
+		keys,
+		employeeOf,
+		employeeOfRun,
+		recordPieceSeconds: async () => (await o.settings()).employees.recordPieceSeconds,
+		send: o.send,
+		scan: o.scan,
+		log: o.log
+	});
+	const readRun = (dir) => opened.get(dir) ?? (opened.set(dir, readFlowchartRun(dir, o.log, records.lineAdded)), opened.get(dir));
+	const endedOf = (w) => ({
+		at: iso(now()),
+		how: w.outcome,
+		...w.outcome === "stopped" && { limit: w.limit }
+	});
 	const toolOnlyReads = (name) => JOB_BUILT_IN_TOOLS.includes(name) || !!o.connectedTools()?.some((t) => t.name === name && t.onlyReads);
 	const queue = (key, work) => {
 		const next = (chains.get(key) ?? Promise.resolve()).then(work).catch((err) => log(key, err.message));
@@ -34753,17 +35451,41 @@ function createBuilderEmployeeRuns(o) {
 	};
 	const reviews = createFlowchartReviews({
 		employeesDir: o.employeesDir,
-		keys: () => o.employees.all().map((e) => e.key),
-		employeeOf: (key) => o.employees.get(key)?.file ?? null,
+		keys,
+		employeeOf,
+		employeeOfRun,
 		account: o.account,
 		reviewWaitsForHours: async () => (await o.settings()).employees.reviewWaitsForHours,
 		send: o.send,
-		carryOn: (key, state, p) => carryOn(key, state, p),
+		carryOn: (key, state, p) => state.started.trial ? trials.carryOn(key, state, p) : carryOn(key, state, p),
 		scan: o.scan,
 		readRun,
 		log: o.log,
 		...o.now && { now: o.now },
 		...o.tickMs !== void 0 && { tickMs: o.tickMs }
+	});
+	const runUnderWay = (key) => {
+		const r = running.get(key);
+		return !!r && (r.runs.running() || r.carried > 0 || reviews.carryingOn(key));
+	};
+	const trials = createFlowchartTrialRuns({
+		employeesDir: o.employeesDir,
+		projectsDir: o.projectsDir,
+		account: o.account,
+		connectedTools: o.connectedTools,
+		toolOnlyReads,
+		whyNotThisKey: (server, employee, key) => o.employees.whyNotThisKey(server, employee, key),
+		runUnderWay,
+		forks: trialRunForks,
+		reviews: {
+			handler: (c) => reviews.handler(c),
+			waited: (key, state, p) => reviews.waited(key, state, p)
+		},
+		records,
+		settings: o.settings,
+		dayMinutes: (key) => running.get(key)?.runs.dayMinutes() ?? 0,
+		log: o.log,
+		...o.now && { now: o.now }
 	});
 	async function walk(r, state, p, runsClosed = () => false) {
 		walking++;
@@ -34802,15 +35524,12 @@ function createBuilderEmployeeRuns(o) {
 			if (!state) continue;
 			runs.set(state.started.run, state);
 			await restartFlowchartRun(state, toolOnlyReads, now, o.log);
+			records.lineAdded(state);
 			for (const p of state.paths()) if (p.carriedOn && !p.waits) carryOn(r.key, state, p.id);
 		}
 		return runs;
 	}
-	async function startEmployee(key) {
-		const here = o.employees.get(key);
-		const file = () => o.employees.get(key)?.file ?? here.file;
-		const dir = o.employees.dir(key);
-		const ledger = await openLedger(path.join(dir, "ledger.json"));
+	async function trunkIn(key, server, dir, job, ledger, onChange = () => {}) {
 		const whatWasLearned = createWhatWasLearnedForOneExpert({
 			dir,
 			log: (t) => log(key, t)
@@ -34818,9 +35537,9 @@ function createBuilderEmployeeRuns(o) {
 		whatWasLearned.bind(NO_RECORD);
 		await whatWasLearned.load();
 		let model = (await o.settings()).employees.stepModels.ai;
-		const trunk = createEmployeeTrunk({
+		return createEmployeeTrunk({
 			key,
-			job: () => trunkJobOfBuilderEmployee(file(), dir, model),
+			job: () => job(model),
 			dir,
 			read: path.join(dir, "read"),
 			health: createHealthLog(path.join(o.logsDir, `employee-${key}.log`), o.now),
@@ -34834,17 +35553,17 @@ function createBuilderEmployeeRuns(o) {
 			},
 			git: o.git,
 			gitTimeoutMs: o.gitTimeoutMs,
-			checkoutOf: (repo) => o.checkoutOf(file().server, repo),
+			checkoutOf: (repo) => o.checkoutOf(server(), repo),
 			...o.cloneFrom && { cloneFrom: o.cloneFrom },
 			...o.spawn && { spawn: o.spawn },
 			...o.env && { env: o.env },
 			...o.track && { track: o.track },
 			log: o.log,
-			onChange: () => {},
+			onChange,
 			onTrunk: () => {},
 			whatWasLearned,
 			tools: o.tools,
-			experts: () => trunkJobOfBuilderEmployee(file(), dir, model).experts.map((expert) => ({
+			experts: () => job(model).experts.map((expert) => ({
 				key: expert,
 				subject: o.expertSubject(expert)
 			})),
@@ -34852,38 +35571,112 @@ function createBuilderEmployeeRuns(o) {
 			...o.now && { now: o.now },
 			...o.minuteMs && { minuteMs: o.minuteMs }
 		});
+	}
+	const forksOf = (trunk, dir, server, key) => ({
+		trunk,
+		dir,
+		appDir: o.appDir,
+		settings: o.settings,
+		ask: (run, expert, question, deadline) => o.ask(server, key, run, expert, question, deadline),
+		now
+	});
+	async function trialRunForks(server, key, job, dir) {
+		const r = running.get(key);
+		const here = o.employees.get(key);
+		const model = (await o.settings()).employees.stepModels.ai;
+		const employeeDir = o.employees.dir(key);
+		if (r && here && r.trunk.state().state === "ready" && trunkJobOfBuilderEmployee({ job }, employeeDir, model).fingerprint === trunkJobOfBuilderEmployee(here.file, employeeDir, model).fingerprint) return {
+			deps: forksOf(r.trunk, employeeDir, server, key),
+			ledger: r.ledger,
+			ready: async () => null,
+			done: async () => {},
+			close: () => {}
+		};
+		const ledger = await openLedger(path.join(dir, "ledger.json"));
+		let looked = () => {};
+		const trunk = await trunkIn(key, () => server, dir, (m) => trunkJobOfBuilderEmployee({ job }, dir, m), ledger, () => looked());
+		await trunk.start();
+		return {
+			deps: forksOf(trunk, dir, server, key),
+			ledger,
+			ready: () => new Promise((resolve) => {
+				looked = () => {
+					const st = trunk.state();
+					if (st.state === "ready") resolve(null);
+					else if (st.state === "failed") {
+						log(key, `the trunk of trial run ${path.basename(dir)} failed: ${st.detail}`);
+						resolve(trunkFailureShown(st));
+					}
+				};
+				looked();
+			}),
+			async done() {
+				trunk.stop();
+				await trunk.remove();
+			},
+			close: () => trunk.close()
+		};
+	}
+	async function startEmployee(key) {
+		const here = o.employees.get(key);
+		const file = () => o.employees.get(key)?.file ?? here.file;
+		const dir = o.employees.dir(key);
+		const ledger = await openLedger(path.join(dir, "ledger.json"));
+		const trunk = await trunkIn(key, () => file().server, dir, (model) => trunkJobOfBuilderEmployee(file(), dir, model), ledger);
 		const handlers = flowchartStepHandlers({
-			trunk,
-			dir,
-			appDir: o.appDir,
-			settings: o.settings,
-			ask: (run, expert, question, deadline) => o.ask(file().server, key, run, expert, question, deadline),
-			now
+			...forksOf(trunk, dir, file().server, key),
+			ask: (run, expert, question, deadline) => o.ask(file().server, key, run, expert, question, deadline)
 		}, (c) => reviews.handler(c));
 		let r;
 		let lastRun = null;
 		const runs = createEmployeeRuns({
 			dir,
 			file: () => ({ job: scheduleOf(file().job) }),
-			ready: async () => !closed && file().on && r.carried === 0 && !reviews.carryingOn(key) && await trunk.readyForARun(),
+			ready: async () => !closed && file().on && r.carried === 0 && !reviews.carryingOn(key) && !trials.underWay(key) && await trunk.readyForARun(),
 			waiting: () => reviews.draftsHoldingBackANewRun(key, lastRun),
 			draftsPerRun: async () => 0,
 			tryAgainAfterMinutes: async () => Infinity,
-			run: async (run, scheduledFor, runsClosed) => {
+			run: async (run, scheduledFor, runsClosed, by) => {
 				lastRun = run;
-				const stale = await trunk.refresh();
-				if (stale) log(key, `its repos' read clones couldn't be brought up to date, so its steps read them as they are: ${stale}`);
-				const startedAt = now();
 				const f = file();
-				const state = await startFlowchartRun(flowchartRunDir(dir, run), {
-					run,
-					save: f.save,
-					scheduledFor,
-					startedAt,
-					job: f.job
-				}, o.log);
-				opened.set(state.dir, Promise.resolve(state));
-				return outcomeOf(await walk(r, state, void 0, runsClosed), startedAt);
+				const asked = now();
+				let state = null;
+				try {
+					const stale = await trunk.refresh();
+					if (stale) log(key, `its repos' read clones couldn't be brought up to date, so its steps read them as they are: ${stale}`);
+					const startedAt = now();
+					state = await startFlowchartRun(flowchartRunDir(dir, run), {
+						run,
+						save: f.save,
+						scheduledFor,
+						startedAt,
+						by,
+						job: f.job
+					}, o.log, records.lineAdded);
+					opened.set(state.dir, Promise.resolve(state));
+					records.started(state);
+					const w = await walk(r, state, void 0, runsClosed);
+					if (w.outcome !== "left") await records.ended(state, endedOf(w));
+					return outcomeOf(w, startedAt);
+				} catch (err) {
+					const ended = {
+						at: iso(now()),
+						how: "failed",
+						why: `the runner failed: ${err.message}`
+					};
+					if (state) await records.ended(state, ended);
+					else await records.alone(key, {
+						run,
+						save: f.save,
+						...by === "schedule" && { scheduledFor: iso(scheduledFor) },
+						started: {
+							at: iso(asked),
+							by
+						},
+						ended
+					});
+					throw err;
+				}
 			},
 			endLeftover: async (run) => {
 				const state = (await r.restarted).get(run);
@@ -34893,7 +35686,9 @@ function createBuilderEmployeeRuns(o) {
 					why: `${RUNNER_STOPPED}, and its folder is gone`
 				};
 				log(key, `its run ${run} was under way when the runner stopped, so it walks on from where it was`);
-				const { outcome, limit, why } = outcomeOf(await walk(r, state), state.started.startedAt);
+				const w = await walk(r, state);
+				if (w.outcome !== "left") await records.ended(state, endedOf(w));
+				const { outcome, limit, why } = outcomeOf(w, state.started.startedAt);
 				return {
 					drafts: 0,
 					heldBySecretCheck: 0,
@@ -34901,6 +35696,18 @@ function createBuilderEmployeeRuns(o) {
 					...limit && { limit },
 					...why && { why }
 				};
+			},
+			neverStarted: (run, scheduledFor, how, at, nextRunAt) => {
+				if (file().on) records.alone(key, {
+					run,
+					save: file().save,
+					scheduledFor: iso(scheduledFor),
+					ended: {
+						at: iso(at),
+						how,
+						nextRunAt: iso(nextRunAt)
+					}
+				});
 			},
 			scan: o.scan,
 			...o.now && { now: o.now },
@@ -34942,6 +35749,7 @@ function createBuilderEmployeeRuns(o) {
 		const here = o.employees.get(key);
 		const r = running.get(key);
 		reviews.employeeChanged(key);
+		records.employeeChanged(key);
 		if (!here) return stopEmployee(key, true);
 		if (!scheduleOf(here.file.job)) {
 			log(key, "its job's schedule can't be read, so it doesn't run");
@@ -34952,28 +35760,76 @@ function createBuilderEmployeeRuns(o) {
 		await r.runs.jobChanged();
 	}
 	o.employees.onChange((key) => void queue(key, () => changed(key)));
-	o.employees.onRemoving((key) => queue(key, () => stopEmployee(key, true)));
+	o.employees.onRemoving((key) => queue(key, async () => {
+		await trials.removing(key);
+		await stopEmployee(key, true);
+	}));
 	return {
 		async start() {
+			await trials.load();
 			await reviews.load();
+			await records.load();
+			await trials.endLeftovers();
 			for (const e of o.employees.all()) await queue(e.key, () => changed(e.key));
 			await reviews.start();
 		},
 		reviews,
+		records,
 		get: (key) => running.get(key) ?? null,
+		async runNow(server, m) {
+			const answer = (more) => ({
+				type: "employee-run-started",
+				v: 1,
+				id: m.id,
+				employee: m.employee,
+				...more
+			});
+			if (m.by.id !== o.account) return answer({ refused: "not-yours" });
+			const here = o.employees.all().find((e) => e.file.server === server && e.file.employee === m.employee);
+			if (!here) return answer({ refused: "no-job-here" });
+			const r = running.get(here.key);
+			if (runUnderWay(here.key) || trials.underWay(here.key)) return answer({ refused: "run-under-way" });
+			const why = whyTheJobCantRunHere(here.file.job) ?? checkFlowchartJob(here.file.job, o.connectedTools() ?? void 0)[0]?.says ?? (r ? null : NOT_RUNNING_HERE);
+			if (why) return answer({
+				refused: "cannot-run",
+				says: why.slice(0, MAX_DETAIL_LENGTH)
+			});
+			if (!await r.trunk.readyForARun()) {
+				const st = r.trunk.state();
+				if (st.state === "failed") log(here.key, `Run now refused: its trunk failed: ${st.detail}`);
+				return answer({
+					refused: "cannot-run",
+					says: (st.state === "failed" ? `Its steps can't run on this computer: ${trunkFailureShown(st)}` : GETTING_READY).slice(0, MAX_DETAIL_LENGTH)
+				});
+			}
+			const run = r.runs.startNow();
+			if (run === null) return r.runs.running() ? answer({ refused: "run-under-way" }) : answer({
+				refused: "cannot-run",
+				says: NOT_RUNNING_HERE
+			});
+			log(here.key, `its run ${run} started now, as ${server} asked for its owner${here.file.on ? "" : ", while it is off"}`);
+			return answer({ run });
+		},
+		trialRun: (server, m) => trials.start(server, m),
+		trialRunsListed: (server, employees) => trials.listed(server, employees),
 		async tick() {
 			await Promise.all([...running.values()].map((r) => r.runs.tick()));
 			await reviews.tick();
+			await trials.tick();
 		},
 		async settled() {
 			await Promise.all([...running.values()].flatMap((r) => [r.runs.settled(), r.carrying]));
+			await trials.settled();
 			await reviews.settled();
+			await records.settled();
 		},
-		any: () => o.employees.all().length > 0,
-		idle: () => walking === 0 && [...running.values()].every((r) => r.trunk.idle() && !r.runs.running()),
+		any: () => o.employees.all().length > 0 || trials.keys().length > 0,
+		idle: () => walking === 0 && [...running.values()].every((r) => r.trunk.idle() && !r.runs.running()) && trials.keys().every((key) => !trials.underWay(key)),
 		close() {
 			closed = true;
+			trials.close();
 			reviews.stop();
+			records.stop();
 			for (const r of running.values()) {
 				r.trunk.close();
 				r.runs.close();
@@ -38385,6 +39241,8 @@ async function worker() {
 			defaults: async () => computerJobDefaultsOf((await settings()).employees),
 			connectedTools,
 			reviews: builderEmployeeRuns.reviews,
+			runs: builderEmployeeRuns,
+			records: builderEmployeeRuns.records,
 			send: (m) => live(index)(m),
 			log,
 			checkMs: first.approvedRefreshMinutes * 6e4

@@ -1,13 +1,15 @@
 // One run of a builder-made employee's job on this computer (isoplan-app#450), kept on disk in
 // employees/<key>/runs/<run>/ so a restart can resume it or end it, and a path that waits at a
 // review step can carry on days later:
-// - run.json: the save it walks, written once as it starts. A run walks the job as it was then.
+// - run.json: the save it walks, written once as it starts. A run walks the job as it was then. A
+//   trial run (flowchart-trial-run.ts) keeps the same files in employees/<key>/trial-runs/<run>/.
 // - variables.json: the run's variables.
 // - paths.json: each path: the step it is at, whether that step is running, its place in each for
 //   each, and, once it waits at a review step, its own copy of the variables, since when it waits
 //   and when its time passes; and whether an answer, or its time passing, carried it on.
 // - record.json: its record lines so far, as the walker makes them. Values are cut and secret-checked
-//   before a piece of the record leaves (isoplan-app#451).
+//   as each piece of the record is cut from them (flowchart-run-record.ts, isoplan-app#451), told of
+//   each line added (`onLine`).
 // Each file is written whole with writeJson, through one chain per file, in the order of the changes.
 
 import path from "node:path";
@@ -20,9 +22,16 @@ export type FlowchartValues = Record<string, FlowchartValue>;
 export interface FlowchartRunStarted {
   version: 1;
   run: string;
-  save: EmployeeSaveId;
+  /** The save it walks; absent on a trial run (`trial`), which walks its person's unsaved changes. */
+  save?: EmployeeSaveId;
+  /** A trial run (isoplan-app#451): its folder is employees/<key>/trial-runs/<run> (flowchart-trial-run.ts). */
+  trial?: true;
+  /** A trial run's: how many of each list's first items each for each gives. */
+  firstOfEachList?: number;
   scheduledFor: number;
   startedAt: number;
+  /** Who started it: its schedule (absent, as in runs this runner wrote before #451), or a person, with Run now. */
+  by?: "schedule" | "person";
   job: FlowchartJob;
 }
 
@@ -71,7 +80,10 @@ export interface FlowchartRunState {
 /** Run `run`'s folder, in its employee's folder. */
 export const flowchartRunDir = (employeeDir: string, run: string) => path.join(employeeDir, "runs", run);
 
-function stateOf(dir: string, started: FlowchartRunStarted, now: { variables: FlowchartValues; paths: FlowchartPath[]; lines: RunRecordStep[] }, log: (text: string) => void): FlowchartRunState {
+/** Told after each line is added to a run's record, with that run. */
+export type OnRecordLine = (state: FlowchartRunState) => void;
+
+function stateOf(dir: string, started: FlowchartRunStarted, now: { variables: FlowchartValues; paths: FlowchartPath[]; lines: RunRecordStep[] }, log: (text: string) => void, onLine: OnRecordLine): FlowchartRunState {
   const chains = new Map<string, Promise<void>>();
   const write = (name: string, value: unknown) => {
     const copy = structuredClone(value);
@@ -80,7 +92,7 @@ function stateOf(dir: string, started: FlowchartRunStarted, now: { variables: Fl
     return next;
   };
   const writePaths = () => write("paths.json", { paths: now.paths });
-  return {
+  const state: FlowchartRunState = {
     dir,
     started,
     variables: () => now.variables,
@@ -101,29 +113,32 @@ function stateOf(dir: string, started: FlowchartRunStarted, now: { variables: Fl
     },
     addLine(line) {
       now.lines = [...now.lines, line];
-      return write("record.json", { lines: now.lines });
+      const written = write("record.json", { lines: now.lines });
+      onLine(state);
+      return written;
     },
     written: async () => void (await Promise.all(chains.values())),
   };
+  return state;
 }
 
 /** Starts run `started.run` in `dir`: one path, at the job's start step, with no variables set. */
-export async function startFlowchartRun(dir: string, started: Omit<FlowchartRunStarted, "version">, log: (text: string) => void): Promise<FlowchartRunState> {
+export async function startFlowchartRun(dir: string, started: Omit<FlowchartRunStarted, "version">, log: (text: string) => void, onLine: OnRecordLine = () => {}): Promise<FlowchartRunState> {
   const fixed: FlowchartRunStarted = { version: 1, ...started };
   const start = fixed.job.steps.find((s) => s.kind === "start")!;
   await writeJson(path.join(dir, "run.json"), fixed);
   await writeJson(path.join(dir, "record.json"), { lines: [] });
-  const state = stateOf(dir, fixed, { variables: {}, paths: [], lines: [] }, log);
+  const state = stateOf(dir, fixed, { variables: {}, paths: [], lines: [] }, log, onLine);
   await Promise.all([state.setVariables({}), state.setPath({ id: started.run, at: start.id, forEaches: [] })]);
   return state;
 }
 
 /** The run kept in `dir`, or null when it has no run.json this runner wrote. */
-export async function readFlowchartRun(dir: string, log: (text: string) => void): Promise<FlowchartRunState | null> {
+export async function readFlowchartRun(dir: string, log: (text: string) => void, onLine: OnRecordLine = () => {}): Promise<FlowchartRunState | null> {
   const started = (await readJson(path.join(dir, "run.json"))) as FlowchartRunStarted | null;
   if (started?.version !== 1) return null;
   const variables = ((await readJson(path.join(dir, "variables.json"))) as { values?: FlowchartValues } | null)?.values ?? {};
   const paths = ((await readJson(path.join(dir, "paths.json"))) as { paths?: FlowchartPath[] } | null)?.paths ?? [];
   const lines = ((await readJson(path.join(dir, "record.json"))) as { lines?: RunRecordStep[] } | null)?.lines ?? [];
-  return stateOf(dir, started, { variables, paths, lines }, log);
+  return stateOf(dir, started, { variables, paths, lines }, log, onLine);
 }

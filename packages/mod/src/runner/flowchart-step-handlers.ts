@@ -18,8 +18,10 @@ export type WhichOfEachList = { forEach: string; n: number }[];
 export interface StepContext<S extends FlowchartStep = FlowchartStep> {
   key: string;
   run: string;
-  /** The save the run walks. */
-  save: string;
+  /** The save the run walks; absent on a trial run. */
+  save?: string;
+  /** A trial run (isoplan-app#451). */
+  trial?: true;
   /** The job as the run started with it. */
   job: FlowchartJob;
   step: S;
@@ -36,12 +38,13 @@ export interface StepContext<S extends FlowchartStep = FlowchartStep> {
 
 /**
  * What a step did. `tokens`: what it spent, weighted, toward the run's limits.
- * - `wayOut`: it took that way out, setting `sets`; `tookIn` in place of the variables it reads.
+ * - `wayOut`: it took that way out, setting `sets`; `tookIn` in place of the variables it reads;
+ *   `onlyShown`, a trial run's step that did nothing outside (flowchart-step-only-show.ts).
  * - `failed`: why, in plain words. It is tried again while it has tries left, then fails.
  * - `waits`: its path waits here (a review step), as the path `id`, until `expiresAt`.
  * - `limit`: its process ended at the run's limit, which ends the run.
  */
-export type StepResult = ({ wayOut: string; sets?: FlowchartValues; tookIn?: RunRecordValue[] } | { failed: string } | { waits: { id: string; expiresAt: number } } | { limit: JobLimit }) & { tokens?: number };
+export type StepResult = ({ wayOut: string; sets?: FlowchartValues; tookIn?: RunRecordValue[]; onlyShown?: true } | { failed: string } | { waits: { id: string; expiresAt: number } } | { limit: JobLimit }) & { tokens?: number };
 
 export type StepHandler<S extends FlowchartStep = FlowchartStep> = (c: StepContext<S>) => StepResult | Promise<StepResult>;
 

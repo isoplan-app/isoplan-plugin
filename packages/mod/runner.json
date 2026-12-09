@@ -67,6 +67,7 @@
     "makingWaitMinutes": 20,
     "stepTries": 2,
     "reviewWaitsForHours": 48,
+    "recordPieceSeconds": 5,
     "connectedToolsLookSeconds": 30,
     "connectedToolsTimeoutSeconds": 60,
     "stepModels": { "ai": "sonnet", "tool": "haiku", "feedback": "sonnet" },

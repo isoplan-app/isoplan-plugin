@@ -1618,6 +1618,7 @@ const RUNNER_FILES = [
 	"prompts/employee-flowchart-step.md",
 	"prompts/employee-flowchart-tool-step.md",
 	"prompts/employee-flowchart-give-outputs-again.md",
+	"prompts/employee-flowchart-step-only-show.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

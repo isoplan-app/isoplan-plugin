@@ -21,6 +21,7 @@
 //   `stopped`.
 // - While the runner stops (`closed`), it leaves the run as it is on disk, a running step marked so,
 //   for the next start (flowchart-restart.ts).
+// - A trial run (isoplan-app#451) goes through only the first `firstOfEachList` of each list.
 
 import { forEachesLeftAt, MAX_VARIABLE_TEXT_LENGTH, variablesEachStepReads, WAY_OUT, type FlowchartJob, type FlowchartStep, type ForEachStep, type RunRecordStep, type RunRecordValue } from "@isoplan/protocol";
 import type { EmployeesSettings } from "./employee.js";
@@ -135,7 +136,8 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
       if (step.list === undefined) return fails(p, step, startedAt, `"${step.title}" has no list to go through.`, tookIn);
       if (list === undefined) return fails(p, step, startedAt, `"${step.title}" can't use "${nameOf(step.list)}": no step has set it on this path.`, tookIn);
       if (!Array.isArray(list)) return fails(p, step, startedAt, `"${step.title}" goes through "${nameOf(step.list)}", which isn't a list.`, tookIn);
-      p.forEaches = [...p.forEaches, { forEach: step.id, n: 0, list: [...list] }];
+      // A trial run goes through each list's first `firstOfEachList` alone.
+      p.forEaches = [...p.forEaches, { forEach: step.id, n: 0, list: list.slice(0, state.started.firstOfEachList ?? list.length) }];
     }
     const place = p.forEaches.at(-1)!;
     if (place.n < place.list.length) {
@@ -161,7 +163,7 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
       await state.setPath(p);
       let r: StepResult;
       try {
-        r = handler ? await handler({ key: o.key, run, save: state.started.save, job, step, variables: before, of: ofOf(p), try: t, deadline, limitAt }) : { failed: `The Isoplan app on this computer can't run a ${step.kind} step yet.` };
+        r = handler ? await handler({ key: o.key, run, ...(state.started.save !== undefined && { save: state.started.save }), ...(state.started.trial && { trial: true as const }), job, step, variables: before, of: ofOf(p), try: t, deadline, limitAt }) : { failed: `The Isoplan app on this computer can't run a ${step.kind} step yet.` };
       } catch (err) {
         r = { failed: `The Isoplan app on this computer failed while it ran this step: ${(err as Error).message}` };
       }
@@ -190,7 +192,7 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
       }
       const values = { ...before, ...r.sets };
       if (r.sets && Object.keys(r.sets).length > 0) await setValues(p, values);
-      await line(p, step, startedAt, { tookIn: r.tookIn ?? tookIn, gaveOut: shown(Object.keys(r.sets ?? {}), values), wayOut: r.wayOut, ...triesTaken });
+      await line(p, step, startedAt, { tookIn: r.tookIn ?? tookIn, gaveOut: shown(Object.keys(r.sets ?? {}), values), wayOut: r.wayOut, ...triesTaken, ...(r.onlyShown && { onlyShown: true as const }) });
       return goes(p, wayOf(step, r.wayOut));
     }
   }
