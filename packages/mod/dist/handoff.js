@@ -11007,6 +11007,17 @@ function handOverOffice(taking, picked, refused, label) {
 	} : { refused };
 }
 //#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+//#endregion
 //#region src/handoff/taken-office.ts
 const SAFE = /^[\w-]{1,200}$/;
 const recordPath = (claudeDir, session) => path.join(claudeDir, "isoplan", "handoffs", "sessions", `${session}.json`);
@@ -13266,7 +13277,8 @@ async function handOverCommand(argv) {
 		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
 		const what = task ? "Spun off, with its new task," : "Handed over";
 		const carryOn = task ? " This session carries on with its own work." : "";
-		if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}. Open it from the floor with Take handoff, or copy its prompt there into a session you have.${carryOn}`;
+		const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
+		if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}.${carryOn} Take it from a new session in ${home.name}, or open ${page}.`;
 		const { notice, invite } = answer;
 		const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
 		if (inviteFile) {
@@ -13274,7 +13286,7 @@ async function handOverCommand(argv) {
 			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
 		}
 		const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn}`;
+		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
 	} finally {
 		await link.close();
 	}

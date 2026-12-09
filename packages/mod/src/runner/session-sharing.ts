@@ -19,7 +19,9 @@
 // An office's `handovers` says which handovers wait for this person, which they made, and which they
 // took. The waiting ones go to every session's hooks module, for the band above its prompt, each saying whether
 // that session's folder is in the handover's repo and, when it is, the link to the office's page that
-// takes it there with one click (isoplan-app#466; isWaiting checks Accept's code). They are the
+// takes it there with one click (isoplan-app#466; isWaiting checks Accept's code). One to a new
+// session of the person's own never goes to the session it was handed over from (isoplan-app#469),
+// which its office's `given` names. They are the
 // session's notices too (isoplan-app#469): all of them, from what the offices last sent, never asking
 // one, sent to a hooks module as it connects and given to its pipe's end that asks as the session
 // starts, whether or not the session has a transcript yet; a session that
@@ -110,7 +112,9 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
       writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err: Error) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)),
     ));
   const waitingLine = async (server: string, session: string, cwd: string): Promise<HandoversWaitingLine> => {
-    const waiting = handovers.get(server)?.waiting ?? [];
+    const message = handovers.get(server);
+    const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
+    const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
     const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
     return {
       type: "handovers-waiting",
