@@ -42,7 +42,7 @@ import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -53,6 +53,8 @@ export interface Hooked {
   endsTurns: boolean;
   /** It gives its agent ask_expert once the server says whom it may ask. */
   experts: boolean;
+  /** It shows that a handover its person made was rejected (isoplan-app#469). */
+  rejections: boolean;
   root: string;
   version: string;
   /** The variables of the session's own environment it passed on (pipe.ts SESSION_ENV). */
@@ -82,6 +84,8 @@ export interface PipeServerOptions {
   notices?(session: string, cwd: string): Promise<SessionNotice[]>;
   /** Takes the handover with take code `code` in a session whose hooks module is registered, as Accept on its page does: what the band says. */
   take?(session: string, code: string): Promise<Told>;
+  /** Rejects the handover `id` for the session's person, for the band's Reject (isoplan-app#469): what the band says. */
+  reject?(id: string): Told;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -121,6 +125,8 @@ const isHello = (m: Partial<PipeHello>): m is PipeHello =>
 const isNotices = (m: Partial<PipeNotices>): m is PipeNotices => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 
 const isTake = (m: Partial<PipeTake>): m is PipeTake => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
+
+const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
@@ -195,6 +201,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       messages: hello.messages === true,
       endsTurns: hello.endsTurns === true,
       experts: hello.experts === true,
+      rejections: hello.rejections === true,
       root: hello.root,
       version: hello.version,
       env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
@@ -284,6 +291,12 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
+  const reject = (socket: Socket, request: PipeReject, run: NonNullable<PipeServerOptions["reject"]>) => {
+    const told: Told = registered.has(request.session) ? run(request.id) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
+    socket.end();
+  };
+
   const close = async (socket: Socket, request: PipeClose) => {
     const closed = o.close ? await o.close(request.close, request.remove === true).catch((err: unknown) => (o.log(`couldn't close ${request.close}: ${String((err as Error)?.message ?? err)}`), false)) : false;
     writeLine(socket, { type: "closed", closed });
@@ -296,7 +309,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     let said = false;
     let greeted = false;
     readLines(socket, (value) => {
-      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake> & Partial<PipeBuilderTool>;
+      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake> & Partial<PipeReject> & Partial<PipeBuilderTool>;
       const hi = m as Partial<PipeHi>;
       if (!said && !greeted && hi.type === "hi" && typeof hi.nonce === "string" && hi.nonce.length <= 200) {
         greeted = true;
@@ -313,6 +326,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.builderTool && isBuilderTool(m)) return void runFor(socket, m, o.builderTool, builderToolUnreachableText);
       if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
       if (o.take && isTake(m)) return void take(socket, m, o.take);
+      if (o.reject && isReject(m)) return reject(socket, m, o.reject);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

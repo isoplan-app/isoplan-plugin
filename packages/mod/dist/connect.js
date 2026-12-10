@@ -9196,6 +9196,16 @@ discriminatedUnion("type", [
 		v: Version,
 		on: boolean().nullable()
 	}),
+	object({
+		type: literal("handover-reject"),
+		v: Version,
+		id: HandoffId
+	}),
+	object({
+		type: literal("handover-rejection-seen"),
+		v: Version,
+		id: HandoffId
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9483,6 +9493,10 @@ const AskRightsMessageSchema = object({
 * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
 * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
 * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+* `rejected` (isoplan-app#469): made by them for someone else, rejected by its receiver (`by`, their
+* name), with any reason they gave, the repo's name, the giving session and when, until a runner says
+* one of their sessions showed it (`handover-rejection-seen`). A server that sends `rejected`, even
+* empty, takes `handover-reject` and `handover-rejection-seen`; one from before leaves it out.
 * Sent only to a runner whose hello says `sessionSharing`.
 */
 const HandoversMessageSchema = object({
@@ -9512,7 +9526,15 @@ const HandoversMessageSchema = object({
 		room: string().min(1),
 		owner: Account,
 		granted: boolean()
-	})).max(500)
+	})).max(500),
+	rejected: array(object({
+		id: HandoffId,
+		by: string(),
+		reason: string().min(1).max(300).optional(),
+		repo: string().min(1).max(500),
+		session: string().min(1),
+		at: string()
+	})).max(500).optional()
 });
 /**
 * Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether

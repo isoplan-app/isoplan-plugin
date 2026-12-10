@@ -9312,6 +9312,16 @@ discriminatedUnion("type", [
 		v: Version,
 		on: boolean().nullable()
 	}),
+	object({
+		type: literal$1("handover-reject"),
+		v: Version,
+		id: HandoffId
+	}),
+	object({
+		type: literal$1("handover-rejection-seen"),
+		v: Version,
+		id: HandoffId
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9599,6 +9609,10 @@ const AskRightsMessageSchema = object({
 * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
 * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
 * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+* `rejected` (isoplan-app#469): made by them for someone else, rejected by its receiver (`by`, their
+* name), with any reason they gave, the repo's name, the giving session and when, until a runner says
+* one of their sessions showed it (`handover-rejection-seen`). A server that sends `rejected`, even
+* empty, takes `handover-reject` and `handover-rejection-seen`; one from before leaves it out.
 * Sent only to a runner whose hello says `sessionSharing`.
 */
 const HandoversMessageSchema = object({
@@ -9628,7 +9642,15 @@ const HandoversMessageSchema = object({
 		room: string().min(1),
 		owner: Account,
 		granted: boolean()
-	})).max(500)
+	})).max(500),
+	rejected: array(object({
+		id: HandoffId,
+		by: string(),
+		reason: string().min(1).max(300).optional(),
+		repo: string().min(1).max(500),
+		session: string().min(1),
+		at: string()
+	})).max(500).optional()
 });
 /**
 * Session sharing for a runner's person on this office server (isoplan-app#466, ADR 0016): whether
@@ -17425,8 +17447,35 @@ async function openSessionSharing(o) {
 	};
 	let saving = Promise.resolve();
 	const save = () => saving = saving.then(() => writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)));
+	const rejectionsShown = /* @__PURE__ */ new Set();
+	const showRejections = (server) => {
+		for (const r of handovers.get(server)?.rejected ?? []) {
+			if (!rejectionsShown.has(r.id)) {
+				const hooked = o.hooked();
+				const giving = hooked.find((h) => h.session === bare(r.session));
+				const at = Date.parse(r.at);
+				const target = giving ? giving.rejections ? giving : null : hooked.find((h) => h.rejections && h.since > at) ?? null;
+				if (!target) continue;
+				rejectionsShown.add(r.id);
+				target.send({
+					type: "handover-rejected",
+					server,
+					id: r.id,
+					by: r.by,
+					repo: r.repo,
+					...r.reason && { reason: r.reason }
+				});
+			}
+			o.send(server, {
+				type: "handover-rejection-seen",
+				v: 1,
+				id: r.id
+			});
+		}
+	};
 	const waitingLine = async (server, session, cwd) => {
 		const message = handovers.get(server);
+		const rejectable = message?.rejected !== void 0;
 		const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
 		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
 		const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
@@ -17442,7 +17491,8 @@ async function openSessionSharing(o) {
 					code: w.code,
 					repo: w.project.split("/").pop() || w.project,
 					here,
-					...link && { link }
+					...link && { link },
+					...rejectable && { rejectable: true }
 				};
 			})
 		};
@@ -17478,6 +17528,7 @@ async function openSessionSharing(o) {
 				handovers.set(server, message);
 				changes++;
 				for (const session of o.hooked()) tell(session, server);
+				showRejections(server);
 				return;
 			}
 			stopWaiting(server);
@@ -17529,6 +17580,7 @@ async function openSessionSharing(o) {
 			const hooks = o.hooked().find((h) => h.session === session);
 			if (!hooks) return;
 			for (const server of handovers.keys()) for (const line of rights(server, session)) hooks.send(line);
+			for (const server of handovers.keys()) showRejections(server);
 			(async () => {
 				for (;;) {
 					const at = changes;
@@ -17548,6 +17600,17 @@ async function openSessionSharing(o) {
 		reposOf(code) {
 			for (const message of handovers.values()) for (const w of message.waiting) if (codeKey(w.code) === codeKey(code)) return w.repos ?? null;
 			return null;
+		},
+		reject(id) {
+			for (const [server, message] of handovers) {
+				if (message.rejected === void 0 || !message.waiting.some((w) => w.id === id)) continue;
+				return o.send(server, {
+					type: "handover-reject",
+					v: 1,
+					id
+				}) ? "sent" : "unreachable";
+			}
+			return "not-waiting";
 		}
 	};
 }
@@ -39455,6 +39518,7 @@ function compareVersions(a, b) {
 const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 const isNotices = (m) => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
+const isReject = (m) => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
@@ -39480,6 +39544,7 @@ async function createPipeServer(o) {
 			messages: hello.messages === true,
 			endsTurns: hello.endsTurns === true,
 			experts: hello.experts === true,
+			rejections: hello.rejections === true,
 			root: hello.root,
 			version: hello.version,
 			env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
@@ -39617,6 +39682,17 @@ async function createPipeServer(o) {
 		});
 		socket.end();
 	};
+	const reject = (socket, request, run) => {
+		const told = registered.has(request.session) ? run(request.id) : {
+			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -39650,6 +39726,7 @@ async function createPipeServer(o) {
 			if (o.builderTool && isBuilderTool(m)) return void runFor(socket, m, o.builderTool, builderToolUnreachableText);
 			if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
 			if (o.take && isTake(m)) return void take(socket, m, o.take);
+			if (o.reject && isReject(m)) return reject(socket, m, o.reject);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -40157,10 +40234,16 @@ async function worker() {
 		hooked: () => (pipe?.all() ?? []).map((h) => ({
 			session: h.session,
 			cwd: h.cwd,
+			since: h.since,
+			rejections: h.rejections,
 			send: (line) => h.send(line)
 		})),
 		projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
 		choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
+		send: (server, message) => {
+			const index = answering.findIndex((office) => office.server === server);
+			return index >= 0 && live(index)(message);
+		},
 		log
 	});
 	let chosenSharing = first.sessionSharing;
@@ -40249,6 +40332,13 @@ async function worker() {
 				text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
 				failed: true
 			} : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+		},
+		reject: (id) => {
+			const sent = sharing.reject(id);
+			return sent === "sent" ? { text: "Rejecting the handover." } : {
+				text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.",
+				failed: true
+			};
 		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();

@@ -24,11 +24,13 @@ async function folder() {
   return dir;
 }
 
-async function sharing(dir: string, sent: [string, DataLayerLine][] = [], chosen: boolean[] = [], logged: string[] = []) {
+// `office`: what went to an office, and whether its link takes it now; `hooked`: the sessions connected now, and when each started.
+async function sharing(dir: string, sent: [string, DataLayerLine][] = [], chosen: boolean[] = [], logged: string[] = [], office: { sent: unknown[]; up: boolean } = { sent: [], up: true }, hooked: [string, number][] = [[S1, 0], ["s2", 0]]) {
   return openSessionSharing({
     file: path.join(dir, "runner", "sharing.json"),
     // S1 is in the shop repo, s2 in another.
-    hooked: () => [S1, "s2"].map((session) => ({ session, cwd: `/work/${session}`, send: (line: DataLayerLine) => void sent.push([session, line]) })),
+    hooked: () => hooked.map(([session, since]) => ({ session, cwd: `/work/${session}`, since, rejections: true, send: (line: DataLayerLine) => void sent.push([session, line]) })),
+    send: (_server, message) => office.up && !!office.sent.push(message),
     projectsOf: async (cwd) => (cwd === `/work/${S1}` ? ["github.com/acme/shop"] : ["github.com/acme/other"]),
     choose: async (on) => void chosen.push(on),
     log: (text) => void logged.push(text),
@@ -166,6 +168,43 @@ test("a handover to a new session of the person's own waits in every session but
   });
   expect(await s.notices("s2", `/work/${S1}`)).toEqual([]);
   expect(await s.notices(S1, `/work/${S1}`)).toEqual([{ kind: "handover-waiting", server: OFFICE, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }]);
+});
+
+test("the band's Reject goes to the office the handover waits in, which says it takes rejects; its rows say they can be rejected there (isoplan-app#469)", async () => {
+  const sent: [string, DataLayerLine][] = [];
+  const office = { sent: [] as unknown[], up: true };
+  const s = await sharing(await folder(), sent, [], [], office);
+  const waiting = [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false }];
+  s.take(OFFICE, { type: "handovers", v: 1, waiting, given: [], took: [] });
+  expect(s.reject("h1")).toBe("not-waiting");
+  s.take(OFFICE, { type: "handovers", v: 1, waiting, given: [], took: [], rejected: [] });
+  await expect.poll(() => sent.at(-1)).toEqual(["s2", { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false, rejectable: true }] }]);
+  expect([s.reject("h1"), s.reject("h9")]).toEqual(["sent", "not-waiting"]);
+  office.up = false;
+  expect(s.reject("h1")).toBe("unreachable");
+  expect(office.sent).toEqual([{ type: "handover-reject", v: 1, id: "h1" }]);
+});
+
+test("a rejection of a handover the person made goes to one session alone: the one it was handed over from while it is connected, else the first started after it; the office is told it was seen (isoplan-app#469)", async () => {
+  const sent: [string, DataLayerLine][] = [];
+  const office = { sent: [] as unknown[], up: true };
+  const at = "2026-12-10T10:00:00.000Z";
+  const later = Date.parse(at) + 1000;
+  const hooked: [string, number][] = [[S1, 0], ["s2", later], ["s3", later]];
+  const s = await sharing(await folder(), sent, [], [], office, hooked);
+  const rejection = (id: string, session: string) => ({ id, by: "Sam", reason: "Not mine.", repo: "shop", session: `claude-code:${session}`, at });
+  s.take(OFFICE, { type: "handovers", v: 1, waiting: [], given: [], took: [], rejected: [rejection("h1", S1), rejection("h2", "gone")] });
+  const rejected = () => sent.filter(([, line]) => line.type === "handover-rejected");
+  await expect.poll(rejected).toEqual([
+    [S1, { type: "handover-rejected", server: OFFICE, id: "h1", by: "Sam", reason: "Not mine.", repo: "shop" }],
+    ["s2", { type: "handover-rejected", server: OFFICE, id: "h2", by: "Sam", reason: "Not mine.", repo: "shop" }],
+  ]);
+  expect(office.sent).toEqual([{ type: "handover-rejection-seen", v: 1, id: "h1" }, { type: "handover-rejection-seen", v: 1, id: "h2" }]);
+  // Listed again before the office heard: told again, shown nowhere else.
+  s.rehooked("s3");
+  await new Promise((r) => setTimeout(r, 20));
+  expect(rejected()).toHaveLength(2);
+  expect(office.sent).toHaveLength(4);
 });
 
 test("the tray's toggle writes config.json's sessionSharing whole, keeping the rest, from a file with a byte order mark too, and reads it back", async () => {

@@ -178,7 +178,11 @@
 // owner-message line), and See summary links to that page (runner/take-in-session.ts). Any other
 // session says to start a new session in that repo to take it, one row for each person and repo, and
 // See summary there links to the handover's page by its id alone, which needs a sign-in. A take that
-// couldn't go says why in the transcript.
+// couldn't go says why in the transcript. Reject beside Take it has the runner reject it through its
+// office (dist/ask.js --reject), whose next word drops its row; one that couldn't go says why there
+// too. A handover this person made that its receiver rejected comes to one session alone, as a
+// `handover-rejected` line (runner/session-sharing.ts): a row in its band until its person clicks
+// OK, and a note on its lead's next tool result.
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
@@ -187,9 +191,9 @@ import { endText, MAX_WAIT_MS } from "../ask/text.js";
 import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscriptText, readyNoteText } from "../expert-creation-suggestion/text.js";
 import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
-import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
-import { bandRows, elsewhereText, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText } from "./band.js";
+import { bandRows, elsewhereText, OK_LABEL, REJECT_LABEL, rejectedText, rejectionWords, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -271,6 +275,9 @@ const waitingHandovers = new Map<string, HandoversWaitingLine["waiting"]>();
 let noticesKnown = false; // this session id's notices came: the band no longer says Isoplan is starting
 let runnerHeld = false; // the runner won't start (held off, or not installed): the band says nothing of it
 const taking = new Set<string>(); // the take codes the band's Take it is taking now
+const rejecting = new Set<string>(); // the handovers the band's Reject is rejecting now
+// The handovers this person made that were rejected, sent to this session, until its person clicks OK, by id (isoplan-app#469).
+const rejections = new Map<string, HandoverRejectedLine>();
 // This session id has had a turn of the main loop, or a tool call: the band no longer offers to take a handover here.
 let turned = false;
 // The experts each office server last said this session may ask, by its address ("" from a line that names none).
@@ -658,6 +665,7 @@ async function run($: Host): Promise<void> {
       turned = false;
       noticesKnown = false;
       waitingHandovers.clear();
+      rejections.clear();
       redraw($);
       notes.clear();
       reports.clear();
@@ -857,6 +865,9 @@ function handle($: Host, text: string): void {
     case "notices":
       noticesCame($, line);
       break;
+    case "handover-rejected":
+      rejectionCame($, line);
+      break;
     case "expert-rights":
       expertRights.set(line.server ?? "", line.experts);
       settleExpertTool($);
@@ -985,18 +996,25 @@ function redraw($: Host): void {
 
 // The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
-  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({ ...w, server }))) });
+  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({ ...w, server }))), rejected: [...rejections.values()] });
   if (e.props.hasSurvey || !rows.length) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const drawn = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
     if (row.kind === "starting") return Text({ dimColor: true, children: [STARTING_TEXT] });
     if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] });
+    if (row.kind === "rejected")
+      return Box({
+        key: `rejected-${row.id}`,
+        flexDirection: "row",
+        children: [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, onPress: () => void (rejections.delete(row.id), redraw($)) })],
+      });
     return Box({
       key: `handover-${row.code}`,
       flexDirection: "row",
       children: [
         Text({ children: [takeText(row)] }),
         Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", onPress: () => void takeHere($, row.code) }),
+        ...(row.rejectable && row.id ? [Text({ children: [" "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, onPress: () => void rejectHere($, row.id!) })] : []),
         ...(row.link ? [Text({ children: [" ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : []),
       ],
     });
@@ -1017,6 +1035,29 @@ async function takeHere($: Host, code: string): Promise<void> {
   } finally {
     taking.delete(code);
   }
+}
+
+// The band's Reject: the runner rejects the handover through its office, whose next word drops its row; one that couldn't go says why in the transcript.
+async function rejectHere($: Host, id: string): Promise<void> {
+  if (rejecting.has(id)) return;
+  rejecting.add(id);
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--reject", id], { cwd, timeoutMs: 60000 });
+    if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
+  } catch (err) {
+    $.ui.log(`Isoplan: the handover couldn't be rejected (${message(err)}): reject it on its page`);
+  } finally {
+    rejecting.delete(id);
+  }
+}
+
+// A handover this person made was rejected, and this session alone was sent it: a row in the band until OK, and a note on the lead's next tool result.
+function rejectionCame($: Host, line: HandoverRejectedLine): void {
+  if (rejections.has(line.id)) return;
+  rejections.set(line.id, line);
+  redraw($);
+  if (lead) notes.set(lead, [...(notes.get(lead) ?? []), { text: `Isoplan: ${rejectionWords(line)}${line.reason ? "" : "."}`, at: arrivals++ }]);
 }
 
 /** The status line's words for an employee creation suggestion: its skill's, or a prompt's job. */

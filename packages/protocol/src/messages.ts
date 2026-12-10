@@ -98,6 +98,9 @@ const Task = z.string().trim().min(1).max(MAX_TASK_LENGTH);
 /** The longest summary a handoff carries (protocol 0.23.0): one or two short sentences. */
 export const MAX_HANDOFF_SUMMARY_LENGTH = 300;
 
+/** The longest reason a handover's receiver may give for rejecting it (isoplan-app#469). */
+export const MAX_REJECT_REASON_LENGTH = 300;
+
 /**
  * What the receiver gets: the brief, and every repo pushed for it, each on the handoff's own branch,
  * `isoplan/handoff/<id>`. Repos that push to the same remote can't share one, so each after the
@@ -2390,6 +2393,28 @@ export const SessionSharingChoiceMessageSchema = z.object({
   on: z.boolean().nullable(),
 });
 
+/**
+ * The runner rejects the handover `id` for its person, its receiver (isoplan-app#469): the band's
+ * Reject in Claude Code. The server checks the runner's person is the receiver, as the floor's Reject
+ * does, and tells their runners their handovers again. Only to a server whose `handovers` says `rejected`.
+ */
+export const HandoverRejectMessageSchema = z.object({
+  type: z.literal("handover-reject"),
+  v: Version,
+  id: HandoffId,
+});
+
+/**
+ * A session of the runner's person showed that the handover `id` they made was rejected
+ * (isoplan-app#469): the server marks it told, and leaves it out of their `handovers` from then on,
+ * so no other session shows it. Only to a server whose `handovers` says `rejected`.
+ */
+export const HandoverRejectionSeenMessageSchema = z.object({
+  type: z.literal("handover-rejection-seen"),
+  v: Version,
+  id: HandoffId,
+});
+
 export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   RunnerHelloMessageSchema,
@@ -2406,6 +2431,8 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   AskedAckMessageSchema,
   DrivenMessageSchema,
   SessionSharingChoiceMessageSchema,
+  HandoverRejectMessageSchema,
+  HandoverRejectionSeenMessageSchema,
   AskExpertMessageSchema,
   ExpertCreationSuggestionMessageSchema,
   RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -2714,6 +2741,10 @@ export const AskRightsMessageSchema = z.object({
  * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
  * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
  * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
+ * `rejected` (isoplan-app#469): made by them for someone else, rejected by its receiver (`by`, their
+ * name), with any reason they gave, the repo's name, the giving session and when, until a runner says
+ * one of their sessions showed it (`handover-rejection-seen`). A server that sends `rejected`, even
+ * empty, takes `handover-reject` and `handover-rejection-seen`; one from before leaves it out.
  * Sent only to a runner whose hello says `sessionSharing`.
  */
 export const HandoversMessageSchema = z.object({
@@ -2734,6 +2765,10 @@ export const HandoversMessageSchema = z.object({
     .max(500),
   given: z.array(z.object({ id: HandoffId, session: z.string().min(1), open: z.boolean(), takenAt: z.string().optional() })).max(500),
   took: z.array(z.object({ id: HandoffId, session: z.string().min(1), room: z.string().min(1), owner: Account, granted: z.boolean() })).max(500),
+  rejected: z
+    .array(z.object({ id: HandoffId, by: z.string(), reason: z.string().min(1).max(MAX_REJECT_REASON_LENGTH).optional(), repo: z.string().min(1).max(500), session: z.string().min(1), at: z.string() }))
+    .max(500)
+    .optional(),
 });
 
 /**
@@ -3921,6 +3956,8 @@ export type AskRightsMessage = z.infer<typeof AskRightsMessageSchema>;
 export type HandoversMessage = z.infer<typeof HandoversMessageSchema>;
 export type SessionSharingMessage = z.infer<typeof SessionSharingMessageSchema>;
 export type SessionSharingChoiceMessage = z.infer<typeof SessionSharingChoiceMessageSchema>;
+export type HandoverRejectMessage = z.infer<typeof HandoverRejectMessageSchema>;
+export type HandoverRejectionSeenMessage = z.infer<typeof HandoverRejectionSeenMessageSchema>;
 export type OfficeServerMessage = z.infer<typeof OfficeServerMessageSchema>;
 export type WelcomeMessage = z.infer<typeof WelcomeMessageSchema>;
 export type DrivePermissions = z.infer<typeof DrivePermissionsSchema>;
