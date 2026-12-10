@@ -283,16 +283,21 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
+  // A take or a reject from the band is logged as it comes and with what it answered, so one that did nothing can be traced.
   const take = async (socket: Socket, request: PipeTake, run: NonNullable<PipeServerOptions["take"]>) => {
+    o.log(`the band of ${request.session} asks to take the handover ${request.code}`);
     const told: Told = registered.has(request.session)
       ? await run(request.session, request.code).catch((err: unknown) => ({ text: `The handover couldn't be taken: ${String((err as Error)?.message ?? err)}`, failed: true as const }))
       : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    o.log(`take of ${request.code} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };
 
   const reject = (socket: Socket, request: PipeReject, run: NonNullable<PipeServerOptions["reject"]>) => {
+    o.log(`the band of ${request.session} asks to reject the handover ${request.id}`);
     const told: Told = registered.has(request.session) ? run(request.id) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    o.log(`reject of ${request.id} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };

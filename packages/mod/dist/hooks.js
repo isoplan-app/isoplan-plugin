@@ -487,6 +487,16 @@ const rejectedText = (row) => `${rejectionWords(row)} · `;
 const TAKE_LABEL = "Take it";
 const REJECT_LABEL = "Reject";
 const SUMMARY_LABEL = "See summary";
+/** In place of a row's buttons once pressed, until what came of it. */
+const TAKING_TEXT = "Taking…";
+const REJECTING_TEXT = "Rejecting…";
+/**
+* After a row's buttons on the terminal's main screen, where a click never reaches Claude Code (it
+* turns the mouse on only in its fullscreen layout): how to press them from the keyboard, or, for a
+* take row without keys of its own, the command that takes it.
+*/
+const keysText = (keys) => ` · ctrl+x tab, then ${keys.join(" or ")}`;
+const takeCommandText = (code) => ` · or type /isoplan:take ${code}`;
 //#endregion
 //#region src/hooks/register.ts
 const RETRY_CAP_MS = 3e4;
@@ -899,6 +909,8 @@ async function run($) {
 			noticesKnown = false;
 			waitingHandovers.clear();
 			rejections.clear();
+			taking.clear();
+			rejecting.clear();
 			redraw($);
 			notes.clear();
 			reports.clear();
@@ -1233,6 +1245,9 @@ function band($, e, next) {
 	});
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
+	const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
+	let takeKeys = true;
+	let okKey = true;
 	return Box({
 		flexDirection: "column",
 		children: rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
@@ -1244,15 +1259,47 @@ function band($, e, next) {
 				href: row.link,
 				label: SUMMARY_LABEL
 			})] : []] });
-			if (row.kind === "rejected") return Box({
-				key: `rejected-${row.id}`,
+			if (row.kind === "rejected") {
+				const keyed = okKey;
+				okKey = false;
+				return Box({
+					key: `rejected-${row.id}`,
+					flexDirection: "row",
+					children: [
+						Text({ children: [rejectedText(row)] }),
+						Button({
+							key: `ok-${row.id}`,
+							label: "OK",
+							...keyed ? { hotkey: "o" } : {},
+							onPress: () => void (rejections.delete(row.id), redraw($))
+						}),
+						...mainScreen && keyed ? [Text({
+							dimColor: true,
+							children: [keysText(["o"])]
+						})] : []
+					]
+				});
+			}
+			const summary = row.link ? [Text({ children: [" ", Link({
+				href: row.link,
+				label: SUMMARY_LABEL
+			})] })] : [];
+			const pending = taking.has(row.code) ? TAKING_TEXT : row.id && rejecting.has(row.id) ? REJECTING_TEXT : null;
+			if (pending) return Box({
+				key: `handover-${row.code}`,
 				flexDirection: "row",
-				children: [Text({ children: [rejectedText(row)] }), Button({
-					key: `ok-${row.id}`,
-					label: "OK",
-					onPress: () => void (rejections.delete(row.id), redraw($))
-				})]
+				children: [
+					Text({ children: [takeText(row)] }),
+					Text({
+						dimColor: true,
+						children: [pending]
+					}),
+					...summary
+				]
 			});
+			const keyed = takeKeys;
+			takeKeys = false;
+			const rejectable = !!(row.rejectable && row.id);
 			return Box({
 				key: `handover-${row.code}`,
 				flexDirection: "row",
@@ -1262,17 +1309,20 @@ function band($, e, next) {
 						key: `take-${row.code}`,
 						label: TAKE_LABEL,
 						variant: "primary",
+						...keyed ? { hotkey: "t" } : {},
 						onPress: () => void takeHere($, row.code)
 					}),
-					...row.rejectable && row.id ? [Text({ children: [" "] }), Button({
+					...rejectable ? [Text({ children: [" "] }), Button({
 						key: `reject-${row.code}`,
 						label: REJECT_LABEL,
+						...keyed ? { hotkey: "r" } : {},
 						onPress: () => void rejectHere($, row.id)
 					})] : [],
-					...row.link ? [Text({ children: [" ", Link({
-						href: row.link,
-						label: SUMMARY_LABEL
-					})] })] : []
+					...summary,
+					...mainScreen ? [Text({
+						dimColor: true,
+						children: [keyed ? keysText(rejectable ? ["t", "r"] : ["t"]) : takeCommandText(row.code)]
+					})] : []
 				]
 			});
 		})
@@ -1281,6 +1331,8 @@ function band($, e, next) {
 async function takeHere($, code) {
 	if (taking.has(code)) return;
 	taking.add(code);
+	redraw($);
+	let taken = false;
 	try {
 		const cwd = await $.session.cwd();
 		const r = await $.process.run([
@@ -1296,16 +1348,22 @@ async function takeHere($, code) {
 			cwd,
 			timeoutMs: 6e4
 		});
-		if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
+		taken = r.exitCode === 0;
+		if (!taken) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
 	} catch (err) {
 		$.ui.log(`Isoplan: the handover couldn't be taken (${message(err)}): type /isoplan:take ${code}`);
 	} finally {
-		taking.delete(code);
+		if (!taken) {
+			taking.delete(code);
+			redraw($);
+		}
 	}
 }
 async function rejectHere($, id) {
 	if (rejecting.has(id)) return;
 	rejecting.add(id);
+	redraw($);
+	let sent = false;
 	try {
 		const cwd = await $.session.cwd();
 		const r = await $.process.run([
@@ -1321,11 +1379,15 @@ async function rejectHere($, id) {
 			cwd,
 			timeoutMs: 6e4
 		});
-		if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
+		sent = r.exitCode === 0;
+		if (!sent) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
 	} catch (err) {
 		$.ui.log(`Isoplan: the handover couldn't be rejected (${message(err)}): reject it on its page`);
 	} finally {
-		rejecting.delete(id);
+		if (!sent) {
+			rejecting.delete(id);
+			redraw($);
+		}
 	}
 }
 function rejectionCame($, line) {

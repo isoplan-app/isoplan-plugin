@@ -1,0 +1,66 @@
+// The band's Take it, Reject and OK (isoplan-app#469), pressed by key on each surface the band is
+// drawn on, against Claude Code's own engine: `claude plugin test`, through kit/run.mjs, which
+// stages the plugin with only these tests (the package's own tests are vitest's, which the kit
+// refuses). The engine validates the band with each surface's element table, and a press runs the
+// Button's onPress through the ui.press chain. It doesn't paint: whether a click reaches a Button
+// is the surface's (on the terminal, only in its fullscreen layout).
+
+import { expect, mock, test } from 'claude-code/testing'
+
+const office = 'wss://office.example/data-layer'
+const lines = [
+  { type: 'notices', notices: [{ kind: 'handover-waiting', server: office, id: 'h1', from: 'Ada', code: 'K4P9-2QXA', repo: 'shop', here: true, rejectable: true }] },
+  { type: 'handover-rejected', server: office, id: 'h2', by: 'Sam', reason: 'Not mine to do.', repo: 'cart' },
+]
+const NOT_WAITING = "This handover isn't waiting for you any more."
+
+for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
+  // Each act waits for the engine to settle, about half a second.
+  test(`the band's Take it, Reject and OK reach their handlers on ${surface}`, { timeoutMs: 30000 }, async ($, on) => {
+    const ran: string[][] = []
+    const logged: string[] = []
+    const clock = mock.clock(on)
+    let installed = true
+    let end = () => {}
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('fs.exists', () => ({ value: installed }))
+    on('ui.status', () => ({ value: undefined }))
+    on('ui.log', (_, e) => (logged.push(e.text), { value: undefined }))
+    // The runner's answer to each press: the take and the reject couldn't go, so the row gets its buttons back.
+    on('process.run', (_, e) => (ran.push([...e.argv]), { value: { exitCode: 2, stdout: `${NOT_WAITING}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    // The pipe's end: the session's notices, then a rejection of a handover its person made; up until the test ends.
+    on('process.spawn', async function* () {
+      for (const line of lines) yield { stream: 'stdout' as const, text: JSON.stringify(line) + '\n' }
+      await ended
+      return { value: { code: 0, signal: null } }
+    })
+    await $.session.start({ cwd: 'C:/w/repo', surface, isInteractive: true })
+    const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100 } as never })
+    for (let i = 0; i < 20 && !(await ui.find({ key: 'ok-h2' })); i++) await clock.settle()
+
+    expect((await ui.find({ key: 'take-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Take it', hotkey: 't' })
+    expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Reject', hotkey: 'r' })
+    expect((await ui.find({ key: 'ok-h2' }))?.props).toMatchObject({ label: 'OK', hotkey: 'o' })
+
+    await ui.press({ key: 'take-K4P9-2QXA' })
+    await ui.press({ key: 'reject-K4P9-2QXA' })
+    expect(ran.map((argv) => argv.slice(2))).toEqual([
+      ['--session', 's1', '--cwd', 'C:/w/repo', '--take', 'K4P9-2QXA'],
+      ['--session', 's1', '--cwd', 'C:/w/repo', '--reject', 'h1'],
+    ])
+    expect(logged.filter((text) => text.startsWith('Isoplan:'))).toEqual([`Isoplan: ${NOT_WAITING}`, `Isoplan: ${NOT_WAITING}`])
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeDefined()
+
+    await ui.press({ key: 'ok-h2' })
+    expect(await ui.find({ key: 'ok-h2' })).toBeUndefined()
+
+    // The pipe's end goes and its script with it, so the hooks module's loop stops rather than wait to start it again.
+    installed = false
+    end()
+    await clock.advance(60000)
+    await ui.unmount()
+  })
+}

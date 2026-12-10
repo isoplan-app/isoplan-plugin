@@ -39669,6 +39669,7 @@ async function createPipeServer(o) {
 		socket.end();
 	};
 	const take = async (socket, request, run) => {
+		o.log(`the band of ${request.session} asks to take the handover ${request.code}`);
 		const told = registered.has(request.session) ? await run(request.session, request.code).catch((err) => ({
 			text: `The handover couldn't be taken: ${String(err?.message ?? err)}`,
 			failed: true
@@ -39676,6 +39677,7 @@ async function createPipeServer(o) {
 			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
 			failed: true
 		};
+		o.log(`take of ${request.code} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
 		writeLine(socket, {
 			type: "answer",
 			...told
@@ -39683,10 +39685,12 @@ async function createPipeServer(o) {
 		socket.end();
 	};
 	const reject = (socket, request, run) => {
+		o.log(`the band of ${request.session} asks to reject the handover ${request.id}`);
 		const told = registered.has(request.session) ? run(request.id) : {
 			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
 			failed: true
 		};
+		o.log(`reject of ${request.id} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
 		writeLine(socket, {
 			type: "answer",
 			...told
