@@ -65,7 +65,7 @@ export const CORRECTION = "Too stiff. Open with what caught our eye, and use the
 export const LEARNED: WhatAStepLearned = { rules: ["Open with what caught our eye, and greet them by first name."], examples: ["Hi Ana, I saw your harbour-side office on your site."] };
 
 type Block = { type: string; text?: string; name?: string; id?: string; tool_use_id?: string; content?: unknown };
-export type Body = { model: string; stream?: boolean; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
+export type Body = { model: string; stream?: boolean; system?: string | Block[]; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
 const textOf = (content: Body["messages"][number]["content"]) => (typeof content === "string" ? content : content.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n"));
 export const all = (b: Body) => b.messages.map((m) => textOf(m.content)).join("\n");
 const toolResults = (b: Body) => b.messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content.filter((c) => c.type === "tool_result")));
@@ -345,6 +345,7 @@ export async function rig(o: { connected?: boolean; agent?: (b: Body) => Reply |
       scan,
       log,
       projectOf: async () => null,
+      builderSystemPrompt: path.join(modDir, "prompts", "employee-builder-system.md"),
       builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), tools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
       env,
     });

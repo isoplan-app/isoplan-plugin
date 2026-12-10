@@ -4,7 +4,7 @@
 //
 // - Once a line names an office (runner/builder-tools-offered.ts: the session's link is connected to
 //   it, so it takes the session's repo, and its directory says `employeeBuilder`), every tool is
-//   registered, once, deferred, so fourteen tools don't fill every session's tool list until its
+//   registered, once, deferred, so thirteen tools don't fill every session's tool list until its
 //   agent looks for them. Their definitions are the builder's own session's, byte for byte
 //   (runner/builder-tool-definitions.ts).
 // - A registered tool can't be taken away, so with no office left a call says so and runs nothing.

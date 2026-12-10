@@ -1208,7 +1208,7 @@ test("hooks: a session in a repo the office takes gets the employee builder's to
   expect(h.tools).toEqual([]);
 
   more.push([{ type: "employee-builder-tools", servers: [INTERNAL] }]);
-  const names = ["list_employees", "make_employee", "list_job_templates", "start_from_job_template", "read_job", "change_job", "check_job", "list_tools", "save", "set_on", "start_trial_run", "run_now", "read_run_record", "say_stage"];
+  const names = ["list_employees", "make_employee", "list_job_templates", "start_from_job_template", "read_job", "change_job", "check_job", "list_tools", "save", "set_on", "start_trial_run", "run_now", "read_run_record"];
   await vi.waitFor(() => expect(h.tools).toEqual(names));
   expect(h.specs.every((s) => s.isDeferred === true)).toBe(true);
 

@@ -56,7 +56,9 @@
 //   names, which is in no repo: never refused `no-folder`, not under the per-project cap, and
 //   answered by its caller, not `started`. Each time its process opens it gets `--model` and, from
 //   `builderMcp`, `--mcp-config` with the builder's tools, which it may call without a prompt; they
-//   are closed as the process ends. Its caller may be told once how its first turn ended (#458), but
+//   are closed as the process ends. It runs as Isoplan's builder expert, not as its person's Claude Code
+//   (`builderArgs`): its own system prompt (`builderSystemPrompt`) in place of Claude Code's, the builder's
+//   tools alone, and none of its person's CLAUDE.md, skills, plugins, hooks, MCP servers or commands. Its caller may be told once how its first turn ended (#458), but
 //   not as the runner closes, when nothing is left to send it: its caller keeps on disk what it needs.
 // - Where a new session can start (#67): with each connection's first drive-policy, after
 //   `holding`, and again whenever a check every `repoFoldersCheckMinutes` finds it changed, the
@@ -336,6 +338,8 @@ export interface DriverOptions {
   endStrays?: (session: string, folder: string) => Promise<void>;
   /** The builder's tools for a process of an employee builder's session (builder-session.ts); without it, none can open. */
   builderMcp?: (about: { server: string; employee: string; session: string }) => Promise<BuilderMcp>;
+  /** The file of an employee builder's session's system prompt (prompts/employee-builder-system.md); without it, none can open. */
+  builderSystemPrompt?: string;
   /** Installs Claude Code, or signs it in, for a request whose `by` is the runner's own person (claude-setup.ts). */
   setup?: (m: Extract<DriveMessage, { kind: "install-claude" | "sign-in-claude" }>) => void;
   spawn?: Spawn;
@@ -402,8 +406,17 @@ export function permissionArgs(mode: DrivePermissions): string[] {
   return ["--permission-mode", mode, "--permission-prompts", "host", "--permission-prompt-tool", "stdio"];
 }
 
+/**
+ * The flags that make an employee builder's session Isoplan's builder expert rather than its person's
+ * Claude Code: none of their settings files, so none of their plugins, hooks or CLAUDE.md (--restricted;
+ * --safe-mode would drop the builder's MCP server too), no built-in tool (--tools ""), only the MCP
+ * servers of --mcp-config (the builder's tools), no skills or slash commands, and the builder's own
+ * system prompt in place of Claude Code's. Its person's sign-in still applies.
+ */
+export const builderArgs = (systemPromptFile: string): string[] => ["--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--system-prompt-file", systemPromptFile];
+
 /** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string; model?: string; mcpConfig?: string; allowedTools?: string[] }): string[] {
+export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools, systemPromptFile }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string; model?: string; mcpConfig?: string; allowedTools?: string[]; systemPromptFile?: string }): string[] {
   return [
     "-p",
     ...(resume ? ["--resume", uuid] : ["--session-id", uuid]),
@@ -416,6 +429,7 @@ export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcp
     ...(model ? ["--model", model] : []),
     ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
     ...(allowedTools?.length ? ["--allowedTools", ...allowedTools] : []),
+    ...(systemPromptFile ? builderArgs(systemPromptFile) : []),
     ...(name && !resume ? ["--name", name] : []),
     ...(addDir ? ["--add-dir", addDir] : []),
   ];
@@ -847,7 +861,7 @@ export function createDriver(o: DriverOptions): Driver {
       const d = s.record.driven;
       // An employee builder's session's tools, made afresh for each process: the runner's endpoint and its token change as it restarts.
       if (d.builder) {
-        if (!o.builderMcp) return { reason: "unavailable", detail: NO_BUILDER_TOOLS };
+        if (!o.builderMcp || !o.builderSystemPrompt) return { reason: "unavailable", detail: NO_BUILDER_TOOLS };
         try {
           s.builderMcp = await o.builderMcp({ server: d.office, employee: d.builder.employee, session: s.record.session });
         } catch (err) {
@@ -862,7 +876,7 @@ export function createDriver(o: DriverOptions): Driver {
       // Decided with no await before the spawn, so a drive-policy can't come between the two.
       const mode = modeFor(s);
       const mcp = s.builderMcp;
-      const builder = d.builder && mcp ? { model: d.builder.model, mcpConfig: mcp.config, allowedTools: mcp.allowedTools } : {};
+      const builder = d.builder && mcp && o.builderSystemPrompt ? { model: d.builder.model, mcpConfig: mcp.config, allowedTools: mcp.allowedTools, systemPromptFile: o.builderSystemPrompt } : {};
       const argv = [...claudeCommand(bin), ...drivenArgs({ uuid, resume, permissions: mode, ...builder, ...(d.name ? { name: d.name } : {}), ...(d.addDir ? { addDir: d.addDir } : {}) })];
       let child: ChildProcessWithoutNullStreams;
       try {

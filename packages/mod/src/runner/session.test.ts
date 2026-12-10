@@ -19,7 +19,7 @@ import { clonesDir, createIsoplanClones } from "./isoplan-clone.js";
 import { createRegistry, registryPath, type ProcessRecord } from "./registry.js";
 import { loadPatterns, scan } from "./scan.js";
 import type { RepoFolders } from "./repo-folders.js";
-import { createDriver, drivenArgs, menuCloseWaitMs, promptDescription, type DriveOffice, type DriverOptions, type DriveSettings, type StartElsewhere } from "./session.js";
+import { builderArgs, createDriver, drivenArgs, menuCloseWaitMs, promptDescription, type DriveOffice, type DriverOptions, type DriveSettings, type StartElsewhere } from "./session.js";
 
 // The empty folder git runs with as its hooks (handoff/take.ts noHooks) is made in the Claude folder: a temp one, never this machine's.
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
@@ -250,7 +250,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
     ...(setup ? { setup } : {}),
     ...(elsewhere ? { elsewhere } : {}),
     ...(namer ? { namer } : {}),
-    ...(builderMcp ? { builderMcp } : {}),
+    ...(builderMcp ? { builderMcp, builderSystemPrompt: "builder-system.md" } : {}),
     // Isoplan's own clones made with real git, from a local origin standing in for GitHub; worktrees too.
     ...(hiddenClones ? { isoplanClone: createIsoplanClones({ git: createRunGit(), claudeDir, timeoutMs: async () => 30000, log, cloneFrom: () => true }) } : {}),
     removed: async (session) => void removed.push(session),
@@ -361,7 +361,7 @@ test("start for a task: a new worktree beside the lead's folder, under the uuid 
   expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "no-folder" });
 });
 
-test("an employee builder's session: it opens in the folder its start names, in no repo, on its model with the builder's tools allowed; it is answered before it is held, never `started`; its tools close as its process ends (isoplan-app#456)", async () => {
+test("an employee builder's session: it opens in the folder its start names, in no repo, on its model with the builder's tools allowed, as Isoplan's builder expert with its own system prompt and no other tools; it is answered before it is held, never `started`; its tools close as its process ends (isoplan-app#456)", async () => {
   const employee = "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
   const closed: string[] = [];
   const t = await setUp({ builderMcp: async ({ session }) => ({ config: path.join(t.root, "builder-mcp.json"), allowedTools: ["mcp__isoplan-employee-builder"], close: () => void closed.push(session) }) });
@@ -379,6 +379,8 @@ test("an employee builder's session: it opens in the folder its start names, in 
   expect(fs.realpathSync(ran.cwd)).toBe(fs.realpathSync(folder));
   const flag = (name: string) => ran.argv[ran.argv.indexOf(name) + 1];
   expect([flag("--model"), flag("--mcp-config"), flag("--allowedTools")]).toEqual(["sonnet", path.join(t.root, "builder-mcp.json"), "mcp__isoplan-employee-builder"]);
+  // Isoplan's builder expert, not its person's Claude Code: its own system prompt, the builder's tools alone.
+  expect(ran.argv.join("\n")).toContain(builderArgs("builder-system.md").join("\n"));
   expect(t.fakeLog().find((l) => l.turn)!.turn).toBe("Build a job that writes to new leads.");
 
   t.drive({ id: "d2", kind: "stop", session: S1 });

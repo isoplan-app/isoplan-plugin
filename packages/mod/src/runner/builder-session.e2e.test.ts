@@ -53,11 +53,13 @@ const DESCRIBE = "Write a short first email to each new lead every morning.";
 const SAVE_IT = "Save it.";
 /** "Also do X", once the job is open. */
 const ALSO = "Also log each email in the CRM.";
+/** What its person's own CLAUDE.md says. */
+const PERSONAL_CLAUDE_MD = "Always ask questions through AskUserQuestion.";
 
 const tool = (name: string) => `mcp__${EMPLOYEE_BUILDER_MCP_SERVER}__${name}`;
 
 type Block = { type: string; text?: string; content?: string | Block[]; id?: string; name?: string; tool_use_id?: string };
-type Body = { model: string; stream?: boolean; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
+type Body = { model: string; stream?: boolean; system?: string | Block[]; tools?: { name: string }[]; messages: { role: string; content: string | Block[] }[] };
 const textOf = (content: string | Block[] | undefined) => (typeof content === "string" ? content : (content ?? []).flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n"));
 const blocksOf = (messages: Body["messages"]) => messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content));
 /** What the builder's tools said in `messages`, in order. */
@@ -109,8 +111,8 @@ async function messagesApi() {
     });
   });
 
-  // The agent's own requests: its prompt is the builder's.
-  const agents = (b: Body) => b.messages.some((m) => textOf(m.content).includes("Isoplan's employee builder"));
+  // The agent's own requests: its system prompt is the builder's.
+  const agents = (b: Body) => textOf(b.system).includes("Isoplan's employee builder");
 
   function replyTo(b: Body): Reply {
     if (!agents(b)) return { text: "ok" };
@@ -193,6 +195,9 @@ test("an employee builder's session with real Claude Code: from Describe it, its
   const claudeDir = c.claudeDir;
   const home = path.join(c.root, "home");
   fs.mkdirSync(home, { recursive: true });
+  // Its person's own CLAUDE.md, which the builder's agent must never see.
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, "CLAUDE.md"), PERSONAL_CLAUDE_MD);
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC_)/i.test(key)));
   const env = { ...inherited, CLAUDE_CONFIG_DIR: claudeDir, USERPROFILE: home, HOME: home, CLAUDE_CODE_PLUGIN_CACHE_DIR: "", ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: "isoplan-test-key", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   const settings = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")) as EmployeeSettings & DriveSettings;
@@ -226,6 +231,7 @@ test("an employee builder's session with real Claude Code: from Describe it, its
     scan,
     log,
     projectOf: async () => null,
+    builderSystemPrompt: path.join(modDir, "prompts", "employee-builder-system.md"),
     builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), tools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
     env,
   });
@@ -285,6 +291,9 @@ test("an employee builder's session with real Claude Code: from Describe it, its
   for (const m of office.asks.filter((x) => x.session !== undefined)) expect(m).toMatchObject({ session, employee: EMPLOYEE });
   expect(arrowsOf(office.job)).toEqual([`start→${FIND}`, `${FIND}→${WRITE}`]);
   expect(api.bodies.filter(api.agents).every((b) => /sonnet/i.test(b.model))).toBe(true);
+  // Isoplan's builder expert: the builder's tools alone (beside Claude Code's own placeholder, which does nothing), and nothing of its person's CLAUDE.md.
+  expect([...new Set(api.bodies.filter(api.agents).flatMap((b) => (b.tools ?? []).map((t) => t.name)))].filter((name) => !name.startsWith(tool("")) && name !== "DeferredToolPlaceholder")).toEqual([]);
+  expect(api.bodies.some((b) => JSON.stringify(b).includes(PERSONAL_CLAUDE_MD))).toBe(false);
   // Nothing saved: the job is the person's unsaved changes, every step the agent touched marked.
   expect(office.saves).toEqual([]);
   expect([...office.marks].sort()).toEqual(["start", FIND, WRITE].sort());
