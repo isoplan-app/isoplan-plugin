@@ -103,13 +103,28 @@ export type MessageTaken = { taken: true; queued?: true } | { taken: false; reas
  * repo it is in (`repo`), and whether this session's folder is in that repo (`here`), with, when it
  * is, the link to the office's page that takes it in this session (`link`, runner/take-in-session.ts),
  * which a brand-new session shows. The runner sends it to every session with a hooks module, shared
- * or not, when the office says.
+ * or not, when the office says. `rejectable`: the office takes a reject from the runner (isoplan-app#469).
  */
 export interface HandoversWaitingLine {
   type: "handovers-waiting";
   server: string;
   /** `id` is the handover's; none from a runner before it was sent. */
-  waiting: { id?: string; from: string; code: string; repo: string; here: boolean; link?: string }[];
+  waiting: { id?: string; from: string; code: string; repo: string; here: boolean; link?: string; rejectable?: true }[];
+}
+
+/**
+ * A handover this session's person made was rejected by its receiver (isoplan-app#469), with any
+ * reason they gave: sent once, to one session alone, which shows it in its band until its person
+ * clicks OK, and tells its lead on its next tool result. The runner sends it only to a hooks module
+ * whose hello says `rejections`.
+ */
+export interface HandoverRejectedLine {
+  type: "handover-rejected";
+  server: string;
+  id: string;
+  by: string;
+  reason?: string;
+  repo: string;
 }
 
 /**
@@ -369,7 +384,7 @@ export interface TitleReply {
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | NoticesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

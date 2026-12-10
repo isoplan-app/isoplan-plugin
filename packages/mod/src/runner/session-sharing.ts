@@ -28,10 +28,19 @@
 // handed work over stays askable while its handover is open and for handoverAskableDays after it is
 // taken; and a session that took one hears its ask rights through here, since an unshared one has no
 // link of its own to hear them on.
+//
+// Rejecting (isoplan-app#469): the band's Reject sends `handover-reject` to the office the handover
+// waits in, only one whose `handovers` says `rejected`, so takes rejects. A handover the person made
+// that its receiver rejected comes in that office's `rejected` until a session of theirs showed it.
+// It goes to one session alone, as a `handover-rejected` line: the session it was handed over from,
+// while that is connected here; else, only once it isn't, the first session that started after the
+// rejection. Only a hooks module whose hello says `rejections` is sent one. Once sent, the office is
+// told it was seen (`handover-rejection-seen`), again each time it still lists it, so no other
+// session shows it.
 
 import path from "node:path";
 import fs from "node:fs/promises";
-import { PROTOCOL_VERSION, type AskRightsMessage, type HandoversMessage, type SessionSharingMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type AskRightsMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type HandoversMessage, type SessionSharingMessage } from "@isoplan/protocol";
 import type { DataLayerLine, HandoversWaitingLine, SessionNotice } from "../lines.js";
 import { handoverPageLink } from "./take-in-session.js";
 
@@ -61,6 +70,8 @@ export interface SessionSharing {
   isWaiting(code: string): boolean;
   /** The repos the waiting handover with take code `code` checks out, as its office says; null when it doesn't say. */
   reposOf(code: string): { path: string; remote: string }[] | null;
+  /** Rejects the waiting handover `id` through the office it waits in (isoplan-app#469): sent, or why not. */
+  reject(id: string): "sent" | "not-waiting" | "unreachable";
 }
 
 export interface SessionSharingOptions {
@@ -72,6 +83,8 @@ export interface SessionSharingOptions {
   projectsOf(cwd: string): Promise<string[]>;
   /** Writes config.json's `sessionSharing`. */
   choose(on: boolean): Promise<void>;
+  /** Sends `message` to `server` now, while its link is up: whether it went. */
+  send(server: string, message: HandoverRejectMessage | HandoverRejectionSeenMessage): boolean;
   log(text: string): void;
   /** How long a server has after the runner's hello to say session-sharing; OLD_SERVER_MS when left out. */
   oldServerMs?: number;
@@ -81,7 +94,8 @@ export interface SessionSharingOptions {
 export const OLD_SERVER_MS = 5000;
 
 type Kept = Record<string, { default: boolean; required: boolean; requiredRepos?: string[] }>;
-type Hooks = { session: string; cwd: string; send(line: DataLayerLine): void };
+// `since`: when its hooks module started, in ms; `rejections`: it shows a handover's rejection.
+type Hooks = { session: string; cwd: string; since: number; rejections: boolean; send(line: DataLayerLine): void };
 
 const bare = (session: string) => session.replace(/^claude-code:/, "");
 // A take code as the office compares them: upper case, without its dash.
@@ -111,8 +125,25 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     (saving = saving.then(() =>
       writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err: Error) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)),
     ));
+  // The rejections sent to a session, by handover id, so each goes to one alone.
+  const rejectionsShown = new Set<string>();
+  const showRejections = (server: string) => {
+    for (const r of handovers.get(server)?.rejected ?? []) {
+      if (!rejectionsShown.has(r.id)) {
+        const hooked = o.hooked();
+        const giving = hooked.find((h) => h.session === bare(r.session));
+        const at = Date.parse(r.at);
+        const target = giving ? (giving.rejections ? giving : null) : (hooked.find((h) => h.rejections && h.since > at) ?? null);
+        if (!target) continue;
+        rejectionsShown.add(r.id);
+        target.send({ type: "handover-rejected", server, id: r.id, by: r.by, repo: r.repo, ...(r.reason && { reason: r.reason }) });
+      }
+      o.send(server, { type: "handover-rejection-seen", v: PROTOCOL_VERSION, id: r.id });
+    }
+  };
   const waitingLine = async (server: string, session: string, cwd: string): Promise<HandoversWaitingLine> => {
     const message = handovers.get(server);
+    const rejectable = message?.rejected !== undefined;
     const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
     const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
     const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
@@ -122,7 +153,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
       waiting: waiting.map((w) => {
         const here = projects.includes(w.project.toLowerCase());
         const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
-        return { id: w.id, from: w.from, code: w.code, repo: w.project.split("/").pop() || w.project, here, ...(link && { link }) };
+        return { id: w.id, from: w.from, code: w.code, repo: w.project.split("/").pop() || w.project, here, ...(link && { link }), ...(rejectable && { rejectable: true as const }) };
       }),
     };
   };
@@ -149,6 +180,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
         handovers.set(server, message);
         changes++;
         for (const session of o.hooked()) tell(session, server);
+        showRejections(server);
         return;
       }
       stopWaiting(server);
@@ -198,6 +230,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
       const hooks = o.hooked().find((h) => h.session === session);
       if (!hooks) return;
       for (const server of handovers.keys()) for (const line of rights(server, session)) hooks.send(line);
+      for (const server of handovers.keys()) showRejections(server);
       // Worked out again when an office's handovers came meanwhile, so it never goes after a newer line.
       void (async () => {
         for (;;) {
@@ -215,6 +248,13 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     reposOf(code) {
       for (const message of handovers.values()) for (const w of message.waiting) if (codeKey(w.code) === codeKey(code)) return w.repos ?? null;
       return null;
+    },
+    reject(id) {
+      for (const [server, message] of handovers) {
+        if (message.rejected === undefined || !message.waiting.some((w) => w.id === id)) continue;
+        return o.send(server, { type: "handover-reject", v: PROTOCOL_VERSION, id }) ? "sent" : "unreachable";
+      }
+      return "not-waiting";
     },
   };
 }

@@ -435,6 +435,12 @@ async function call($, name, e) {
 //#endregion
 //#region src/hooks/band.ts
 function bandRows(s) {
+	return [...waitingRows(s), ...s.rejected.map((r) => ({
+		kind: "rejected",
+		...r
+	}))];
+}
+function waitingRows(s) {
 	if (!s.known) return s.held ? [] : [{ kind: "starting" }];
 	const take = (w) => w.here && !s.turned;
 	const key = (w) => JSON.stringify([w.from, w.repo]);
@@ -470,11 +476,16 @@ function bandRows(s) {
 	return rows;
 }
 const STARTING_TEXT = "Isoplan is starting…";
-/** Before the row's Take it and See summary. */
+/** Before the row's Take it, Reject and See summary. */
 const takeText = (row) => `Handover from ${row.from} · ${row.repo} · ${row.showCode ? `${row.code} · ` : ""}`;
 /** Before the row's See summary, when it has one. */
 const elsewhereText = (row) => row.count === 1 ? `Handover from ${row.from} waiting: start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
+/** That a handover this person made was rejected, as the band and the lead's note say it. */
+const rejectionWords = (row) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
+/** Before the row's OK. */
+const rejectedText = (row) => `${rejectionWords(row)} · `;
 const TAKE_LABEL = "Take it";
+const REJECT_LABEL = "Reject";
 const SUMMARY_LABEL = "See summary";
 //#endregion
 //#region src/hooks/register.ts
@@ -523,6 +534,8 @@ const waitingHandovers = /* @__PURE__ */ new Map();
 let noticesKnown = false;
 let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
+const rejecting = /* @__PURE__ */ new Set();
+const rejections = /* @__PURE__ */ new Map();
 let turned = false;
 const expertRights = /* @__PURE__ */ new Map();
 let expertToolName = null;
@@ -885,6 +898,7 @@ async function run($) {
 			turned = false;
 			noticesKnown = false;
 			waitingHandovers.clear();
+			rejections.clear();
 			redraw($);
 			notes.clear();
 			reports.clear();
@@ -1086,6 +1100,9 @@ function handle($, text) {
 		case "notices":
 			noticesCame($, line);
 			break;
+		case "handover-rejected":
+			rejectionCame($, line);
+			break;
 		case "expert-rights":
 			expertRights.set(line.server ?? "", line.experts);
 			settleExpertTool($);
@@ -1211,7 +1228,8 @@ function band($, e, next) {
 		waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({
 			...w,
 			server
-		})))
+		}))),
+		rejected: [...rejections.values()]
 	});
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
@@ -1226,6 +1244,15 @@ function band($, e, next) {
 				href: row.link,
 				label: SUMMARY_LABEL
 			})] : []] });
+			if (row.kind === "rejected") return Box({
+				key: `rejected-${row.id}`,
+				flexDirection: "row",
+				children: [Text({ children: [rejectedText(row)] }), Button({
+					key: `ok-${row.id}`,
+					label: "OK",
+					onPress: () => void (rejections.delete(row.id), redraw($))
+				})]
+			});
 			return Box({
 				key: `handover-${row.code}`,
 				flexDirection: "row",
@@ -1237,6 +1264,11 @@ function band($, e, next) {
 						variant: "primary",
 						onPress: () => void takeHere($, row.code)
 					}),
+					...row.rejectable && row.id ? [Text({ children: [" "] }), Button({
+						key: `reject-${row.code}`,
+						label: REJECT_LABEL,
+						onPress: () => void rejectHere($, row.id)
+					})] : [],
 					...row.link ? [Text({ children: [" ", Link({
 						href: row.link,
 						label: SUMMARY_LABEL
@@ -1270,6 +1302,40 @@ async function takeHere($, code) {
 	} finally {
 		taking.delete(code);
 	}
+}
+async function rejectHere($, id) {
+	if (rejecting.has(id)) return;
+	rejecting.add(id);
+	try {
+		const cwd = await $.session.cwd();
+		const r = await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--reject",
+			id
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+		if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
+	} catch (err) {
+		$.ui.log(`Isoplan: the handover couldn't be rejected (${message(err)}): reject it on its page`);
+	} finally {
+		rejecting.delete(id);
+	}
+}
+function rejectionCame($, line) {
+	if (rejections.has(line.id)) return;
+	rejections.set(line.id, line);
+	redraw($);
+	if (lead) notes.set(lead, [...notes.get(lead) ?? [], {
+		text: `Isoplan: ${rejectionWords(line)}${line.reason ? "" : "."}`,
+		at: arrivals++
+	}]);
 }
 /** The status line's words for an employee creation suggestion: its skill's, or a prompt's job. */
 const employeeCreationSuggestionText = (suggestion) => `${suggestion.skill ? `Your /${suggestion.skill}` : "This job"} could run on its own · make an employee: ${suggestion.url}`;

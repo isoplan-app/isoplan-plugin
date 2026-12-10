@@ -64,6 +64,8 @@ import {
   type DrivePolicyMessage,
   type HandoversMessage,
   type SessionSharingChoiceMessage,
+  type HandoverRejectMessage,
+  type HandoverRejectionSeenMessage,
   type SessionSharingMessage,
   type ExpertCreationProgressMessage,
   type ExpertCreationSuggestionMessage,
@@ -235,7 +237,7 @@ export interface Link {
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
   /** A driven message, an expert record message or an expert creation suggestion's, sent now if the link is up; false when it is down, and the message is dropped. */
-  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage): boolean;
+  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
    * server too old to send one, which would read another repo's files as the session's own (#74).

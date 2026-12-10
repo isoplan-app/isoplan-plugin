@@ -75,7 +75,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL_VERSION, type DrivenMessage, type RefusalMessage, type ReplyMessage, type SessionSharingChoiceMessage, type TakenMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type DrivenMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type RefusalMessage, type ReplyMessage, type SessionSharingChoiceMessage, type TakenMessage } from "@isoplan/protocol";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -317,10 +317,14 @@ async function worker(): Promise<number> {
   // Session sharing (isoplan-app#466): each office's default and requirement, and the person's handovers, for the status line and asks.
   const sharing = await openSessionSharing({
     file: path.join(isoplanDir, "runner", "sharing.json"),
-    hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, send: (line) => h.send(line) })),
+    hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, since: h.since, rejections: h.rejections, send: (line) => h.send(line) })),
     // Asked only once an office has said which handovers wait, after homeIo is made below.
     projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
     choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
+    send: (server, message) => {
+      const index = answering.findIndex((office) => office.server === server);
+      return index >= 0 && live(index)(message);
+    },
     log,
   });
   // config.json's choice as last read, for the look's sync gate (reporting.ts `ignored`) and the
@@ -386,6 +390,11 @@ async function worker(): Promise<number> {
     take: async (session, code) => {
       const r = await takeInSession(session, code);
       return "problem" in r ? { text: r.problem, failed: true } : "notHere" in r ? { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true } : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+    },
+    // The band's Reject (isoplan-app#469): through the office the handover waits in, which tells the person's runners their handovers again.
+    reject: (id) => {
+      const sent = sharing.reject(id);
+      return sent === "sent" ? { text: "Rejecting the handover." } : { text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.", failed: true };
     },
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
@@ -563,7 +572,7 @@ async function worker(): Promise<number> {
   // One fork cap for the machine, whichever office asks.
   const forks = createForkSlots();
   let send = (_index: number): Parameters<typeof createRunner>[0]["send"] => () => {};
-  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage): boolean => false;
+  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean => false;
   const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
   const drives: DriveOffice[] = [];
   // Each office's list of this computer's repos (repo-folders.ts), with branches or without.
@@ -1134,7 +1143,7 @@ async function worker(): Promise<number> {
 
   // The supervisor holds stdin open; it closes when the supervisor has gone.
   const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
-  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage>({
+  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage>({
     offices: answering,
     name: (office) => office.server,
     open: (office, said) => {

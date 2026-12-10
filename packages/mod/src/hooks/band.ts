@@ -3,10 +3,12 @@
 // starting, so the band is never empty only because Isoplan is unknown. A brand-new session in the
 // handover's repo, which hasn't had a turn, can take it there, a row each, with the take code when
 // the same person has handed over more than one in that repo; any other says where to take it, one
-// row for each person and repo, linking the handover's page when there is only one.
+// row for each person and repo, linking the handover's page when there is only one. A take row can
+// be rejected there too, where its office takes that. Below them, each handover this person made that
+// its receiver rejected, which this session alone was sent, until its person clicks OK.
 
 import { floorUrl } from "../lead/text.js";
-import type { HandoversWaitingLine } from "../lines.js";
+import type { HandoverRejectedLine, HandoversWaitingLine } from "../lines.js";
 
 /** A handover waiting, with the office it waits in. */
 type Waiting = HandoversWaitingLine["waiting"][number] & { server: string };
@@ -14,7 +16,11 @@ type Waiting = HandoversWaitingLine["waiting"][number] & { server: string };
 export type BandRow =
   | { kind: "starting" }
   | ({ kind: "take"; showCode: boolean } & Waiting)
-  | { kind: "elsewhere"; from: string; repo: string; count: number; link?: string };
+  | { kind: "elsewhere"; from: string; repo: string; count: number; link?: string }
+  | ({ kind: "rejected" } & Rejected);
+
+/** A handover this person made that its receiver rejected. */
+type Rejected = Pick<HandoverRejectedLine, "id" | "by" | "reason" | "repo">;
 
 export interface BandState {
   /** The session's notices came, from the runner's answer or its lines. */
@@ -25,9 +31,15 @@ export interface BandState {
   turned: boolean;
   /** The handovers waiting, every office's. */
   waiting: Waiting[];
+  /** The handovers this person made that were rejected, this session was sent, and its person hasn't clicked OK on. */
+  rejected: Rejected[];
 }
 
 export function bandRows(s: BandState): BandRow[] {
+  return [...waitingRows(s), ...s.rejected.map((r) => ({ kind: "rejected" as const, ...r }))];
+}
+
+function waitingRows(s: BandState): BandRow[] {
   if (!s.known) return s.held ? [] : [{ kind: "starting" }];
   const take = (w: Waiting) => w.here && !s.turned;
   const key = (w: Waiting) => JSON.stringify([w.from, w.repo]);
@@ -54,10 +66,16 @@ export function bandRows(s: BandState): BandRow[] {
 }
 
 export const STARTING_TEXT = "Isoplan is starting…";
-/** Before the row's Take it and See summary. */
+/** Before the row's Take it, Reject and See summary. */
 export const takeText = (row: Extract<BandRow, { kind: "take" }>) => `Handover from ${row.from} · ${row.repo} · ${row.showCode ? `${row.code} · ` : ""}`;
 /** Before the row's See summary, when it has one. */
 export const elsewhereText = (row: Extract<BandRow, { kind: "elsewhere" }>) =>
   row.count === 1 ? `Handover from ${row.from} waiting: start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
+/** That a handover this person made was rejected, as the band and the lead's note say it. */
+export const rejectionWords = (row: Rejected) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
+/** Before the row's OK. */
+export const rejectedText = (row: Rejected) => `${rejectionWords(row)} · `;
 export const TAKE_LABEL = "Take it";
+export const REJECT_LABEL = "Reject";
+export const OK_LABEL = "OK";
 export const SUMMARY_LABEL = "See summary";

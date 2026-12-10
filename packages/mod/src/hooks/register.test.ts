@@ -256,6 +256,27 @@ test("hooks: the band's Take it has the runner take the handover in this session
   expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--take", "K4P9-2QXA"]]);
 });
 
+test("hooks: the band's Reject, where the office takes it, has the runner reject the handover, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start([{ type: "notices", notices: [{ kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, rejectable: true }] }], {
+    stays: true,
+    run: async () => ({ exitCode: 2, stdout: "This handover isn't waiting for you any more.\n", stderr: "" }),
+  });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · [Take it] [Reject]"]));
+  await (await band(h)).press("Reject");
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: This handover isn't waiting for you any more."]));
+  expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--reject", "h1"]]);
+});
+
+test("hooks: a rejection of a handover the person made shows in the band until OK, and goes on the lead's next tool result once (isoplan-app#469)", async () => {
+  const h = await start([connected, { type: "handover-rejected", server: "wss://office.example/data-layer", id: "h1", by: "Sam", reason: "Not mine to do.", repo: "shop" }], { stays: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toContain('Sam rejected your handover in shop: "Not mine to do." · [OK]'));
+  expect(await call(h, {})).toEqual({ result: "ok", context: ['Isoplan: Sam rejected your handover in shop: "Not mine to do."'] });
+  expect(await call(h, {})).toEqual({ result: "ok" });
+  await (await band(h)).press("OK");
+  expect((await band(h)).rows).not.toContain('Sam rejected your handover in shop: "Not mine to do." · [OK]');
+});
+
 test("hooks: in a repo the office doesn't take, Isoplan shows nothing: no status line and nothing in the transcript", async () => {
   const server = "ws://127.0.0.1:4747/data-layer";
   const h = await start([

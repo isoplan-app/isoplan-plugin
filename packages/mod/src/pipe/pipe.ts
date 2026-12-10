@@ -22,7 +22,8 @@
 // isoplan-app#253). A hooks module's end asks for its session's notices as the session starts
 // (`notices`, isoplan-app#469), answered with a NoticesLine from what the offices already sent, and the
 // band's Take it asks the runner to take a handover in the session (`take`, through dist/ask.js --take),
-// as Accept on the handover's page does; the desktop app (packages/app) asks the runner
+// as Accept on the handover's page does, and its Reject to reject one (`reject`, through dist/ask.js
+// --reject); the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
 
@@ -49,6 +50,8 @@ export interface PipeHello {
   endsTurns?: boolean;
   /** The hooks module gives its agent ask_expert once the server says whom it may ask; absent from an earlier version's. */
   experts?: true;
+  /** The hooks module shows that a handover its person made was rejected (isoplan-app#469); absent from an earlier version's. */
+  rejections?: true;
   /** The plugin's folder the hooks module runs from, and its version. */
   root: string;
   version: string;
@@ -195,6 +198,15 @@ export interface PipeTake {
   token: string;
   session: string;
   code: string;
+}
+
+/** What the band's Reject sends (isoplan-app#469): reject the handover `id`, waiting for the session's person, through the office it waits in. Answered as an ask is. */
+export interface PipeReject {
+  type: "reject";
+  v: 1;
+  token: string;
+  session: string;
+  id: string;
 }
 
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
