@@ -95,6 +95,8 @@ export interface RenderInput {
   surface: string;
   component: string;
   props: { hasSurvey?: boolean; maxRows?: number };
+  /** What the surface measured; `isFullscreen` false on the terminal's main screen, where a click never reaches a Button. */
+  viewport?: { isFullscreen?: boolean };
 }
 
 /** A drawn element: plain data the engine checks. */
@@ -104,7 +106,8 @@ export type RenderNode = unknown;
 export interface Elements {
   Box(props: { key?: string; flexDirection?: "row" | "column"; children?: RenderNode[] }): RenderNode;
   Text(props: { dimColor?: boolean; children?: RenderNode[] }): RenderNode;
-  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; onPress(): void }): RenderNode;
+  /** `hotkey`: one lowercase letter that presses it while the band has the focus (ctrl+x tab, or a click where clicks reach it). */
+  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;
 }
 

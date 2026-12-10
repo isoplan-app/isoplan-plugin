@@ -193,7 +193,7 @@ import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEsca
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
-import { bandRows, elsewhereText, OK_LABEL, REJECT_LABEL, rejectedText, rejectionWords, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText } from "./band.js";
+import { bandRows, elsewhereText, keysText, OK_HOTKEY, OK_LABEL, REJECT_HOTKEY, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, STARTING_TEXT, SUMMARY_LABEL, TAKE_HOTKEY, TAKE_LABEL, takeCommandText, takeText, TAKING_TEXT } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -666,6 +666,8 @@ async function run($: Host): Promise<void> {
       noticesKnown = false;
       waitingHandovers.clear();
       rejections.clear();
+      taking.clear();
+      rejecting.clear();
       redraw($);
       notes.clear();
       reports.clear();
@@ -995,60 +997,96 @@ function redraw($: Host): void {
 }
 
 // The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
+// A row pressed reads Taking… or Rejecting… until what came of it. The first row to take and the first
+// rejection have hotkeys, as two Buttons on one hotkey would press only the later; on the terminal's
+// main screen each row says how to press its buttons from the keyboard, or which command takes it.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
   const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({ ...w, server }))), rejected: [...rejections.values()] });
   if (e.props.hasSurvey || !rows.length) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
+  const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
+  let takeKeys = true;
+  let okKey = true;
   const drawn = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
     if (row.kind === "starting") return Text({ dimColor: true, children: [STARTING_TEXT] });
     if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] });
-    if (row.kind === "rejected")
+    if (row.kind === "rejected") {
+      const keyed = okKey;
+      okKey = false;
       return Box({
         key: `rejected-${row.id}`,
         flexDirection: "row",
-        children: [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, onPress: () => void (rejections.delete(row.id), redraw($)) })],
+        children: [
+          Text({ children: [rejectedText(row)] }),
+          Button({ key: `ok-${row.id}`, label: OK_LABEL, ...(keyed ? { hotkey: OK_HOTKEY } : {}), onPress: () => void (rejections.delete(row.id), redraw($)) }),
+          ...(mainScreen && keyed ? [Text({ dimColor: true, children: [keysText([OK_HOTKEY])] })] : []),
+        ],
       });
+    }
+    const summary = row.link ? [Text({ children: [" ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : [];
+    const pending = taking.has(row.code) ? TAKING_TEXT : row.id && rejecting.has(row.id) ? REJECTING_TEXT : null;
+    if (pending) return Box({ key: `handover-${row.code}`, flexDirection: "row", children: [Text({ children: [takeText(row)] }), Text({ dimColor: true, children: [pending] }), ...summary] });
+    const keyed = takeKeys;
+    takeKeys = false;
+    const rejectable = !!(row.rejectable && row.id);
     return Box({
       key: `handover-${row.code}`,
       flexDirection: "row",
       children: [
         Text({ children: [takeText(row)] }),
-        Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", onPress: () => void takeHere($, row.code) }),
-        ...(row.rejectable && row.id ? [Text({ children: [" "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, onPress: () => void rejectHere($, row.id!) })] : []),
-        ...(row.link ? [Text({ children: [" ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : []),
+        Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", ...(keyed ? { hotkey: TAKE_HOTKEY } : {}), onPress: () => void takeHere($, row.code) }),
+        ...(rejectable ? [Text({ children: [" "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, ...(keyed ? { hotkey: REJECT_HOTKEY } : {}), onPress: () => void rejectHere($, row.id!) })] : []),
+        ...summary,
+        ...(mainScreen ? [Text({ dimColor: true, children: [keyed ? keysText(rejectable ? [TAKE_HOTKEY, REJECT_HOTKEY] : [TAKE_HOTKEY]) : takeCommandText(row.code)] })] : []),
       ],
     });
   });
   return Box({ flexDirection: "column", children: drawn });
 }
 
-// The band's Take it: the runner takes the handover here as Accept on its page does, checks and all; one that couldn't go says why in the transcript.
+// The band's Take it: the runner takes the handover here as Accept on its page does, checks and all.
+// The row reads Taking… from the press until the handover's row goes; one that couldn't go gets its
+// buttons back and says why in the transcript.
 async function takeHere($: Host, code: string): Promise<void> {
   if (taking.has(code)) return;
   taking.add(code);
+  redraw($);
+  let taken = false;
   try {
     const cwd = await $.session.cwd();
     const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--take", code], { cwd, timeoutMs: 60000 });
-    if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
+    taken = r.exitCode === 0;
+    if (!taken) $.ui.log(`Isoplan: ${r.stdout.trim() || `the handover couldn't be taken: type /isoplan:take ${code}`}`);
   } catch (err) {
     $.ui.log(`Isoplan: the handover couldn't be taken (${message(err)}): type /isoplan:take ${code}`);
   } finally {
-    taking.delete(code);
+    if (!taken) {
+      taking.delete(code);
+      redraw($);
+    }
   }
 }
 
-// The band's Reject: the runner rejects the handover through its office, whose next word drops its row; one that couldn't go says why in the transcript.
+// The band's Reject: the runner rejects the handover through its office, whose next word drops its row.
+// The row reads Rejecting… from the press until then; one that couldn't go gets its buttons back and
+// says why in the transcript.
 async function rejectHere($: Host, id: string): Promise<void> {
   if (rejecting.has(id)) return;
   rejecting.add(id);
+  redraw($);
+  let sent = false;
   try {
     const cwd = await $.session.cwd();
     const r = await $.process.run(["node", askScript($), "--session", await $.session.id(), "--cwd", cwd, "--reject", id], { cwd, timeoutMs: 60000 });
-    if (r.exitCode !== 0) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
+    sent = r.exitCode === 0;
+    if (!sent) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handover couldn't be rejected: reject it on its page"}`);
   } catch (err) {
     $.ui.log(`Isoplan: the handover couldn't be rejected (${message(err)}): reject it on its page`);
   } finally {
-    rejecting.delete(id);
+    if (!sent) {
+      rejecting.delete(id);
+      redraw($);
+    }
   }
 }
 

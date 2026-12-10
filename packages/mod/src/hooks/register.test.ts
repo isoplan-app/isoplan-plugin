@@ -173,14 +173,20 @@ test("hooks: the status line names each office by its label, leaving out one tha
   ]);
 });
 
-type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; onPress?: () => void } };
-// The band as the engine would draw it: each row's words, a Button as [its label], a Link as its label and address.
-async function band(h: ReturnType<typeof host>) {
-  const tree = (await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)) as Drawn | null;
+type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; hotkey?: string; onPress?: () => void } };
+// The band as the engine would draw it: each row's words, a Button as [its label], a Link as its label and address;
+// on the terminal's main screen when `isFullscreen` is false.
+async function band(h: ReturnType<typeof host>, isFullscreen?: boolean) {
+  const e = { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 }, ...(isFullscreen === undefined ? {} : { viewport: { isFullscreen } }) };
+  const tree = (await hooks["ui.render"]!(h.$, e, async () => null)) as Drawn | null;
   const words = (node: Drawn | string): string =>
     typeof node === "string" ? node : node.type === "Button" ? `[${node.props.label}]` : node.type === "Link" ? `${node.props.label} <${node.props.href}>` : (node.props.children ?? []).map(words).join("");
   const buttons = (node: Drawn | string): Drawn[] => (typeof node === "string" ? [] : node.type === "Button" ? [node] : (node.props.children ?? []).flatMap(buttons));
-  return { rows: (tree?.props.children ?? []).map(words), press: (label: string) => buttons(tree!).find((b) => b.props.label === label)!.props.onPress!() };
+  return {
+    rows: (tree?.props.children ?? []).map(words),
+    press: (label: string) => buttons(tree!).find((b) => b.props.label === label)!.props.onPress!(),
+    hotkeys: buttons(tree ?? { type: "Box", props: {} }).map((b) => `${b.props.label}: ${b.props.hotkey ?? "-"}`),
+  };
 }
 
 test("hooks: the band says Isoplan is starting until the session's notices come, then a row per handover waiting: in a brand-new session in its repo, to take it there, until its first turn; anywhere else, where to take it; a row goes with its handover (isoplan-app#469)", async () => {
@@ -266,6 +272,51 @@ test("hooks: the band's Reject, where the office takes it, has the runner reject
   await (await band(h)).press("Reject");
   await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: This handover isn't waiting for you any more."]));
   expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--reject", "h1"]]);
+});
+
+test("hooks: a row pressed reads Taking… or Rejecting… until what came of it: one that couldn't go gets its buttons back, one that went keeps it until its row goes (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const answers: ((r: { exitCode: number; stdout: string; stderr: string }) => void)[] = [];
+  const h = await start([{ type: "notices", notices: [{ kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, rejectable: true }] }], {
+    stays: true,
+    run: () => new Promise((resolve) => answers.push(resolve)),
+  });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · [Take it] [Reject]"]));
+  void (await band(h)).press("Take it");
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · Taking…"]));
+  answers.shift()!({ exitCode: 2, stdout: "C:/w/repo has uncommitted changes to tracked files: commit or stash them first.\n", stderr: "" });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · [Take it] [Reject]"]));
+  void (await band(h)).press("Reject");
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · Rejecting…"]));
+  answers.shift()!({ exitCode: 0, stdout: "Rejecting the handover.\n", stderr: "" });
+  await vi.waitFor(() => expect(answers).toEqual([]));
+  expect((await band(h)).rows).toEqual(["Handover from Ada · shop · Rejecting…"]);
+  expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]);
+});
+
+test("hooks: the band's first Take it, Reject and OK have the hotkeys t, r and o; on the terminal's main screen, where a click never reaches them, each row says how to press them from the keyboard, or which command takes it (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const h = await start(
+    [
+      {
+        type: "notices",
+        notices: [
+          { kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, rejectable: true },
+          { kind: "handover-waiting", server: office, from: "Ada", code: "P2WX-8KDN", repo: "shop", here: true },
+        ],
+      },
+      { type: "handover-rejected", server: office, id: "h9", by: "Sam", reason: "Not mine to do.", repo: "cart" },
+    ],
+    { stays: true },
+  );
+  const fullscreen = ["Handover from Ada · shop · K4P9-2QXA · [Take it] [Reject]", "Handover from Ada · shop · P2WX-8KDN · [Take it]", 'Sam rejected your handover in cart: "Not mine to do." · [OK]'];
+  await vi.waitFor(async () => expect((await band(h, true)).rows).toEqual(fullscreen));
+  expect((await band(h, true)).hotkeys).toEqual(["Take it: t", "Reject: r", "Take it: -", "OK: o"]);
+  expect((await band(h, false)).rows).toEqual([
+    "Handover from Ada · shop · K4P9-2QXA · [Take it] [Reject] · ctrl+x tab, then t or r",
+    "Handover from Ada · shop · P2WX-8KDN · [Take it] · or type /isoplan:take P2WX-8KDN",
+    'Sam rejected your handover in cart: "Not mine to do." · [OK] · ctrl+x tab, then o',
+  ]);
 });
 
 test("hooks: a rejection of a handover the person made shows in the band until OK, and goes on the lead's next tool result once (isoplan-app#469)", async () => {

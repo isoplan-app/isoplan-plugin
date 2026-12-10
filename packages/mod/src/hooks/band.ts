@@ -6,6 +6,10 @@
 // row for each person and repo, linking the handover's page when there is only one. A take row can
 // be rejected there too, where its office takes that. Below them, each handover this person made that
 // its receiver rejected, which this session alone was sent, until its person clicks OK.
+//
+// The terminal reports clicks only in its fullscreen layout: on its main screen (`tui` default) a
+// click on a Button never reaches Claude Code, so there each row says how to press its buttons from
+// the keyboard (the band's focus chord, then the hotkey), or which command takes the handover.
 
 import { floorUrl } from "../lead/text.js";
 import type { HandoverRejectedLine, HandoversWaitingLine } from "../lines.js";
@@ -79,3 +83,17 @@ export const TAKE_LABEL = "Take it";
 export const REJECT_LABEL = "Reject";
 export const OK_LABEL = "OK";
 export const SUMMARY_LABEL = "See summary";
+/** In place of a row's buttons once pressed, until what came of it. */
+export const TAKING_TEXT = "Taking…";
+export const REJECTING_TEXT = "Rejecting…";
+/** The keys that press the band's first Take it, Reject and OK once the band has the focus. */
+export const TAKE_HOTKEY = "t";
+export const REJECT_HOTKEY = "r";
+export const OK_HOTKEY = "o";
+/**
+ * After a row's buttons on the terminal's main screen, where a click never reaches Claude Code (it
+ * turns the mouse on only in its fullscreen layout): how to press them from the keyboard, or, for a
+ * take row without keys of its own, the command that takes it.
+ */
+export const keysText = (keys: readonly string[]) => ` · ctrl+x tab, then ${keys.join(" or ")}`;
+export const takeCommandText = (code: string) => ` · or type /isoplan:take ${code}`;

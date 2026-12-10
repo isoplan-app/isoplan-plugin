@@ -462,12 +462,13 @@ const takeScript = (claudeDir: string, code: string) =>
     ),
   );
 
-test("pipe: the band's Take it reaches the runner only for a session whose hooks module is connected, and says what came of the take (isoplan-app#469)", async () => {
+test("pipe: the band's Take it reaches the runner only for a session whose hooks module is connected, says what came of the take, and is logged as it comes and with that (isoplan-app#469)", async () => {
   const claudeDir = path.join(tempRoot(), "claude");
   const taken: [string, string][] = [];
+  const logged: string[] = [];
   const server = await createPipeServer({
     claudeDir,
-    log: () => {},
+    log: (text) => void logged.push(text),
     onChange: () => {},
     ask: async () => ({ text: "" }),
     take: async (session, code) => (taken.push([session, code]), code === "K4P9-2QXA" ? { text: "Taking the handover." } : { text: "This handover isn't waiting for you any more.", failed: true }),
@@ -481,6 +482,14 @@ test("pipe: the band's Take it reaches the runner only for a session whose hooks
   expect(taken).toEqual([
     ["s1", "K4P9-2QXA"],
     ["s1", "M7RT-3HWB"],
+  ]);
+  expect(logged.filter((l) => l.includes("take"))).toEqual([
+    "the band of s1 asks to take the handover K4P9-2QXA",
+    "take of K4P9-2QXA for s1 failed: This session isn't connected to Isoplan's runner yet: try again in a moment.",
+    "the band of s1 asks to take the handover K4P9-2QXA",
+    "take of K4P9-2QXA for s1: Taking the handover.",
+    "the band of s1 asks to take the handover M7RT-3HWB",
+    "take of M7RT-3HWB for s1 failed: This handover isn't waiting for you any more.",
   ]);
 });
 
