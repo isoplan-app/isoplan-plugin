@@ -154,6 +154,17 @@ test("runner: a brief is scanned too, and carries the repos the handoff pushed",
   expect(t.sent[1]).toEqual({ type: "reply", v: PROTOCOL_VERSION, id: "b1", kind: "write-brief", handoff: { id: "h-1", brief: 'Goal: ship. Set password: "hunter2hunter2" first.', repos } });
 });
 
+test("runner: the summary for people the fork writes above the brief goes as the handoff's own summary, apart from the brief", async () => {
+  const repos: HandoffRepo[] = [{ path: ".", remote: "origin", branch: "isoplan/handoff/h-1", commit: "a".repeat(40) }];
+  const t = await setup({ push: async () => repos });
+  t.runner.take(brief("b1"));
+  await t.asked(1);
+  expect(t.asks[0]!.ask.request).toContain('Start with a summary for people, on a line of its own: "Summary: "');
+  t.asks[0]!.settle(ok("Summary: Finish the refund button on the orders page.\nIts design is agreed.\n\nGoal: ship."));
+  await t.runner.settled();
+  expect(t.sent).toEqual([{ type: "reply", v: PROTOCOL_VERSION, id: "b1", kind: "write-brief", handoff: { id: "h-1", brief: "Goal: ship.", summary: "Finish the refund button on the orders page. Its design is agreed.", repos } }]);
+});
+
 test("runner: a spin-off's brief is asked for that task, and its reply doesn't repeat the task", async () => {
   const repos: HandoffRepo[] = [{ path: ".", remote: "origin", branch: "isoplan/handoff/h-1", commit: "a".repeat(40) }];
   const t = await setup({ push: async () => repos });
