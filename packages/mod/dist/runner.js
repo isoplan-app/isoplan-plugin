@@ -17340,7 +17340,8 @@ function parse$3(text) {
 	} : { taken: true };
 	if (said?.taken === false && (said.reason === "no-submit" || said.reason === "ended" || said.reason === "dropped")) return {
 		taken: false,
-		reason: said.reason
+		reason: said.reason,
+		...typeof said.why === "string" && said.why ? { why: said.why.slice(0, 500) } : {}
 	};
 	return null;
 }
@@ -17403,7 +17404,10 @@ function createTakeInSession(o) {
 			});
 			const taken = await takenFrom$1(file, readOnce, o.sleep, o.waitMs);
 			if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
-			if (!taken.taken) return { problem: `${NOT_TAKEN$1[taken.reason]}: type ${command} in it.` };
+			if (!taken.taken) {
+				o.log(`handover ${code} wasn't taken in session ${session}: ${taken.reason}${taken.why ? ` (Claude Code said: ${taken.why})` : ""}`);
+				return { problem: `${NOT_TAKEN$1[taken.reason]}: type ${command} in it.` };
+			}
 			o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
 			return taken.queued ? {
 				taken: true,

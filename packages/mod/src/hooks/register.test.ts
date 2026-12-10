@@ -26,6 +26,8 @@ interface HostOptions {
   version?: { version: string; base?: string };
   /** $.prompt.submit; none, as in an older build, unless given. */
   submit?: NonNullable<Host["prompt"]>["submit"];
+  /** $.command.run; none, as in an older build, unless given. */
+  commandRun?: NonNullable<Host["command"]>["run"];
   /** $.turn.abort; none, as in an older build, unless given. */
   abort?: NonNullable<Host["turn"]>["abort"];
   /** $.clock.after keeps its callbacks in `timers` rather than run them at once. */
@@ -50,7 +52,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, abort, heldTimers = false, run }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -70,6 +72,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
     plugin: { root: "C:\\plugins\\isoplan" },
     session: { id: async () => session.id, cwd: async () => "C:/w/repo", ...(usage ? { usage } : {}), ...(version ? { version: async () => version } : {}) },
     ...(submit ? { prompt: { submit } } : {}),
+    ...(commandRun ? { command: { run: commandRun } } : {}),
     ...(abort ? { turn: { abort } } : {}),
     process: {
       spawn: ({ argv, cwd }) => {
@@ -1103,10 +1106,10 @@ test.each([
   expect(h.written).toHaveLength(2);
 });
 
-test("hooks: a message goes in and says so at once on an idle session; it isn't submitted for a session the process has left, and says why it couldn't go in", async () => {
+test("hooks: a message goes in and says so at once on an idle session; it isn't submitted for a session the process has left, and says why it couldn't go in, in Claude Code's words where it gave any", async () => {
   const file = "/Users/ada/.claude/isoplan/messages/s1/1.json";
-  const message: DataLayerLine = { type: "owner-message", session: "s1", text: "Now run the tests.", file };
-  const said = async (opts: HostOptions, session = "s1") => {
+  const said = async (opts: HostOptions, session = "s1", text = "Now run the tests.") => {
+    const message: DataLayerLine = { type: "owner-message", session: "s1", text, file };
     vi.resetModules();
     const { register } = await import("./register.js");
     register(((event: keyof Hooks, hook: Function) => ((hooks[event] = hook), { catch: () => {} })) as unknown as On);
@@ -1124,8 +1127,28 @@ test("hooks: a message goes in and says so at once on an idle session; it isn't 
   expect(await said({ submit }, "s2")).toEqual({ taken: false, reason: "ended" });
   expect(submit).not.toHaveBeenCalled();
   expect(await said({})).toEqual({ taken: false, reason: "no-submit" });
-  expect(await said({ submit: async () => ({ drop: "a hook said no" }) })).toEqual({ taken: false, reason: "dropped" });
-  expect(await said({ submit: async () => Promise.reject(new Error("busy")) })).toEqual({ taken: false, reason: "dropped" });
+  expect(await said({ submit: async () => ({ drop: "a hook said no" }) })).toEqual({ taken: false, reason: "dropped", why: "a hook said no" });
+  expect(await said({ submit: async () => Promise.reject(new Error("busy")) })).toEqual({ taken: false, reason: "dropped", why: "busy" });
+});
+
+test("hooks: a message that is a slash command, as a handover's take from its page or the band, runs as the person typing it would, since Claude Code refuses a plugin's prompt that begins with a slash; one it refuses says why (isoplan-app#469)", async () => {
+  const file = "/Users/ada/.claude/isoplan/messages/s1/1.json";
+  const said = async (opts: HostOptions) => {
+    vi.resetModules();
+    const { register } = await import("./register.js");
+    register(((event: keyof Hooks, hook: Function) => ((hooks[event] = hook), { catch: () => {} })) as unknown as On);
+    const h = host([{ type: "owner-message", session: "s1", text: "/isoplan:take K4P9-2QXA", file }], { stays: true, heldTimers: true, ...opts });
+    await hooks["session.start"]!(h.$, { cwd: "C:/w/repo" }, async () => ({}));
+    await vi.waitFor(() => expect(h.written).toHaveLength(1));
+    return JSON.parse(h.written[0]![1]);
+  };
+  const submit = vi.fn(async () => ({}));
+  const commandRun = vi.fn(async () => ({}));
+  expect(await said({ submit, commandRun })).toEqual({ taken: true });
+  expect(commandRun).toHaveBeenCalledWith({ command: "isoplan:take", args: "K4P9-2QXA" });
+  expect(submit).not.toHaveBeenCalled();
+  expect(await said({ submit, commandRun: async () => Promise.reject(new Error("unknown command isoplan:take")) })).toEqual({ taken: false, reason: "dropped", why: "unknown command isoplan:take" });
+  expect(await said({ submit })).toEqual({ taken: false, reason: "no-submit" });
 });
 
 const EXPERT = "mcp__plugin_isoplan__ask_expert";

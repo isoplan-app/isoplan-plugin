@@ -48,6 +48,11 @@ export interface Host {
     submit?(input: { text: string; asUser?: true }): Promise<{ drop?: string }>;
   };
   /** Not in every Claude Code build: call it inside a try, never read it as a value. */
+  command?: {
+    /** Runs `/<command> <args>` as if the person typed it, once the session is idle; resolves once it is queued, rejects (unknown name, a Stop) with why. */
+    run?(input: { command: string; args?: string }): Promise<{ text?: string }>;
+  };
+  /** Not in every Claude Code build: call it inside a try, never read it as a value. */
   turn?: {
     /** Ends the main loop's running turn, closing any dialog in it; rejects, naming the running turn's id, when `turnId` isn't it. */
     abort?(input: { turnId: string }): Promise<void>;

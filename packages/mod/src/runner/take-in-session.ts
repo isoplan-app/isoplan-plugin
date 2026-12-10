@@ -4,9 +4,11 @@
 // session id under the handover's link secret, which only its receiver's runners are sent (the
 // `handovers` message), so the link opens the page, and takes the handover there, for that session
 // alone. Accept on the page has the office send each of the receiver's runners a take-in-session
-// request; the runner whose pipe has that session submits `/isoplan:take <code>` as its next turn, as
-// it passes on a message the owner sends from the floor: an owner-message line to the session's hooks
-// module, which writes in the file the line names whether it went in (data-layer/owner-messages.ts).
+// request; the runner whose pipe has that session runs `/isoplan:take <code>` there as its next turn,
+// as it passes on a message the owner sends from the floor: an owner-message line to the session's
+// hooks module, which runs a slash command as the person typing it would (Claude Code refuses one as
+// a plugin's prompt), and writes in the file the line names whether it went in, and if not, Claude
+// Code's words for why, which the runner logs (data-layer/owner-messages.ts).
 // It refuses a code or session of the wrong shape, a code no office says waits for this person, a
 // session whose Claude Code can't take a turn from a plugin, and a folder where a repo the handover
 // checks out has uncommitted changes to tracked files, so the page can say why. The take itself
@@ -73,7 +75,10 @@ export function createTakeInSession(o: TakeInSessionOptions): (session: string, 
       hooked.send({ type: "owner-message", session, text: command, file });
       const taken = await takenFrom(file, readOnce, o.sleep, o.waitMs);
       if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
-      if (!taken.taken) return { problem: `${NOT_TAKEN[taken.reason]}: type ${command} in it.` };
+      if (!taken.taken) {
+        o.log(`handover ${code} wasn't taken in session ${session}: ${taken.reason}${taken.why ? ` (Claude Code said: ${taken.why})` : ""}`);
+        return { problem: `${NOT_TAKEN[taken.reason]}: type ${command} in it.` };
+      }
       o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
       return taken.queued ? { taken: true, queued: true } : { taken: true };
     } finally {
