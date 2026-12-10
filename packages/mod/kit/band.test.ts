@@ -1,4 +1,4 @@
-// The band's Take it, Reject and OK (isoplan-app#469), pressed by key on each surface the band is
+// The band's Take it, reject (and its question) and OK (isoplan-app#469), pressed by key on each surface the band is
 // drawn on, against Claude Code's own engine: `claude plugin test`, through kit/run.mjs, which
 // stages the plugin with only these tests (the package's own tests are vitest's, which the kit
 // refuses). The engine validates the band with each surface's element table, and a press runs the
@@ -16,7 +16,7 @@ const NOT_WAITING = "This handover isn't waiting for you any more."
 
 for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
   // Each act waits for the engine to settle, about half a second.
-  test(`the band's Take it, Reject and OK reach their handlers on ${surface}`, { timeoutMs: 30000 }, async ($, on) => {
+  test(`the band's Take it, reject and OK reach their handlers on ${surface}, reject only once asked again`, { timeoutMs: 30000 }, async ($, on) => {
     const ran: string[][] = []
     const logged: string[] = []
     const clock = mock.clock(on)
@@ -42,11 +42,21 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     for (let i = 0; i < 20 && !(await ui.find({ key: 'ok-h2' })); i++) await clock.settle()
 
     expect((await ui.find({ key: 'take-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Take it', hotkey: '1', plain: true })
-    expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Reject', hotkey: '2', plain: true })
+    expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'reject', hotkey: '2', plain: true, dimColor: true })
     expect((await ui.find({ key: 'ok-h2' }))?.props).toMatchObject({ label: 'OK', hotkey: '3', plain: true })
 
     await ui.press({ key: 'take-K4P9-2QXA' })
+    // reject asks first, Yes on reject's digit and No on Take it's; No, and 10 seconds, go back.
     await ui.press({ key: 'reject-K4P9-2QXA' })
+    expect((await ui.find({ key: 'keep-K4P9-2QXA' }))?.props).toMatchObject({ label: 'No, keep it', hotkey: '1' })
+    await ui.press({ key: 'keep-K4P9-2QXA' })
+    expect(await ui.find({ key: 'reject-K4P9-2QXA' })).toBeDefined()
+    await ui.press({ key: 'reject-K4P9-2QXA' })
+    await clock.advance(10000)
+    expect(await ui.find({ key: 'confirm-reject-K4P9-2QXA' })).toBeUndefined()
+    await ui.press({ key: 'reject-K4P9-2QXA' })
+    expect((await ui.find({ key: 'confirm-reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Yes, reject', hotkey: '2' })
+    await ui.press({ key: 'confirm-reject-K4P9-2QXA' })
     expect(ran.map((argv) => argv.slice(2))).toEqual([
       ['--session', 's1', '--cwd', 'C:/w/repo', '--take', 'K4P9-2QXA'],
       ['--session', 's1', '--cwd', 'C:/w/repo', '--reject', 'h1'],
