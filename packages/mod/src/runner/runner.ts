@@ -24,7 +24,8 @@
 //
 // A brief (#48) is asked for with the session's untracked files named (`prepareBrief`), written for
 // the request's `task` when it has one (a spin-off, spin-off.md), and ends
-// with the runner's note of what was pushed. When the fork can't write it (it failed, or a cap is
+// with the runner's note of what was pushed. The summary for people the fork writes above it goes
+// apart from it, as the handoff's `summary` (isoplan-app ADR 0017). When the fork can't write it (it failed, or a cap is
 // reached), the reply still goes, marked `fallback` (and with the `cap`, when one is why, or
 // `noClaude`, when the machine has no claude binary), with the
 // note alone, and the server writes the rest from the room's feed. Its branch is pushed (`push`)
@@ -50,12 +51,13 @@
 // Experts' questions never come here: each computer answers its own sessions' from its own instance
 // of the expert (expert-questions-asked-here.ts, isoplan-app#340).
 
-import { PROTOCOL_VERSION, type HandoffMessage, type HandoffRepo, type RefusalMessage, type ReplyMessage, type RequestMessage, type TakenMessage } from "@isoplan/protocol";
+import { MAX_HANDOFF_SUMMARY_LENGTH, PROTOCOL_VERSION, type HandoffMessage, type HandoffRepo, type RefusalMessage, type ReplyMessage, type RequestMessage, type TakenMessage } from "@isoplan/protocol";
 import type { ServerAsk } from "../data-layer/link.js";
 import type { TakeInSessionResult } from "./take-in-session.js";
 import type { Answerer, FailureKind, Lead } from "./answerer.js";
 import { estimate, overCap, type Cap, type CapSettings, type Ledger } from "./caps.js";
 import { untrackedLine } from "../handoff/git.js";
+import { splitSummary } from "../handoff/summary.js";
 import { fill, type Prompts } from "./prompts.js";
 
 /** What runner.json says, as the runner uses it. */
@@ -222,6 +224,9 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
     // Checked and reserved with no await between, so two rooms can't both take the last of a cap.
     const cap = overCap(ledger.entries(now()), room, expected, now(), s);
     let body: string;
+    // The handover's summary for people (isoplan-app ADR 0017), from the top of the fork's answer:
+    // sent when the fork wrote one that fits, else none, and the floor says so plainly.
+    let summary: string | null = null;
     let isFallback = false;
     let noClaude = false;
     if (cap) {
@@ -253,7 +258,9 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
         isFallback = true;
         noClaude = answered.kind === "no-claude";
       } else {
-        body = lead.compacted ? `${COMPACTED_NOTE}\n\n${answered.text}` : answered.text;
+        const written = isBrief ? splitSummary(answered.text) : { summary: null, brief: answered.text };
+        if (written.summary && written.summary.length <= MAX_HANDOFF_SUMMARY_LENGTH) summary = written.summary;
+        body = lead.compacted ? `${COMPACTED_NOTE}\n\n${written.brief}` : written.brief;
         if (brief.note) body = `${body}\n\n${brief.note}`;
       }
     }
@@ -276,10 +283,10 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
         hold(id, () => pushAndReply({ ...pushAnyway, ...commits }));
         return { type: "refusal", v: PROTOCOL_VERSION, id, reason: "withheld", file, held: files.length, ...(unchecked.length ? { unchecked } : {}) };
       }
-      return { type: "reply", v: PROTOCOL_VERSION, id, kind: "write-brief", handoff: { id: (request as Extract<Ask, { kind: "write-brief" }>).handoff, brief: body, repos: pushed }, ...(isFallback ? { fallback: true as const } : {}), ...(cap ? { cap } : {}), ...(noClaude ? { noClaude: true as const } : {}) };
+      return { type: "reply", v: PROTOCOL_VERSION, id, kind: "write-brief", handoff: { id: (request as Extract<Ask, { kind: "write-brief" }>).handoff, brief: body, ...(summary ? { summary } : {}), repos: pushed }, ...(isFallback ? { fallback: true as const } : {}), ...(cap ? { cap } : {}), ...(noClaude ? { noClaude: true as const } : {}) };
     };
     const reply: () => Promise<Outgoing> = isBrief ? () => pushAndReply(null) : async () => ({ type: "reply", v: PROTOCOL_VERSION, id, kind: "answer-question", answer: body });
-    const matched = await scan(body);
+    const matched = await scan(summary ? `${summary}\n\n${body}` : body);
     if (!matched) return reply();
     log(`withheld the ${isBrief ? "brief" : "answer"} for ${id} in ${room}: it matches the secret pattern "${matched}"`);
     if (released.delete(id)) {

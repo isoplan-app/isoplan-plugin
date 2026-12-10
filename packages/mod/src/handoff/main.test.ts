@@ -18,13 +18,20 @@ function prepared(id: string) {
   const claudeDir = path.join(tempRoot(), "claude");
   const folder = path.join(claudeDir, "isoplan", "handoffs", "out", id);
   fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(path.join(folder, "brief.md"), "Goal: the docs.\n");
+  fs.writeFileSync(path.join(folder, "brief.md"), "Summary: Write the docs pages.\n\nGoal: the docs.\n");
   return { claudeDir, folder, brief: path.join(folder, "brief.md") };
 }
 
 test("hand-over --task with nothing after it stops, rather than handing over without the task", () => {
   const p = prepared("h-trailing");
   expect(handOver(p.claudeDir, "--id", "h-trailing", "--to", "me", "--brief", p.brief, "--task")).toEqual({ code: 1, out: "hand-over --task needs the task file." });
+});
+
+test("hand-over refuses a brief with no summary for people, so the agent writes one", () => {
+  const p = prepared("h-no-summary");
+  fs.writeFileSync(p.brief, "Goal: the docs.\n");
+  const r = handOver(p.claudeDir, "--id", "h-no-summary", "--to", "Sam", "--brief", p.brief);
+  expect(r).toEqual({ code: 1, out: expect.stringContaining(`The brief at ${p.brief} has no summary for people. Start it with a line "Summary: "`) });
 });
 
 test("a task written at prepare --spin-off goes with the hand-over even when --task is left out", () => {

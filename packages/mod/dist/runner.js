@@ -6887,12 +6887,16 @@ const Task = string().trim().min(1).max(4e3);
 * first has `isoplan/handoff/<id>--<its path, as lowercase letters, digits and dashes>`.
 * `task` (protocol 0.10.0): the handoff is a spin-off, a new task of its own for the new session,
 * and the brief is written for that task; without it, the new session carries on this work.
+* `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
+* written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
+* send none.
 */
 const HandoffSchema = object({
 	id: HandoffId,
 	brief: string().min(1),
 	repos: array(HandoffRepoSchema).min(1),
-	task: Task.optional()
+	task: Task.optional(),
+	summary: string().trim().min(1).max(300).optional()
 }).superRefine((handoff, context) => {
 	handoff.repos.forEach((repo, i) => {
 		const own = `isoplan/handoff/${handoff.id}`;
@@ -20605,6 +20609,20 @@ function createIsoplanClones({ git, claudeDir, clonesFolder = "", clonesFolders 
 	};
 }
 //#endregion
+//#region src/handoff/summary.ts
+/** The summary the text opens with, its lines joined, and the brief after it; null when it opens with none. */
+function splitSummary(text) {
+	const match = /^\s*(?:\*\*)?summary(?::\*\*|\*\*:|:)[ \t]*([^]*?)(?:\r?\n[ \t]*\r?\n|$)/i.exec(text);
+	if (!match) return {
+		summary: null,
+		brief: text.trim()
+	};
+	return {
+		summary: match[1].replace(/\s+/g, " ").trim() || null,
+		brief: text.slice(match[0].length).trim()
+	};
+}
+//#endregion
 //#region src/runner/runner.ts
 /** A push that failed, with what the server is told; anything else thrown is told only that it failed. */
 var PushFailed = class extends Error {};
@@ -20701,6 +20719,7 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 		const expected = estimate(lead.context, s);
 		const cap = overCap(ledger.entries(now()), room, expected, now(), s);
 		let body;
+		let summary = null;
 		let isFallback = false;
 		let noClaude = false;
 		if (cap) {
@@ -20743,7 +20762,12 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 				isFallback = true;
 				noClaude = answered.kind === "no-claude";
 			} else {
-				body = lead.compacted ? `${COMPACTED_NOTE}\n\n${answered.text}` : answered.text;
+				const written = isBrief ? splitSummary(answered.text) : {
+					summary: null,
+					brief: answered.text
+				};
+				if (written.summary && written.summary.length <= 300) summary = written.summary;
+				body = lead.compacted ? `${COMPACTED_NOTE}\n\n${written.brief}` : written.brief;
 				if (brief.note) body = `${body}\n\n${brief.note}`;
 			}
 		}
@@ -20782,6 +20806,7 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 				handoff: {
 					id: request.handoff,
 					brief: body,
+					...summary ? { summary } : {},
 					repos: pushed
 				},
 				...isFallback ? { fallback: true } : {},
@@ -20796,7 +20821,7 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 			kind: "answer-question",
 			answer: body
 		});
-		const matched = await scan(body);
+		const matched = await scan(summary ? `${summary}\n\n${body}` : body);
 		if (!matched) return reply();
 		log(`withheld the ${isBrief ? "brief" : "answer"} for ${id} in ${room}: it matches the secret pattern "${matched}"`);
 		if (released.delete(id)) {

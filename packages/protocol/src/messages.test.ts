@@ -45,6 +45,7 @@ import {
   MAX_STEP_TRIES,
   MAX_STORAGE_KEY_LENGTH,
   MAX_VARIABLE_TEXT_LENGTH,
+  MAX_HANDOFF_SUMMARY_LENGTH,
   MAX_SUMMARY_LENGTH,
   MAX_TASK_LENGTH,
   MAX_TOOL_NAME_LENGTH,
@@ -1172,6 +1173,19 @@ test("a spin-off's task is 1 to MAX_TASK_LENGTH characters once trimmed, on its 
     expect(parse(message)).toEqual({ ok: true, message });
     expect(parse(withTask("x".repeat(MAX_TASK_LENGTH)))).toMatchObject({ ok: true });
     for (const t of ["   ", "x".repeat(MAX_TASK_LENGTH + 1)]) expect(parse(withTask(t))).toMatchObject({ ok: false, kind: "invalid" });
+  }
+});
+
+test("a handoff's summary is optional, and 1 to MAX_HANDOFF_SUMMARY_LENGTH characters once trimmed, on the command's hand-over and the floor's write-brief reply", () => {
+  const summary = "Finish the refund button on the orders page. Its design is agreed.";
+  for (const [parse, withSummary] of [
+    [parseDataLayerMessage, (s?: string) => ({ ...valid["hand-over"], handoff: { ...handoff, ...(s === undefined ? {} : { summary: s }) } })],
+    [parseDataLayerMessage, (s?: string) => ({ ...valid["reply write-brief"], handoff: { ...handoff, ...(s === undefined ? {} : { summary: s }) } })],
+  ] as const) {
+    expect(parse(withSummary())).toMatchObject({ ok: true });
+    expect(parse(withSummary(summary))).toEqual({ ok: true, message: withSummary(summary) });
+    expect(parse(withSummary("x".repeat(MAX_HANDOFF_SUMMARY_LENGTH)))).toMatchObject({ ok: true });
+    for (const s of ["   ", "x".repeat(MAX_HANDOFF_SUMMARY_LENGTH + 1)]) expect(parse(withSummary(s))).toMatchObject({ ok: false, kind: "invalid" });
   }
 });
 

@@ -95,12 +95,18 @@ export const MAX_TASK_LENGTH = 4000;
 /** A spin-off's task: what the new session is to do, as the person handing over typed it. */
 const Task = z.string().trim().min(1).max(MAX_TASK_LENGTH);
 
+/** The longest summary a handoff carries (protocol 0.23.0): one or two short sentences. */
+export const MAX_HANDOFF_SUMMARY_LENGTH = 300;
+
 /**
  * What the receiver gets: the brief, and every repo pushed for it, each on the handoff's own branch,
  * `isoplan/handoff/<id>`. Repos that push to the same remote can't share one, so each after the
  * first has `isoplan/handoff/<id>--<its path, as lowercase letters, digits and dashes>`.
  * `task` (protocol 0.10.0): the handoff is a spin-off, a new task of its own for the new session,
  * and the brief is written for that task; without it, the new session carries on this work.
+ * `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
+ * written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
+ * send none.
  */
 export const HandoffSchema = z
   .object({
@@ -108,6 +114,7 @@ export const HandoffSchema = z
     brief: z.string().min(1),
     repos: z.array(HandoffRepoSchema).min(1),
     task: Task.optional(),
+    summary: z.string().trim().min(1).max(MAX_HANDOFF_SUMMARY_LENGTH).optional(),
   })
   .superRefine((handoff, context) => {
     handoff.repos.forEach((repo, i) => {

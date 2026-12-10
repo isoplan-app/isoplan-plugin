@@ -6683,12 +6683,16 @@ const Task = string().trim().min(1).max(4e3);
 * first has `isoplan/handoff/<id>--<its path, as lowercase letters, digits and dashes>`.
 * `task` (protocol 0.10.0): the handoff is a spin-off, a new task of its own for the new session,
 * and the brief is written for that task; without it, the new session carries on this work.
+* `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
+* written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
+* send none.
 */
 const HandoffSchema = object({
 	id: HandoffId,
 	brief: string().min(1),
 	repos: array(HandoffRepoSchema).min(1),
-	task: Task.optional()
+	task: Task.optional(),
+	summary: string().trim().min(1).max(300).optional()
 }).superRefine((handoff, context) => {
 	handoff.repos.forEach((repo, i) => {
 		const own = `isoplan/handoff/${handoff.id}`;
