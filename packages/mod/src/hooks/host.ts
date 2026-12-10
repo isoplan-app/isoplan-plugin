@@ -105,9 +105,9 @@ export type RenderNode = unknown;
 /** The elements the band draws with, from `$.ui.resolve(e)`: each a constructor from props, children among them. */
 export interface Elements {
   Box(props: { key?: string; flexDirection?: "row" | "column"; children?: RenderNode[] }): RenderNode;
-  Text(props: { dimColor?: boolean; children?: RenderNode[] }): RenderNode;
+  Text(props: { dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
   /** `hotkey`: a digit that presses it from an empty prompt, or a letter while the band has the focus. `plain`: drawn as `1: label`, the hotkey shown. */
-  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; onPress(): void }): RenderNode;
+  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;
 }
 

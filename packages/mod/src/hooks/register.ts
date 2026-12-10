@@ -193,7 +193,7 @@ import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEsca
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
-import { bandRows, elsewhereText, MAX_HOTKEY, OK_LABEL, OK_WORDS, pressText, REJECT_LABEL, REJECT_WORDS, rejectedText, REJECTING_TEXT, rejectionWords, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, TAKE_WORDS, takeCommandText, takeText, TAKING_TEXT } from "./band.js";
+import { bandRows, CONFIRM_REJECT_LABEL, elsewhereText, KEEP_LABEL, MAX_HOTKEY, OK_LABEL, REJECT_CONFIRM_MS, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeCommandText, takeText, TAKING_TEXT } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -276,6 +276,7 @@ let noticesKnown = false; // this session id's notices came: the band no longer 
 let runnerHeld = false; // the runner won't start (held off, or not installed): the band says nothing of it
 const taking = new Set<string>(); // the take codes the band's Take it is taking now
 const rejecting = new Set<string>(); // the handovers the band's Reject is rejecting now
+const confirmingRejects = new Map<string, { cancel(): void }>(); // the handovers whose row asks whether to reject them, each with its timeout
 // The handovers this person made that were rejected, sent to this session, until its person clicks OK, by id (isoplan-app#469).
 const rejections = new Map<string, HandoverRejectedLine>();
 // This session id has had a turn of the main loop, or a tool call: the band no longer offers to take a handover here.
@@ -668,6 +669,8 @@ async function run($: Host): Promise<void> {
       rejections.clear();
       taking.clear();
       rejecting.clear();
+      for (const timeout of confirmingRejects.values()) timeout.cancel();
+      confirmingRejects.clear();
       redraw($);
       notes.clear();
       reports.clear();
@@ -997,10 +1000,12 @@ function redraw($: Host): void {
 }
 
 // The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
-// A row pressed reads Taking… or Rejecting… until what came of it. The buttons are numbered 1 to 9 in
-// order across the rows, each drawn with its digit (`1: Take it`), which a bare digit in an empty
-// prompt presses; on the terminal's main screen each row says which digit does what, or, past the
-// ninth button, which command takes it.
+// The buttons are numbered 1 to 9 in order across the rows, each drawn with its digit (`1: Take it`),
+// which a bare digit in an empty prompt presses. A take row reads Take it (bold), See summary, then
+// reject (dim): its reject asks first, the row becoming the question, whose Yes takes reject's digit
+// and No, Take it's. A row asking, or being taken or rejected, keeps its digits, so no digit moves to
+// another action under a second press. On the terminal's main screen a take row past the ninth
+// button names the command that takes it.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
   const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({ ...w, server }))), rejected: [...rejections.values()] });
   if (e.props.hasSurvey || !rows.length) return next(e);
@@ -1017,37 +1022,45 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
       return Box({
         key: `rejected-${row.id}`,
         flexDirection: "row",
-        children: [
-          Text({ children: [rejectedText(row)] }),
-          Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(ok), onPress: () => void (rejections.delete(row.id), redraw($)) }),
-          ...(mainScreen && ok ? [Text({ dimColor: true, children: [pressText([[ok, OK_WORDS]])] })] : []),
-        ],
+        children: [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(ok), onPress: () => void (rejections.delete(row.id), redraw($)) })],
       });
     }
-    const summary = row.link ? [Text({ children: [" ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : [];
-    const pending = taking.has(row.code) ? TAKING_TEXT : row.id && rejecting.has(row.id) ? REJECTING_TEXT : null;
-    if (pending) {
-      // A row being taken or rejected keeps its digits, so the others' don't move under a second press.
-      digit();
-      if (row.rejectable && row.id) digit();
-      return Box({ key: `handover-${row.code}`, flexDirection: "row", children: [Text({ children: [takeText(row)] }), Text({ dimColor: true, children: [pending] }), ...summary] });
-    }
-    const rejectable = !!(row.rejectable && row.id);
+    const id = row.rejectable ? row.id : undefined;
     const take = digit();
-    const reject = rejectable ? digit() : undefined;
-    return Box({
-      key: `handover-${row.code}`,
-      flexDirection: "row",
-      children: [
-        Text({ children: [takeText(row)] }),
-        Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(take), onPress: () => void takeHere($, row.code) }),
-        ...(rejectable ? [Text({ children: [" "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, ...numbered(reject), onPress: () => void rejectHere($, row.id!) })] : []),
-        ...summary,
-        ...(mainScreen ? [Text({ dimColor: true, children: [take ? pressText([[take, TAKE_WORDS], ...(reject ? [[reject, REJECT_WORDS] as const] : [])]) : takeCommandText(row.code)] })] : []),
-      ],
-    });
+    const reject = id ? digit() : undefined;
+    const handoverRow = (children: RenderNode[]) => Box({ key: `handover-${row.code}`, flexDirection: "row", children });
+    const summary = row.link ? [Text({ children: [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : [];
+    const pending = taking.has(row.code) ? TAKING_TEXT : id && rejecting.has(id) ? REJECTING_TEXT : null;
+    if (pending) return handoverRow([Text({ children: [takeText(row)] }), Text({ dimColor: true, children: [pending] }), ...summary]);
+    if (id && confirmingRejects.has(id))
+      return handoverRow([
+        Text({ children: [rejectQuestionText(row)] }),
+        Button({ key: `confirm-reject-${row.code}`, label: CONFIRM_REJECT_LABEL, ...numbered(reject), onPress: () => void (endRejectQuestion($, id), rejectHere($, id)) }),
+        Text({ children: [" · "] }),
+        Button({ key: `keep-${row.code}`, label: KEEP_LABEL, ...numbered(take), onPress: () => endRejectQuestion($, id) }),
+      ]);
+    return handoverRow([
+      Text({ children: [takeText(row)] }),
+      Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(take), children: [Text({ bold: true, children: [TAKE_LABEL] })], onPress: () => void takeHere($, row.code) }),
+      ...summary,
+      ...(id ? [Text({ children: [" · "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, dimColor: true, ...numbered(reject), onPress: () => askToReject($, id) })] : []),
+      ...(mainScreen && !take ? [Text({ dimColor: true, children: [takeCommandText(row.code)] })] : []),
+    ]);
   });
   return Box({ flexDirection: "column", children: drawn });
+}
+
+// The band's reject: the row asks whether to reject the handover, until Yes, No, or REJECT_CONFIRM_MS.
+function askToReject($: Host, id: string): void {
+  if (confirmingRejects.has(id)) return;
+  confirmingRejects.set(id, $.clock.after(REJECT_CONFIRM_MS, () => endRejectQuestion($, id)));
+  redraw($);
+}
+
+// The row's question goes: its buttons come back, or Rejecting… once Yes went on.
+function endRejectQuestion($: Host, id: string): void {
+  confirmingRejects.get(id)?.cancel();
+  if (confirmingRejects.delete(id)) redraw($);
 }
 
 // The band's Take it: the runner takes the handover here as Accept on its page does, checks and all.

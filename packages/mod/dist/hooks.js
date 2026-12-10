@@ -485,21 +485,22 @@ const rejectionWords = (row) => `${row.by} rejected your handover in ${row.repo}
 /** Before the row's OK. */
 const rejectedText = (row) => `${rejectionWords(row)} · `;
 const TAKE_LABEL = "Take it";
-const REJECT_LABEL = "Reject";
+/** Last on its row, lowercase and dim: the secondary action, which asks again before it rejects. */
+const REJECT_LABEL = "reject";
 const SUMMARY_LABEL = "See summary";
 /** In place of a row's buttons once pressed, until what came of it. */
 const TAKING_TEXT = "Taking…";
 const REJECTING_TEXT = "Rejecting…";
-/** What pressing each button does, after its digit in the main screen's hint. */
-const TAKE_WORDS = "to take it";
-const REJECT_WORDS = "to reject it";
-const OK_WORDS = "for OK";
+/** A row's reject asks first: its row becomes this question, which goes back by itself after REJECT_CONFIRM_MS. */
+const rejectQuestionText = (row) => `Reject the handover from ${row.from}? `;
+const CONFIRM_REJECT_LABEL = "Yes, reject";
+const KEEP_LABEL = "No, keep it";
+const REJECT_CONFIRM_MS = 1e4;
 /**
-* After a row's buttons on the terminal's main screen, where a click never reaches Claude Code (it
-* turns the mouse on only in its fullscreen layout): the digits that press them, or, for a take row
-* past the ninth button, the command that takes it.
+* After a take row's buttons on the terminal's main screen, where a click never reaches Claude Code
+* (it turns the mouse on only in its fullscreen layout), when the row is past the ninth button and so
+* has no digit: the command that takes it.
 */
-const pressText = (keys) => ` · press ${keys.map(([digit, words]) => `${digit} ${words}`).join(", ")}`;
 const takeCommandText = (code) => ` · or type /isoplan:take ${code}`;
 //#endregion
 //#region src/hooks/register.ts
@@ -549,6 +550,7 @@ let noticesKnown = false;
 let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
 const rejecting = /* @__PURE__ */ new Set();
+const confirmingRejects = /* @__PURE__ */ new Map();
 const rejections = /* @__PURE__ */ new Map();
 let turned = false;
 const expertRights = /* @__PURE__ */ new Map();
@@ -915,6 +917,8 @@ async function run($) {
 			rejections.clear();
 			taking.clear();
 			rejecting.clear();
+			for (const timeout of confirmingRejects.values()) timeout.cancel();
+			confirmingRejects.clear();
 			redraw($);
 			notes.clear();
 			reports.clear();
@@ -1272,72 +1276,88 @@ function band($, e, next) {
 				return Box({
 					key: `rejected-${row.id}`,
 					flexDirection: "row",
-					children: [
-						Text({ children: [rejectedText(row)] }),
-						Button({
-							key: `ok-${row.id}`,
-							label: "OK",
-							...numbered(ok),
-							onPress: () => void (rejections.delete(row.id), redraw($))
-						}),
-						...mainScreen && ok ? [Text({
-							dimColor: true,
-							children: [pressText([[ok, OK_WORDS]])]
-						})] : []
-					]
+					children: [Text({ children: [rejectedText(row)] }), Button({
+						key: `ok-${row.id}`,
+						label: "OK",
+						...numbered(ok),
+						onPress: () => void (rejections.delete(row.id), redraw($))
+					})]
 				});
 			}
-			const summary = row.link ? [Text({ children: [" ", Link({
+			const id = row.rejectable ? row.id : void 0;
+			const take = digit();
+			const reject = id ? digit() : void 0;
+			const handoverRow = (children) => Box({
+				key: `handover-${row.code}`,
+				flexDirection: "row",
+				children
+			});
+			const summary = row.link ? [Text({ children: [" · ", Link({
 				href: row.link,
 				label: SUMMARY_LABEL
 			})] })] : [];
-			const pending = taking.has(row.code) ? TAKING_TEXT : row.id && rejecting.has(row.id) ? REJECTING_TEXT : null;
-			if (pending) {
-				digit();
-				if (row.rejectable && row.id) digit();
-				return Box({
-					key: `handover-${row.code}`,
-					flexDirection: "row",
-					children: [
-						Text({ children: [takeText(row)] }),
-						Text({
-							dimColor: true,
-							children: [pending]
-						}),
-						...summary
-					]
-				});
-			}
-			const rejectable = !!(row.rejectable && row.id);
-			const take = digit();
-			const reject = rejectable ? digit() : void 0;
-			return Box({
-				key: `handover-${row.code}`,
-				flexDirection: "row",
-				children: [
-					Text({ children: [takeText(row)] }),
-					Button({
-						key: `take-${row.code}`,
-						label: TAKE_LABEL,
-						variant: "primary",
-						...numbered(take),
-						onPress: () => void takeHere($, row.code)
-					}),
-					...rejectable ? [Text({ children: [" "] }), Button({
-						key: `reject-${row.code}`,
-						label: REJECT_LABEL,
-						...numbered(reject),
-						onPress: () => void rejectHere($, row.id)
-					})] : [],
-					...summary,
-					...mainScreen ? [Text({
-						dimColor: true,
-						children: [take ? pressText([[take, TAKE_WORDS], ...reject ? [[reject, REJECT_WORDS]] : []]) : takeCommandText(row.code)]
-					})] : []
-				]
-			});
+			const pending = taking.has(row.code) ? TAKING_TEXT : id && rejecting.has(id) ? REJECTING_TEXT : null;
+			if (pending) return handoverRow([
+				Text({ children: [takeText(row)] }),
+				Text({
+					dimColor: true,
+					children: [pending]
+				}),
+				...summary
+			]);
+			if (id && confirmingRejects.has(id)) return handoverRow([
+				Text({ children: [rejectQuestionText(row)] }),
+				Button({
+					key: `confirm-reject-${row.code}`,
+					label: CONFIRM_REJECT_LABEL,
+					...numbered(reject),
+					onPress: () => void (endRejectQuestion($, id), rejectHere($, id))
+				}),
+				Text({ children: [" · "] }),
+				Button({
+					key: `keep-${row.code}`,
+					label: KEEP_LABEL,
+					...numbered(take),
+					onPress: () => endRejectQuestion($, id)
+				})
+			]);
+			return handoverRow([
+				Text({ children: [takeText(row)] }),
+				Button({
+					key: `take-${row.code}`,
+					label: TAKE_LABEL,
+					variant: "primary",
+					...numbered(take),
+					children: [Text({
+						bold: true,
+						children: [TAKE_LABEL]
+					})],
+					onPress: () => void takeHere($, row.code)
+				}),
+				...summary,
+				...id ? [Text({ children: [" · "] }), Button({
+					key: `reject-${row.code}`,
+					label: REJECT_LABEL,
+					dimColor: true,
+					...numbered(reject),
+					onPress: () => askToReject($, id)
+				})] : [],
+				...mainScreen && !take ? [Text({
+					dimColor: true,
+					children: [takeCommandText(row.code)]
+				})] : []
+			]);
 		})
 	});
+}
+function askToReject($, id) {
+	if (confirmingRejects.has(id)) return;
+	confirmingRejects.set(id, $.clock.after(REJECT_CONFIRM_MS, () => endRejectQuestion($, id)));
+	redraw($);
+}
+function endRejectQuestion($, id) {
+	confirmingRejects.get(id)?.cancel();
+	if (confirmingRejects.delete(id)) redraw($);
 }
 async function takeHere($, code) {
 	if (taking.has(code)) return;
