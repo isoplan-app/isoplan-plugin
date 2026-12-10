@@ -93,9 +93,9 @@ export interface OwnerMessageLine {
  * What an owner-message's file holds: whether the message entered the session, `queued` when it
  * waits for the running turn (or an earlier message) to end, or why it didn't: `no-submit`, this
  * Claude Code build can't take one from a plugin; `ended`, the session has moved on; `dropped`,
- * Claude Code didn't let it in.
+ * Claude Code didn't let it in, with its own words for why (`why`) when it gave any, for the log.
  */
-export type MessageTaken = { taken: true; queued?: true } | { taken: false; reason: "no-submit" | "ended" | "dropped" };
+export type MessageTaken = { taken: true; queued?: true } | { taken: false; reason: "no-submit" | "ended" | "dropped"; why?: string };
 
 /**
  * The handovers waiting for this session's person from one office (isoplan-app#466), the whole list

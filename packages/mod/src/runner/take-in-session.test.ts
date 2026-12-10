@@ -9,8 +9,8 @@ import { createTakeInSession, handoverPageLink } from "./take-in-session.js";
 
 const SESSION = "0b9f3c1e-2d4a-4e8b-9c7d-5a6b7c8d9e0f";
 
-// A registered hooks module that takes each owner-message as it comes, or says it can't take messages.
-function hooks(messages: boolean, sent: DataLayerLine[], cwd = "C:/w/shop"): Hooked {
+// A registered hooks module that says `word` of each owner-message as it comes (took it, unless given), or says it can't take messages.
+function hooks(messages: boolean, sent: DataLayerLine[], cwd = "C:/w/shop", word: object = { taken: true }): Hooked {
   return {
     session: SESSION,
     cwd,
@@ -25,7 +25,7 @@ function hooks(messages: boolean, sent: DataLayerLine[], cwd = "C:/w/shop"): Hoo
     closed: new Promise(() => {}),
     send: (line) => {
       sent.push(line);
-      if (line.type === "owner-message") void fs.writeFile(line.file, JSON.stringify({ taken: true }));
+      if (line.type === "owner-message") void fs.writeFile(line.file, JSON.stringify(word));
     },
   };
 }
@@ -36,7 +36,7 @@ test("the handover page's link is the office's, keyed for that session alone", (
   expect(handoverPageLink("wss://office.example/data-layer", "h1", "s1", "secret-of-h1")).toBeNull();
 });
 
-test("Accept submits /isoplan:take as the session's next turn, only for a session open here, a handover waiting for this person, a session that takes messages and a folder with nothing uncommitted", async () => {
+test("Accept runs /isoplan:take as the session's next turn, only for a session open here, a handover waiting for this person, a session that takes messages and a folder with nothing uncommitted", async () => {
   const sent: DataLayerLine[] = [];
   let open: Hooked | null = hooks(true, sent);
   const take = createTakeInSession({
@@ -58,4 +58,18 @@ test("Accept submits /isoplan:take as the session's next turn, only for a sessio
   open = hooks(true, sent, "C:/w/dirty");
   expect(await take(SESSION, "K4P9-2QXA")).toEqual({ problem: "C:/w/dirty has uncommitted changes." });
   expect(sent).toHaveLength(1);
+});
+
+test("a take the session's Claude Code didn't let in says so on the page, and the runner logs Claude Code's words for why (isoplan-app#469)", async () => {
+  const logged: string[] = [];
+  const take = createTakeInSession({
+    hooked: () => hooks(true, [], "C:/w/shop", { taken: false, reason: "dropped", why: "unknown command isoplan:take" }),
+    dir: path.join(tempRoot(), "takes"),
+    isWaiting: () => true,
+    uncommitted: async () => null,
+    log: (text) => void logged.push(text),
+    sleep: () => new Promise((r) => setTimeout(r, 5)),
+  });
+  expect(await take(SESSION, "K4P9-2QXA")).toEqual({ problem: "Claude Code didn't let the take into the session: type /isoplan:take K4P9-2QXA in it." });
+  expect(logged).toEqual([`handover K4P9-2QXA wasn't taken in session ${SESSION}: dropped (Claude Code said: unknown command isoplan:take)`]);
 });

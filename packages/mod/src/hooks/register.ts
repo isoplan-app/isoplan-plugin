@@ -162,7 +162,10 @@
 // Claude Code build that has $.prompt.submit (SUBMIT_SINCE on, by $.session.version) starts the pipe's
 // end with `--messages`, so only its session says on the floor that it takes messages. Whether each
 // went in, or waits its turn (it hasn't gone in after SUBMIT_WAIT_MS), or why not, goes back through
-// the file the line names. One for a session id the process has left (a /clear) is not submitted.
+// the file the line names, with Claude Code's words when it didn't let it in. One for a session id
+// the process has left (a /clear) is not submitted. One that is a slash command (a handover's
+// `/isoplan:take <code>`) runs with $.command.run, as the person typing it would: Claude Code refuses a
+// plugin's prompt that begins with a slash.
 //
 // The band above the prompt (`AbovePrompt`, isoplan-app#469) shows this session's notices from the
 // moment it starts, before any prompt: the status line can't, since its office parts come only once
@@ -174,7 +177,7 @@
 // goes once it is taken, expires or is cancelled. A brand-new session in the handover's repo, which
 // hasn't had a turn of the main loop or a tool call since its id began, can take it there: Take it has
 // the runner take it as Accept on the office's page does (dist/ask.js --take: it checks the code still
-// waits and nothing tracked is uncommitted, then submits `/isoplan:take <code>` here as an
+// waits and nothing tracked is uncommitted, then runs `/isoplan:take <code>` here from an
 // owner-message line), and See summary links to that page (runner/take-in-session.ts). Any other
 // session says to start a new session in that repo to take it, one row for each person and repo, and
 // See summary there links to the handover's page by its id alone, which needs a sign-in. A take that
@@ -579,27 +582,30 @@ function ownerMessage($: Host, line: OwnerMessageLine): void {
   const waiting = $.clock.after(SUBMIT_WAIT_MS, () => say({ taken: true, queued: true }));
   const end = (taken: MessageTaken) => {
     waiting.cancel();
-    if (said && !taken.taken) $.ui.log(`isoplan: a message from the floor that was waiting its turn wasn't sent (${taken.reason})`, { to: "debug" });
+    if (said && !taken.taken) $.ui.log(`isoplan: a message from the floor that was waiting its turn wasn't sent (${taken.reason}${taken.why ? `: ${taken.why}` : ""})`, { to: "debug" });
     say(taken);
   };
+  const dropped = (why: string): MessageTaken => {
+    $.ui.log("isoplan: Claude Code didn't let a message from the floor in: " + why, { to: "debug" });
+    return { taken: false, reason: "dropped", why };
+  };
+  // A slash command (a handover's `/isoplan:take <code>`) runs as the person typing it would: Claude
+  // Code refuses a plugin's prompt that begins with a slash, consent or not.
+  const command = /^\/(\S+)\s*([\s\S]*)$/.exec(line.text.trim());
   submitting = submitting.then(async () => {
     if ((await $.session.id().catch(() => null)) !== line.session) return end({ taken: false, reason: "ended" });
     let submitted: Promise<{ drop?: string }>;
     try {
-      submitted = $.prompt!.submit!({ text: line.text, asUser: true }); // throws when the host has no submit
+      // Each throws when the host has none.
+      submitted = command ? $.command!.run!({ command: command[1]!, ...(command[2] ? { args: command[2] } : {}) }).then(() => ({})) : $.prompt!.submit!({ text: line.text, asUser: true });
     } catch {
       return end({ taken: false, reason: "no-submit" });
     }
     try {
       const r = await submitted;
-      if (r && typeof r.drop === "string") {
-        $.ui.log("isoplan: Claude Code didn't let a message from the floor in: " + r.drop, { to: "debug" });
-        return end({ taken: false, reason: "dropped" });
-      }
-      end({ taken: true });
+      end(r && typeof r.drop === "string" ? dropped(r.drop) : { taken: true });
     } catch (err) {
-      $.ui.log("isoplan: a message from the floor couldn't be submitted: " + message(err), { to: "debug" });
-      end({ taken: false, reason: "dropped" });
+      end(dropped(message(err)));
     }
   }).catch(() => {}); // one that failed never holds up the next
 }

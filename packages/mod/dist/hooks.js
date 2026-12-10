@@ -823,9 +823,18 @@ function ownerMessage($, line) {
 	}));
 	const end = (taken) => {
 		waiting.cancel();
-		if (said && !taken.taken) $.ui.log(`isoplan: a message from the floor that was waiting its turn wasn't sent (${taken.reason})`, { to: "debug" });
+		if (said && !taken.taken) $.ui.log(`isoplan: a message from the floor that was waiting its turn wasn't sent (${taken.reason}${taken.why ? `: ${taken.why}` : ""})`, { to: "debug" });
 		say(taken);
 	};
+	const dropped = (why) => {
+		$.ui.log("isoplan: Claude Code didn't let a message from the floor in: " + why, { to: "debug" });
+		return {
+			taken: false,
+			reason: "dropped",
+			why
+		};
+	};
+	const command = /^\/(\S+)\s*([\s\S]*)$/.exec(line.text.trim());
 	submitting = submitting.then(async () => {
 		if (await $.session.id().catch(() => null) !== line.session) return end({
 			taken: false,
@@ -833,7 +842,10 @@ function ownerMessage($, line) {
 		});
 		let submitted;
 		try {
-			submitted = $.prompt.submit({
+			submitted = command ? $.command.run({
+				command: command[1],
+				...command[2] ? { args: command[2] } : {}
+			}).then(() => ({})) : $.prompt.submit({
 				text: line.text,
 				asUser: true
 			});
@@ -845,20 +857,9 @@ function ownerMessage($, line) {
 		}
 		try {
 			const r = await submitted;
-			if (r && typeof r.drop === "string") {
-				$.ui.log("isoplan: Claude Code didn't let a message from the floor in: " + r.drop, { to: "debug" });
-				return end({
-					taken: false,
-					reason: "dropped"
-				});
-			}
-			end({ taken: true });
+			end(r && typeof r.drop === "string" ? dropped(r.drop) : { taken: true });
 		} catch (err) {
-			$.ui.log("isoplan: a message from the floor couldn't be submitted: " + message(err), { to: "debug" });
-			end({
-				taken: false,
-				reason: "dropped"
-			});
+			end(dropped(message(err)));
 		}
 	}).catch(() => {});
 }

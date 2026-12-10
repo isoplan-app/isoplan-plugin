@@ -74,14 +74,15 @@ export async function takenFrom(file: string, take: (file: string) => Promise<st
 // The hooks module's word, or null while there is none it could have meant.
 function parse(text: string | null): MessageTaken | null {
   if (text === null) return null;
-  let said: Partial<{ taken: unknown; queued: unknown; reason: unknown }>;
+  let said: Partial<{ taken: unknown; queued: unknown; reason: unknown; why: unknown }>;
   try {
     said = JSON.parse(text);
   } catch {
     return null;
   }
   if (said?.taken === true) return said.queued === true ? { taken: true, queued: true } : { taken: true };
-  if (said?.taken === false && (said.reason === "no-submit" || said.reason === "ended" || said.reason === "dropped")) return { taken: false, reason: said.reason };
+  if (said?.taken === false && (said.reason === "no-submit" || said.reason === "ended" || said.reason === "dropped"))
+    return { taken: false, reason: said.reason, ...(typeof said.why === "string" && said.why ? { why: said.why.slice(0, 500) } : {}) };
   return null;
 }
 
