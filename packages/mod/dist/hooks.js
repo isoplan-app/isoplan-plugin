@@ -490,12 +490,16 @@ const SUMMARY_LABEL = "See summary";
 /** In place of a row's buttons once pressed, until what came of it. */
 const TAKING_TEXT = "Taking…";
 const REJECTING_TEXT = "Rejecting…";
+/** What pressing each button does, after its digit in the main screen's hint. */
+const TAKE_WORDS = "to take it";
+const REJECT_WORDS = "to reject it";
+const OK_WORDS = "for OK";
 /**
 * After a row's buttons on the terminal's main screen, where a click never reaches Claude Code (it
-* turns the mouse on only in its fullscreen layout): how to press them from the keyboard, or, for a
-* take row without keys of its own, the command that takes it.
+* turns the mouse on only in its fullscreen layout): the digits that press them, or, for a take row
+* past the ninth button, the command that takes it.
 */
-const keysText = (keys) => ` · ctrl+x tab, then ${keys.join(" or ")}`;
+const pressText = (keys) => ` · press ${keys.map(([digit, words]) => `${digit} ${words}`).join(", ")}`;
 const takeCommandText = (code) => ` · or type /isoplan:take ${code}`;
 //#endregion
 //#region src/hooks/register.ts
@@ -1246,8 +1250,12 @@ function band($, e, next) {
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
 	const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
-	let takeKeys = true;
-	let okKey = true;
+	let pressed = 0;
+	const digit = () => pressed < 9 ? String(++pressed) : void 0;
+	const numbered = (hotkey) => hotkey ? {
+		hotkey,
+		plain: true
+	} : {};
 	return Box({
 		flexDirection: "column",
 		children: rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
@@ -1260,8 +1268,7 @@ function band($, e, next) {
 				label: SUMMARY_LABEL
 			})] : []] });
 			if (row.kind === "rejected") {
-				const keyed = okKey;
-				okKey = false;
+				const ok = digit();
 				return Box({
 					key: `rejected-${row.id}`,
 					flexDirection: "row",
@@ -1270,12 +1277,12 @@ function band($, e, next) {
 						Button({
 							key: `ok-${row.id}`,
 							label: "OK",
-							...keyed ? { hotkey: "o" } : {},
+							...numbered(ok),
 							onPress: () => void (rejections.delete(row.id), redraw($))
 						}),
-						...mainScreen && keyed ? [Text({
+						...mainScreen && ok ? [Text({
 							dimColor: true,
-							children: [keysText(["o"])]
+							children: [pressText([[ok, OK_WORDS]])]
 						})] : []
 					]
 				});
@@ -1285,21 +1292,25 @@ function band($, e, next) {
 				label: SUMMARY_LABEL
 			})] })] : [];
 			const pending = taking.has(row.code) ? TAKING_TEXT : row.id && rejecting.has(row.id) ? REJECTING_TEXT : null;
-			if (pending) return Box({
-				key: `handover-${row.code}`,
-				flexDirection: "row",
-				children: [
-					Text({ children: [takeText(row)] }),
-					Text({
-						dimColor: true,
-						children: [pending]
-					}),
-					...summary
-				]
-			});
-			const keyed = takeKeys;
-			takeKeys = false;
+			if (pending) {
+				digit();
+				if (row.rejectable && row.id) digit();
+				return Box({
+					key: `handover-${row.code}`,
+					flexDirection: "row",
+					children: [
+						Text({ children: [takeText(row)] }),
+						Text({
+							dimColor: true,
+							children: [pending]
+						}),
+						...summary
+					]
+				});
+			}
 			const rejectable = !!(row.rejectable && row.id);
+			const take = digit();
+			const reject = rejectable ? digit() : void 0;
 			return Box({
 				key: `handover-${row.code}`,
 				flexDirection: "row",
@@ -1309,19 +1320,19 @@ function band($, e, next) {
 						key: `take-${row.code}`,
 						label: TAKE_LABEL,
 						variant: "primary",
-						...keyed ? { hotkey: "t" } : {},
+						...numbered(take),
 						onPress: () => void takeHere($, row.code)
 					}),
 					...rejectable ? [Text({ children: [" "] }), Button({
 						key: `reject-${row.code}`,
 						label: REJECT_LABEL,
-						...keyed ? { hotkey: "r" } : {},
+						...numbered(reject),
 						onPress: () => void rejectHere($, row.id)
 					})] : [],
 					...summary,
 					...mainScreen ? [Text({
 						dimColor: true,
-						children: [keyed ? keysText(rejectable ? ["t", "r"] : ["t"]) : takeCommandText(row.code)]
+						children: [take ? pressText([[take, TAKE_WORDS], ...reject ? [[reject, REJECT_WORDS]] : []]) : takeCommandText(row.code)]
 					})] : []
 				]
 			});
