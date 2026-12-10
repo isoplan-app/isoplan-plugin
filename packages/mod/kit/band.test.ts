@@ -41,9 +41,9 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100 } as never })
     for (let i = 0; i < 20 && !(await ui.find({ key: 'ok-h2' })); i++) await clock.settle()
 
-    expect((await ui.find({ key: 'take-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Take it', hotkey: 't' })
-    expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Reject', hotkey: 'r' })
-    expect((await ui.find({ key: 'ok-h2' }))?.props).toMatchObject({ label: 'OK', hotkey: 'o' })
+    expect((await ui.find({ key: 'take-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Take it', hotkey: '1', plain: true })
+    expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Reject', hotkey: '2', plain: true })
+    expect((await ui.find({ key: 'ok-h2' }))?.props).toMatchObject({ label: 'OK', hotkey: '3', plain: true })
 
     await ui.press({ key: 'take-K4P9-2QXA' })
     await ui.press({ key: 'reject-K4P9-2QXA' })

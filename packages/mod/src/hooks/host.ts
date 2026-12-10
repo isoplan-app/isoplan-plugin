@@ -106,8 +106,8 @@ export type RenderNode = unknown;
 export interface Elements {
   Box(props: { key?: string; flexDirection?: "row" | "column"; children?: RenderNode[] }): RenderNode;
   Text(props: { dimColor?: boolean; children?: RenderNode[] }): RenderNode;
-  /** `hotkey`: one lowercase letter that presses it while the band has the focus (ctrl+x tab, or a click where clicks reach it). */
-  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; onPress(): void }): RenderNode;
+  /** `hotkey`: a digit that presses it from an empty prompt, or a letter while the band has the focus. `plain`: drawn as `1: label`, the hotkey shown. */
+  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;
 }
 
