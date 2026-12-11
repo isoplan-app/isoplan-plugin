@@ -98,6 +98,12 @@ const Task = z.string().trim().min(1).max(MAX_TASK_LENGTH);
 /** The longest summary a handoff carries (protocol 0.23.0): one or two short sentences. */
 export const MAX_HANDOFF_SUMMARY_LENGTH = 300;
 
+/** The longest title a handoff carries (protocol 0.25.0): one to four plain words. */
+export const MAX_HANDOFF_TITLE_LENGTH = 40;
+
+/** A handoff's title for people: one to four plain words naming the work, such as "Refund button". */
+const HandoffTitle = z.string().trim().min(1).max(MAX_HANDOFF_TITLE_LENGTH);
+
 /** The longest reason a handover's receiver may give for rejecting it (isoplan-app#469). */
 export const MAX_REJECT_REASON_LENGTH = 300;
 
@@ -109,7 +115,9 @@ export const MAX_REJECT_REASON_LENGTH = 300;
  * and the brief is written for that task; without it, the new session carries on this work.
  * `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
  * written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
- * send none.
+ * send none. `title` (protocol 0.25.0): one to four plain words naming the work, for people, where
+ * a handover is shown in one line (Claude Code's band, the floor's card, its page's heading). Older
+ * plugins send none.
  */
 export const HandoffSchema = z
   .object({
@@ -118,6 +126,7 @@ export const HandoffSchema = z
     repos: z.array(HandoffRepoSchema).min(1),
     task: Task.optional(),
     summary: z.string().trim().min(1).max(MAX_HANDOFF_SUMMARY_LENGTH).optional(),
+    title: HandoffTitle.optional(),
   })
   .superRefine((handoff, context) => {
     handoff.repos.forEach((repo, i) => {
@@ -2737,7 +2746,8 @@ export const AskRightsMessageSchema = z.object({
  * each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
  * that key opens the page, and takes the handover there, for that session alone, while it waits;
  * and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
- * changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+ * changes in those (older servers leave it out); and `title` (protocol 0.25.0), the handoff's title, when
+ * it has one. `given`: made from one of their sessions, open (being written, held or offered) or taken
  * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
  * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
  * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
@@ -2760,6 +2770,7 @@ export const HandoversMessageSchema = z.object({
         linkSecret: z.string().min(16).max(200),
         task: z.boolean(),
         repos: z.array(HandoffRepoSchema.pick({ path: true, remote: true })).max(100).optional(),
+        title: HandoffTitle.optional(),
       }),
     )
     .max(500),

@@ -4,7 +4,7 @@ Write the handoff brief now, for {{to}}, who is starting a new task of its own. 
 
 Write the brief for that task, not a summary of this work. Keep it to short pointers, about 10 lines at most: {{to}} investigates the code for itself.
 
-Start with a summary for people, on a line of its own: "Summary: " and one or two short, direct sentences saying what {{to}} will be doing on the new task. Write it for someone who has never seen the code or worked with agents: plain words, no file paths, branch names, code or jargon, such as "Summary: Finish the refund button on the orders page. Its design is agreed; its tests are still to write." People read it on the floor and the handover's page; it never replaces the brief. Then a blank line, then the brief.
+Start with a title for people, on a line of its own: "Title: " and one to four plain words naming the new task, with no jargon, such as "Title: Refund button". People see it wherever the handover is shown in one line. Then, on the next line, a summary for people, on a line of its own: "Summary: " and one or two short, direct sentences saying what {{to}} will be doing on the new task. Write it for someone who has never seen the code or worked with agents: plain words, no file paths, branch names, code or jargon, such as "Summary: Finish the refund button on the orders page. Its design is agreed; its tests are still to write." People read it on the floor and the handover's page; it never replaces the brief. Then a blank line, then the brief.
 
 Give only what the task needs:
 - The goal of the task, as it relates to this work.

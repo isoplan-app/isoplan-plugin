@@ -198,7 +198,7 @@ import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEsca
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
-import { BACK_LABEL, bandRows, CONFIRM_REJECT_LABEL, elsewhereText, KEEP_LABEL, MAX_HOTKEY, OK_LABEL, REJECT_CONFIRM_MS, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, REMIND_LATER_HOTKEY, REMIND_LATER_LABEL, REMIND_MENU_MS, remindLaterChoices, remindMenuText, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeCommandText, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { BACK_LABEL, bandRows, CONFIRM_REJECT_LABEL, elsewhereText, KEEP_LABEL, MAX_HOTKEY, NEXT_HOTKEY, NEXT_LABEL, OK_LABEL, PREVIOUS_HOTKEY, PREVIOUS_LABEL, REJECT_CONFIRM_MS, REJECT_HOTKEY, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, REMIND_LATER_HOTKEY, REMIND_LATER_LABEL, REMIND_MENU_MS, remindLaterChoices, remindMenuText, STARTING_TEXT, SUMMARY_LABEL, TAKE_HOTKEY, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -285,6 +285,8 @@ const confirmingRejects = new Map<string, { cancel(): void }>(); // the handover
 let remindChoices: RemindLaterChoice[] = []; // the band's remind-me-later choices, from config.json: none offers no `0: later`
 let remindMenu: { ids: string[]; timeout: { cancel(): void } } | null = null; // the menu open in place of the band, for the handovers it showed
 const remindedLater = new Map<string, { cancel(): void }>(); // the handovers hidden here from a pick until its time, each with its wait
+// The handover the band shows of those this session can take, by take code, and where it was in their list: one that goes is followed by the next.
+let shownTake: { code: string; index: number } | null = null;
 // The handovers this person made that were rejected, sent to this session, until its person clicks OK, by id (isoplan-app#469).
 const rejections = new Map<string, HandoverRejectedLine>();
 // This session id has had a turn of the main loop, or a tool call: the band no longer offers to take a handover here.
@@ -685,6 +687,7 @@ async function run($: Host): Promise<void> {
       closeRemindMenu($);
       for (const wait of remindedLater.values()) wait.cancel();
       remindedLater.clear();
+      shownTake = null;
       redraw($);
       notes.clear();
       reports.clear();
@@ -1017,74 +1020,96 @@ function redraw($: Host): void {
   }
 }
 
-// The band above the prompt: a row for each handover waiting, or that Isoplan is starting, as many as the band takes; nothing while a survey holds it.
-// The buttons are numbered 1 to 9 in order across the rows, each drawn with its digit (`1: Take it`),
-// which a bare digit in an empty prompt presses. A take row reads Take it (bold), See summary, then
-// reject (dim): its reject asks first, the row becoming the question, whose Yes takes reject's digit
-// and No, Take it's. A row asking, or being taken or rejected, keeps its digits, so no digit moves to
-// another action under a second press. On the terminal's main screen a take row past the ninth
-// button names the command that takes it. The last handover row ends with `0: later`, which turns the
-// band into the remind-me-later menu alone: its choices numbered from 1, and `0: back`.
+// The band above the prompt (band.ts): the handovers this session can take, one at a time in two
+// rows, then a line for each person and repo whose handovers wait elsewhere, then the rejections of
+// this person's own; or that Isoplan is starting; nothing while a survey holds it. Each button is
+// drawn with its digit (`1: Take it`), which a bare digit in an empty prompt presses, and the digits
+// stay put while the handover shown asks whether to reject it, is taken or rejected, or asks when to
+// remind its person: reject's question puts Yes on reject's digit and No on Take it's, and the menu,
+// in place of the controls, hides the rejections, whose OKs would share its digits.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
   const waiting = [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({ ...w, server })));
   const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting, rejected: [...rejections.values()] });
   if (e.props.hasSurvey || !rows.length) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const numbered = (hotkey: string | undefined) => (hotkey ? { hotkey, plain: true as const } : {});
-  const menuIds = remindMenu?.ids.filter((id) => waiting.some((w) => w.id === id)) ?? [];
-  if (menuIds.length) {
-    const menu = [
-      Text({ children: [remindMenuText(menuIds.length)] }),
-      ...remindChoices.flatMap((choice, i) => [Button({ key: `remind-${i}`, label: choice.label, ...numbered(String(i + 1)), onPress: () => void remindLater($, menuIds, choice) }), Text({ children: [" · "] })]),
+  const between = () => Text({ children: [" · "] });
+  const line = (key: string, children: RenderNode[]) => Box({ key, flexDirection: "row", children });
+  const menuRow = (ids: string[]) =>
+    line("remind-menu", [
+      Text({ children: [remindMenuText(ids.length)] }),
+      ...remindChoices.flatMap((choice, i) => [Button({ key: `remind-${i}`, label: choice.label, ...numbered(String(i + 1)), onPress: () => void remindLater($, ids, choice) }), between()]),
       Button({ key: "remind-back", label: BACK_LABEL, ...numbered(REMIND_LATER_HOTKEY), onPress: () => closeRemindMenu($) }),
-    ];
-    return Box({ flexDirection: "column", children: [Box({ key: "remind-menu", flexDirection: "row", children: menu })] });
-  }
-  const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
-  let pressed = 0;
-  const digit = () => (pressed < MAX_HOTKEY ? String(++pressed) : undefined);
-  const shown = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length));
-  // `0: later` ends the last handover row, for every handover the band shows.
-  const remindable = remindChoices.length ? shown.flatMap((row) => (row.kind === "take" ? (row.id ? [row.id] : []) : row.kind === "elsewhere" ? row.ids : [])) : [];
-  const lastHandoverRow = remindable.length ? shown.findLastIndex((row) => row.kind === "take" || row.kind === "elsewhere") : -1;
-  const later = (i: number) =>
-    i === lastHandoverRow ? [Text({ children: [" · "] }), Button({ key: "remind-later", label: REMIND_LATER_LABEL, dimColor: true, ...numbered(REMIND_LATER_HOTKEY), onPress: () => openRemindMenu($, remindable) })] : [];
-  const drawn = shown.map((row, i) => {
-    if (row.kind === "starting") return Text({ dimColor: true, children: [STARTING_TEXT] });
+    ]);
+  const laterButton = (ids: string[]) => Button({ key: "remind-later", label: REMIND_LATER_LABEL, dimColor: true, ...numbered(REMIND_LATER_HOTKEY), onPress: () => openRemindMenu($, ids) });
+  const menuIds = remindMenu?.ids.filter((id) => waiting.some((w) => w.id === id)) ?? [];
+  const takes = rows.find((row) => row.kind === "takes")?.takes ?? [];
+  const shown = takes.length ? showing(takes) : null;
+  // A menu for handovers this session can't take stands in for the whole band.
+  if (menuIds.length && !shown) return Box({ flexDirection: "column", children: [menuRow(menuIds)] });
+  const menuHere = !!shown?.w.id && menuIds.includes(shown.w.id);
+  const used = new Set(shown ? [TAKE_HOTKEY, REJECT_HOTKEY, REMIND_LATER_HOTKEY, PREVIOUS_HOTKEY, NEXT_HOTKEY] : []);
+  const free = () => {
+    for (let d = 1; d <= MAX_HOTKEY; d++) if (!used.has(String(d))) return (used.add(String(d)), String(d));
+    return undefined;
+  };
+  const elsewhereIds = shown || !remindChoices.length ? [] : rows.flatMap((row) => (row.kind === "elsewhere" ? row.ids : []));
+  const lastElsewhere = elsewhereIds.length ? rows.findLastIndex((row) => row.kind === "elsewhere") : -1;
+  const drawn = rows.flatMap((row, i): RenderNode[] => {
+    if (row.kind === "starting") return [Text({ dimColor: true, children: [STARTING_TEXT] })];
     if (row.kind === "elsewhere")
-      return Box({ key: `elsewhere-${row.from}-${row.repo}`, flexDirection: "row", children: [Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] }), ...later(i)] });
+      return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] }), ...(i === lastElsewhere ? [between(), laterButton(elsewhereIds)] : [])])];
     if (row.kind === "rejected") {
-      const ok = digit();
-      return Box({
-        key: `rejected-${row.id}`,
-        flexDirection: "row",
-        children: [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(ok), onPress: () => void (rejections.delete(row.id), redraw($)) })],
-      });
+      if (menuHere) return [];
+      return [line(`rejected-${row.id}`, [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(free()), onPress: () => void (rejections.delete(row.id), redraw($)) })])];
     }
-    const id = row.rejectable ? row.id : undefined;
-    const take = digit();
-    const reject = id ? digit() : undefined;
-    const handoverRow = (children: RenderNode[]) => Box({ key: `handover-${row.code}`, flexDirection: "row", children });
-    const summary = row.link ? [Text({ children: [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] })] : [];
-    const pending = taking.has(row.code) ? TAKING_TEXT : id && rejecting.has(id) ? REJECTING_TEXT : null;
-    if (pending) return handoverRow([Text({ children: [takeText(row)] }), Text({ dimColor: true, children: [pending] }), ...summary, ...later(i)]);
+    const { w, at } = shown!;
+    const id = w.rejectable ? w.id : undefined;
+    const naming = line(`handover-${w.code}`, [Text({ children: [takeText(w, at + 1, takes.length)] }), ...(w.link ? [Text({ children: [" · ", Link({ href: w.link, label: SUMMARY_LABEL })] })] : [])]);
+    const controls = (children: RenderNode[]) => [naming, line(`controls-${w.code}`, children)];
+    const stepping =
+      takes.length > 1
+        ? [
+            between(),
+            Button({ key: "previous", label: PREVIOUS_LABEL, ...numbered(PREVIOUS_HOTKEY), onPress: () => step($, takes, at - 1) }),
+            between(),
+            Button({ key: "next", label: NEXT_LABEL, ...numbered(NEXT_HOTKEY), onPress: () => step($, takes, at + 1) }),
+          ]
+        : [];
+    if (menuHere) return [naming, menuRow([w.id!])];
+    const pending = taking.has(w.code) ? TAKING_TEXT : id && rejecting.has(id) ? REJECTING_TEXT : null;
+    if (pending) return controls([Text({ dimColor: true, children: [pending] }), ...stepping]);
     if (id && confirmingRejects.has(id))
-      return handoverRow([
-        Text({ children: [rejectQuestionText(row)] }),
-        Button({ key: `confirm-reject-${row.code}`, label: CONFIRM_REJECT_LABEL, ...numbered(reject), onPress: () => void (endRejectQuestion($, id), rejectHere($, id)) }),
-        Text({ children: [" · "] }),
-        Button({ key: `keep-${row.code}`, label: KEEP_LABEL, ...numbered(take), onPress: () => endRejectQuestion($, id) }),
+      return controls([
+        Text({ children: [rejectQuestionText(w)] }),
+        Button({ key: `confirm-reject-${w.code}`, label: CONFIRM_REJECT_LABEL, ...numbered(REJECT_HOTKEY), onPress: () => void (endRejectQuestion($, id), rejectHere($, id)) }),
+        between(),
+        Button({ key: `keep-${w.code}`, label: KEEP_LABEL, ...numbered(TAKE_HOTKEY), onPress: () => endRejectQuestion($, id) }),
       ]);
-    return handoverRow([
-      Text({ children: [takeText(row)] }),
-      Button({ key: `take-${row.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(take), children: [Text({ bold: true, children: [TAKE_LABEL] })], onPress: () => void takeHere($, row.code) }),
-      ...summary,
-      ...(id ? [Text({ children: [" · "] }), Button({ key: `reject-${row.code}`, label: REJECT_LABEL, dimColor: true, ...numbered(reject), onPress: () => askToReject($, id) })] : []),
-      ...(mainScreen && !take ? [Text({ dimColor: true, children: [takeCommandText(row.code)] })] : []),
-      ...later(i),
+    return controls([
+      Button({ key: `take-${w.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(TAKE_HOTKEY), children: [Text({ bold: true, children: [TAKE_LABEL] })], onPress: () => void takeHere($, w.code) }),
+      ...(id ? [between(), Button({ key: `reject-${w.code}`, label: REJECT_LABEL, dimColor: true, ...numbered(REJECT_HOTKEY), onPress: () => askToReject($, id) })] : []),
+      ...(w.id && remindChoices.length ? [between(), laterButton([w.id])] : []),
+      ...stepping,
     ]);
   });
-  return Box({ flexDirection: "column", children: drawn });
+  return Box({ flexDirection: "column", children: drawn.slice(0, Math.max(1, e.props.maxRows ?? drawn.length)) });
+}
+
+// The handover shown of those this session can take: the one shown before while it is still there,
+// whatever came meanwhile; else the one after it, which took its place (the first, after the last).
+function showing<T extends { code: string }>(takes: T[]): { w: T; at: number } {
+  let at = takes.findIndex((w) => w.code === shownTake?.code);
+  if (at < 0) at = (shownTake?.index ?? 0) % takes.length;
+  shownTake = { code: takes[at]!.code, index: at };
+  return { w: takes[at]!, at };
+}
+
+// Previous and next: the handover at `at` of those this session can take, round from either end.
+function step($: Host, takes: { code: string }[], at: number): void {
+  const i = (at + takes.length) % takes.length;
+  shownTake = { code: takes[i]!.code, index: i };
+  redraw($);
 }
 
 // The band's `0: later`: the band becomes the remind-me-later menu for the handovers it showed, until a pick, `0: back`, or REMIND_MENU_MS.

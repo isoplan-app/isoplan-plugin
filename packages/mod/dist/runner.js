@@ -6881,6 +6881,8 @@ const HandoffRepoSchema = object({
 });
 /** A spin-off's task: what the new session is to do, as the person handing over typed it. */
 const Task = string().trim().min(1).max(4e3);
+/** A handoff's title for people: one to four plain words naming the work, such as "Refund button". */
+const HandoffTitle = string().trim().min(1).max(40);
 /**
 * What the receiver gets: the brief, and every repo pushed for it, each on the handoff's own branch,
 * `isoplan/handoff/<id>`. Repos that push to the same remote can't share one, so each after the
@@ -6889,14 +6891,17 @@ const Task = string().trim().min(1).max(4e3);
 * and the brief is written for that task; without it, the new session carries on this work.
 * `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
 * written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
-* send none.
+* send none. `title` (protocol 0.25.0): one to four plain words naming the work, for people, where
+* a handover is shown in one line (Claude Code's band, the floor's card, its page's heading). Older
+* plugins send none.
 */
 const HandoffSchema = object({
 	id: HandoffId,
 	brief: string().min(1),
 	repos: array(HandoffRepoSchema).min(1),
 	task: Task.optional(),
-	summary: string().trim().min(1).max(300).optional()
+	summary: string().trim().min(1).max(300).optional(),
+	title: HandoffTitle.optional()
 }).superRefine((handoff, context) => {
 	handoff.repos.forEach((repo, i) => {
 		const own = `isoplan/handoff/${handoff.id}`;
@@ -9605,7 +9610,8 @@ const AskRightsMessageSchema = object({
 * each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
 * that key opens the page, and takes the handover there, for that session alone, while it waits;
 * and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
-* changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+* changes in those (older servers leave it out); and `title` (protocol 0.25.0), the handoff's title, when
+* it has one. `given`: made from one of their sessions, open (being written, held or offered) or taken
 * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
 * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
 * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
@@ -9628,7 +9634,8 @@ const HandoversMessageSchema = object({
 		repos: array(HandoffRepoSchema.pick({
 			path: true,
 			remote: true
-		})).max(100).optional()
+		})).max(100).optional(),
+		title: HandoffTitle.optional()
 	})).max(500),
 	given: array(object({
 		id: HandoffId,
@@ -17493,6 +17500,7 @@ async function openSessionSharing(o) {
 				const link = here ? handoverPageLink(server, w.id, session, w.linkSecret) : null;
 				return {
 					id: w.id,
+					...w.title && { title: w.title },
 					from: w.from,
 					code: w.code,
 					repo: w.project.split("/").pop() || w.project,
@@ -20740,6 +20748,20 @@ function splitSummary(text) {
 	};
 }
 //#endregion
+//#region src/handoff/title.ts
+/** The title the text opens with, and the text after its line; null when it opens with none. */
+function splitTitle(text) {
+	const match = /^\s*(?:\*\*)?title(?::\*\*|\*\*:|:)[ \t]*([^\r\n]*)(?:\r?\n|$)/i.exec(text);
+	if (!match) return {
+		title: null,
+		rest: text
+	};
+	return {
+		title: match[1].replace(/\s+/g, " ").trim() || null,
+		rest: text.slice(match[0].length)
+	};
+}
+//#endregion
 //#region src/runner/runner.ts
 /** A push that failed, with what the server is told; anything else thrown is told only that it failed. */
 var PushFailed = class extends Error {};
@@ -20837,6 +20859,7 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 		const cap = overCap(ledger.entries(now()), room, expected, now(), s);
 		let body;
 		let summary = null;
+		let title = null;
 		let isFallback = false;
 		let noClaude = false;
 		if (cap) {
@@ -20879,7 +20902,12 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 				isFallback = true;
 				noClaude = answered.kind === "no-claude";
 			} else {
-				const written = isBrief ? splitSummary(answered.text) : {
+				const titled = isBrief ? splitTitle(answered.text) : {
+					title: null,
+					rest: answered.text
+				};
+				if (titled.title && titled.title.length <= 40) title = titled.title;
+				const written = isBrief ? splitSummary(titled.rest) : {
 					summary: null,
 					brief: answered.text
 				};
@@ -20923,6 +20951,7 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 				handoff: {
 					id: request.handoff,
 					brief: body,
+					...title ? { title } : {},
 					...summary ? { summary } : {},
 					repos: pushed
 				},
@@ -20938,7 +20967,11 @@ function createRunner({ answerer, ledger, settings, prompts, scan, send, log, is
 			kind: "answer-question",
 			answer: body
 		});
-		const matched = await scan(summary ? `${summary}\n\n${body}` : body);
+		const matched = await scan([
+			title,
+			summary,
+			body
+		].filter(Boolean).join("\n\n"));
 		if (!matched) return reply();
 		log(`withheld the ${isBrief ? "brief" : "answer"} for ${id} in ${room}: it matches the secret pattern "${matched}"`);
 		if (released.delete(id)) {

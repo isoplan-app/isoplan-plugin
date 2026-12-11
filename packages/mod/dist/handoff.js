@@ -6734,6 +6734,8 @@ const HandoffRepoSchema = object({
 const MAX_TASK_LENGTH = 4e3;
 /** A spin-off's task: what the new session is to do, as the person handing over typed it. */
 const Task = string().trim().min(1).max(MAX_TASK_LENGTH);
+/** A handoff's title for people: one to four plain words naming the work, such as "Refund button". */
+const HandoffTitle = string().trim().min(1).max(40);
 /**
 * What the receiver gets: the brief, and every repo pushed for it, each on the handoff's own branch,
 * `isoplan/handoff/<id>`. Repos that push to the same remote can't share one, so each after the
@@ -6742,14 +6744,17 @@ const Task = string().trim().min(1).max(MAX_TASK_LENGTH);
 * and the brief is written for that task; without it, the new session carries on this work.
 * `summary` (protocol 0.23.0): what the receiver will be doing, in one or two plain sentences
 * written for people, where the brief is written for an agent (isoplan-app ADR 0017). Older plugins
-* send none.
+* send none. `title` (protocol 0.25.0): one to four plain words naming the work, for people, where
+* a handover is shown in one line (Claude Code's band, the floor's card, its page's heading). Older
+* plugins send none.
 */
 const HandoffSchema = object({
 	id: HandoffId,
 	brief: string().min(1),
 	repos: array(HandoffRepoSchema).min(1),
 	task: Task.optional(),
-	summary: string().trim().min(1).max(300).optional()
+	summary: string().trim().min(1).max(300).optional(),
+	title: HandoffTitle.optional()
 }).superRefine((handoff, context) => {
 	handoff.repos.forEach((repo, i) => {
 		const own = `isoplan/handoff/${handoff.id}`;
@@ -9444,7 +9449,8 @@ const AskRightsMessageSchema = object({
 * each session's link to the office's handover page (HMAC-SHA256 of the bare session id, base64url):
 * that key opens the page, and takes the handover there, for that session alone, while it waits;
 * and `repos`, the path and remote of each repo it checks out, so the runner refuses a take only for
-* changes in those (older servers leave it out). `given`: made from one of their sessions, open (being written, held or offered) or taken
+* changes in those (older servers leave it out); and `title` (protocol 0.25.0), the handoff's title, when
+* it has one. `given`: made from one of their sessions, open (being written, held or offered) or taken
 * (`takenAt`), so the runner keeps that session askable while its handover is open and for a while
 * after it is taken. `took`: taken into one of their sessions, with whether that session may ask the
 * room now, so a session the runner doesn't report (session sharing off) still hears its ask rights.
@@ -9467,7 +9473,8 @@ const HandoversMessageSchema = object({
 		repos: array(HandoffRepoSchema.pick({
 			path: true,
 			remote: true
-		})).max(100).optional()
+		})).max(100).optional(),
+		title: HandoffTitle.optional()
 	})).max(500),
 	given: array(object({
 		id: HandoffId,
@@ -11065,6 +11072,20 @@ function splitSummary(text) {
 	return {
 		summary: match[1].replace(/\s+/g, " ").trim() || null,
 		brief: text.slice(match[0].length).trim()
+	};
+}
+//#endregion
+//#region src/handoff/title.ts
+/** The title the text opens with, and the text after its line; null when it opens with none. */
+function splitTitle(text) {
+	const match = /^\s*(?:\*\*)?title(?::\*\*|\*\*:|:)[ \t]*([^\r\n]*)(?:\r?\n|$)/i.exec(text);
+	if (!match) return {
+		title: null,
+		rest: text
+	};
+	return {
+		title: match[1].replace(/\s+/g, " ").trim() || null,
+		rest: text.slice(match[0].length)
 	};
 }
 //#endregion
@@ -13245,7 +13266,10 @@ async function handOverCommand(argv) {
 	const file = flag(argv, "--brief") || stop("Missing --brief <file>.");
 	const written = (await fs.readFile(file, "utf8").catch(() => stop(`There is no brief at ${file}: write it there first.`))).trim();
 	if (!written) stop(`The brief at ${file} is empty.`);
-	const { summary: opening, brief: briefOnly } = splitSummary(written);
+	const { title: named, rest } = splitTitle(written);
+	const title = named ?? stop(`The brief at ${file} has no title. Start it with a line "Title: " and one to four plain words naming the work, such as "Title: Refund button", then the "Summary: " line, and run hand-over again.`);
+	if (title.length > 40) stop(`The title at the top of ${file} is ${title.length} characters long; it can be at most 40, one to four plain words. Shorten it and run hand-over again.`);
+	const { summary: opening, brief: briefOnly } = splitSummary(rest);
 	const summary = opening ?? stop(`The brief at ${file} has no summary for people. Start it with a line "Summary: " and one or two plain sentences, with no file paths or jargon, saying what ${toSelf(to) ? "the new session" : to} will be doing, then a blank line, then the brief, and run hand-over again.`);
 	if (summary.length > 300) stop(`The summary at the top of ${file} is ${summary.length} characters long; it can be at most 300, one or two short sentences. Shorten it and run hand-over again.`);
 	if (!briefOnly) stop(`The brief at ${file} has its summary and nothing else: write the brief under it.`);
@@ -13272,7 +13296,7 @@ async function handOverCommand(argv) {
 		left
 	})}`;
 	const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
-	const matched = scan(`${summary}\n\n${brief}`, patterns);
+	const matched = scan(`${title}\n${summary}\n\n${brief}`, patterns);
 	if (matched) stop(`The brief wasn't sent: it matches the secret pattern "${matched}". Take that out of ${file} and run hand-over again.`);
 	const taskMatched = task ? scan(task, patterns) : null;
 	if (taskMatched) stop(`The task wasn't sent: it matches the secret pattern "${taskMatched}". Take that out of ${taskPath} and run hand-over again.`);
@@ -13306,6 +13330,7 @@ async function handOverCommand(argv) {
 			handoff: {
 				id,
 				brief,
+				title,
 				summary,
 				repos: sent,
 				...task ? { task } : {}

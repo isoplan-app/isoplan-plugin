@@ -47,6 +47,7 @@ import {
   MAX_STORAGE_KEY_LENGTH,
   MAX_VARIABLE_TEXT_LENGTH,
   MAX_HANDOFF_SUMMARY_LENGTH,
+  MAX_HANDOFF_TITLE_LENGTH,
   MAX_SUMMARY_LENGTH,
   MAX_TASK_LENGTH,
   MAX_TOOL_NAME_LENGTH,
@@ -1203,6 +1204,19 @@ test("a handoff's summary is optional, and 1 to MAX_HANDOFF_SUMMARY_LENGTH chara
     expect(parse(withSummary(summary))).toEqual({ ok: true, message: withSummary(summary) });
     expect(parse(withSummary("x".repeat(MAX_HANDOFF_SUMMARY_LENGTH)))).toMatchObject({ ok: true });
     for (const s of ["   ", "x".repeat(MAX_HANDOFF_SUMMARY_LENGTH + 1)]) expect(parse(withSummary(s))).toMatchObject({ ok: false, kind: "invalid" });
+  }
+});
+
+test("a handoff's title is optional, and 1 to MAX_HANDOFF_TITLE_LENGTH characters once trimmed, on the command's hand-over, the floor's write-brief reply and the handovers waiting", () => {
+  for (const [parse, withTitle] of [
+    [parseDataLayerMessage, (t?: string) => ({ ...valid["hand-over"], handoff: { ...handoff, ...(t === undefined ? {} : { title: t }) } })],
+    [parseDataLayerMessage, (t?: string) => ({ ...valid["reply write-brief"], handoff: { ...handoff, ...(t === undefined ? {} : { title: t }) } })],
+    [parseOfficeServerMessage, (t?: string) => ({ ...valid.handovers, waiting: [{ ...valid.handovers.waiting[0], ...(t === undefined ? {} : { title: t }) }] })],
+  ] as const) {
+    expect(parse(withTitle())).toMatchObject({ ok: true });
+    expect(parse(withTitle("Refund button"))).toEqual({ ok: true, message: withTitle("Refund button") });
+    expect(parse(withTitle("x".repeat(MAX_HANDOFF_TITLE_LENGTH)))).toMatchObject({ ok: true });
+    for (const t of ["   ", "x".repeat(MAX_HANDOFF_TITLE_LENGTH + 1)]) expect(parse(withTitle(t))).toMatchObject({ ok: false, kind: "invalid" });
   }
 });
 

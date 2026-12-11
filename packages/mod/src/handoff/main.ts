@@ -36,9 +36,10 @@
 // cleared the secret scan with the brief.
 // Nothing here stops or pauses the session handing over, a spin-off or not.
 //
-// The brief file opens with the handover's summary for people (isoplan-app ADR 0017), a paragraph
-// starting "Summary:" (summary.ts), which goes as the handoff's own `summary`, cleared by the secret
-// scan with the brief. hand-over refuses a brief without one, so the agent always writes it.
+// The brief file opens with the handover's title, a line starting "Title:" (title.ts), then its
+// summary for people (isoplan-app ADR 0017), a paragraph starting "Summary:" (summary.ts), which go as
+// the handoff's own `title` and `summary`, cleared by the secret scan with the brief. hand-over
+// refuses a brief without either, so the agent always writes them.
 //
 // `--to me` (or `myself`) hands the room to a new session of the person's own (isoplan-app/isoplan#109):
 // the office server takes it as the sender when nobody in the office is called that, the brief is
@@ -52,12 +53,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { HandoffRepoSchema, MAX_HANDOFF_SUMMARY_LENGTH, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
+import { HandoffRepoSchema, MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
 import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { findRoom, handOverOffice } from "./offices.js";
 import { floorUrl } from "../lead/text.js";
 import { recordTakenOffice } from "./taken-office.js";
 import { splitSummary } from "./summary.js";
+import { splitTitle } from "./title.js";
 
 import { approvedPath, cachedRepos } from "../data-layer/approved.js";
 import { candidatesOf, commandHome, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -325,7 +327,10 @@ async function handOverCommand(argv: string[]): Promise<string> {
   const file = flag(argv, "--brief") || stop("Missing --brief <file>.");
   const written = (await fs.readFile(file, "utf8").catch(() => stop(`There is no brief at ${file}: write it there first.`))).trim();
   if (!written) stop(`The brief at ${file} is empty.`);
-  const { summary: opening, brief: briefOnly } = splitSummary(written);
+  const { title: named, rest } = splitTitle(written);
+  const title = named ?? stop(`The brief at ${file} has no title. Start it with a line "Title: " and one to four plain words naming the work, such as "Title: Refund button", then the "Summary: " line, and run hand-over again.`);
+  if (title.length > MAX_HANDOFF_TITLE_LENGTH) stop(`The title at the top of ${file} is ${title.length} characters long; it can be at most ${MAX_HANDOFF_TITLE_LENGTH}, one to four plain words. Shorten it and run hand-over again.`);
+  const { summary: opening, brief: briefOnly } = splitSummary(rest);
   const summary = opening ?? stop(`The brief at ${file} has no summary for people. Start it with a line "Summary: " and one or two plain sentences, with no file paths or jargon, saying what ${toSelf(to) ? "the new session" : to} will be doing, then a blank line, then the brief, and run hand-over again.`);
   if (summary.length > MAX_HANDOFF_SUMMARY_LENGTH) stop(`The summary at the top of ${file} is ${summary.length} characters long; it can be at most ${MAX_HANDOFF_SUMMARY_LENGTH}, one or two short sentences. Shorten it and run hand-over again.`);
   if (!briefOnly) stop(`The brief at ${file} has its summary and nothing else: write the brief under it.`);
@@ -347,7 +352,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
   if (unknown.length) stop(`--push-anyway names ${unknown.map((r) => (r === "." ? "this folder's own repo" : r)).join(", ")}, which this doesn't hand over (it hands over ${repos.map((r) => r.path).join(", ")}). Nothing was pushed.`);
   const brief = `${briefOnly}\n\n${handoffNote({ branch: handoffBranch(id), from, files, at: new Date(), repos, left })}`;
   const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
-  const matched = scan(`${summary}\n\n${brief}`, patterns);
+  const matched = scan(`${title}\n${summary}\n\n${brief}`, patterns);
   if (matched) stop(`The brief wasn't sent: it matches the secret pattern "${matched}". Take that out of ${file} and run hand-over again.`);
   const taskMatched = task ? scan(task, patterns) : null;
   if (taskMatched) stop(`The task wasn't sent: it matches the secret pattern "${taskMatched}". Take that out of ${taskPath} and run hand-over again.`);
@@ -371,7 +376,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
     }
     const { repos: sent } = pushed as { repos: HandoffRepo[] };
     const branch = handoffBranch(id);
-    link.send({ type: "hand-over", v: PROTOCOL_VERSION, to, handoff: { id, brief, summary, repos: sent, ...(task ? { task } : {}) } });
+    link.send({ type: "hand-over", v: PROTOCOL_VERSION, to, handoff: { id, brief, title, summary, repos: sent, ...(task ? { task } : {}) } });
     const answer = await link.next((m): m is HandedOverMessage => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
     const pushedBranches = sent.map((r) => (r.path === "." ? r.branch : `${r.branch} in ${r.path}`)).join(", ");
     if (answer.type === "error") stop(`${said(answer)}\nPushed: ${pushedBranches}. Run hand-over again with the same id once that is fixed.`);
