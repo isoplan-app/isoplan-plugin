@@ -209,6 +209,16 @@ export interface PipeReject {
   id: string;
 }
 
+/** What the band's remind-me-later sends (isoplan-app#469): hide the waiting handovers `ids` in every session on this machine until `until` (ms). Answered as an ask is. */
+export interface PipeRemindLater {
+  type: "remind-later";
+  v: 1;
+  token: string;
+  session: string;
+  ids: string[];
+  until: number;
+}
+
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
 export interface PipeClose {
   type: "close";

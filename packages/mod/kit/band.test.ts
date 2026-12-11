@@ -1,4 +1,4 @@
-// The band's Take it, reject (and its question) and OK (isoplan-app#469), pressed by key on each surface the band is
+// The band's Take it, reject (and its question), OK and remind-me-later (isoplan-app#469), pressed by key on each surface the band is
 // drawn on, against Claude Code's own engine: `claude plugin test`, through kit/run.mjs, which
 // stages the plugin with only these tests (the package's own tests are vitest's, which the kit
 // refuses). The engine validates the band with each surface's element table, and a press runs the
@@ -68,6 +68,60 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     expect(await ui.find({ key: 'ok-h2' })).toBeUndefined()
 
     // The pipe's end goes and its script with it, so the hooks module's loop stops rather than wait to start it again.
+    installed = false
+    end()
+    await clock.advance(60000)
+    await ui.unmount()
+  })
+}
+
+for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
+  test(`the band's 0: later opens the remind-me-later menu alone on ${surface}, whose choices hide the handovers until then and whose 0: back and 30 seconds go back`, { timeoutMs: 30000 }, async ($, on) => {
+    const ran: string[][] = []
+    const clock = mock.clock(on)
+    let installed = true
+    let end = () => {}
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('fs.exists', () => ({ value: installed }))
+    on('ui.status', () => ({ value: undefined }))
+    on('ui.log', () => ({ value: undefined }))
+    on('process.run', (_, e) => (ran.push([...e.argv]), { value: { exitCode: 0, stdout: 'Isoplan will remind you then.\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    on('process.spawn', async function* () {
+      for (const line of [{ type: 'remind-later-choices', minutes: [15, 60, 240], tomorrowHour: 9 }, ...lines]) yield { stream: 'stdout' as const, text: JSON.stringify(line) + '\n' }
+      await ended
+      return { value: { code: 0, signal: null } }
+    })
+    await $.session.start({ cwd: 'C:/w/repo', surface, isInteractive: true })
+    const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100 } as never })
+    for (let i = 0; i < 20 && !(await ui.find({ key: 'remind-later' })); i++) await clock.settle()
+
+    expect((await ui.find({ key: 'remind-later' }))?.props).toMatchObject({ label: 'later', hotkey: '0', plain: true, dimColor: true })
+    await ui.press({ key: 'remind-later' })
+    // The menu alone: the handover's row and the rejection's are gone while it is open.
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeUndefined()
+    expect(await ui.find({ key: 'ok-h2' })).toBeUndefined()
+    expect((await ui.find({ key: 'remind-0' }))?.props).toMatchObject({ label: '15 min', hotkey: '1', plain: true })
+    expect((await ui.find({ key: 'remind-3' }))?.props).toMatchObject({ label: 'tomorrow 9:00', hotkey: '4', plain: true })
+    expect((await ui.find({ key: 'remind-back' }))?.props).toMatchObject({ label: 'back', hotkey: '0', plain: true })
+    await ui.press({ key: 'remind-back' })
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeDefined()
+    await ui.press({ key: 'remind-later' })
+    await clock.advance(30000)
+    expect(await ui.find({ key: 'remind-back' })).toBeUndefined()
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeDefined()
+
+    await ui.press({ key: 'remind-later' })
+    await ui.press({ key: 'remind-1' })
+    expect(ran.map((argv) => argv.slice(2, 7).concat(argv.slice(8)))).toEqual([['--session', 's1', '--cwd', 'C:/w/repo', '--remind-later', '--handover', 'h1']])
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeUndefined()
+    expect(await ui.find({ key: 'ok-h2' })).toBeDefined()
+    // An hour on, it shows again.
+    await clock.advance(60 * 60 * 1000)
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeDefined()
+
     installed = false
     end()
     await clock.advance(60000)

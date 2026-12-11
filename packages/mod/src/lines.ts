@@ -146,6 +146,17 @@ export interface NoticesLine {
 }
 
 /**
+ * The band's remind-me-later choices (isoplan-app#469), from config.json, which the pipe's end sends
+ * as it starts: minutes from the press, and tomorrow's hour, local time. A hooks module without them
+ * offers no `0: later`.
+ */
+export interface RemindLaterChoicesLine {
+  type: "remind-later-choices";
+  minutes: number[];
+  tomorrowHour: number;
+}
+
+/**
  * Where the hooks module marks the questions it waits on: `<dir>/<call id>.json`, a WaitMark, written
  * as it starts to wait for a floor answer and again when it stops. The data layer marks a question
  * answerable only while its mark says it waits. Sent once each time the data layer starts.
@@ -384,7 +395,7 @@ export interface TitleReply {
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

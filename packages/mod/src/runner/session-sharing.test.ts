@@ -28,6 +28,7 @@ async function folder() {
 async function sharing(dir: string, sent: [string, DataLayerLine][] = [], chosen: boolean[] = [], logged: string[] = [], office: { sent: unknown[]; up: boolean } = { sent: [], up: true }, hooked: [string, number][] = [[S1, 0], ["s2", 0]]) {
   return openSessionSharing({
     file: path.join(dir, "runner", "sharing.json"),
+    remindersFile: path.join(dir, "runner", "reminders.json"),
     // S1 is in the shop repo, s2 in another.
     hooked: () => hooked.map(([session, since]) => ({ session, cwd: `/work/${session}`, since, rejections: true, send: (line: DataLayerLine) => void sent.push([session, line]) })),
     send: (_server, message) => office.up && !!office.sent.push(message),
@@ -183,6 +184,45 @@ test("the band's Reject goes to the office the handover waits in, which says it 
   office.up = false;
   expect(s.reject("h1")).toBe("unreachable");
   expect(office.sent).toEqual([{ type: "handover-reject", v: 1, id: "h1" }]);
+});
+
+test("the band's remind-me-later hides the handovers in every session and their notices until then, kept in reminders.json, and every session is sent them again once it comes (isoplan-app#469)", async () => {
+  const dir = await folder();
+  const sent: [string, DataLayerLine][] = [];
+  const s = await sharing(dir, sent);
+  const h1 = { id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/acme/site", linkSecret: "secret-of-h1-0123456789", task: false };
+  const h2 = { id: "h2", from: "Grace", code: "M7RT-3HWB", project: "github.com/acme/site", linkSecret: "secret-of-h2-0123456789", task: false };
+  s.take(OFFICE, { type: "handovers", v: 1, waiting: [h1, h2], given: [], took: [] });
+  await expect.poll(() => sent.length).toBe(2);
+  sent.length = 0;
+  const shown = (...ids: string[]) => ({ type: "handovers-waiting", server: OFFICE, waiting: [h1, h2].filter((w) => ids.includes(w.id)).map((w) => ({ id: w.id, from: w.from, code: w.code, repo: "site", here: false })) });
+  expect(s.remindLater(["h1", "h9"], Date.now() + 400)).toBe(1);
+  expect(s.remindLater(["h9"], Date.now() + 400)).toBe(0);
+  await expect.poll(() => sent).toEqual([[S1, shown("h2")], ["s2", shown("h2")]]);
+  expect((await s.notices("s5", "/work/s5")).map((n) => n.id)).toEqual(["h2"]);
+  await expect.poll(async () => Object.keys(JSON.parse(await fs.readFile(path.join(dir, "runner", "reminders.json"), "utf8")))).toEqual(["h1"]);
+  sent.length = 0;
+  await expect.poll(() => sent, { timeout: 2000 }).toEqual([[S1, shown("h1", "h2")], ["s2", shown("h1", "h2")]]);
+  await expect.poll(async () => JSON.parse(await fs.readFile(path.join(dir, "runner", "reminders.json"), "utf8"))).toEqual({});
+});
+
+test("a handover hidden until later stays hidden after the runner restarts, a new one shows at once, and one that stops waiting in its office is forgotten (isoplan-app#469)", async () => {
+  const dir = await folder();
+  const h1 = { id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/acme/site", linkSecret: "secret-of-h1-0123456789", task: false };
+  const h3 = { id: "h3", from: "Grace", code: "M7RT-3HWB", project: "github.com/acme/site", linkSecret: "secret-of-h3-0123456789", task: false };
+  const first = await sharing(dir);
+  first.take(OFFICE, { type: "handovers", v: 1, waiting: [h1], given: [], took: [] });
+  expect(first.remindLater(["h1"], Date.now() + 60 * 60 * 1000)).toBe(1);
+  const reminders = path.join(dir, "runner", "reminders.json");
+  await expect.poll(async () => Object.keys(JSON.parse(await fs.readFile(reminders, "utf8").catch(() => "{}")))).toEqual(["h1"]);
+  const s = await sharing(dir);
+  s.take(OFFICE, { type: "handovers", v: 1, waiting: [h1, h3], given: [], took: [] });
+  expect((await s.notices("s5", "/work/s5")).map((n) => n.id)).toEqual(["h3"]);
+  // h1 was taken: its office no longer lists it, so a later h1 would show.
+  s.take(OFFICE, { type: "handovers", v: 1, waiting: [h3], given: [], took: [] });
+  await expect.poll(async () => JSON.parse(await fs.readFile(reminders, "utf8"))).toEqual({});
+  s.take(OFFICE, { type: "handovers", v: 1, waiting: [h1, h3], given: [], took: [] });
+  expect((await s.notices("s5", "/work/s5")).map((n) => n.id)).toEqual(["h1", "h3"]);
 });
 
 test("a rejection of a handover the person made goes to one session alone: the one it was handed over from while it is connected, else the first started after it; the office is told it was seen (isoplan-app#469)", async () => {

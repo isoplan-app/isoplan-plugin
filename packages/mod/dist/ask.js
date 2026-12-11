@@ -10921,7 +10921,7 @@ async function readStdin() {
 	return Buffer.concat(chunks).toString("utf8");
 }
 const unreachableFor = (argv) => ({
-	text: argv.includes("--take") ? "The handover couldn't be taken: this session can't reach the Isoplan app on this machine." : argv.includes("--reject") ? "The handover couldn't be rejected: this session can't reach the Isoplan app on this machine." : argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
+	text: argv.includes("--take") ? "The handover couldn't be taken: this session can't reach the Isoplan app on this machine." : argv.includes("--reject") ? "The handover couldn't be rejected: this session can't reach the Isoplan app on this machine." : argv.includes("--remind-later") ? "Isoplan can't remind you later: this session can't reach the Isoplan app on this machine." : argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
 	failed: true
 });
 const RUNNER_UNREACHABLE = "this session can't reach the Isoplan app on this machine";
@@ -10949,7 +10949,8 @@ async function main(argv) {
 	};
 	const take = flag(argv, "--take");
 	const reject = flag(argv, "--reject");
-	const question = take !== null || reject !== null || ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? void 0 : await readStdin();
+	const remindLater = flag(argv, "--remind-later");
+	const question = take !== null || reject !== null || remindLater !== null || ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? void 0 : await readStdin();
 	const { dir: claudeDir } = claudePaths(process.env, os.homedir());
 	const info = await readPipeInfo(claudeDir);
 	if (!info) return unreachable;
@@ -10965,6 +10966,13 @@ async function main(argv) {
 		token: info.token,
 		session,
 		id: reject
+	} : remindLater !== null ? {
+		type: "remind-later",
+		v: 1,
+		token: info.token,
+		session,
+		ids: flags(argv, "--handover"),
+		until: Number(remindLater)
 	} : argv.includes("--wake") ? {
 		type: "wake",
 		v: 1,

@@ -493,6 +493,34 @@ test("pipe: the band's Take it reaches the runner only for a session whose hooks
   ]);
 });
 
+test("pipe: the band's remind-me-later reaches the runner with its handovers and time only for a session whose hooks module is connected, and says what came of it (isoplan-app#469)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const hidden: [string[], number][] = [];
+  const server = await createPipeServer({
+    claudeDir,
+    log: () => {},
+    onChange: () => {},
+    ask: async () => ({ text: "" }),
+    remindLater: (ids, until) => (hidden.push([ids, until]), ids.includes("h1") ? { text: "Isoplan will remind you then." } : { text: "These handovers aren't waiting for you any more.", failed: true }),
+  });
+  closing.push(() => server.close());
+  const remind = (...ids: string[]) =>
+    new Promise<{ said: string; exit: number }>((resolve) =>
+      execFile(process.execPath, [path.join(modDir, "dist", "ask.js"), "--session", "s1", "--cwd", "C:/w/repo", "--remind-later", "1800000000000", ...ids.flatMap((id) => ["--handover", id])], { env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir }, windowsHide: true }, (err, stdout) =>
+        resolve({ said: stdout.trim(), exit: err ? Number((err as { code?: number }).code) : 0 }),
+      ),
+    );
+  expect(await remind("h1")).toEqual({ said: "This session isn't connected to Isoplan's runner yet: try again in a moment.", exit: 2 });
+  hooksEnd(claudeDir);
+  await until(() => !!server.hooked("s1"));
+  expect(await remind("h1", "h2")).toEqual({ said: "Isoplan will remind you then.", exit: 0 });
+  expect(await remind("h9")).toEqual({ said: "These handovers aren't waiting for you any more.", exit: 2 });
+  expect(hidden).toEqual([
+    [["h1", "h2"], 1800000000000],
+    [["h9"], 1800000000000],
+  ]);
+});
+
 test("pipe: a close the runner takes but never answers ends after the wait, as no answer", async () => {
   const claudeDir = path.join(tempRoot(), "claude");
   const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), close: () => new Promise<boolean>(() => {}) });

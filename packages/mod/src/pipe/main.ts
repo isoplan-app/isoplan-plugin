@@ -7,7 +7,7 @@
 // did, so a session that loads a new version brings the machine's runner up to it, and, in the
 // background, the desktop app this version names (src/install/app.ts). Meanwhile it asks the runner
 // for the session's notices (notices.ts, isoplan-app#469), and passes the answer on unless the runner
-// has already sent them with its hello. Then it relays
+// has already sent them with its hello, after the band's remind-me-later choices from config.json. Then it relays
 // the runner's lines for the session to stdout. Claude Code ends it with the session; as a backstop
 // it also ends when stdout breaks or its parent process has gone (on POSIX an orphan is re-parented,
 // so a changed ppid means gone even if the old pid is reused).
@@ -68,6 +68,8 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
   void config()
+    // The band's remind-me-later choices go first, so they are known by the time the band shows a handover.
+    .then((c) => (out({ type: "remind-later-choices", minutes: c.remindLaterMinutes, tomorrowHour: c.remindLaterTomorrowHour }), c))
     .then((c) => askNotices({ claudeDir, session, cwd, started, waitMs: c.noticesWaitSeconds * 1000, retryMs: c.runnerRetrySeconds * 1000, out: (line) => noticed || out(line) }))
     .then((how) => {
       if (how === "answered") return;

@@ -37,6 +37,11 @@
 // rejection. Only a hooks module whose hello says `rejections` is sent one. Once sent, the office is
 // told it was seen (`handover-rejection-seen`), again each time it still lists it, so no other
 // session shows it.
+//
+// Reminding later (isoplan-app#469): the band's `0: later` hides the handovers it showed in every
+// session on this machine until the time its person picked, kept in runner/reminders.json by id, with
+// the office each waits in. Then every session is sent them again. One that stops waiting in its
+// office (taken, rejected, expired) is forgotten at once, so a handover never hides past its own end.
 
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -72,11 +77,15 @@ export interface SessionSharing {
   reposOf(code: string): { path: string; remote: string }[] | null;
   /** Rejects the waiting handover `id` through the office it waits in (isoplan-app#469): sent, or why not. */
   reject(id: string): "sent" | "not-waiting" | "unreachable";
+  /** Hides the waiting handovers `ids` in every session until `until` (ms), for the band's remind-me-later: how many of them wait. */
+  remindLater(ids: readonly string[], until: number): number;
 }
 
 export interface SessionSharingOptions {
   /** runner/sharing.json. */
   file: string;
+  /** runner/reminders.json: the handovers hidden until a time, by id. */
+  remindersFile: string;
   /** The hooks modules connected now, by bare session id, each with its folder and how to send it a line. */
   hooked(): Hooks[];
   /** The projects a session in `cwd` may report as, by id in lower case (data-layer/home.ts candidatesOf). */
@@ -94,16 +103,21 @@ export interface SessionSharingOptions {
 export const OLD_SERVER_MS = 5000;
 
 type Kept = Record<string, { default: boolean; required: boolean; requiredRepos?: string[] }>;
+// The handovers hidden until a time, by id: the office each waits in, and when it shows again, in ms.
+type Reminders = Record<string, { server: string; until: number }>;
 // `since`: when its hooks module started, in ms; `rejections`: it shows a handover's rejection.
 type Hooks = { session: string; cwd: string; since: number; rejections: boolean; send(line: DataLayerLine): void };
 
 const bare = (session: string) => session.replace(/^claude-code:/, "");
+// setTimeout's longest wait; a reminder further off is waited for in steps.
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
 // A take code as the office compares them: upper case, without its dash.
 const codeKey = (code: string) => code.replace("-", "").toUpperCase();
 
 export async function openSessionSharing(o: SessionSharingOptions): Promise<SessionSharing> {
   const kept: Kept = ((await readJson(o.file)) as Kept | null) ?? {};
   const handovers = new Map<string, HandoversMessage>();
+  const reminders: Reminders = ((await readJson(o.remindersFile)) as Reminders | null) ?? {};
   // The servers from before session sharing this run linked to, and the wait for each to say.
   const old = new Set<string>();
   const waits = new Map<string, ReturnType<typeof setTimeout>>();
@@ -145,7 +159,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     const message = handovers.get(server);
     const rejectable = message?.rejected !== undefined;
     const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
-    const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
+    const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id) && !reminders[w.id]);
     const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
     return {
       type: "handovers-waiting",
@@ -167,17 +181,55 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
   // The last waiting line asked for each session and office: one worked out later than a newer one is never sent.
   const latest = new Map<string, number>();
   let asked = 0;
-  const tell = (session: Hooks, server: string) => {
-    for (const line of rights(server, session.session)) session.send(line);
+  const tell = (session: Hooks, server: string, withRights = true) => {
+    if (withRights) for (const line of rights(server, session.session)) session.send(line);
     const key = `${session.session}\n${server}`;
     const n = ++asked;
     latest.set(key, n);
     void waitingLine(server, session.session, session.cwd).then((line) => latest.get(key) === n && session.send(line));
   };
+  let savingReminders: Promise<void> = Promise.resolve();
+  const saveReminders = () =>
+    (savingReminders = savingReminders.then(() =>
+      writeAtomically(o.remindersFile, `${JSON.stringify(reminders, null, 2)}\n`).catch((err: Error) => o.log(`the handovers to remind of later couldn't be kept in ${o.remindersFile}: ${err.message}`)),
+    ));
+  // Every session is sent the offices' handovers waiting again, with or without the ones hidden.
+  const tellAll = (servers: Iterable<string>) => {
+    changes++;
+    for (const server of new Set(servers)) for (const session of o.hooked()) tell(session, server, false);
+  };
+  // The wait for the next reminder: those due show again, and the wait goes on to the next.
+  let next: ReturnType<typeof setTimeout> | null = null;
+  const remind = () => {
+    if (next) clearTimeout(next);
+    next = null;
+    const now = Date.now();
+    const due = Object.entries(reminders).filter(([, r]) => r.until <= now);
+    for (const [id] of due) delete reminders[id];
+    if (due.length) {
+      void saveReminders();
+      o.log(`reminding of ${due.length} handover${due.length === 1 ? "" : "s"} hidden until now`);
+      tellAll(due.map(([, r]) => r.server));
+    }
+    const soonest = Math.min(...Object.values(reminders).map((r) => r.until));
+    if (Number.isFinite(soonest)) {
+      next = setTimeout(remind, Math.min(Math.max(soonest - now, 0), LONGEST_TIMER_MS));
+      next.unref?.();
+    }
+  };
+  remind();
   return {
     take(server, message) {
       if (message.type === "handovers") {
         handovers.set(server, message);
+        // A handover hidden until later that no longer waits in its office is forgotten.
+        const stillWaiting = new Set(message.waiting.map((w) => w.id));
+        const ended = Object.entries(reminders).filter(([id, r]) => r.server === server && !stillWaiting.has(id));
+        for (const [id] of ended) delete reminders[id];
+        if (ended.length) {
+          void saveReminders();
+          remind();
+        }
         changes++;
         for (const session of o.hooked()) tell(session, server);
         showRejections(server);
@@ -255,6 +307,21 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
         return o.send(server, { type: "handover-reject", v: PROTOCOL_VERSION, id }) ? "sent" : "unreachable";
       }
       return "not-waiting";
+    },
+    remindLater(ids, until) {
+      let hidden = 0;
+      for (const [server, message] of handovers)
+        for (const w of message.waiting)
+          if (ids.includes(w.id)) {
+            reminders[w.id] = { server, until };
+            hidden++;
+          }
+      if (!hidden) return 0;
+      void saveReminders();
+      o.log(`${hidden} handover${hidden === 1 ? "" : "s"} hidden until ${new Date(until).toISOString()}`);
+      remind();
+      tellAll(handovers.keys());
+      return hidden;
     },
   };
 }

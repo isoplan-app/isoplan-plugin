@@ -317,6 +317,7 @@ async function worker(): Promise<number> {
   // Session sharing (isoplan-app#466): each office's default and requirement, and the person's handovers, for the status line and asks.
   const sharing = await openSessionSharing({
     file: path.join(isoplanDir, "runner", "sharing.json"),
+    remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
     hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, since: h.since, rejections: h.rejections, send: (line) => h.send(line) })),
     // Asked only once an office has said which handovers wait, after homeIo is made below.
     projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
@@ -396,6 +397,8 @@ async function worker(): Promise<number> {
       const sent = sharing.reject(id);
       return sent === "sent" ? { text: "Rejecting the handover." } : { text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.", failed: true };
     },
+    // The band's remind-me-later (isoplan-app#469): hidden in every session on this machine until then.
+    remindLater: (ids, until) => (sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : { text: "These handovers aren't waiting for you any more.", failed: true }),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.

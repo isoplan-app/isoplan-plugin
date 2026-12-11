@@ -334,6 +334,79 @@ test("hooks: a row pressed reads Taking… or Rejecting… until what came of it
   expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]);
 });
 
+test("hooks: the band's last handover row ends with 0: later, once the pipe's end sent config.json's choices; 0 turns the band into the menu alone, for the handovers it showed, until 0: back or 30 seconds (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  const lines = feed();
+  const notices: DataLayerLine = {
+    type: "notices",
+    notices: [
+      { kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, rejectable: true },
+      { kind: "handover-waiting", server: office, id: "h2", from: "Grace", code: "M7RT-3HWB", repo: "cart", here: false },
+    ],
+  };
+  const h = await start([notices, { type: "handover-rejected", server: office, id: "h9", by: "Sam", repo: "cart" }], { stays: true, heldTimers: true, feed: lines });
+  const ada = "Handover from Ada · shop · [1: Take it] · [2: reject]";
+  const grace = "Handover from Grace waiting: start a new session in cart to take it · See summary <https://office.example/handover?id=h2>";
+  const ok = "Sam rejected your handover in cart · [3: OK]";
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([ada, grace, ok]));
+  lines.push([{ type: "remind-later-choices", minutes: [15, 60, 240], tomorrowHour: 9 }]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([ada, `${grace} · [0: later]`, ok]));
+  await (await band(h)).press("later");
+  expect((await band(h)).rows).toEqual(["Remind me about these handovers in: [1: 15 min] · [2: 1 hour] · [3: 4 hours] · [4: tomorrow 9:00] · [0: back]"]);
+  await (await band(h)).press("back");
+  expect((await band(h)).rows).toEqual([ada, `${grace} · [0: later]`, ok]);
+  expect(h.timers).toEqual([]);
+  // With one handover shown, it says so; the menu goes by itself after its 30 seconds.
+  lines.push([{ type: "handovers-waiting", server: office, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, rejectable: true }] }]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`${ada} · [0: later]`, ok]));
+  await (await band(h)).press("later");
+  expect((await band(h)).rows).toEqual(["Remind me about this handover in: [1: 15 min] · [2: 1 hour] · [3: 4 hours] · [4: tomorrow 9:00] · [0: back]"]);
+  h.timers.shift()!();
+  expect((await band(h)).rows).toEqual([`${ada} · [0: later]`, ok]);
+  expect(h.ran).toEqual([]);
+});
+
+test("hooks: a remind-me-later pick hides the handovers shown at once and has the runner hide them on this machine until then; they show again when it comes, and at once when the runner couldn't (isoplan-app#469)", async () => {
+  const office = "wss://office.example/data-layer";
+  let answer = { exitCode: 0, stdout: "Isoplan will remind you then.\n", stderr: "" };
+  const h = await start(
+    [
+      { type: "remind-later-choices", minutes: [0.25, 60], tomorrowHour: 9.5 },
+      {
+        type: "notices",
+        notices: [
+          { kind: "handover-waiting", server: office, id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true },
+          { kind: "handover-waiting", server: office, id: "h2", from: "Ada", code: "P2WX-8KDN", repo: "cart", here: false },
+          { kind: "handover-waiting", server: office, id: "h3", from: "Ada", code: "M7RT-3HWB", repo: "cart", here: false },
+        ],
+      },
+    ],
+    { stays: true, heldTimers: true, run: async () => answer },
+  );
+  const rows = ["Handover from Ada · shop · [1: Take it]", "2 handovers from Ada waiting: start a new session in cart to take one · [0: later]"];
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(rows));
+  await (await band(h)).press("later");
+  expect((await band(h)).rows).toEqual(["Remind me about these handovers in: [1: 15 sec] · [2: 1 hour] · [3: tomorrow 9:30] · [0: back]"]);
+  await (await band(h)).press("15 sec");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--remind-later", "15000", "--handover", "h1", "--handover", "h2", "--handover", "h3"]]));
+  expect(await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)).toBeNull();
+  // Its time came: they show again (the menu's own timeout went with the pick).
+  expect(h.timers).toHaveLength(3);
+  for (const fire of h.timers.splice(0)) fire();
+  expect((await band(h)).rows).toEqual(rows);
+  // Tomorrow is the next day at its hour, local time.
+  answer = { exitCode: 2, stdout: "These handovers aren't waiting for you any more.\n", stderr: "" };
+  await (await band(h)).press("later");
+  await (await band(h)).press("tomorrow 9:30");
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: These handovers aren't waiting for you any more."]));
+  const tomorrow = new Date(0);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 30, 0, 0);
+  expect(h.ran[1]!.argv.slice(6, 8)).toEqual(["--remind-later", String(tomorrow.getTime())]);
+  expect((await band(h)).rows).toEqual(rows);
+  expect(h.timers).toEqual([]);
+});
+
 test("hooks: the band's buttons are numbered 1 to 9 in order across its rows, each drawn with its digit; past the ninth a button has none, and on the terminal's main screen, where a click never reaches it, its take row names the command that takes it (isoplan-app#469)", async () => {
   const office = "wss://office.example/data-layer";
   const codes = ["A2A2-A2A2", "B3B3-B3B3", "C4C4-C4C4", "D5D5-D5D5", "E6E6-E6E6", "F7F7-F7F7"];

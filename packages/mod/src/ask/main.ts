@@ -13,6 +13,7 @@
 //   node dist/ask.js --session <id> --cwd <folder> --wake                                 a message for the agent on stdin: exits 0 once the runner, which drives the session, started a turn with it (#359); 3 when it drives it but couldn't now
 //   node dist/ask.js --session <id> --cwd <folder> --take <code>                          the band's Take it (isoplan-app#469): the runner takes the handover in the session as Accept on its page does; prints what the band says, exits 2 when it couldn't
 //   node dist/ask.js --session <id> --cwd <folder> --reject <handover>                    the band's Reject (isoplan-app#469): the runner rejects the handover through the office it waits in; prints what the band says, exits 2 when it couldn't
+//   node dist/ask.js --session <id> --cwd <folder> --remind-later <ms> --handover <id>...  the band's remind-me-later (isoplan-app#469): the runner hides the handovers in every session until then; prints what the band says, exits 2 when it couldn't
 //
 // `--key` is the tool call's id, so asking again under it is the same question (ask.ts). `--server`
 // names an office server that gave the session its rights (#105), once per office that did. It asks
@@ -23,7 +24,7 @@
 
 import os from "node:os";
 import { claudePaths } from "../data-layer/identity.js";
-import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type PipeReject, type PipeTake, type PipeWake, type Told } from "../pipe/pipe.js";
+import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeAsk, type PipeReject, type PipeRemindLater, type PipeTake, type PipeWake, type Told } from "../pipe/pipe.js";
 import { unreachableLeadText, unreachableMessageText, unreachableReplyText } from "./lead-text.js";
 
 const flag = (argv: string[], name: string) => {
@@ -46,6 +47,8 @@ const unreachableFor = (argv: string[]): Told => ({
     ? "The handover couldn't be taken: this session can't reach the Isoplan app on this machine."
     : argv.includes("--reject")
       ? "The handover couldn't be rejected: this session can't reach the Isoplan app on this machine."
+      : argv.includes("--remind-later")
+        ? "Isoplan can't remind you later: this session can't reach the Isoplan app on this machine."
       : argv.includes("--lead") ? unreachableLeadText(RUNNER_UNREACHABLE) : argv.includes("--reply") ? unreachableReplyText(RUNNER_UNREACHABLE) : argv.includes("--message") ? unreachableMessageText(RUNNER_UNREACHABLE) : UNREACHABLE,
   failed: true,
 });
@@ -69,11 +72,12 @@ async function main(argv: string[]): Promise<Told> {
   if (!session || !cwd) return { text: "usage: ask.js --session <id> --cwd <folder> [--key <id>], with the question on stdin; or --ack <question>; or --ack-report <attempt>; or --lead --task <id> --attempt <id>; or --reply <question>; or --ack-question <question>; or --message <attempt>; or --ack-message <message>", failed: true };
   const take = flag(argv, "--take");
   const reject = flag(argv, "--reject");
-  const question = take !== null || reject !== null || ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? undefined : await readStdin();
+  const remindLater = flag(argv, "--remind-later");
+  const question = take !== null || reject !== null || remindLater !== null || ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate ? undefined : await readStdin();
   const { dir: claudeDir } = claudePaths(process.env, os.homedir());
   const info = await readPipeInfo(claudeDir);
   if (!info) return unreachable;
-  const request: PipeAsk | PipeWake | PipeTake | PipeReject = take !== null ? { type: "take", v: 1, token: info.token, session, code: take } : reject !== null ? { type: "reject", v: 1, token: info.token, session, id: reject } : argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : ackEscalation ? { ackEscalation } : ackGate ? { ackGate } : messageTo ? { message: { attempt: messageTo, text: question ?? "" } } : reply !== undefined ? { reply, answer: question } : { question, ...(lead && { lead }) }) };
+  const request: PipeAsk | PipeWake | PipeTake | PipeReject | PipeRemindLater = take !== null ? { type: "take", v: 1, token: info.token, session, code: take } : reject !== null ? { type: "reject", v: 1, token: info.token, session, id: reject } : remindLater !== null ? { type: "remind-later", v: 1, token: info.token, session, ids: flags(argv, "--handover"), until: Number(remindLater) } : argv.includes("--wake") ? { type: "wake", v: 1, token: info.token, session, text: question ?? "" } : { type: "ask", v: 1, token: info.token, session, cwd, servers: flags(argv, "--server"), ...(flag(argv, "--key") ? { key: flag(argv, "--key")! } : {}), ...(ack ? { ack } : ackReport ? { ackReport } : ackQuestion ? { ackQuestion } : ackMessage ? { ackMessage } : ackEscalation ? { ackEscalation } : ackGate ? { ackGate } : messageTo ? { message: { attempt: messageTo, text: question ?? "" } } : reply !== undefined ? { reply, answer: question } : { question, ...(lead && { lead }) }) };
   let said: Told | null = null;
   const socket = await openPipe(info, (value) => {
     const answer = value as Partial<PipeAnswer>;
