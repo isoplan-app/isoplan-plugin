@@ -175,7 +175,7 @@
 // band says Isoplan is starting, unless the runner won't start. The first kind is a handover waiting
 // for this session's person (isoplan-app#466), kept up to date by `handovers-waiting` lines, so its row
 // goes once it is taken, expires or is cancelled. A brand-new session in the handover's repo, which
-// hasn't had a turn of the main loop or a tool call since its id began, can take it there: Take it has
+// has had no turn yet (its transcript says so, before a reload or a resume too), can take it there: Take it has
 // the runner take it as Accept on the office's page does (dist/ask.js --take: it checks the code still
 // waits and nothing tracked is uncommitted, then runs `/isoplan:take <code>` here from an
 // owner-message line), and See summary links to that page (runner/take-in-session.ts). Any other
@@ -197,6 +197,7 @@ import { expertCreationSuggestionStatusLineText, expertCreationSuggestionTranscr
 import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEscalationText, leadGateToolDescription, leadReportText, NO_ATTEMPT, NO_ATTEMPT_TO_ESCALATE, REPORT_TOOL_DESCRIPTION } from "../task/text.js";
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
+import { isTurn } from "../fresh-session.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { BACK_LABEL, BAND_LABEL, bandRows, CONFIRM_REJECT_LABEL, elsewhereText, isoplanBlue, KEEP_LABEL, MAX_HOTKEY, NEXT_HOTKEY, NEXT_LABEL, OK_LABEL, PREVIOUS_HOTKEY, PREVIOUS_LABEL, REJECT_CONFIRM_MS, REJECT_HOTKEY, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, REMIND_LATER_HOTKEY, REMIND_LATER_LABEL, REMIND_MENU_MS, remindLaterChoices, remindMenuText, STARTING_TEXT, SUMMARY_LABEL, TAKE_HOTKEY, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
@@ -228,6 +229,8 @@ const SUBMIT_SINCE = [2, 1, 312];
 const SUBMIT_WAIT_MS = 2000;
 // The band's border: a row above its rows and one below.
 const BORDER_ROWS = 2;
+// The most messages read to tell whether the session is fresh: local commands alone can't be more.
+const FRESH_READ = 20;
 // A start waits for the office, which waits for this machine's Isoplan app to start the session: this only ends a script that hangs.
 const START_TIMEOUT_MS = 3 * 60 * 1000;
 // ask_expert is registered this long after the first rights, so another office's that come moments later are in it.
@@ -292,8 +295,13 @@ const remindedLater = new Map<string, { cancel(): void }>(); // the handovers hi
 let shownTake: { code: string; index: number } | null = null;
 // The handovers this person made that were rejected, sent to this session, until its person clicks OK, by id (isoplan-app#469).
 const rejections = new Map<string, HandoverRejectedLine>();
-// This session id has had a turn of the main loop, or a tool call: the band no longer offers to take a handover here.
-let turned = false;
+// Whether this session id is fresh: no turn of its own yet, which its transcript says
+// ($.session.messages), so a reload of the plugin or a resumed conversation isn't taken for a new
+// one; null until read, and false where it can't be. Only a fresh session offers to take a handover
+// here: in one with other work the take would land in the middle of it (isoplan-app#469).
+let fresh: boolean | null = null;
+let freshAsked = false; // the band asked the transcript, for this session id
+let freshReads = 0; // which read of the transcript is the latest: an older one's answer is passed over
 // The experts each office server last said this session may ask, by its address ("" from a line that names none).
 const expertRights = new Map<string, ExpertRight[]>();
 let expertToolName: string | null = null; // the ask_expert tool's full name, as registering it answered
@@ -694,7 +702,9 @@ async function run($: Host): Promise<void> {
     const cwd = await $.session.cwd();
     if (session !== running) {
       // A new id (a /clear) is a brand-new session again, whose notices its pipe's end asks for afresh.
-      turned = false;
+      fresh = null;
+      freshAsked = false;
+      freshReads++;
       noticesKnown = false;
       waitingHandovers.clear();
       rejections.clear();
@@ -1012,9 +1022,33 @@ function statusText(): string | undefined {
 
 // The session has had a turn: a handover the band offered to take here becomes where to take it.
 function hadTurn($: Host): void {
-  if (turned) return;
-  turned = true;
+  if (fresh === false) return;
+  fresh = false;
+  freshReads++;
   if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) redraw($);
+}
+
+// Reads whether the session is fresh from its transcript, once for the band until a turn or a new id.
+function checkFresh($: Host): void {
+  if (fresh !== null || freshAsked) return;
+  freshAsked = true;
+  const read = ++freshReads;
+  void isFresh($).then((now) => {
+    if (read !== freshReads) return;
+    fresh = now;
+    if (now) redraw($);
+  });
+}
+
+// Whether the session's transcript has no turn yet (fresh-session.ts): false where it can't be read.
+// Up to FRESH_READ messages are looked at; that many with no turn among them still isn't fresh.
+async function isFresh($: Host): Promise<boolean> {
+  try {
+    const found = await $.session.messages!({ last: FRESH_READ }); // throws when the host has no messages
+    return Array.isArray(found) && found.length < FRESH_READ && !found.some((m) => isTurn(m.role, m.text));
+  } catch {
+    return false;
+  }
 }
 
 // The session's notices, every office's: they replace what the band had. A kind this module doesn't know is passed over.
@@ -1058,7 +1092,8 @@ function redraw($: Host): void {
 // a round border in Isoplan blue, which counts against the band's rows, its first row led by Isoplan.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
   const waiting = [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({ ...w, server })));
-  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting, rejected: [...rejections.values()] });
+  if (waiting.some((w) => w.here)) checkFresh($);
+  const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned: fresh !== true, waiting, rejected: [...rejections.values()] });
   if (e.props.hasSurvey || !rows.length) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const numbered = (hotkey: string | undefined) => (hotkey ? { hotkey, plain: true as const } : {});
@@ -1093,7 +1128,7 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
       return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...(row.link ? [" · ", Link({ href: row.link, label: SUMMARY_LABEL })] : [])] }), ...(i === lastElsewhere ? [between(), laterButton(elsewhereIds)] : [])])];
     if (row.kind === "rejected") {
       if (menuHere) return [];
-      return [line(`rejected-${row.id}`, [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(free()), onPress: () => void (rejections.delete(row.id), redraw($)) })])];
+      return [Box({ key: `rejected-${row.id}`, flexDirection: "row", flexWrap: "wrap", children: [Text({ children: [rejectedText(row)] }), Button({ key: `ok-${row.id}`, label: OK_LABEL, ...numbered(free()), onPress: () => void (rejections.delete(row.id), redraw($)) })] })];
     }
     const { w, at } = shown!;
     const id = w.rejectable ? w.id : undefined;
@@ -1119,7 +1154,7 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
         Button({ key: `keep-${w.code}`, label: KEEP_LABEL, ...numbered(TAKE_HOTKEY), onPress: () => endRejectQuestion($, id) }),
       ]);
     return controls([
-      Button({ key: `take-${w.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(TAKE_HOTKEY), children: [Text({ bold: true, children: [TAKE_LABEL] })], onPress: () => void takeHere($, w.code) }),
+      Button({ key: `take-${w.code}`, label: TAKE_LABEL, variant: "primary", ...numbered(TAKE_HOTKEY), children: [Text({ bold: true, children: [TAKE_LABEL] })], onPress: () => void takeHere($, w) }),
       ...(id ? [between(), Button({ key: `reject-${w.code}`, label: REJECT_LABEL, dimColor: true, ...numbered(REJECT_HOTKEY), onPress: () => askToReject($, id) })] : []),
       ...(w.id && remindChoices.length ? [between(), laterButton([w.id])] : []),
       ...stepping,
@@ -1203,8 +1238,16 @@ function endRejectQuestion($: Host, id: string): void {
 // The band's Take it: the runner takes the handover here as Accept on its page does, checks and all.
 // The row reads Taking… from the press until the handover's row goes; one that couldn't go gets its
 // buttons back and says why in the transcript.
-async function takeHere($: Host, code: string): Promise<void> {
+async function takeHere($: Host, w: { code: string; from: string; repo: string; title?: string }): Promise<void> {
+  const { code } = w;
   if (taking.has(code)) return;
+  // Pressed in a session that has had a turn since the band last looked: where to take it instead.
+  if (!(await isFresh($))) {
+    hadTurn($);
+    redraw($);
+    $.ui.log(`Isoplan: ${elsewhereText({ kind: "elsewhere", from: w.from, repo: w.repo, count: 1, ...(w.title && { title: w.title }), ids: [] })}.`);
+    return;
+  }
   taking.add(code);
   redraw($);
   let taken = false;

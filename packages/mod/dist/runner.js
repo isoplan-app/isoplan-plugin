@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
-import fs, { realpath, statSync, watch } from "node:fs";
+import fs, { createReadStream, realpath, statSync, watch } from "node:fs";
 import fs$1 from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { promisify } from "node:util";
+import readline from "node:readline";
 import net from "node:net";
 //#region ../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -17389,6 +17390,8 @@ const NOT_TAKEN$1 = {
 	ended: "That session has ended, or carried on as a new one",
 	dropped: "Claude Code didn't let the take into the session"
 };
+/** Why a session that has had a turn doesn't take a handover from its page or its band. */
+const HAD_TURNS = "This session has other work in it: start a new session in the handover's repo to take it there.";
 /** Submits `/isoplan:take <code>` as the next turn of `session`, when it is open on this machine. */
 function createTakeInSession(o) {
 	return async (session, code) => {
@@ -17398,6 +17401,7 @@ function createTakeInSession(o) {
 		const command = `/isoplan:take ${code}`;
 		if (!hooked.messages) return { problem: `${NOT_TAKEN$1["no-submit"]}: type ${command} in it.` };
 		if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
+		if (await o.hasTurns(session, hooked.cwd)) return { problem: HAD_TURNS };
 		const uncommitted = await o.uncommitted(hooked.cwd, code);
 		if (uncommitted) return { problem: uncommitted };
 		const file = path.join(o.dir, `${randomUUID()}.json`);
@@ -20048,6 +20052,11 @@ const employeeBuilderProject = (machine, about) => ({
 	name: about.key
 });
 //#endregion
+//#region src/fresh-session.ts
+const LOCAL_COMMAND = /^\s*<(command-name|command-message|local-command-[a-z]+)>/;
+/** Whether a message, by its role and text, is a turn: an assistant's, or a user's that isn't a local command. */
+const isTurn = (role, text) => role === "assistant" || role === "user" && !LOCAL_COMMAND.test(text);
+//#endregion
 //#region src/runner/expert-claude.ts
 /** The only tools a trunk or fork is offered. */
 const READ_TOOLS = [
@@ -21325,6 +21334,26 @@ async function transcriptOf(claudeDir, folder, uuid) {
 		if (await exists(p)) return p;
 	}
 	return null;
+}
+/** Whether a transcript has had a turn (fresh-session.ts): an assistant's message, or a prompt that isn't a hook's or a local command. Read from the start, up to the first. */
+async function transcriptHasTurns(file) {
+	const lines = readline.createInterface({
+		input: createReadStream(file, "utf8"),
+		crlfDelay: Infinity
+	});
+	try {
+		for await (const l of lines) try {
+			const line = JSON.parse(l);
+			if (line.type !== "user" && line.type !== "assistant") continue;
+			if (line.isMeta) continue;
+			const content = line.message?.content;
+			const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => b && typeof b.text === "string" ? b.text : "").join("") : "";
+			if (isTurn(line.type, text)) return true;
+		} catch {}
+		return false;
+	} finally {
+		lines.close();
+	}
 }
 /** The plain text of the end of a transcript, at most TRANSCRIPT_TAIL_BYTES of it, and whether its start was left out. */
 async function transcriptText(file) {
@@ -40371,6 +40400,10 @@ async function worker() {
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		dir: path.join(isoplanDir, "runner", "takes"),
 		isWaiting: (code) => sharing.isWaiting(code),
+		hasTurns: async (session, cwd) => {
+			const file = await transcriptOf(claudeDir, cwd, session);
+			return file !== null && await transcriptHasTurns(file);
+		},
 		uncommitted: async (cwd, code) => {
 			const repos = sharing.reposOf(code);
 			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());

@@ -31,6 +31,8 @@ interface HostOptions {
   commandRun?: NonNullable<Host["command"]>["run"];
   /** $.turn.abort; none, as in an older build, unless given. */
   abort?: NonNullable<Host["turn"]>["abort"];
+  /** The session's transcript as $.session.messages reads it: none, a brand-new session, unless given; null for a build without it. */
+  transcript?: { role: string; text: string }[] | null;
   /** The Claude Code theme $.config.list answers; no $.config, as in an older build, unless given. */
   theme?: string;
   /** $.clock.after keeps its callbacks in `timers` rather than run them at once. */
@@ -55,7 +57,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme, transcript = [] }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -73,7 +75,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
   let now = 0;
   const $: Host = {
     plugin: { root: "C:\\plugins\\isoplan" },
-    session: { id: async () => session.id, cwd: async () => "C:/w/repo", ...(usage ? { usage } : {}), ...(version ? { version: async () => version } : {}) },
+    session: { id: async () => session.id, cwd: async () => "C:/w/repo", ...(transcript ? { messages: async ({ last }: { last: number }) => transcript.slice(-last) } : {}), ...(usage ? { usage } : {}), ...(version ? { version: async () => version } : {}) },
     ...(submit ? { prompt: { submit } } : {}),
     ...(commandRun ? { command: { run: commandRun } } : {}),
     ...(abort ? { turn: { abort } } : {}),
@@ -121,7 +123,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
       },
     },
   };
-  return { $, status, written, spawned, spawnedIn, slept, session, logged, ran, tools, specs, agents, folder, timers };
+  return { $, status, written, spawned, spawnedIn, slept, session, logged, ran, tools, specs, agents, folder, timers, transcript };
 }
 
 let hooks: Hooks;
@@ -290,6 +292,29 @@ test("hooks: the band's Take it has the runner take the handover shown in this s
   await (await band(h)).press("Take it");
   await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]));
   expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--take", "K4P9-2QXA"]]);
+});
+
+test.each([
+  ["a reloaded or resumed session whose transcript has a prompt", [{ role: "user", text: "fix the build" }]],
+  ["one whose transcript has a reply", [{ role: "assistant", text: "Done." }]],
+  ["a build that can't read the transcript", null],
+])("hooks: the band offers no Take it in %s: it says where to take the handover instead (isoplan-app#469)", async (_case, transcript) => {
+  const h = await start([waits(ADA)], { stays: true, transcript });
+  const elsewhere = "Handover from Ada waiting: Refund button · start a new session in shop to take it · See summary <https://office.example/handover?id=h1>";
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([elsewhere]));
+  await new Promise((r) => setTimeout(r, 20));
+  expect((await band(h)).rows).toEqual([elsewhere]);
+});
+
+test("hooks: a transcript of local commands alone is still fresh, so the band offers Take it; one pressed once the session has had a turn takes nothing and says where to take it (isoplan-app#469)", async () => {
+  const transcript = [{ role: "user", text: "<command-name>/reload-plugins</command-name>" }, { role: "user", text: "<local-command-stdout>Reloaded</local-command-stdout>" }];
+  const h = await start([waits(ADA)], { stays: true, transcript, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", "[1: Take it] · [2: reject]"]));
+  transcript.push({ role: "user", text: "fix the build" });
+  await (await band(h)).press("Take it");
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: Handover from Ada waiting: Refund button · start a new session in shop to take it."]));
+  expect(h.ran).toEqual([]);
+  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: Refund button · start a new session in shop to take it · See summary <https://office.example/handover?id=h1>"]);
 });
 
 test("hooks: the band's reject asks first, in place of the controls, naming the handover by its title, Yes on reject's digit and No on Take it's; Yes has the runner reject it, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {

@@ -35,6 +35,8 @@ export interface Host {
     cwd(): Promise<string>;
     /** The status line's figures; `context.window` is its `context_window_size`. Not in every Claude Code build: call it inside a try. */
     usage?(): Promise<{ context: { window: number } }>;
+    /** The transcript's newest `last` user and assistant messages (no notices, no hook output), before a reload or a resume too. Not in every Claude Code build: call it inside a try. */
+    messages?(args: { last: number }): Promise<{ role: string; text: string }[] | { deny: string }>;
     /** The engine's version (`2.1.312`) and the release it is built from (`2.1.312-dev` for a development build). Not in every Claude Code build: call it inside a try. */
     version?(): Promise<{ version: string; base?: string }>;
   };
@@ -115,7 +117,7 @@ export type RenderNode = unknown;
 /** The elements the band draws with, from `$.ui.resolve(e)`: each a constructor from props, children among them. */
 export interface Elements {
   /** `borderStyle`: `round` draws a border with round corners, in `borderColor` (a hex colour here). */
-  Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; paddingX?: number; flexShrink?: number; children?: RenderNode[] }): RenderNode;
+  Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; paddingX?: number; flexShrink?: number; flexWrap?: "wrap"; children?: RenderNode[] }): RenderNode;
   Text(props: { color?: string; dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
   /** `hotkey`: a digit that presses it from an empty prompt, or a letter while the band has the focus. `plain`: drawn as `1: label`, the hotkey shown. */
   Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;

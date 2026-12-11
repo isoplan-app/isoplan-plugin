@@ -254,6 +254,11 @@ function steeredText(a) {
 /** How long after a `superseded` line its hooks module tries again (src/hooks/register.ts). */
 const SUPERSEDED_RECHECK_MS = 6e4;
 //#endregion
+//#region src/fresh-session.ts
+const LOCAL_COMMAND = /^\s*<(command-name|command-message|local-command-[a-z]+)>/;
+/** Whether a message, by its role and text, is a turn: an assistant's, or a user's that isn't a local command. */
+const isTurn = (role, text) => role === "assistant" || role === "user" && !LOCAL_COMMAND.test(text);
+//#endregion
 //#region src/builder-tool/text.ts
 /** No office the session's link is connected to gives it the tools now. */
 const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session reports to takes the employee builder's tools now.";
@@ -541,6 +546,7 @@ const SUBMIT_SINCE = [
 ];
 const SUBMIT_WAIT_MS = 2e3;
 const BORDER_ROWS = 2;
+const FRESH_READ = 20;
 const START_TIMEOUT_MS = 18e4;
 const EXPERT_TOOL_SETTLE_MS = 2e3;
 const EXPERT_TOOL_RETRY_MS = 5e3;
@@ -574,7 +580,9 @@ let remindMenu = null;
 const remindedLater = /* @__PURE__ */ new Map();
 let shownTake = null;
 const rejections = /* @__PURE__ */ new Map();
-let turned = false;
+let fresh = null;
+let freshAsked = false;
+let freshReads = 0;
 const expertRights = /* @__PURE__ */ new Map();
 let expertToolName = null;
 let expertListed = null;
@@ -945,7 +953,9 @@ async function run($) {
 		const session = await $.session.id();
 		const cwd = await $.session.cwd();
 		if (session !== running) {
-			turned = false;
+			fresh = null;
+			freshAsked = false;
+			freshReads++;
 			noticesKnown = false;
 			waitingHandovers.clear();
 			rejections.clear();
@@ -1263,9 +1273,28 @@ function statusText() {
 	return parts.length ? `Isoplan: ${parts.join(" · ")}` : void 0;
 }
 function hadTurn($) {
-	if (turned) return;
-	turned = true;
+	if (fresh === false) return;
+	fresh = false;
+	freshReads++;
 	if ([...waitingHandovers.values()].some((w) => w.some((h) => h.here))) redraw($);
+}
+function checkFresh($) {
+	if (fresh !== null || freshAsked) return;
+	freshAsked = true;
+	const read = ++freshReads;
+	isFresh($).then((now) => {
+		if (read !== freshReads) return;
+		fresh = now;
+		if (now) redraw($);
+	});
+}
+async function isFresh($) {
+	try {
+		const found = await $.session.messages({ last: FRESH_READ });
+		return Array.isArray(found) && found.length < FRESH_READ && !found.some((m) => isTurn(m.role, m.text));
+	} catch {
+		return false;
+	}
 }
 function noticesCame($, line) {
 	waitingHandovers.clear();
@@ -1293,10 +1322,11 @@ function band($, e, next) {
 		...w,
 		server
 	})));
+	if (waiting.some((w) => w.here)) checkFresh($);
 	const rows = bandRows({
 		known: noticesKnown,
 		held: runnerHeld,
-		turned,
+		turned: fresh !== true,
 		waiting,
 		rejected: [...rejections.values()]
 	});
@@ -1378,12 +1408,17 @@ function band($, e, next) {
 		})] : []] }), ...i === lastElsewhere ? [between(), laterButton(elsewhereIds)] : []])];
 		if (row.kind === "rejected") {
 			if (menuHere) return [];
-			return [line(`rejected-${row.id}`, [Text({ children: [rejectedText(row)] }), Button({
-				key: `ok-${row.id}`,
-				label: "OK",
-				...numbered(free()),
-				onPress: () => void (rejections.delete(row.id), redraw($))
-			})])];
+			return [Box({
+				key: `rejected-${row.id}`,
+				flexDirection: "row",
+				flexWrap: "wrap",
+				children: [Text({ children: [rejectedText(row)] }), Button({
+					key: `ok-${row.id}`,
+					label: "OK",
+					...numbered(free()),
+					onPress: () => void (rejections.delete(row.id), redraw($))
+				})]
+			})];
 		}
 		const { w, at } = shown;
 		const id = w.rejectable ? w.id : void 0;
@@ -1440,7 +1475,7 @@ function band($, e, next) {
 					bold: true,
 					children: [TAKE_LABEL]
 				})],
-				onPress: () => void takeHere($, w.code)
+				onPress: () => void takeHere($, w)
 			}),
 			...id ? [between(), Button({
 				key: `reject-${w.code}`,
@@ -1536,8 +1571,22 @@ function endRejectQuestion($, id) {
 	confirmingRejects.get(id)?.cancel();
 	if (confirmingRejects.delete(id)) redraw($);
 }
-async function takeHere($, code) {
+async function takeHere($, w) {
+	const { code } = w;
 	if (taking.has(code)) return;
+	if (!await isFresh($)) {
+		hadTurn($);
+		redraw($);
+		$.ui.log(`Isoplan: ${elsewhereText({
+			kind: "elsewhere",
+			from: w.from,
+			repo: w.repo,
+			count: 1,
+			...w.title && { title: w.title },
+			ids: []
+		})}.`);
+		return;
+	}
 	taking.add(code);
 	redraw($);
 	let taken = false;
