@@ -290,7 +290,7 @@ const tool = (ask, description, properties = {}, required = []) => ({
 		additionalProperties: false
 	}
 });
-/** The fourteen tools, in a fixed order: the same bytes for every session. */
+/** The thirteen tools, in a fixed order: the same bytes for every session. The protocol's `say-stage` ask is answered still, but no longer offered: the builder's agent builds the whole job at once (isoplan-app#457's stages are gone). */
 const BUILDER_TOOLS = [
 	tool("list-employees", "The employees you may change, in every office of this server, with their ids, and the offices you may make one in."),
 	tool("make-employee", "Make a new employee, off and with nothing saved, owned by you and running on this computer. Its job starts as a start step alone, as your unsaved changes at rev 0.", {
@@ -353,23 +353,7 @@ const BUILDER_TOOLS = [
 			minimum: 0,
 			description: "Which piece of its lines, from 0."
 		}
-	}),
-	tool("say-stage", "Show the person, beside the conversation, the job template's stages as you have them now: each one on or settled, with a line on where it stands.", { stages: {
-		type: "array",
-		items: {
-			type: "object",
-			properties: {
-				stage: { type: "string" },
-				state: {
-					type: "string",
-					enum: ["on", "settled"]
-				},
-				says: { type: "string" }
-			},
-			required: ["stage", "state"],
-			additionalProperties: false
-		}
-	} }, ["stages"])
+	})
 ];
 //#endregion
 //#region src/hooks/builder-tools-register.ts
