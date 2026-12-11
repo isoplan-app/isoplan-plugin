@@ -27,8 +27,8 @@ function tools(answer?: (m: EmployeeBuilderRequestMessage) => Omit<EmployeeBuild
   return { t, sent, logged };
 }
 
-test("there is one tool for each ask, each named as its ask with _ for -", () => {
-  expect(BUILDER_TOOLS.map((d) => d.name)).toEqual(["list_employees", "make_employee", "list_job_templates", "start_from_job_template", "read_job", "change_job", "check_job", "list_tools", "save", "set_on", "start_trial_run", "run_now", "read_run_record", "say_stage"]);
+test("there is one tool for each ask but say-stage, which is no longer offered, each named as its ask with _ for -", () => {
+  expect(BUILDER_TOOLS.map((d) => d.name)).toEqual(["list_employees", "make_employee", "list_job_templates", "start_from_job_template", "read_job", "change_job", "check_job", "list_tools", "save", "set_on", "start_trial_run", "run_now", "read_run_record"]);
 });
 
 test("an ask from the builder's session names its session and its employee, and the office's answer comes back in words, with what is missing as the check says it", async () => {

@@ -1051,6 +1051,8 @@ async function worker(): Promise<number> {
     // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
     taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
     // An employee builder's session's tools, for each of its processes: each call goes to the office it started from (isoplan-app#456).
+    // It runs as Isoplan's builder expert, with its own system prompt in place of Claude Code's.
+    builderSystemPrompt: path.join(appDir, "prompts", "employee-builder-system.md"),
     builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), employeeTools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
     offices: drives,
     registry,

@@ -6,12 +6,13 @@
 //   change (list_employees). One not on it is refused in words, as is a start the office didn't
 //   answer that ask for in runner.json's `employees.builderToolWaitSeconds`.
 // - It runs as a driven session (session.ts `startBuilder`) in the employee's builder folder
-//   (employee-builder-folder.ts), on runner.json's `employees.builderModel`. Its first instruction is
+//   (employee-builder-folder.ts), on runner.json's `employees.builderModel`, as Isoplan's builder expert
+//   (session.ts `builderArgs`: prompts/employee-builder-system.md as its system prompt, the builder's tools
+//   alone, none of its person's CLAUDE.md, skills, plugins or other tools). Its first instruction is
 //   prompts/employee-builder-session.md, with what the person typed.
 // - Each of its processes gets the builder's tools (builder-tools.ts) from the runner's local MCP
-//   endpoint (employee-tools.ts), as the MCP server EMPLOYEE_BUILDER_MCP_SERVER, beside the person's
-//   own settings and plugins: it is their session. Those tools are allowed without a permission
-//   prompt. Each call goes to the office the session started from, naming the session and its
+//   endpoint (employee-tools.ts), as the MCP server EMPLOYEE_BUILDER_MCP_SERVER, its only one. Those
+//   tools are allowed without a permission prompt. Each call goes to the office the session started from, naming the session and its
 //   employee.
 // - From then on it is driven by its session with the `drive` messages, as any driven session.
 // - After each connection's first directory that says `employeeBuilder` (`linked`), each of that
@@ -20,8 +21,8 @@
 //   only from this, when no process of theirs runs to say hello.
 // - A start from an employee creation suggestion's click (`employeeCreationSuggestion`,
 //   isoplan-app#458) runs in the background: what the suggestion saw is written into the folder
-//   first (what-the-suggestion-saw.ts), and its first instruction is
-//   prompts/employee-builder-from-suggestion.md, to build the job and save it only when nothing is
+//   first (what-the-suggestion-saw.ts) and given in its first instruction,
+//   prompts/employee-builder-from-suggestion.md, since it has no tool that reads files, to build the job and save it only when nothing is
 //   missing. A suggestion this computer no longer keeps is refused in words. Once that first turn
 //   ends, `employee-creation-suggestion-build-ended` goes to the office once: `saved` when the job
 //   has a save (read_job), else `left-unsaved-changes` when the turn ended done or its person stopped
@@ -42,7 +43,7 @@ import type { EmployeeCreationSuggestionSaw } from "./employee-creation-suggesti
 import type { EmployeeTools } from "./employee-tools.js";
 import type { Rhythm } from "./jobs-started-by-hand.js";
 import type { BuilderFirstTurnEnded, BuilderMcp, Driver } from "./session.js";
-import { WHAT_THE_SUGGESTION_SAW, writeWhatTheSuggestionSaw } from "./what-the-suggestion-saw.js";
+import { writeWhatTheSuggestionSaw } from "./what-the-suggestion-saw.js";
 
 /** The name the builder's tools have in an employee builder's session: not the plugin's own `isoplan`, so the two never clash. */
 export const EMPLOYEE_BUILDER_MCP_SERVER = "isoplan-employee-builder";
@@ -70,7 +71,7 @@ export interface BuilderSessionsOptions {
   /** What an employee creation suggestion of this computer saw, by its id; null for one it no longer keeps. */
   suggestion: (id: string) => EmployeeCreationSuggestionSaw | null;
   /** The first instruction of a start from a suggestion, from prompts/employee-builder-from-suggestion.md filled with these values. */
-  promptFromSuggestion: (values: { employee: string; key: string; file: string; saw: string }) => Promise<string>;
+  promptFromSuggestion: (values: { employee: string; key: string; sessions: string; saw: string }) => Promise<string>;
   /** Sends to office `server` now; false when its link didn't take it. */
   send: (server: string, m: EmployeeBuilderSessionStartedMessage | EmployeeCreationSuggestionBuildEndedMessage) => boolean;
   log: (text: string) => void;
@@ -172,15 +173,16 @@ export function createBuilderSessions(o: BuilderSessionsOptions): BuilderSession
       if (!found) return answer(server, m, { refused: NOT_FOUND });
       const about = { server, employee: m.employee, key: found.key };
       let folder: string;
+      let sessions = "";
       try {
         folder = await writeEmployeeBuilderFolder(o.claudeDir, about);
-        if (saw) await writeWhatTheSuggestionSaw(o.claudeDir, folder, saw.sessions, `Its person ${sawWords(saw)}.`);
+        if (saw) sessions = await fs.readFile(await writeWhatTheSuggestionSaw(o.claudeDir, folder, saw.sessions, `Its person ${sawWords(saw)}.`), "utf8");
       } catch (err) {
         o.log(`couldn't make the employee builder's folder for ${m.employee}: ${(err as Error).message}`);
         return answer(server, m, { refused: NO_FOLDER });
       }
       const instruction = saw
-        ? await o.promptFromSuggestion({ employee: m.employee, key: found.key, file: WHAT_THE_SUGGESTION_SAW, saw: sawWords(saw) })
+        ? await o.promptFromSuggestion({ employee: m.employee, key: found.key, sessions, saw: sawWords(saw) })
         : await o.prompt({ employee: m.employee, key: found.key, instruction: m.instruction ?? "" });
       const build: BuildFromSuggestion | null = m.employeeCreationSuggestion === undefined ? null : { server, id: m.id, employee: m.employee, suggestion: m.employeeCreationSuggestion };
       const started = (s: { session: string } | { refused: string }) => {

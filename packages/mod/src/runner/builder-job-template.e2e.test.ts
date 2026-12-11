@@ -1,8 +1,9 @@
 // Starting from the outreach job template end to end with real Claude Code (isoplan-app#457), in the
 // rig builder-employee-outreach-fixture.ts sets up. The stand-in Messages API plays the employee
-// builder's agent as its prompt says: it starts from the job template on the instruction the first
-// screen sends, settles the five stages one at a time, says what goes in and changes the job only once
-// the person agrees, and says the stages after each. The stand-in office answers its asks with the
+// builder's agent as its system prompt says: on the instruction the first screen sends, it starts from
+// the job template and fills every field it can at once, then asks only what the job can't be built
+// without (where to look and who qualifies); the person's answer is filled in at once too, with no
+// stage-by-stage talk and no yes asked for. The stand-in office answers its asks with the
 // protocol's own applyFlowchartJobOperation and checkFlowchartJob, and starts it from the outreach
 // flowchart with every field a stage fills cleared, as isoplan-app's job-templates.ts does. Then the
 // office's Try starts a trial run of the job the conversation ended in, on the same computer.
@@ -23,7 +24,6 @@ import {
   type DrivenMessage,
   type EmployeeBuilderAnswer,
   type EmployeeBuilderAnswerMessage,
-  type EmployeeBuilderAsk,
   type EmployeeBuilderRefusal,
   type EmployeeBuilderRequestMessage,
   type FlowchartJob,
@@ -83,42 +83,14 @@ function jobTemplateStart(): FlowchartJob {
   return FlowchartJobSchema.parse(job);
 }
 
-/** What the person types, stage by stage: their answer, what the agent proposes, what it fills on their yes, and what say_stage says once it is settled. */
-const AGREED = "Yes, that's right: put it in.";
-const TALK = [
-  {
-    question: "Where are the companies you want to write to, and what kind of company are they?",
-    answer: "Web agencies in Leeds, then Sheffield, then York.",
-    proposal: "I'll write the search as: one place a run, Leeds, Sheffield, then York, looking for web agencies not already in your CRM. Shall I put that in?",
-    settled: "Web agencies in Leeds, Sheffield, then York, one place a run.",
-  },
-  {
-    question: "Which of those agencies are worth writing to?",
-    answer: "Still trading, not part of a large firm, and more than one person.",
-    proposal: "An agency qualifies when it is still trading, isn't part of a large firm, and is more than one person. Shall I put that in?",
-    settled: "Still trading, independent, more than one person.",
-  },
-  {
-    question: "How do your emails read? Tell me about one that worked.",
-    answer: "Short and friendly. Open with what caught my eye, ask for a quick call, sign off with my first name.",
-    proposal: "Your first email opens with what caught your eye, asks for a quick call and signs off with your first name; the follow-up is two lines in the same thread. Shall I put that in?",
-    settled: "Short and friendly, opening with what caught your eye.",
-  },
-  {
-    question: "Which of your tools should send the emails and keep your CRM up to date?",
-    answer: { connected: "Use my Gmail and my CRM.", nothing: "I have neither connected: I'll do this part myself." },
-    proposal: { connected: "Gmail sends the email and the follow-up, and your CRM keeps each company's stage and its notes. Shall I put that in?", nothing: "Then each email waits for you to send it yourself, and each CRM change waits for you to make it, with everything to copy shown. Shall I put that in?" },
-    settled: { connected: "Gmail sends, the CRM keeps each company's stage.", nothing: "You send each email and update your CRM yourself." },
-  },
-  {
-    question: "When should it run, and how much should it do each time?",
-    answer: "Every weekday at 07:00, and keep your numbers.",
-    proposal: "It runs every weekday at 07:00, checks at most 100 companies and gets fewer than 20 emails ready a run, follows up after 4 working days, and counts no reply 10 working days after that. Shall I put that in?",
-    settled: "Every weekday at 07:00, up to 20 emails a run.",
-  },
-];
+/** The stages the agent fills in its first turn from its best reading and defaults, and the ones it can't fill until the person says. */
+const BUILT_AT_ONCE = ["How you write", "Your tools", "How much and when"];
+const ONLY_THEY_KNOW = ["Where to look", "Who qualifies"];
 const START_FROM = `Start from the job template ${TEMPLATE.name} (${TEMPLATE.template})`;
-const COMPLETE = "Your job is complete: nothing is missing.";
+const ASKED = "I built your outreach job: it writes short, friendly first emails, runs every weekday at 07:00 and gets up to 20 ready a run.\n\n**Where should it look, and who is worth writing to?**";
+/** The person's one answer, all the agent asked for. */
+const ANSWER = "Web agencies in Leeds, then Sheffield, then York. Worth writing to when still trading, not part of a large firm, and more than one person.";
+const COMPLETE = "Done: it searches Leeds, Sheffield, then York, and writes only to agencies that qualify. Nothing is missing.";
 const BRIEFS: Record<string, string> = {
   "find-agencies":
     "My places, in order: Leeds, Sheffield, York. Take the one after Place reached, or the first when it is empty. Search for web agencies there and leave out any already in my CRM. Give each agency once, as its domain alone, in lowercase and without www, with the place you searched and whether it is the last on my list.",
@@ -139,6 +111,7 @@ const lastPart = (tool: string) => tool.split("__").at(-1)!;
 
 const tool = (name: string) => `mcp__${EMPLOYEE_BUILDER_MCP_SERVER}__${name}`;
 type Block = Extract<Body["messages"][number]["content"], unknown[]>[number];
+const systemOf = (b: Body) => (typeof b.system === "string" ? b.system : (b.system ?? []).flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n"));
 const blocksOf = (b: Body) => b.messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content));
 const textOf = (m: Body["messages"][number]) => (typeof m.content === "string" ? m.content : m.content.flatMap((c) => (c.type === "text" && c.text ? [c.text] : [])).join("\n"));
 const textsOf = (blocks: Block[]) => blocks.flatMap((x) => (x.type === "text" && x.text ? [x.text] : [])).join("\n");
@@ -159,46 +132,54 @@ const builderResults = (b: Body, from = 0) => {
 
 /**
  * The employee builder's agent, as the stand-in API plays it: null for every other request. Which of
- * the person's messages it answers says where the conversation is, and the builder's tool results
- * since it say how far through its turn it is.
+ * the person's messages it answers says which turn it is, and the builder's tool results since it say
+ * how far through that turn it is.
  */
-function builderAgent(said: { connected: boolean }) {
-  const ofPerson = <T,>(x: T | { connected: T; nothing: T }) => (typeof x === "object" && x !== null && "connected" in x ? x[said.connected ? "connected" : "nothing"] : x) as T;
-  const person = [START_FROM, ...TALK.flatMap((t) => [ofPerson(t.answer), AGREED])];
-
+function builderAgent() {
   return (b: Body): Reply | null => {
-    if (!b.messages.some((m) => textOf(m).includes("Isoplan's employee builder"))) return null;
-    if (!b.tools?.some((t) => t.name === tool("read_job"))) return { tool: "ToolSearch", input: { query: `select:${["read_job", "start_from_job_template", "change_job", "say_stage", "list_tools"].map(tool).join(",")}` } };
+    if (!systemOf(b).includes("Isoplan's employee builder")) return null;
     // The person's latest message, and what the builder's tools said since it.
     let k = -1;
     let from = 0;
     b.messages.forEach((m, i) => {
-      if (m.role === "user" && person.some((p) => textOf(m).includes(p))) [k, from] = [k + 1, i];
+      if (m.role === "user" && [START_FROM, ANSWER].some((p) => textOf(m).includes(p))) [k, from] = [k + 1, i];
     });
     const since = builderResults(b, from);
     const results = builderResults(b);
     const rev = Number([...results.join("\n").matchAll(/\brev (\d+)\b/g)].at(-1)?.[1]);
     const change = (operation: FlowchartJobOperation): Reply => ({ tool: tool("change_job"), input: { rev, operation } });
-    const sayStage = (settled: number): Reply => ({
-      tool: tool("say_stage"),
-      input: { stages: [...TALK.slice(0, settled).map((t, i) => ({ stage: STAGES[i]!.stage, state: "settled", says: ofPerson(t.settled) })), ...(settled < TALK.length ? [{ stage: STAGES[settled]!.stage, state: "on", says: "Talking it through." }] : [])] },
-    });
     const readJob: Reply = { tool: tool("read_job"), input: {} };
-
-    // Starting: read the job, start from the template, and ask about its first stage.
-    if (k === 0) return [readJob, { tool: tool("start_from_job_template"), input: { rev, template: TEMPLATE.template } }, sayStage(0), { text: TALK[0]!.question }][since.length] ?? { text: TALK[0]!.question };
-    // The person's answer to stage s: say what goes in, and wait for their yes.
-    const s = Math.floor((k - 1) / 2);
-    if (k % 2 === 1) return { text: ofPerson(TALK[s]!.proposal) };
-    // Their yes: read the job, fill the stage's fields, say the stages, and go on to the next.
-    if (since.length === 0) return readJob;
-    const job = (JSON.parse(/at rev \d+:\n([\s\S]*?)\n(?:What is missing|Nothing is missing)/.exec(since[0]!)![1]!) as { job: FlowchartJob }).job;
+    const jobIn = (result: string) => (JSON.parse(/at rev \d+:\n([\s\S]*?)\n(?:What is missing|Nothing is missing)/.exec(result)![1]!) as { job: FlowchartJob }).job;
     const listed = results.find((r) => r.startsWith("Tools connected on that computer:") || r.startsWith("That computer has no tools"));
     const tools = listed?.startsWith("Tools") ? (JSON.parse(listed.slice(listed.indexOf("\n") + 1)) as ConnectedTool[]) : [];
-    const last = s === TALK.length - 1;
-    const turn: Reply[] = [...stageOperations(s, job, tools).map(change), sayStage(s + 1), ...(STAGES[s + 1]?.stage === "Your tools" ? [{ tool: tool("list_tools"), input: {} }] : []), ...(last ? [readJob] : []), { text: last ? COMPLETE : TALK[s + 1]!.question }];
+
+    // The first turn: start from the template, see the tools, read the job it started, and fill all it can at once; then ask the rest.
+    if (k === 0) {
+      const opening: Reply[] = [readJob, { tool: tool("start_from_job_template"), input: { rev, template: TEMPLATE.template } }, { tool: tool("list_tools"), input: {} }, readJob];
+      if (since.length < opening.length) return opening[since.length]!;
+      const turn = [...operationsFor(BUILT_AT_ONCE, jobIn(since[3]!), tools).map(change), { text: ASKED }];
+      return turn[since.length - opening.length] ?? turn.at(-1)!;
+    }
+    // Their answer: filled in at once.
+    if (since.length === 0) return readJob;
+    const turn = [...operationsFor(ONLY_THEY_KNOW, jobIn(since[0]!), tools).map(change), { text: COMPLETE }];
     return turn[since.length - 1] ?? turn.at(-1)!;
   };
+}
+
+/** The operations that fill `stages` of `start`, one stage after another. */
+function operationsFor(stages: string[], start: FlowchartJob, tools: readonly ConnectedTool[]): FlowchartJobOperation[] {
+  let job = start;
+  const operations: FlowchartJobOperation[] = [];
+  for (const name of stages) {
+    for (const operation of stageOperations(STAGES.findIndex((x) => x.stage === name), job, tools)) {
+      const applied = applyFlowchartJobOperation(job, operation);
+      if (!applied.ok) throw new Error(`the stand-in agent's ${operation.op} can't be applied: ${applied.says}`);
+      job = applied.job;
+      operations.push(operation);
+    }
+  }
+  return operations;
 }
 
 /** The operations that fill stage `s` of `job` with what the person agreed, worked out on a copy so each is made on the job the one before it left. */
@@ -263,9 +244,9 @@ function stageOperations(s: number, start: FlowchartJob, tools: readonly Connect
   return operations;
 }
 
-/** A stand-in office for one person's employee: their unsaved changes, the job templates, the stages said, and the tools their computer last said are connected. */
+/** A stand-in office for one person's employee: their unsaved changes, the job templates, and the tools their computer last said are connected. */
 function jobTemplateOffice(toolsHere: () => ConnectedTool[]) {
-  const office = { rev: 0, job: newFlowchartJob("Outreach"), said: [] as Extract<EmployeeBuilderAsk, { tool: "say-stage" }>["stages"][], asks: [] as EmployeeBuilderRequestMessage[] };
+  const office = { rev: 0, job: newFlowchartJob("Outreach"), asks: [] as EmployeeBuilderRequestMessage[] };
   const answered = (m: EmployeeBuilderRequestMessage, answer: EmployeeBuilderAnswer): EmployeeBuilderAnswerMessage => EmployeeBuilderAnswerMessageSchema.parse({ type: "employee-builder-answer", v: PROTOCOL_VERSION, id: m.id, answer });
   const refused = (m: EmployeeBuilderRequestMessage, refusal: EmployeeBuilderRefusal): EmployeeBuilderAnswerMessage => EmployeeBuilderAnswerMessageSchema.parse({ type: "employee-builder-answer", v: PROTOCOL_VERSION, id: m.id, refused: refusal });
   const problems = () => checkFlowchartJob(office.job, toolsHere());
@@ -295,9 +276,6 @@ function jobTemplateOffice(toolsHere: () => ConnectedTool[]) {
       }
       case "list-tools":
         return answered(m, { tool: "list-tools", tools: toolsHere() });
-      case "say-stage":
-        office.said.push(ask.stages);
-        return answered(m, { tool: "say-stage" });
       default:
         return refused(m, { reason: "cannot", says: "Not in this office." });
     }
@@ -309,7 +287,7 @@ function jobTemplateOffice(toolsHere: () => ConnectedTool[]) {
 async function startFromTheJobTemplate(connected: boolean) {
   let toolsHere = (): ConnectedTool[] => [];
   const { office, answer } = jobTemplateOffice(() => toolsHere());
-  const r = await rig({ connected, agent: builderAgent({ connected }) });
+  const r = await rig({ connected, agent: builderAgent() });
   toolsHere = () => r.of("connected-tools").at(-1)?.tools ?? [];
   // The template it used last, from runs before: with none kept, a trial run writes no email.
   r.storage.values.set("last-template", "C");
@@ -320,15 +298,12 @@ async function startFromTheJobTemplate(connected: boolean) {
   runner.c.take({ type: "employee-builder-session-start", v: PROTOCOL_VERSION, id: START, employee: EMPLOYEE, by: SAM, instruction: START_FROM });
   await until(() => r.of("employee-builder-session-started").some((m) => m.id === START), 60000, "the session started");
   const session = (r.of("employee-builder-session-started").find((m) => m.id === START) as { session: string }).session;
-  await until(() => turnsEnded() === 1, 240000, "the first stage asked about");
-  // Each stage: the person's answer, what the agent will put in, and their yes.
-  for (const [i, t] of TALK.entries()) {
-    for (const [n, text] of [typeof t.answer === "string" ? t.answer : t.answer[connected ? "connected" : "nothing"], AGREED].entries()) {
-      runner.driver!.take(SERVER, { type: "drive", v: PROTOCOL_VERSION, by: SAM, id: randomUUID(), kind: "instruct", session, text });
-      await until(() => turnsEnded() === 2 + 2 * i + n, 240000, `stage ${i + 1}, turn ${n + 1}`);
-    }
-  }
-  return { ...r, runner, office, session, toolsHere, turnsEnded };
+  await until(() => turnsEnded() === 1, 240000, "the job built and the rest asked");
+  const afterFirstTurn = structuredClone(office.job);
+  // The person's one answer.
+  runner.driver!.take(SERVER, { type: "drive", v: PROTOCOL_VERSION, by: SAM, id: randomUUID(), kind: "instruct", session, text: ANSWER });
+  await until(() => turnsEnded() === 2, 240000, "the answer filled in");
+  return { ...r, runner, office, session, toolsHere, turnsEnded, afterFirstTurn };
 }
 
 /** The office's Try on `job`: a trial run through each list's first, with what each AI and tool step does on that computer. */
@@ -340,29 +315,33 @@ function tryIt(r: Awaited<ReturnType<typeof startFromTheJobTemplate>>, job: Flow
   return { lines, ended, waiting: (step: string) => r.of("employee-review-waiting").filter((m) => m.run === TRIAL && m.step === step) };
 }
 
-/** What the conversation always leaves: the stages said one at a time and in order, the asks its own session's, and nothing saved. */
-function expectTheStagesSettledInOrder(r: Awaited<ReturnType<typeof startFromTheJobTemplate>>) {
-  const { office, session } = r;
+/** What the conversation always leaves: the job built in the first turn but for what only the person knows, then that filled in, by Isoplan's builder expert alone; nothing saved. */
+function expectBuiltAtOnce(r: Awaited<ReturnType<typeof startFromTheJobTemplate>>) {
+  const { office, session, afterFirstTurn } = r;
   expect(office.asks.find((m) => m.ask.tool === "start-from-job-template")?.ask).toEqual({ tool: "start-from-job-template", rev: 0, template: TEMPLATE.template });
   // The session's start asks which employee it is; every other ask is its agent's.
   for (const m of office.asks.filter((x) => x.ask.tool !== "list-employees")) expect(m).toMatchObject({ session, employee: EMPLOYEE });
-  for (const said of office.said) {
-    expect(said.filter((x) => x.state === "on").length).toBeLessThanOrEqual(1);
-    expect(said.map((x) => x.stage)).toEqual(STAGES.slice(0, said.length).map((x) => x.stage));
-  }
-  expect(office.said.at(-1)!.map((x) => [x.stage, x.state])).toEqual(STAGES.map((x) => [x.stage, "settled"]));
   expect(office.asks.some((m) => m.ask.tool === "save")).toBe(false);
-  expect(r.runner.driven.flatMap((m) => (m.kind === "turn-ended" ? [m.outcome] : []))).toEqual(Array(1 + 2 * TALK.length).fill("done"));
-  // Every field a stage fills is filled as agreed, and the job keeps the name the person gave it.
+  // Two turns: the build, and the person's one answer.
+  expect(r.runner.driven.flatMap((m) => (m.kind === "turn-ended" ? [m.outcome] : []))).toEqual(["done", "done"]);
+  // After the first turn every field it could fill is filled; only where to look and who qualifies wait for the person.
+  const briefOf = (job: FlowchartJob, id: string) => (job.steps.find((x) => x.id === id) as { brief?: string }).brief;
+  for (const id of ["write-the-email", "write-the-follow-up"]) expect(briefOf(afterFirstTurn, id)).toBe(BRIEFS[id]);
+  for (const id of ["find-agencies", "does-it-qualify"]) expect(briefOf(afterFirstTurn, id) ?? "").toBe("");
+  expect(afterFirstTurn.schedule).toMatchObject({ every: "weekday", at: "07:00" });
+  // Then every field is filled, and the job keeps the name the person gave it.
   const job = office.job;
-  for (const [id, brief] of Object.entries(BRIEFS)) expect(job.steps.find((x) => x.id === id)).toMatchObject({ brief });
-  expect(job.schedule).toMatchObject({ every: "weekday", at: "07:00" });
+  for (const [id, brief] of Object.entries(BRIEFS)) expect(briefOf(job, id)).toBe(brief);
   expect(job.name).toBe("Outreach");
+  // Isoplan's builder expert: offered the builder's tools alone (beside Claude Code's own placeholder, which does nothing), and never say_stage.
+  const offered = new Set(r.api.bodies.filter((b) => systemOf(b).includes("Isoplan's employee builder")).flatMap((b) => (b.tools ?? []).map((t) => t.name)));
+  expect([...offered].filter((name) => !name.startsWith(tool("")) && name !== "DeferredToolPlaceholder")).toEqual([]);
+  expect(offered.has(tool("say_stage"))).toBe(false);
 }
 
-test("from the first screen's outreach job template, with a mail tool and a CRM connected, a conversation with real Claude Code settles its five stages in order and ends in a complete outreach flowchart, with no step added or removed; a trial run of it goes through and sends nothing", async () => {
+test("from the first screen's outreach job template, with a mail tool and a CRM connected, real Claude Code builds the whole job at once, asks only where to look and who qualifies, and with that answer ends in a complete outreach flowchart, with no step added or removed; a trial run of it goes through and sends nothing", async () => {
   const r = await startFromTheJobTemplate(true);
-  expectTheStagesSettledInOrder(r);
+  expectBuiltAtOnce(r);
   const job = r.office.job;
 
   // Complete: the check finds nothing missing with the tools on that computer, and the steps are the template's own.
@@ -392,9 +371,9 @@ test("from the first screen's outreach job template, with a mail tool and a CRM 
   expect(r.attio.calls).toEqual([]);
 });
 
-test("from the outreach job template with neither a mail tool nor a CRM connected, the conversation still ends in a complete flowchart: each tool step is a review step that shows what to copy, and a trial run of it goes through, waiting at each", async () => {
+test("from the outreach job template with neither a mail tool nor a CRM connected, the job is still built at once and ends complete: each tool step is a review step that shows what to copy, and a trial run of it goes through, waiting at each", async () => {
   const r = await startFromTheJobTemplate(false);
-  expectTheStagesSettledInOrder(r);
+  expectBuiltAtOnce(r);
   const job = r.office.job;
   const template = outreachFlowchartJob();
   const toolSteps = template.steps.filter((x) => x.kind === "tool");

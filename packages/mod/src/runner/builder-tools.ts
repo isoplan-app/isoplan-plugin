@@ -1,6 +1,6 @@
 // An employee builder's agent's tools (isoplan-app#456, ADR 0015; protocol `employee-builder-request`,
 // answered `employee-builder-answer`): one tool for each thing a person can do in the builder, the
-// fourteen asks of EmployeeBuilderAskSchema. The builder's own session gets them from the runner's
+// asks of EmployeeBuilderAskSchema it offers (builder-tool-definitions.ts). The builder's own session gets them from the runner's
 // local MCP endpoint, and any other Claude Code session connected to the office through the hooks
 // module; both call `call`, so the two can't drift.
 //

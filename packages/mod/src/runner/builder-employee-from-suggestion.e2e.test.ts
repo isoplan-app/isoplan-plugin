@@ -87,7 +87,7 @@ type Reply = { text: string } | { tool: string; input: Record<string, unknown> }
  * reads the job, looks for a job template, builds a one-step job on a daily schedule, checks it, and
  * saves it once nothing is missing.
  */
-async function messagesApi(file: string) {
+async function messagesApi() {
   const bodies: Body[] = [];
   const server = http.createServer((request, response) => {
     let raw = "";
@@ -124,7 +124,6 @@ async function messagesApi(file: string) {
 
   function replyTo(b: Body): Reply {
     if (!agents(b)) return { text: "ok" };
-    if (resultsOf(b, (n) => n === "Read").length === 0) return { tool: "Read", input: { file_path: file } };
     // The builder's tools come deferred: the agent loads them by name first.
     if (!b.tools?.some((t) => t.name === tool("read_job"))) return { tool: "ToolSearch", input: { query: `select:${["read_job", "list_job_templates", "change_job", "check_job", "save"].map(tool).join(",")}` } };
     const said = resultsOf(b, (n) => n.startsWith(tool("")));
@@ -190,13 +189,13 @@ function standInOffice() {
   return { office, answer };
 }
 
-test("one click on an employee creation suggestion with real Claude Code: the suggestion is made from four starts by hand with no model call, and the click alone starts the agent, which reads what the suggestion saw without a permission prompt, builds a flowchart through the builder's tools, saves it once nothing is missing, and leaves the employee off; the office is told once that it was saved", async () => {
+test("one click on an employee creation suggestion with real Claude Code: the suggestion is made from four starts by hand with no model call, and the click alone starts the agent, which is given what the suggestion saw, builds a flowchart through the builder's tools, saves it once nothing is missing, and leaves the employee off; the office is told once that it was saved", async () => {
   const binary = await findClaude(process.env, process.platform, os.homedir());
   if (!binary) throw new Error("this test runs real Claude Code, and none was found on this computer");
   const c = await computer({ account: SAM });
   closing.push(() => c.close());
   const claudeDir = c.claudeDir;
-  const api = await messagesApi(path.join(employeeBuilderFolderPath(claudeDir, EMPLOYEE), WHAT_THE_SUGGESTION_SAW));
+  const api = await messagesApi();
   const home = path.join(c.root, "home");
   fs.mkdirSync(home, { recursive: true });
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(CLAUDE|ANTHROPIC_)/i.test(key)));
@@ -267,6 +266,7 @@ test("one click on an employee creation suggestion with real Claude Code: the su
     scan,
     log,
     projectOf: async () => null,
+    builderSystemPrompt: path.join(modDir, "prompts", "employee-builder-system.md"),
     builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), tools, employee, (name, input) => builderTools.call({ server, session, employee }, name, input)),
     env,
   });
@@ -328,14 +328,15 @@ test("one click on an employee creation suggestion with real Claude Code: the su
   expect((started as { session?: string }).session).toMatch(/^claude-code:/);
   await until(() => sent.some((m) => m.type === "employee-creation-suggestion-build-ended"), 240000, "the build ended");
 
-  // What the suggestion saw was in the session's own folder, newest first, and its agent read it there.
+  // What the suggestion saw was in the session's own folder, newest first, and its agent was given it in its first instruction: it has no tool that reads files.
   const saw = fs.readFileSync(path.join(employeeBuilderFolderPath(claudeDir, EMPLOYEE), WHAT_THE_SUGGESTION_SAW), "utf8");
   const at = DAYS.map((d) => saw.indexOf(`/${SKILL} ${d.args}`));
   expect(at.every((n) => n >= 0)).toBe(true);
   expect([...at].sort((a, b) => a - b)).toEqual(at);
   for (const d of DAYS) expect(saw).toContain(d.reply);
   const agentRequests = api.bodies.filter(api.agents);
-  expect(resultsOf(agentRequests.at(-1)!, (n) => n === "Read").join("\n")).toContain(DAYS[0]!.reply);
+  expect(textOf(agentRequests[0]!.messages[0]!.content)).toContain(saw.trim());
+  expect([...new Set(agentRequests.flatMap((b) => (b.tools ?? []).map((t) => t.name)))].filter((name) => !name.startsWith(tool("")) && name !== "DeferredToolPlaceholder")).toEqual([]);
   expect(driven.some((m) => m.kind === "prompt")).toBe(false);
 
   // It built the job through the builder's tools, as that session, saved it once nothing was missing, and never turned it on.

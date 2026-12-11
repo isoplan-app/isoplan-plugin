@@ -102,7 +102,7 @@ function fromSuggestion(o: { latest?: boolean; linkUp?: () => boolean; home?: st
     model: async () => "sonnet",
     prompt: async () => "the ordinary prompt",
     suggestion: (id) => (id === SUGGESTION ? { startedWith: "skill:weekly-report", skill: "weekly-report", rhythm: { kind: "days", days: 4 }, sessions: [NEWER, OLDER] } : null),
-    promptFromSuggestion: async ({ key, file, saw }) => `Build ${key} from ${file}: they ${saw}.`,
+    promptFromSuggestion: async ({ key, sessions, saw }) => `Build ${key}: they ${saw}.\n${sessions}`,
     send: (_server, m) => {
       if (m.type === "employee-builder-session-started") {
         if (m.refused !== undefined) refused.push(m.refused);
@@ -142,7 +142,7 @@ test("a start from an employee creation suggestion writes what it saw into its f
   expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!))).toBe(true);
   expect(saw).toContain("with the skill weekly-report on 4 of the last 7 days");
   for (const left of ["Reading the numbers.", "The skill's own text.", "the raw numbers"]) expect(saw).not.toContain(left);
-  expect(t.started).toEqual([expect.objectContaining({ id: "s1", folder, instruction: "Build fernwood-outreach from what-the-suggestion-saw.md: they started it with the skill weekly-report on 4 of the last 7 days." })]);
+  expect(t.started).toEqual([expect.objectContaining({ id: "s1", folder, instruction: `Build fernwood-outreach: they started it with the skill weekly-report on 4 of the last 7 days.\n${saw}` })]);
 
   const gone = fromSuggestion();
   await gone.start("sg-gone");
