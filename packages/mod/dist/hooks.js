@@ -479,36 +479,44 @@ const takeText = (w, at, of) => `Handover from ${w.from} · ${w.title ? `${w.tit
 const elsewhereText = (row) => row.count === 1 ? `Handover from ${row.from} waiting: ${row.title ? `${row.title} · ` : ""}start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
 /** That a handover this person made was rejected, as the band and the lead's note say it. */
 const rejectionWords = (row) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
-/** Before the row's OK. */
-const rejectedText = (row) => `${rejectionWords(row)} · `;
-const TAKE_LABEL = "Take it";
-/** Last on its row, lowercase and dim: the secondary action, which asks again before it rejects. */
-const REJECT_LABEL = "reject";
+/** The collapsed band's second row: 0 twice in an empty prompt opens the menu (Options too, where a click reaches it). */
+const OPTIONS_HINT = "press 0 twice for options";
+/** In its place for DOUBLE_TAP_MS after one 0. */
+const ARMED_HINT = "press 0 again…";
+const DOUBLE_TAP_MS = 2e3;
+const OPTIONS_LABEL = "Options";
 const SUMMARY_LABEL = "See summary";
-/** In place of a row's buttons once pressed, until what came of it. */
+/** In place of the hint once an action went on, until what came of it. */
 const TAKING_TEXT = "Taking…";
 const REJECTING_TEXT = "Rejecting…";
-const PREVIOUS_LABEL = "‹ previous";
-const NEXT_LABEL = "next ›";
-/** A row's reject asks first: its row becomes this question, which goes back by itself after REJECT_CONFIRM_MS. */
-const rejectQuestionText = (w) => w.title ? `Reject "${w.title}"? ` : `Reject the handover from ${w.from}? `;
-const CONFIRM_REJECT_LABEL = "Yes, reject";
+/** The menu's header for the handover shown, before its `X/Y`. */
+const menuTitle = (w) => `${w.title ? `${w.title} — from ${w.from}` : `Handover from ${w.from}`} · ${w.repo}`;
+/** Under the header: where the handover can be taken. */
+const menuDetail = (w, canTake) => canTake ? "Take it to start its work in this session" : `Start a new session in ${w.repo} to take it`;
+/** The menu's header with no handover waiting, over the rejections. */
+const NOTICES_TITLE = "Your handovers that were rejected";
+const TAKE_LABEL = "Take it";
+const REJECT_LABEL = "Reject";
+const REMIND_LATER_LABEL = "Remind me later";
+/** Dismisses every rejection the band shows. */
+const DISMISS_LABEL = "Dismiss rejection notices";
+const CLOSE_LABEL = "Close";
+const BACK_LABEL = "Back";
+/** Reject asks again, No first, so Enter at once keeps the handover. */
+const rejectQuestion = (w) => w.title ? `Reject "${w.title}"?` : `Reject the handover from ${w.from}?`;
 const KEEP_LABEL = "No, keep it";
-const REJECT_CONFIRM_MS = 1e4;
-const REMIND_LATER_LABEL = "later";
-/** The menu's way out, on 0 too; it also goes by itself after REMIND_MENU_MS. */
-const BACK_LABEL = "back";
-const REMIND_MENU_MS = 3e4;
-/** Before the menu's choices. */
-const remindMenuText = (count) => `Remind me about ${count === 1 ? "this handover" : "these handovers"} in: `;
-/** config.json's choices, at most MAX_HOTKEY of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
+const CONFIRM_REJECT_LABEL = "Yes, reject";
+const remindQuestion = (w) => `Remind me about ${w.title ? `"${w.title}"` : `the handover from ${w.from}`} in:`;
+/** The menu's keys, on the terminal, which takes them at the prompt while the menu is open; ←/→ only with more than one handover. */
+const menuKeys = (stepping) => `${stepping ? "←/→ handover · " : ""}↑/↓ choose · Enter select · Esc close`;
+/** config.json's choices, at most MAX_CHOICES of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
 function remindLaterChoices(minutes, tomorrowHour) {
 	const after = minutes.filter((m) => Number.isFinite(m) && m > 0).map((m) => ({
 		label: durationLabel(m),
 		until: (now) => now + m * 6e4
 	}));
 	const tomorrow = {
-		label: `tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round(tomorrowHour % 1 * 60)).padStart(2, "0")}`,
+		label: `Tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round(tomorrowHour % 1 * 60)).padStart(2, "0")}`,
 		until: (now) => {
 			const at = new Date(now);
 			at.setDate(at.getDate() + 1);
@@ -516,7 +524,7 @@ function remindLaterChoices(minutes, tomorrowHour) {
 			return at.getTime();
 		}
 	};
-	return [...after.slice(0, 8), tomorrow];
+	return [...after.slice(0, 3), tomorrow];
 }
 function durationLabel(minutes) {
 	if (minutes < 1) return `${Math.round(minutes * 60)} sec`;
@@ -574,9 +582,10 @@ let noticesKnown = false;
 let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
 const rejecting = /* @__PURE__ */ new Set();
-const confirmingRejects = /* @__PURE__ */ new Map();
 let remindChoices = [];
-let remindMenu = null;
+let zeroAt = null;
+let zeroArmed = null;
+let menu = null;
 const remindedLater = /* @__PURE__ */ new Map();
 let shownTake = null;
 const rejections = /* @__PURE__ */ new Map();
@@ -661,6 +670,27 @@ function register(on) {
 			}
 			return result;
 		});
+	} catch {}
+	try {
+		on("prompt.edit", async ($, e, next) => {
+			if (menu && e.inputText) {
+				closeMenu($);
+				return next(e);
+			}
+			if (!hasMenu()) return next(e);
+			const now = await $.clock.now();
+			if (e.text === "" && e.inputText === "00") return openMenu($), {
+				text: "",
+				cursor: 0
+			};
+			if (e.text === "" && e.inputText === "0") return armZero($, now), next(e);
+			if (e.text === "0" && e.inputText === "0" && e.start === 1 && e.end === 1 && zeroAt !== null && now - zeroAt <= 2e3) return openMenu($), {
+				text: "",
+				cursor: 0
+			};
+			return next(e);
+		});
+		on("ui.key", ($, e, next) => menu && e.component === "Prompt" && !e.ctrl && !e.meta && menuKey($, e.key) ? {} : next(e));
 	} catch {}
 	try {
 		on("config.set", async ($, e, next) => {
@@ -961,9 +991,10 @@ async function run($) {
 			rejections.clear();
 			taking.clear();
 			rejecting.clear();
-			for (const timeout of confirmingRejects.values()) timeout.cancel();
-			confirmingRejects.clear();
-			closeRemindMenu($);
+			zeroArmed?.cancel();
+			zeroArmed = null;
+			zeroAt = null;
+			menu = null;
 			for (const wait of remindedLater.values()) wait.cancel();
 			remindedLater.clear();
 			shownTake = null;
@@ -1318,10 +1349,7 @@ function redraw($) {
 	} catch {}
 }
 function band($, e, next) {
-	const waiting = [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({
-		...w,
-		server
-	})));
+	const waiting = waitingNow();
 	if (waiting.some((w) => w.here)) checkFresh($);
 	const rows = bandRows({
 		known: noticesKnown,
@@ -1332,10 +1360,7 @@ function band($, e, next) {
 	});
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
-	const numbered = (hotkey) => hotkey ? {
-		hotkey,
-		plain: true
-	} : {};
+	const clicks = e.surface !== "terminal" || e.viewport?.isFullscreen === true;
 	const between = () => Text({ children: [" · "] });
 	const line = (key, children) => Box({
 		key,
@@ -1358,137 +1383,212 @@ function band($, e, next) {
 			}), between()]
 		}), first]), ...rest]
 	});
-	const menuRow = (ids) => line("remind-menu", [
-		Text({ children: [remindMenuText(ids.length)] }),
-		...remindChoices.flatMap((choice, i) => [Button({
-			key: `remind-${i}`,
-			label: choice.label,
-			...numbered(String(i + 1)),
-			onPress: () => void remindLater($, ids, choice)
-		}), between()]),
-		Button({
-			key: "remind-back",
-			label: BACK_LABEL,
-			...numbered("0"),
-			onPress: () => closeRemindMenu($)
-		})
-	]);
-	const laterButton = (ids) => Button({
-		key: "remind-later",
-		label: REMIND_LATER_LABEL,
+	const fit = (drawn) => framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
+	const link = (href) => href ? [" · ", Link({
+		href,
+		label: SUMMARY_LABEL
+	})] : [];
+	const rejectionRows = (ok) => [...rejections.values()].map((row) => Box({
+		key: `rejected-${row.id}`,
+		flexDirection: "row",
+		flexWrap: "wrap",
+		children: [Text({ children: [rejectionWords(row)] }), ...ok && clicks ? [between(), Button({
+			key: `ok-${row.id}`,
+			label: "OK",
+			onPress: () => dismiss($)
+		})] : []]
+	}));
+	const open = menuNow();
+	if (open) {
+		const { list, w, at, items, cursor } = open;
+		const stepping = list.length > 1;
+		const arrow = (key, label, by) => clicks ? Button({
+			key,
+			label,
+			plain: true,
+			onPress: () => stepMenu($, by)
+		}) : Text({ children: [label] });
+		const header = w ? line("menu-handover", [
+			...stepping ? [arrow("menu-previous", "‹", -1), Text({ children: ["  "] })] : [],
+			Text({ children: [menuTitle(w)] }),
+			...stepping ? [Text({ children: ["  "] }), arrow("menu-next", "›", 1)] : [],
+			Text({ children: [`   ${at + 1}/${list.length}`] })
+		]) : Text({ children: [NOTICES_TITLE] });
+		const detail = w ? [Text({
+			dimColor: true,
+			children: [menuDetail(w, open.takes.length > 0), ...link(w.link)]
+		})] : rejectionRows(false);
+		const question = w && menu.view === "reject" ? [Text({ children: [rejectQuestion(w)] })] : w && menu.view === "later" ? [Text({ children: [remindQuestion(w)] })] : [];
+		const choices = items.map((item, i) => line(`menu-row-${item.value}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({
+			key: `menu-${item.value}`,
+			label: item.label,
+			plain: true,
+			children: [Text({
+				bold: i === cursor,
+				children: [item.label]
+			})],
+			onPress: () => pickMenu($, item.value)
+		})]));
+		const keys = e.surface === "terminal" ? [Text({
+			dimColor: true,
+			children: [menuKeys(stepping && menu.view === "actions")]
+		})] : [];
+		return fit([
+			header,
+			...detail,
+			...question,
+			...choices,
+			...keys,
+			...w ? rejectionRows(true) : []
+		]);
+	}
+	const hint = () => [Text({
 		dimColor: true,
-		...numbered("0"),
-		onPress: () => openRemindMenu($, ids)
-	});
-	const menuIds = remindMenu?.ids.filter((id) => waiting.some((w) => w.id === id)) ?? [];
+		children: [zeroArmed ? ARMED_HINT : OPTIONS_HINT]
+	}), ...clicks ? [between(), Button({
+		key: "options",
+		label: OPTIONS_LABEL,
+		onPress: () => openMenu($)
+	})] : []];
+	const hintRow = () => line("options-hint", hint());
 	const takes = rows.find((row) => row.kind === "takes")?.takes ?? [];
 	const shown = takes.length ? showing(takes) : null;
-	if (menuIds.length && !shown) return framed([menuRow(menuIds)]);
-	const menuHere = !!shown?.w.id && menuIds.includes(shown.w.id);
-	const used = new Set(shown ? [
-		"1",
-		"2",
-		"0",
-		"4",
-		"6"
-	] : []);
-	const free = () => {
-		for (let d = 1; d <= 9; d++) if (!used.has(String(d))) return used.add(String(d)), String(d);
-	};
-	const elsewhereIds = shown || !remindChoices.length ? [] : rows.flatMap((row) => row.kind === "elsewhere" ? row.ids : []);
-	const lastElsewhere = elsewhereIds.length ? rows.findLastIndex((row) => row.kind === "elsewhere") : -1;
-	const drawn = rows.flatMap((row, i) => {
+	const lastElsewhere = rows.findLastIndex((row) => row.kind === "elsewhere");
+	const hintAt = shown ? -1 : lastElsewhere >= 0 ? lastElsewhere : rows.findLastIndex((row) => row.kind === "rejected");
+	let rejected = -1;
+	return fit(rows.flatMap((row, i) => {
 		if (row.kind === "starting") return [Text({
 			dimColor: true,
 			children: [STARTING_TEXT]
 		})];
-		if (row.kind === "elsewhere") return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...row.link ? [" · ", Link({
-			href: row.link,
-			label: SUMMARY_LABEL
-		})] : []] }), ...i === lastElsewhere ? [between(), laterButton(elsewhereIds)] : []])];
-		if (row.kind === "rejected") {
-			if (menuHere) return [];
-			return [Box({
-				key: `rejected-${row.id}`,
-				flexDirection: "row",
-				flexWrap: "wrap",
-				children: [Text({ children: [rejectedText(row)] }), Button({
-					key: `ok-${row.id}`,
-					label: "OK",
-					...numbered(free()),
-					onPress: () => void (rejections.delete(row.id), redraw($))
-				})]
-			})];
-		}
+		if (row.kind === "elsewhere") return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...link(row.link)] })]), ...i === hintAt ? [hintRow()] : []];
+		if (row.kind === "rejected") return [rejectionRows(true)[++rejected], ...i === hintAt ? [hintRow()] : []];
 		const { w, at } = shown;
-		const id = w.rejectable ? w.id : void 0;
-		const naming = line(`handover-${w.code}`, [Text({ children: [takeText(w, at + 1, takes.length)] }), ...w.link ? [Text({ children: [" · ", Link({
-			href: w.link,
-			label: SUMMARY_LABEL
-		})] })] : []]);
-		const controls = (children) => [naming, line(`controls-${w.code}`, children)];
-		const stepping = takes.length > 1 ? [
-			between(),
-			Button({
-				key: "previous",
-				label: PREVIOUS_LABEL,
-				...numbered("4"),
-				onPress: () => step($, takes, at - 1)
-			}),
-			between(),
-			Button({
-				key: "next",
-				label: NEXT_LABEL,
-				...numbered("6"),
-				onPress: () => step($, takes, at + 1)
-			})
-		] : [];
-		if (menuHere) return [naming, menuRow([w.id])];
-		const pending = taking.has(w.code) ? TAKING_TEXT : id && rejecting.has(id) ? REJECTING_TEXT : null;
-		if (pending) return controls([Text({
+		const naming = line(`handover-${w.code}`, [Text({ children: [takeText(w, at + 1, takes.length)] }), ...w.link ? [Text({ children: link(w.link) })] : []]);
+		const pending = taking.has(w.code) ? TAKING_TEXT : w.id && rejecting.has(w.id) ? REJECTING_TEXT : null;
+		return [naming, pending ? line(`controls-${w.code}`, [Text({
 			dimColor: true,
 			children: [pending]
-		}), ...stepping]);
-		if (id && confirmingRejects.has(id)) return controls([
-			Text({ children: [rejectQuestionText(w)] }),
-			Button({
-				key: `confirm-reject-${w.code}`,
-				label: CONFIRM_REJECT_LABEL,
-				...numbered("2"),
-				onPress: () => void (endRejectQuestion($, id), rejectHere($, id))
-			}),
-			between(),
-			Button({
-				key: `keep-${w.code}`,
-				label: KEEP_LABEL,
-				...numbered("1"),
-				onPress: () => endRejectQuestion($, id)
-			})
-		]);
-		return controls([
-			Button({
-				key: `take-${w.code}`,
-				label: TAKE_LABEL,
-				variant: "primary",
-				...numbered("1"),
-				children: [Text({
-					bold: true,
-					children: [TAKE_LABEL]
-				})],
-				onPress: () => void takeHere($, w)
-			}),
-			...id ? [between(), Button({
-				key: `reject-${w.code}`,
-				label: REJECT_LABEL,
-				dimColor: true,
-				...numbered("2"),
-				onPress: () => askToReject($, id)
-			})] : [],
-			...w.id && remindChoices.length ? [between(), laterButton([w.id])] : [],
-			...stepping
-		]);
+		})]) : hintRow()];
+	}));
+}
+function waitingNow() {
+	return [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({
+		...w,
+		server
+	})));
+}
+const hasMenu = () => waitingNow().length > 0 || rejections.size > 0;
+function armZero($, now) {
+	zeroAt = now;
+	zeroArmed?.cancel();
+	zeroArmed = $.clock.after(DOUBLE_TAP_MS, () => {
+		zeroArmed = null;
+		zeroAt = null;
+		redraw($);
 	});
-	return framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
+	redraw($);
+}
+function menuNow() {
+	if (!menu) return null;
+	const waiting = waitingNow();
+	const takes = fresh === true ? waiting.filter((w) => w.here) : [];
+	const list = takes.length ? takes : waiting;
+	const at = list.length ? menu.at % list.length : 0;
+	const w = list[at];
+	const item = (value, label) => ({
+		value,
+		label
+	});
+	const items = !w ? [...rejections.size ? [item("dismiss", DISMISS_LABEL)] : [], item("close", CLOSE_LABEL)] : menu.view === "reject" ? [item("keep", KEEP_LABEL), item("confirm-reject", CONFIRM_REJECT_LABEL)] : menu.view === "later" ? [...remindChoices.map((choice, i) => item(`later-${i}`, choice.label)), item("back", BACK_LABEL)] : [
+		...takes.length && !taking.has(w.code) ? [item("take", TAKE_LABEL)] : [],
+		...w.rejectable && w.id && !rejecting.has(w.id) ? [item("reject", REJECT_LABEL)] : [],
+		...w.id && remindChoices.length ? [item("later", REMIND_LATER_LABEL)] : [],
+		...rejections.size ? [item("dismiss", DISMISS_LABEL)] : [],
+		item("close", CLOSE_LABEL)
+	];
+	return {
+		list,
+		takes,
+		at,
+		w,
+		items,
+		cursor: Math.min(menu.cursor, items.length - 1)
+	};
+}
+function openMenu($) {
+	zeroArmed?.cancel();
+	zeroArmed = null;
+	zeroAt = null;
+	const waiting = waitingNow();
+	const takes = fresh === true ? waiting.filter((w) => w.here) : [];
+	menu = {
+		at: takes.length ? showing(takes).at : 0,
+		view: "actions",
+		cursor: 0
+	};
+	redraw($);
+}
+function closeMenu($) {
+	menu = null;
+	redraw($);
+}
+function menuKey($, key) {
+	const open = menuNow();
+	if (!open || !menu) return false;
+	const n = open.items.length;
+	if (key === "up" || key === "down") menu.cursor = (open.cursor + (key === "up" ? n - 1 : 1)) % n;
+	else if (key === "left" || key === "right") {
+		if (menu.view === "actions") stepMenu($, key === "left" ? -1 : 1);
+	} else if (key === "return") pickMenu($, open.items[open.cursor].value);
+	else if (key === "escape") menu = null;
+	else return false;
+	redraw($);
+	return true;
+}
+function stepMenu($, by) {
+	const open = menuNow();
+	if (!open || !menu || open.list.length < 2) return;
+	menu = {
+		at: (open.at + by + open.list.length) % open.list.length,
+		view: "actions",
+		cursor: 0
+	};
+	if (open.takes.length) step($, open.takes, menu.at);
+	redraw($);
+}
+function pickMenu($, value) {
+	const open = menuNow();
+	if (!open || !menu) return;
+	const { w } = open;
+	if (value === "reject" || value === "later") menu = {
+		...menu,
+		view: value,
+		cursor: 0
+	};
+	else if (value === "keep" || value === "back") menu = {
+		...menu,
+		view: "actions",
+		cursor: 0
+	};
+	else if (value === "dismiss") {
+		rejections.clear();
+		menu = w ? {
+			...menu,
+			cursor: 0
+		} : null;
+	} else {
+		menu = null;
+		if (value === "take" && w) takeHere($, w);
+		if (value === "confirm-reject" && w?.id) rejectHere($, w.id);
+		const choice = value.startsWith("later-") ? remindChoices[Number(value.slice(6))] : void 0;
+		if (choice && w?.id) remindLater($, [w.id], choice);
+	}
+	redraw($);
+}
+function dismiss($) {
+	rejections.clear();
+	redraw($);
 }
 function showing(takes) {
 	let at = takes.findIndex((w) => w.code === shownTake?.code);
@@ -1510,22 +1610,7 @@ function step($, takes, at) {
 	};
 	redraw($);
 }
-function openRemindMenu($, ids) {
-	closeRemindMenu($);
-	remindMenu = {
-		ids,
-		timeout: $.clock.after(REMIND_MENU_MS, () => closeRemindMenu($))
-	};
-	redraw($);
-}
-function closeRemindMenu($) {
-	if (!remindMenu) return;
-	remindMenu.timeout.cancel();
-	remindMenu = null;
-	redraw($);
-}
 async function remindLater($, ids, choice) {
-	closeRemindMenu($);
 	const now = await $.clock.now();
 	const until = choice.until(now);
 	const unhide = (id) => (remindedLater.get(id)?.cancel(), remindedLater.delete(id));
@@ -1561,15 +1646,6 @@ async function remindLater($, ids, choice) {
 			redraw($);
 		}
 	}
-}
-function askToReject($, id) {
-	if (confirmingRejects.has(id)) return;
-	confirmingRejects.set(id, $.clock.after(REJECT_CONFIRM_MS, () => endRejectQuestion($, id)));
-	redraw($);
-}
-function endRejectQuestion($, id) {
-	confirmingRejects.get(id)?.cancel();
-	if (confirmingRejects.delete(id)) redraw($);
 }
 async function takeHere($, w) {
 	const { code } = w;
