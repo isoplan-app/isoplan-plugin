@@ -198,7 +198,7 @@ import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEsca
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
-import { BACK_LABEL, bandRows, CONFIRM_REJECT_LABEL, elsewhereText, KEEP_LABEL, MAX_HOTKEY, NEXT_HOTKEY, NEXT_LABEL, OK_LABEL, PREVIOUS_HOTKEY, PREVIOUS_LABEL, REJECT_CONFIRM_MS, REJECT_HOTKEY, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, REMIND_LATER_HOTKEY, REMIND_LATER_LABEL, REMIND_MENU_MS, remindLaterChoices, remindMenuText, STARTING_TEXT, SUMMARY_LABEL, TAKE_HOTKEY, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { BACK_LABEL, BAND_LABEL, bandRows, CONFIRM_REJECT_LABEL, elsewhereText, isoplanBlue, KEEP_LABEL, MAX_HOTKEY, NEXT_HOTKEY, NEXT_LABEL, OK_LABEL, PREVIOUS_HOTKEY, PREVIOUS_LABEL, REJECT_CONFIRM_MS, REJECT_HOTKEY, REJECT_LABEL, rejectedText, REJECTING_TEXT, rejectionWords, rejectQuestionText, REMIND_LATER_HOTKEY, REMIND_LATER_LABEL, REMIND_MENU_MS, remindLaterChoices, remindMenuText, STARTING_TEXT, SUMMARY_LABEL, TAKE_HOTKEY, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -226,6 +226,8 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const SUBMIT_SINCE = [2, 1, 312];
 // A message not in after this long waits for the running turn, or an earlier message, to end.
 const SUBMIT_WAIT_MS = 2000;
+// The band's border: a row above its rows and one below.
+const BORDER_ROWS = 2;
 // A start waits for the office, which waits for this machine's Isoplan app to start the session: this only ends a script that hangs.
 const START_TIMEOUT_MS = 3 * 60 * 1000;
 // ask_expert is registered this long after the first rights, so another office's that come moments later are in it.
@@ -277,6 +279,7 @@ let toolAdded = false; // registered for this session
 const mayAsk = new Map<string, boolean>();
 // The handovers waiting for this session's person, by office, for the band (isoplan-app#466, #469).
 const waitingHandovers = new Map<string, HandoversWaitingLine["waiting"]>();
+let theme: unknown; // the Claude Code theme's name, for the band's Isoplan blue: unknown until read
 let noticesKnown = false; // this session id's notices came: the band no longer says Isoplan is starting
 let runnerHeld = false; // the runner won't start (held off, or not installed): the band says nothing of it
 const taking = new Set<string>(); // the take codes the band's Take it is taking now
@@ -354,6 +357,7 @@ export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e);
     pairSaid.clear();
+    void readTheme($);
     if (!started) {
       started = true;
       void run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -387,6 +391,20 @@ export function register(on: On): void {
     });
   } catch {
     // Notes on tool results only.
+  }
+
+  // A change of theme in /config: the band's blue follows it. A build without the event refuses it.
+  try {
+    on("config.set", async ($, e, next) => {
+      const result = await next(e);
+      if (e.key === "theme") {
+        theme = e.value;
+        redraw($);
+      }
+      return result;
+    });
+  } catch {
+    // The blue the theme had at the session's start.
   }
 
   // The note goes after the tool's own result, for the model alone. A refused or failed call gets
@@ -1011,6 +1029,16 @@ function noticesCame($: Host, line: NoticesLine): void {
   redraw($);
 }
 
+// The Claude Code theme, for the band's blue; a build without $.config.list leaves the dark theme's.
+async function readTheme($: Host): Promise<void> {
+  try {
+    theme = (await $.config!.list!()).find((row) => row.key === "theme")?.value; // throws when the host has no config.list
+    redraw($);
+  } catch {
+    // The dark theme's blue.
+  }
+}
+
 // Has the band drawn again. A build without $.ui.invalidate draws it again only when it would anyway.
 function redraw($: Host): void {
   try {
@@ -1026,7 +1054,8 @@ function redraw($: Host): void {
 // drawn with its digit (`1: Take it`), which a bare digit in an empty prompt presses, and the digits
 // stay put while the handover shown asks whether to reject it, is taken or rejected, or asks when to
 // remind its person: reject's question puts Yes on reject's digit and No on Take it's, and the menu,
-// in place of the controls, hides the rejections, whose OKs would share its digits.
+// in place of the controls, hides the rejections, whose OKs would share its digits. All of it sits in
+// a round border in Isoplan blue, which counts against the band's rows, its first row led by Isoplan.
 function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): RenderNode | Promise<RenderNode> {
   const waiting = [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({ ...w, server })));
   const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned, waiting, rejected: [...rejections.values()] });
@@ -1035,6 +1064,9 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   const numbered = (hotkey: string | undefined) => (hotkey ? { hotkey, plain: true as const } : {});
   const between = () => Text({ children: [" · "] });
   const line = (key: string, children: RenderNode[]) => Box({ key, flexDirection: "row", children });
+  const blue = isoplanBlue(theme);
+  const framed = ([first, ...rest]: RenderNode[]) =>
+    Box({ key: "isoplan-band", flexDirection: "column", borderStyle: "round", borderColor: blue, paddingX: 1, children: [line("isoplan", [Box({ flexShrink: 0, children: [Text({ color: blue, bold: true, children: [BAND_LABEL] }), between()] }), first]), ...rest] });
   const menuRow = (ids: string[]) =>
     line("remind-menu", [
       Text({ children: [remindMenuText(ids.length)] }),
@@ -1046,7 +1078,7 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   const takes = rows.find((row) => row.kind === "takes")?.takes ?? [];
   const shown = takes.length ? showing(takes) : null;
   // A menu for handovers this session can't take stands in for the whole band.
-  if (menuIds.length && !shown) return Box({ flexDirection: "column", children: [menuRow(menuIds)] });
+  if (menuIds.length && !shown) return framed([menuRow(menuIds)]);
   const menuHere = !!shown?.w.id && menuIds.includes(shown.w.id);
   const used = new Set(shown ? [TAKE_HOTKEY, REJECT_HOTKEY, REMIND_LATER_HOTKEY, PREVIOUS_HOTKEY, NEXT_HOTKEY] : []);
   const free = () => {
@@ -1093,7 +1125,7 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
       ...stepping,
     ]);
   });
-  return Box({ flexDirection: "column", children: drawn.slice(0, Math.max(1, e.props.maxRows ?? drawn.length)) });
+  return framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
 }
 
 // The handover shown of those this session can take: the one shown before while it is still there,

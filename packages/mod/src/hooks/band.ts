@@ -6,7 +6,9 @@
 // previous and next on 4 and 6 (the numpad's left and right) when there is more than one. Any other
 // session says where to take them, one line for each person and repo, linking the handover's page and
 // naming its title when there is only one. Below them, each handover this person made that its
-// receiver rejected, which this session alone was sent, until its person clicks OK.
+// receiver rejected, which this session alone was sent, until its person clicks OK. All of it sits in
+// one box with a round border in Isoplan blue, its first row led by a blue `Isoplan`, so it stands
+// out as Isoplan's notice; the text inside keeps the terminal's colour.
 //
 // The terminal reports clicks only in its fullscreen layout: on its main screen (`tui` default) a
 // click on a Button never reaches Claude Code. So every button has a digit, which a bare digit in an
@@ -71,7 +73,14 @@ function waitingRows(s: BandState): BandRow[] {
   return rows;
 }
 
-export const STARTING_TEXT = "Isoplan is starting…";
+/** What leads the band's first row, in Isoplan blue, so the band reads as Isoplan's and not as the last message. */
+export const BAND_LABEL = "Isoplan";
+/** After BAND_LABEL, while Isoplan hasn't answered yet. */
+export const STARTING_TEXT = "starting…";
+/** Isoplan blue, for the band's border and label: the darker on a light Claude Code theme, the lighter on any other, an unknown one too. */
+export const ISOPLAN_BLUE = { light: "#2e64c8", dark: "#7aa7f5" } as const;
+/** The blue for a Claude Code theme's name (`light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
+export const isoplanBlue = (theme: unknown) => (typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark);
 /** The first row of the handover shown, `at` of `of`, before its See summary. */
 export const takeText = (w: Waiting, at: number, of: number) => `Handover from ${w.from} · ${w.title ? `${w.title} · ` : ""}${w.repo} · ${at}/${of}`;
 /** Before the row's See summary, when it has one. */

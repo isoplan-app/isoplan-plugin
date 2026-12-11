@@ -457,7 +457,17 @@ function waitingRows(s) {
 	}
 	return rows;
 }
-const STARTING_TEXT = "Isoplan is starting…";
+/** What leads the band's first row, in Isoplan blue, so the band reads as Isoplan's and not as the last message. */
+const BAND_LABEL = "Isoplan";
+/** After BAND_LABEL, while Isoplan hasn't answered yet. */
+const STARTING_TEXT = "starting…";
+/** Isoplan blue, for the band's border and label: the darker on a light Claude Code theme, the lighter on any other, an unknown one too. */
+const ISOPLAN_BLUE = {
+	light: "#2e64c8",
+	dark: "#7aa7f5"
+};
+/** The blue for a Claude Code theme's name (`light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
+const isoplanBlue = (theme) => typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark;
 /** The first row of the handover shown, `at` of `of`, before its See summary. */
 const takeText = (w, at, of) => `Handover from ${w.from} · ${w.title ? `${w.title} · ` : ""}${w.repo} · ${at}/${of}`;
 /** Before the row's See summary, when it has one. */
@@ -530,6 +540,7 @@ const SUBMIT_SINCE = [
 	312
 ];
 const SUBMIT_WAIT_MS = 2e3;
+const BORDER_ROWS = 2;
 const START_TIMEOUT_MS = 18e4;
 const EXPERT_TOOL_SETTLE_MS = 2e3;
 const EXPERT_TOOL_RETRY_MS = 5e3;
@@ -552,6 +563,7 @@ let toolName = null;
 let toolAdded = false;
 const mayAsk = /* @__PURE__ */ new Map();
 const waitingHandovers = /* @__PURE__ */ new Map();
+let theme;
 let noticesKnown = false;
 let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
@@ -613,6 +625,7 @@ function register(on) {
 	on("session.start", async ($, e, next) => {
 		const result = await next(e);
 		pairSaid.clear();
+		readTheme($);
 		if (!started) {
 			started = true;
 			run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -637,6 +650,16 @@ function register(on) {
 			if (e.agentId === void 0) {
 				mainTurn = "ended";
 				wake($);
+			}
+			return result;
+		});
+	} catch {}
+	try {
+		on("config.set", async ($, e, next) => {
+			const result = await next(e);
+			if (e.key === "theme") {
+				theme = e.value;
+				redraw($);
 			}
 			return result;
 		});
@@ -1254,6 +1277,12 @@ function noticesCame($, line) {
 	noticesKnown = true;
 	redraw($);
 }
+async function readTheme($) {
+	try {
+		theme = (await $.config.list()).find((row) => row.key === "theme")?.value;
+		redraw($);
+	} catch {}
+}
 function redraw($) {
 	try {
 		$.ui.invalidate("ui.render");
@@ -1283,6 +1312,22 @@ function band($, e, next) {
 		flexDirection: "row",
 		children
 	});
+	const blue = isoplanBlue(theme);
+	const framed = ([first, ...rest]) => Box({
+		key: "isoplan-band",
+		flexDirection: "column",
+		borderStyle: "round",
+		borderColor: blue,
+		paddingX: 1,
+		children: [line("isoplan", [Box({
+			flexShrink: 0,
+			children: [Text({
+				color: blue,
+				bold: true,
+				children: [BAND_LABEL]
+			}), between()]
+		}), first]), ...rest]
+	});
 	const menuRow = (ids) => line("remind-menu", [
 		Text({ children: [remindMenuText(ids.length)] }),
 		...remindChoices.flatMap((choice, i) => [Button({
@@ -1308,10 +1353,7 @@ function band($, e, next) {
 	const menuIds = remindMenu?.ids.filter((id) => waiting.some((w) => w.id === id)) ?? [];
 	const takes = rows.find((row) => row.kind === "takes")?.takes ?? [];
 	const shown = takes.length ? showing(takes) : null;
-	if (menuIds.length && !shown) return Box({
-		flexDirection: "column",
-		children: [menuRow(menuIds)]
-	});
+	if (menuIds.length && !shown) return framed([menuRow(menuIds)]);
 	const menuHere = !!shown?.w.id && menuIds.includes(shown.w.id);
 	const used = new Set(shown ? [
 		"1",
@@ -1411,10 +1453,7 @@ function band($, e, next) {
 			...stepping
 		]);
 	});
-	return Box({
-		flexDirection: "column",
-		children: drawn.slice(0, Math.max(1, e.props.maxRows ?? drawn.length))
-	});
+	return framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
 }
 function showing(takes) {
 	let at = takes.findIndex((w) => w.code === shownTake?.code);

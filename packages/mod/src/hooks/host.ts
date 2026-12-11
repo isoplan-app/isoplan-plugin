@@ -88,6 +88,11 @@ export interface Host {
     /** The surface's element constructors, for a render hook's `e`. */
     resolve(e: RenderInput): Elements;
   };
+  /** Not in every Claude Code build: call it inside a try, never read it as a value. */
+  config?: {
+    /** The rows of the `/config` menu, each with its current value: the built-in `theme` among them. */
+    list?(): Promise<{ key: string; value: unknown }[]>;
+  };
   clock: {
     now(): Promise<number>;
     sleep(ms: number): Promise<void>;
@@ -109,11 +114,18 @@ export type RenderNode = unknown;
 
 /** The elements the band draws with, from `$.ui.resolve(e)`: each a constructor from props, children among them. */
 export interface Elements {
-  Box(props: { key?: string; flexDirection?: "row" | "column"; children?: RenderNode[] }): RenderNode;
-  Text(props: { dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
+  /** `borderStyle`: `round` draws a border with round corners, in `borderColor` (a hex colour here). */
+  Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; paddingX?: number; flexShrink?: number; children?: RenderNode[] }): RenderNode;
+  Text(props: { color?: string; dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
   /** `hotkey`: a digit that presses it from an empty prompt, or a letter while the band has the focus. `plain`: drawn as `1: label`, the hotkey shown. */
   Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;
+}
+
+/** A row of the `/config` menu being changed (`theme` for the theme), to `value`. */
+export interface ConfigSetInput {
+  key: string;
+  value: unknown;
 }
 
 export interface SessionEndInput {
@@ -146,5 +158,6 @@ export interface On {
   (event: "tool.call", hook: Hook<ToolCallInput, ToolCallResult>): Registration<ToolCallInput, ToolCallResult>;
   (event: "turn.start", hook: Hook<TurnStartInput, unknown>): Registration<TurnStartInput, unknown>;
   (event: "turn.complete", hook: Hook<TurnCompleteInput, unknown>): Registration<TurnCompleteInput, unknown>;
+  (event: "config.set", hook: Hook<ConfigSetInput, unknown>): Registration<ConfigSetInput, unknown>;
   (event: "ui.render", matcher: { component: "AbovePrompt" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }
