@@ -10,7 +10,8 @@
 // a plugin's prompt), and writes in the file the line names whether it went in, and if not, Claude
 // Code's words for why, which the runner logs (data-layer/owner-messages.ts).
 // It refuses a code or session of the wrong shape, a code no office says waits for this person, a
-// session whose Claude Code can't take a turn from a plugin, and a folder where a repo the handover
+// session whose Claude Code can't take a turn from a plugin, a session that has had a turn already (its
+// transcript says so, whatever its hooks module remembers: the take would land in other work), and a folder where a repo the handover
 // checks out has uncommitted changes to tracked files, so the page can say why. The take itself
 // checks the rest.
 
@@ -44,6 +45,8 @@ export interface TakeInSessionOptions {
   dir: string;
   /** Whether an office says the handover with this take code waits for this person (session-sharing.ts). */
   isWaiting(code: string): boolean;
+  /** Whether the session's transcript has had a turn (session.ts transcriptHasTurns). */
+  hasTurns(session: string, cwd: string): Promise<boolean>;
   /** Why the handover with take code `code` shouldn't be taken in the folder (handoff/take.ts uncommittedFor), or null. */
   uncommitted(cwd: string, code: string): Promise<string | null>;
   log(text: string): void;
@@ -58,6 +61,9 @@ const NOT_TAKEN: Record<Extract<MessageTaken, { taken: false }>["reason"], strin
   dropped: "Claude Code didn't let the take into the session",
 };
 
+/** Why a session that has had a turn doesn't take a handover from its page or its band. */
+export const HAD_TURNS = "This session has other work in it: start a new session in the handover's repo to take it there.";
+
 /** Submits `/isoplan:take <code>` as the next turn of `session`, when it is open on this machine. */
 export function createTakeInSession(o: TakeInSessionOptions): (session: string, code: string) => Promise<TakeInSessionResult> {
   return async (session, code) => {
@@ -67,6 +73,7 @@ export function createTakeInSession(o: TakeInSessionOptions): (session: string, 
     const command = `/isoplan:take ${code}`;
     if (!hooked.messages) return { problem: `${NOT_TAKEN["no-submit"]}: type ${command} in it.` };
     if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
+    if (await o.hasTurns(session, hooked.cwd)) return { problem: HAD_TURNS };
     const uncommitted = await o.uncommitted(hooked.cwd, code);
     if (uncommitted) return { problem: uncommitted };
     const file = path.join(o.dir, `${randomUUID()}.json`);

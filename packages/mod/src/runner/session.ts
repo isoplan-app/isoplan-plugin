@@ -190,8 +190,10 @@
 
 import { randomUUID } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { createReadStream } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import readline from "node:readline";
 import {
   DrivenMessageSchema,
   MAX_COMMAND_LENGTH,
@@ -214,6 +216,7 @@ import {
   type StartMode,
 } from "@isoplan/protocol";
 import { pathKey } from "../data-layer/git.js";
+import { isTurn } from "../fresh-session.js";
 import { createRunGit } from "../handoff/git.js";
 import type { Woken } from "../pipe/pipe.js";
 import { claudeCommand } from "./claude-binary.js";
@@ -652,6 +655,28 @@ export async function transcriptOf(claudeDir: string, folder: string, uuid: stri
     if (await exists(p)) return p;
   }
   return null;
+}
+
+/** Whether a transcript has had a turn (fresh-session.ts): an assistant's message, or a prompt that isn't a hook's or a local command. Read from the start, up to the first. */
+export async function transcriptHasTurns(file: string): Promise<boolean> {
+  const lines = readline.createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
+  try {
+    for await (const l of lines) {
+      try {
+        const line = JSON.parse(l) as { type?: string; isMeta?: boolean; message?: { content?: unknown } };
+        if (line.type !== "user" && line.type !== "assistant") continue;
+        if (line.isMeta) continue;
+        const content = line.message?.content;
+        const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => (b && typeof b.text === "string" ? b.text : "")).join("") : "";
+        if (isTurn(line.type, text)) return true;
+      } catch {
+        // Not a line of the transcript's own.
+      }
+    }
+    return false;
+  } finally {
+    lines.close();
+  }
 }
 
 /** The plain text of the end of a transcript, at most TRANSCRIPT_TAIL_BYTES of it, and whether its start was left out. */

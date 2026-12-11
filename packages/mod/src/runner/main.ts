@@ -112,7 +112,7 @@ import { readClonesFolders, repoFolders, useClonesFolder } from "./repo-folders.
 import { createNamer, type NamingSettings } from "./naming.js";
 import { createExpertCreationSuggestionModelCalls } from "./expert-creation-suggestion-model-calls.js";
 import { createExpertCreationSuggestions, type ExpertCreationSuggestions, type ExpertCreationSuggestionsRunnerSettings } from "./expert-creation-suggestions.js";
-import { createDriver, type DriveOffice, type Driver, type DriveSettings } from "./session.js";
+import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type Driver, type DriveSettings } from "./session.js";
 import { watchSessions } from "./reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
@@ -348,6 +348,10 @@ async function worker(): Promise<number> {
     hooked: (session) => pipe?.hooked(session) ?? null,
     dir: path.join(isoplanDir, "runner", "takes"),
     isWaiting: (code) => sharing.isWaiting(code),
+    hasTurns: async (session, cwd) => {
+      const file = await transcriptOf(claudeDir, cwd, session);
+      return file !== null && (await transcriptHasTurns(file));
+    },
     uncommitted: async (cwd, code) => {
       // An office that doesn't say which repos it checks out: the folder's own repo.
       const repos = sharing.reposOf(code);

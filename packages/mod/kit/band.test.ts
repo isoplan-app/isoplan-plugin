@@ -1,4 +1,4 @@
-// The band's Take it, reject (and its question), OK, remind-me-later and stepping through handovers (isoplan-app#469), pressed by key on each surface the band is
+// The band's Take it, reject (and its question), OK, remind-me-later, stepping through handovers and no Take it in a session with turns (isoplan-app#469), pressed by key on each surface the band is
 // drawn on, against Claude Code's own engine: `claude plugin test`, through kit/run.mjs, which
 // stages the plugin with only these tests (the package's own tests are vitest's, which the kit
 // refuses). The engine validates the band with each surface's element table, and a press runs the
@@ -25,6 +25,7 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     const ended = new Promise<void>((resolve) => (end = resolve))
     on('session.id', () => ({ value: 's1' }))
     on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.messages', () => ({ value: [] })) // a brand-new session: no turn yet
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('fs.exists', () => ({ value: installed }))
     on('ui.status', () => ({ value: undefined }))
@@ -86,6 +87,7 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     const ended = new Promise<void>((resolve) => (end = resolve))
     on('session.id', () => ({ value: 's1' }))
     on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.messages', () => ({ value: [] })) // a brand-new session: no turn yet
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('fs.exists', () => ({ value: installed }))
     on('ui.status', () => ({ value: undefined }))
@@ -139,6 +141,7 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     const ended = new Promise<void>((resolve) => (end = resolve))
     on('session.id', () => ({ value: 's1' }))
     on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.messages', () => ({ value: [] })) // a brand-new session: no turn yet
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('fs.exists', () => ({ value: installed }))
     on('ui.status', () => ({ value: undefined }))
@@ -162,6 +165,38 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     await ui.press({ key: 'previous' })
     await ui.press({ key: 'previous' })
     expect((await ui.find({ key: 'take-P2WX-8KDN' }))?.props).toMatchObject({ hotkey: '1' })
+
+    installed = false
+    end()
+    await clock.advance(60000)
+    await ui.unmount()
+  })
+}
+
+for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
+  test(`the band offers no Take it on ${surface} in a session whose transcript has a prompt (a reload or a resume): it says where to take the handover`, { timeoutMs: 30000 }, async ($, on) => {
+    const clock = mock.clock(on)
+    let installed = true
+    let end = () => {}
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    on('session.id', () => ({ value: 's1' }))
+    on('session.cwd', () => ({ value: 'C:/w/repo' }))
+    on('session.messages', () => ({ value: [{ role: 'user', text: 'fix the build', toolUses: [] }] }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('fs.exists', () => ({ value: installed }))
+    on('ui.status', () => ({ value: undefined }))
+    on('ui.log', () => ({ value: undefined }))
+    on('process.spawn', async function* () {
+      yield { stream: 'stdout' as const, text: JSON.stringify(lines[0]) + '\n' }
+      await ended
+      return { value: { code: 0, signal: null } }
+    })
+    await $.session.start({ cwd: 'C:/w/repo', surface, isInteractive: true })
+    const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 100 } as never })
+    for (let i = 0; i < 20 && !(await ui.find({ key: 'elsewhere-Ada-shop' })); i++) await clock.settle()
+
+    expect(await ui.find({ key: 'elsewhere-Ada-shop' })).toBeDefined()
+    expect(await ui.find({ key: 'take-K4P9-2QXA' })).toBeUndefined()
 
     installed = false
     end()
