@@ -12251,6 +12251,7 @@ const RUNNER_FILES = [
 	"prompts/employee-feedback-step.md",
 	"prompts/employee-builder-session.md",
 	"prompts/employee-builder-from-suggestion.md",
+	"prompts/employee-builder-system.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

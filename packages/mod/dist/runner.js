@@ -21064,8 +21064,24 @@ function permissionArgs(mode) {
 		"stdio"
 	];
 }
+/**
+* The flags that make an employee builder's session Isoplan's builder expert rather than its person's
+* Claude Code: none of their settings files, so none of their plugins, hooks or CLAUDE.md (--restricted;
+* --safe-mode would drop the builder's MCP server too), no built-in tool (--tools ""), only the MCP
+* servers of --mcp-config (the builder's tools), no skills or slash commands, and the builder's own
+* system prompt in place of Claude Code's. Its person's sign-in still applies.
+*/
+const builderArgs = (systemPromptFile) => [
+	"--restricted",
+	"--tools",
+	"",
+	"--strict-mcp-config",
+	"--disable-slash-commands",
+	"--system-prompt-file",
+	systemPromptFile
+];
 /** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools }) {
+function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools, systemPromptFile }) {
 	return [
 		"-p",
 		...resume ? ["--resume", uuid] : ["--session-id", uuid],
@@ -21078,6 +21094,7 @@ function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig,
 		...model ? ["--model", model] : [],
 		...mcpConfig ? ["--mcp-config", mcpConfig] : [],
 		...allowedTools?.length ? ["--allowedTools", ...allowedTools] : [],
+		...systemPromptFile ? builderArgs(systemPromptFile) : [],
 		...name && !resume ? ["--name", name] : [],
 		...addDir ? ["--add-dir", addDir] : []
 	];
@@ -21450,7 +21467,7 @@ function createDriver(o) {
 			};
 			const d = s.record.driven;
 			if (d.builder) {
-				if (!o.builderMcp) return {
+				if (!o.builderMcp || !o.builderSystemPrompt) return {
 					reason: "unavailable",
 					detail: NO_BUILDER_TOOLS
 				};
@@ -21472,10 +21489,11 @@ function createDriver(o) {
 			const resume = d.transcript || await transcriptOf(o.claudeDir, s.record.folder, uuid) !== null;
 			const mode = modeFor(s);
 			const mcp = s.builderMcp;
-			const builder = d.builder && mcp ? {
+			const builder = d.builder && mcp && o.builderSystemPrompt ? {
 				model: d.builder.model,
 				mcpConfig: mcp.config,
-				allowedTools: mcp.allowedTools
+				allowedTools: mcp.allowedTools,
+				systemPromptFile: o.builderSystemPrompt
 			} : {};
 			const argv = [...claudeCommand(bin), ...drivenArgs({
 				uuid,
@@ -22781,9 +22799,10 @@ function createBuilderSessions(o) {
 				key: found.key
 			};
 			let folder;
+			let sessions = "";
 			try {
 				folder = await writeEmployeeBuilderFolder(o.claudeDir, about);
-				if (saw) await writeWhatTheSuggestionSaw(o.claudeDir, folder, saw.sessions, `Its person ${sawWords(saw)}.`);
+				if (saw) sessions = await fs$1.readFile(await writeWhatTheSuggestionSaw(o.claudeDir, folder, saw.sessions, `Its person ${sawWords(saw)}.`), "utf8");
 			} catch (err) {
 				o.log(`couldn't make the employee builder's folder for ${m.employee}: ${err.message}`);
 				return answer(server, m, { refused: NO_FOLDER });
@@ -22791,7 +22810,7 @@ function createBuilderSessions(o) {
 			const instruction = saw ? await o.promptFromSuggestion({
 				employee: m.employee,
 				key: found.key,
-				file: WHAT_THE_SUGGESTION_SAW,
+				sessions,
 				saw: sawWords(saw)
 			}) : await o.prompt({
 				employee: m.employee,
@@ -37346,7 +37365,7 @@ const tool = (ask, description, properties = {}, required = []) => ({
 		additionalProperties: false
 	}
 });
-/** The fourteen tools, in a fixed order: the same bytes for every session. */
+/** The thirteen tools, in a fixed order: the same bytes for every session. The protocol's `say-stage` ask is answered still, but no longer offered: the builder's agent builds the whole job at once (isoplan-app#457's stages are gone). */
 const BUILDER_TOOLS = [
 	tool("list-employees", "The employees you may change, in every office of this server, with their ids, and the offices you may make one in."),
 	tool("make-employee", "Make a new employee, off and with nothing saved, owned by you and running on this computer. Its job starts as a start step alone, as your unsaved changes at rev 0.", {
@@ -37409,23 +37428,7 @@ const BUILDER_TOOLS = [
 			minimum: 0,
 			description: "Which piece of its lines, from 0."
 		}
-	}),
-	tool("say-stage", "Show the person, beside the conversation, the job template's stages as you have them now: each one on or settled, with a line on where it stands.", { stages: {
-		type: "array",
-		items: {
-			type: "object",
-			properties: {
-				stage: { type: "string" },
-				state: {
-					type: "string",
-					enum: ["on", "settled"]
-				},
-				says: { type: "string" }
-			},
-			required: ["stage", "state"],
-			additionalProperties: false
-		}
-	} }, ["stages"])
+	})
 ];
 //#endregion
 //#region src/runner/builder-tools.ts
@@ -41052,6 +41055,7 @@ async function worker() {
 		claudeDir,
 		account,
 		taskBrief: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+		builderSystemPrompt: path.join(appDir, "prompts", "employee-builder-system.md"),
 		builderMcp: ({ server, employee, session }) => builderMcpFor(path.join(claudeDir, "isoplan", "employee-builder", "mcp"), employeeTools, employee, (name, input) => builderTools.call({
 			server,
 			session,
