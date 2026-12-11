@@ -4,8 +4,9 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { DataLayerLine, HandoversWaitingLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
+import { BAND_LABEL, ISOPLAN_BLUE } from "./band.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "ui.render"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "ui.render"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -30,6 +31,8 @@ interface HostOptions {
   commandRun?: NonNullable<Host["command"]>["run"];
   /** $.turn.abort; none, as in an older build, unless given. */
   abort?: NonNullable<Host["turn"]>["abort"];
+  /** The Claude Code theme $.config.list answers; no $.config, as in an older build, unless given. */
+  theme?: string;
   /** $.clock.after keeps its callbacks in `timers` rather than run them at once. */
   heldTimers?: boolean;
   /** $.process.run, in place of one that answers every command as an answered ask. */
@@ -52,7 +55,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -74,6 +77,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
     ...(submit ? { prompt: { submit } } : {}),
     ...(commandRun ? { command: { run: commandRun } } : {}),
     ...(abort ? { turn: { abort } } : {}),
+    ...(theme ? { config: { list: async () => [{ key: "verbose", value: false }, { key: "theme", value: theme }] } } : {}),
     process: {
       spawn: ({ argv, cwd }) => {
         spawned.push(argv);
@@ -176,18 +180,22 @@ test("hooks: the status line names each office by its label, leaving out one tha
   ]);
 });
 
-type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; hotkey?: string; plain?: true; onPress?: () => void } };
+type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; hotkey?: string; plain?: true; onPress?: () => void; borderStyle?: string; borderColor?: string; color?: string } };
 // The band as the engine would draw it: each row's words, a Button as [its label] (a plain one with
 // its hotkey as [1: label]), a Link as its label and address;
 // on the terminal's main screen when `isFullscreen` is false.
-async function band(h: ReturnType<typeof host>, isFullscreen?: boolean) {
-  const e = { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 }, ...(isFullscreen === undefined ? {} : { viewport: { isFullscreen } }) };
+// The band's rows inside its border, the first without the `Isoplan · ` that leads it.
+async function band(h: ReturnType<typeof host>, isFullscreen?: boolean, maxRows = 12) {
+  const e = { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows }, ...(isFullscreen === undefined ? {} : { viewport: { isFullscreen } }) };
   const tree = (await hooks["ui.render"]!(h.$, e, async () => null)) as Drawn | null;
   const words = (node: Drawn | string): string =>
     typeof node === "string" ? node : node.type === "Button" ? `[${node.props.plain && node.props.hotkey ? `${node.props.hotkey}: ` : ""}${node.props.label}]` : node.type === "Link" ? `${node.props.label} <${node.props.href}>` : (node.props.children ?? []).map(words).join("");
   const buttons = (node: Drawn | string): Drawn[] => (typeof node === "string" ? [] : node.type === "Button" ? [node] : (node.props.children ?? []).flatMap(buttons));
+  const rows = (tree?.props.children ?? []).map(words);
+  if (rows[0]?.startsWith(`${BAND_LABEL} · `)) rows[0] = rows[0].slice(BAND_LABEL.length + 3);
   return {
-    rows: (tree?.props.children ?? []).map(words),
+    tree,
+    rows,
     press: (label: string) => buttons(tree!).find((b) => b.props.label === label)!.props.onPress!(),
   };
 }
@@ -206,7 +214,7 @@ test("hooks: the band says Isoplan is starting until the session's notices come;
   const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
   const lines = feed();
   const h = await start([], { feed: lines });
-  expect((await band(h)).rows).toEqual(["Isoplan is starting…"]);
+  expect((await band(h)).rows).toEqual(["starting…"]);
   lines.push([waits({ id: "h1", from: "Ada", code: "K4P9-2QXA", title: "Refund button", link }, { id: "h2", from: "Grace", code: "M7RT-3HWB", title: "Export page", repo: "cart", here: false })]);
   const grace = "Handover from Grace waiting: Export page · start a new session in cart to take it · See summary <https://office.example/handover?id=h2>";
   await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · Refund button · shop · 1/1 · See summary <${link}>`, "[1: Take it]", grace]));
@@ -217,6 +225,21 @@ test("hooks: the band says Isoplan is starting until the session's notices come;
   lines.push([{ type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }] }]);
   await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada waiting: start a new session in shop to take it${page}`]));
   expect(h.status.filter((s) => s?.includes("Handover"))).toEqual([]);
+});
+
+test("hooks: the band sits in a round border in Isoplan blue, its first row led by a blue Isoplan, the darker blue on a light theme; the border's two rows count against the band's (isoplan-app#469)", async () => {
+  const lines = feed();
+  const h = await start([], { feed: lines, theme: "light-daltonized" });
+  lines.push([waits(ADA)]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", "[1: Take it] · [2: reject]"]));
+  const { tree } = await band(h);
+  expect(tree!.props).toMatchObject({ borderStyle: "round", borderColor: ISOPLAN_BLUE.light });
+  const label = ((tree!.props.children![0] as Drawn).props.children![0] as Drawn).props.children![0] as Drawn;
+  expect(label.props).toMatchObject({ color: ISOPLAN_BLUE.light, children: [BAND_LABEL] });
+  // Three rows hold the border and the handover's name alone.
+  expect((await band(h, undefined, 3)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1"]);
+  await hooks["config.set"]!(h.$, { key: "theme", value: "dark" }, async () => ({}));
+  expect((await band(h)).tree!.props.borderColor).toBe(ISOPLAN_BLUE.dark);
 });
 
 test("hooks: the band says where to take handovers once for each person and repo, linking the handover's page and naming its title when there is only one (isoplan-app#469)", async () => {

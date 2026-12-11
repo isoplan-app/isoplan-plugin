@@ -16,7 +16,7 @@ const NOT_WAITING = "This handover isn't waiting for you any more."
 
 for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
   // Each act waits for the engine to settle, about half a second.
-  test(`the band's Take it, reject and OK reach their handlers on ${surface}, reject only once asked again`, { timeoutMs: 30000 }, async ($, on) => {
+  test(`the band's Take it, reject and OK reach their handlers on ${surface}, reject only once asked again, all in a round border in the light theme's Isoplan blue`, { timeoutMs: 30000 }, async ($, on) => {
     const ran: string[][] = []
     const logged: string[] = []
     const clock = mock.clock(on)
@@ -29,6 +29,7 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     on('fs.exists', () => ({ value: installed }))
     on('ui.status', () => ({ value: undefined }))
     on('ui.log', (_, e) => (logged.push(e.text), { value: undefined }))
+    on('config.list', () => ({ value: [{ key: 'theme', label: 'Theme', kind: 'choice', value: 'light', provider: { plugin: 'engine', tier: 'core' }, isLocked: false }] as never }))
     // The runner's answer to each press: the take and the reject couldn't go, so the row gets its buttons back.
     on('process.run', (_, e) => (ran.push([...e.argv]), { value: { exitCode: 2, stdout: `${NOT_WAITING}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
     // The pipe's end: the session's notices, then a rejection of a handover its person made; up until the test ends.
@@ -44,6 +45,7 @@ for (const surface of ['terminal', 'desktop', 'mobile', 'vscode'] as const) {
     expect((await ui.find({ key: 'take-K4P9-2QXA' }))?.props).toMatchObject({ label: 'Take it', hotkey: '1', plain: true })
     expect((await ui.find({ key: 'reject-K4P9-2QXA' }))?.props).toMatchObject({ label: 'reject', hotkey: '2', plain: true, dimColor: true })
     expect((await ui.find({ key: 'ok-h2' }))?.props).toMatchObject({ label: 'OK', hotkey: '3', plain: true })
+    expect((await ui.find({ key: 'isoplan-band' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#2e64c8' })
 
     await ui.press({ key: 'take-K4P9-2QXA' })
     // reject asks first, Yes on reject's digit and No on Take it's; No, and 10 seconds, go back.
