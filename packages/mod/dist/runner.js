@@ -17432,10 +17432,12 @@ async function readOnce(file) {
 //#region src/runner/session-sharing.ts
 const DAY$4 = 864e5;
 const bare = (session) => session.replace(/^claude-code:/, "");
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
 const codeKey = (code) => code.replace("-", "").toUpperCase();
 async function openSessionSharing(o) {
 	const kept = await readJson$3(o.file) ?? {};
 	const handovers = /* @__PURE__ */ new Map();
+	const reminders = await readJson$3(o.remindersFile) ?? {};
 	const old = /* @__PURE__ */ new Set();
 	const waits = /* @__PURE__ */ new Map();
 	const stopWaiting = (server) => (clearTimeout(waits.get(server)), waits.delete(server));
@@ -17481,7 +17483,7 @@ async function openSessionSharing(o) {
 		const message = handovers.get(server);
 		const rejectable = message?.rejected !== void 0;
 		const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
-		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id));
+		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id) && !reminders[w.id]);
 		const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
 		return {
 			type: "handovers-waiting",
@@ -17519,17 +17521,49 @@ async function openSessionSharing(o) {
 	let changes = 0;
 	const latest = /* @__PURE__ */ new Map();
 	let asked = 0;
-	const tell = (session, server) => {
-		for (const line of rights(server, session.session)) session.send(line);
+	const tell = (session, server, withRights = true) => {
+		if (withRights) for (const line of rights(server, session.session)) session.send(line);
 		const key = `${session.session}\n${server}`;
 		const n = ++asked;
 		latest.set(key, n);
 		waitingLine(server, session.session, session.cwd).then((line) => latest.get(key) === n && session.send(line));
 	};
+	let savingReminders = Promise.resolve();
+	const saveReminders = () => savingReminders = savingReminders.then(() => writeAtomically(o.remindersFile, `${JSON.stringify(reminders, null, 2)}\n`).catch((err) => o.log(`the handovers to remind of later couldn't be kept in ${o.remindersFile}: ${err.message}`)));
+	const tellAll = (servers) => {
+		changes++;
+		for (const server of new Set(servers)) for (const session of o.hooked()) tell(session, server, false);
+	};
+	let next = null;
+	const remind = () => {
+		if (next) clearTimeout(next);
+		next = null;
+		const now = Date.now();
+		const due = Object.entries(reminders).filter(([, r]) => r.until <= now);
+		for (const [id] of due) delete reminders[id];
+		if (due.length) {
+			saveReminders();
+			o.log(`reminding of ${due.length} handover${due.length === 1 ? "" : "s"} hidden until now`);
+			tellAll(due.map(([, r]) => r.server));
+		}
+		const soonest = Math.min(...Object.values(reminders).map((r) => r.until));
+		if (Number.isFinite(soonest)) {
+			next = setTimeout(remind, Math.min(Math.max(soonest - now, 0), LONGEST_TIMER_MS));
+			next.unref?.();
+		}
+	};
+	remind();
 	return {
 		take(server, message) {
 			if (message.type === "handovers") {
 				handovers.set(server, message);
+				const stillWaiting = new Set(message.waiting.map((w) => w.id));
+				const ended = Object.entries(reminders).filter(([id, r]) => r.server === server && !stillWaiting.has(id));
+				for (const [id] of ended) delete reminders[id];
+				if (ended.length) {
+					saveReminders();
+					remind();
+				}
 				changes++;
 				for (const session of o.hooked()) tell(session, server);
 				showRejections(server);
@@ -17615,6 +17649,22 @@ async function openSessionSharing(o) {
 				}) ? "sent" : "unreachable";
 			}
 			return "not-waiting";
+		},
+		remindLater(ids, until) {
+			let hidden = 0;
+			for (const [server, message] of handovers) for (const w of message.waiting) if (ids.includes(w.id)) {
+				reminders[w.id] = {
+					server,
+					until
+				};
+				hidden++;
+			}
+			if (!hidden) return 0;
+			saveReminders();
+			o.log(`${hidden} handover${hidden === 1 ? "" : "s"} hidden until ${new Date(until).toISOString()}`);
+			remind();
+			tellAll(handovers.keys());
+			return hidden;
 		}
 	};
 }
@@ -39526,6 +39576,7 @@ const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SE
 const isNotices = (m) => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 const isReject = (m) => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
+const isRemindLater = (m) => m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
@@ -39704,6 +39755,18 @@ async function createPipeServer(o) {
 		});
 		socket.end();
 	};
+	const remindLater = (socket, request, run) => {
+		const told = registered.has(request.session) ? run(request.ids, request.until) : {
+			text: "This session isn't connected to Isoplan's runner yet: try again in a moment.",
+			failed: true
+		};
+		o.log(`remind-later of ${request.ids.join(", ")} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -39738,6 +39801,7 @@ async function createPipeServer(o) {
 			if (o.notices && isNotices(m)) return void notices(socket, m, o.notices);
 			if (o.take && isTake(m)) return void take(socket, m, o.take);
 			if (o.reject && isReject(m)) return reject(socket, m, o.reject);
+			if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -40242,6 +40306,7 @@ async function worker() {
 	});
 	const sharing = await openSessionSharing({
 		file: path.join(isoplanDir, "runner", "sharing.json"),
+		remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
 		hooked: () => (pipe?.all() ?? []).map((h) => ({
 			session: h.session,
 			cwd: h.cwd,
@@ -40350,6 +40415,10 @@ async function worker() {
 				text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.",
 				failed: true
 			};
+		},
+		remindLater: (ids, until) => sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : {
+			text: "These handovers aren't waiting for you any more.",
+			failed: true
 		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
 	const titles = /* @__PURE__ */ new Map();

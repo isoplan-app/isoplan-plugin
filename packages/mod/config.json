@@ -22,6 +22,8 @@
   "factsWaitSeconds": 60,
   "runnerRetrySeconds": 2,
   "noticesWaitSeconds": 10,
+  "remindLaterMinutes": [15, 60, 240],
+  "remindLaterTomorrowHour": 9,
   "sessionSharing": null,
   "handoverAskableDays": 7
 }

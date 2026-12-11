@@ -12,6 +12,11 @@
 // digit in an empty prompt pressing one, and on the main screen a take row past the ninth button
 // names the command that takes it. A take row reads Take it, See summary, reject, in that order: Take
 // it the one to press, reject dim and last, and asking again before it rejects.
+//
+// The last handover row ends with `0: later`: the band becomes one row asking when to remind its
+// person of the handovers shown, from config.json's choices, until one is picked, `0: back`, or
+// REMIND_MENU_MS. A pick hides those handovers in every session on this machine until then (the
+// runner's runner/reminders.json).
 
 import { floorUrl } from "../lead/text.js";
 import type { HandoverRejectedLine, HandoversWaitingLine } from "../lines.js";
@@ -22,7 +27,7 @@ type Waiting = HandoversWaitingLine["waiting"][number] & { server: string };
 export type BandRow =
   | { kind: "starting" }
   | ({ kind: "take"; showCode: boolean } & Waiting)
-  | { kind: "elsewhere"; from: string; repo: string; count: number; link?: string }
+  | { kind: "elsewhere"; from: string; repo: string; count: number; link?: string; ids: string[] }
   | ({ kind: "rejected" } & Rejected);
 
 /** A handover this person made that its receiver rejected. */
@@ -61,10 +66,11 @@ function waitingRows(s: BandState): BandRow[] {
     const row = elsewhere.get(key(w));
     if (row) {
       row.count++;
+      if (w.id) row.ids.push(w.id);
       delete row.link; // which of them is newest isn't known
       continue;
     }
-    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}) };
+    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}), ids: w.id ? [w.id] : [] };
     elsewhere.set(key(w), added);
     rows.push(added);
   }
@@ -102,3 +108,40 @@ export const REJECT_CONFIRM_MS = 10000;
  * has no digit: the command that takes it.
  */
 export const takeCommandText = (code: string) => ` · or type /isoplan:take ${code}`;
+
+/** Last on the last handover row, on the band's hotkey 0: opens the remind-me-later menu. */
+export const REMIND_LATER_HOTKEY = "0";
+export const REMIND_LATER_LABEL = "later";
+/** The menu's way out, on 0 too; it also goes by itself after REMIND_MENU_MS. */
+export const BACK_LABEL = "back";
+export const REMIND_MENU_MS = 30000;
+/** Before the menu's choices. */
+export const remindMenuText = (count: number) => `Remind me about ${count === 1 ? "this handover" : "these handovers"} in: `;
+
+/** One remind-me-later choice: its label, and when it ends for a press at `now` (ms). */
+export interface RemindLaterChoice {
+  label: string;
+  until(now: number): number;
+}
+
+/** config.json's choices, at most MAX_HOTKEY of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
+export function remindLaterChoices(minutes: readonly number[], tomorrowHour: number): RemindLaterChoice[] {
+  const after = minutes.filter((m) => Number.isFinite(m) && m > 0).map((m) => ({ label: durationLabel(m), until: (now: number) => now + m * 60000 }));
+  const tomorrow = {
+    label: `tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round((tomorrowHour % 1) * 60)).padStart(2, "0")}`,
+    until: (now: number) => {
+      const at = new Date(now);
+      at.setDate(at.getDate() + 1);
+      at.setHours(Math.floor(tomorrowHour), Math.round((tomorrowHour % 1) * 60), 0, 0);
+      return at.getTime();
+    },
+  };
+  return [...after.slice(0, MAX_HOTKEY - 1), tomorrow];
+}
+
+// 15 min, 1 hour, 4 hours; under a minute (a short test duration) in seconds.
+function durationLabel(minutes: number): string {
+  if (minutes < 1) return `${Math.round(minutes * 60)} sec`;
+  if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
+  return `${minutes} min`;
+}

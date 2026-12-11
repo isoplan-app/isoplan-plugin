@@ -444,6 +444,7 @@ function waitingRows(s) {
 		const row = elsewhere.get(key(w));
 		if (row) {
 			row.count++;
+			if (w.id) row.ids.push(w.id);
 			delete row.link;
 			continue;
 		}
@@ -452,7 +453,8 @@ function waitingRows(s) {
 			from: w.from,
 			repo: w.repo,
 			count: 1,
-			...w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}
+			...w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {},
+			ids: w.id ? [w.id] : []
 		};
 		elsewhere.set(key(w), added);
 		rows.push(added);
@@ -486,6 +488,34 @@ const REJECT_CONFIRM_MS = 1e4;
 * has no digit: the command that takes it.
 */
 const takeCommandText = (code) => ` · or type /isoplan:take ${code}`;
+const REMIND_LATER_LABEL = "later";
+/** The menu's way out, on 0 too; it also goes by itself after REMIND_MENU_MS. */
+const BACK_LABEL = "back";
+const REMIND_MENU_MS = 3e4;
+/** Before the menu's choices. */
+const remindMenuText = (count) => `Remind me about ${count === 1 ? "this handover" : "these handovers"} in: `;
+/** config.json's choices, at most MAX_HOTKEY of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
+function remindLaterChoices(minutes, tomorrowHour) {
+	const after = minutes.filter((m) => Number.isFinite(m) && m > 0).map((m) => ({
+		label: durationLabel(m),
+		until: (now) => now + m * 6e4
+	}));
+	const tomorrow = {
+		label: `tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round(tomorrowHour % 1 * 60)).padStart(2, "0")}`,
+		until: (now) => {
+			const at = new Date(now);
+			at.setDate(at.getDate() + 1);
+			at.setHours(Math.floor(tomorrowHour), Math.round(tomorrowHour % 1 * 60), 0, 0);
+			return at.getTime();
+		}
+	};
+	return [...after.slice(0, 8), tomorrow];
+}
+function durationLabel(minutes) {
+	if (minutes < 1) return `${Math.round(minutes * 60)} sec`;
+	if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
+	return `${minutes} min`;
+}
 //#endregion
 //#region src/hooks/register.ts
 const RETRY_CAP_MS = 3e4;
@@ -535,6 +565,9 @@ let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
 const rejecting = /* @__PURE__ */ new Set();
 const confirmingRejects = /* @__PURE__ */ new Map();
+let remindChoices = [];
+let remindMenu = null;
+const remindedLater = /* @__PURE__ */ new Map();
 const rejections = /* @__PURE__ */ new Map();
 let turned = false;
 const expertRights = /* @__PURE__ */ new Map();
@@ -904,6 +937,9 @@ async function run($) {
 			rejecting.clear();
 			for (const timeout of confirmingRejects.values()) timeout.cancel();
 			confirmingRejects.clear();
+			closeRemindMenu($);
+			for (const wait of remindedLater.values()) wait.cancel();
+			remindedLater.clear();
 			redraw($);
 			notes.clear();
 			reports.clear();
@@ -1105,6 +1141,10 @@ function handle($, text) {
 		case "notices":
 			noticesCame($, line);
 			break;
+		case "remind-later-choices":
+			remindChoices = remindLaterChoices(line.minutes, line.tomorrowHour);
+			redraw($);
+			break;
 		case "handover-rejected":
 			rejectionCame($, line);
 			break;
@@ -1226,36 +1266,74 @@ function redraw($) {
 	} catch {}
 }
 function band($, e, next) {
+	const waiting = [...waitingHandovers].flatMap(([server, waiting]) => waiting.filter((w) => !w.id || !remindedLater.has(w.id)).map((w) => ({
+		...w,
+		server
+	})));
 	const rows = bandRows({
 		known: noticesKnown,
 		held: runnerHeld,
 		turned,
-		waiting: [...waitingHandovers].flatMap(([server, waiting]) => waiting.map((w) => ({
-			...w,
-			server
-		}))),
+		waiting,
 		rejected: [...rejections.values()]
 	});
 	if (e.props.hasSurvey || !rows.length) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
-	const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
-	let pressed = 0;
-	const digit = () => pressed < 9 ? String(++pressed) : void 0;
 	const numbered = (hotkey) => hotkey ? {
 		hotkey,
 		plain: true
 	} : {};
+	const menuIds = remindMenu?.ids.filter((id) => waiting.some((w) => w.id === id)) ?? [];
+	if (menuIds.length) return Box({
+		flexDirection: "column",
+		children: [Box({
+			key: "remind-menu",
+			flexDirection: "row",
+			children: [
+				Text({ children: [remindMenuText(menuIds.length)] }),
+				...remindChoices.flatMap((choice, i) => [Button({
+					key: `remind-${i}`,
+					label: choice.label,
+					...numbered(String(i + 1)),
+					onPress: () => void remindLater($, menuIds, choice)
+				}), Text({ children: [" · "] })]),
+				Button({
+					key: "remind-back",
+					label: BACK_LABEL,
+					...numbered("0"),
+					onPress: () => closeRemindMenu($)
+				})
+			]
+		})]
+	});
+	const mainScreen = e.surface === "terminal" && e.viewport?.isFullscreen === false;
+	let pressed = 0;
+	const digit = () => pressed < 9 ? String(++pressed) : void 0;
+	const shown = rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length));
+	const remindable = remindChoices.length ? shown.flatMap((row) => row.kind === "take" ? row.id ? [row.id] : [] : row.kind === "elsewhere" ? row.ids : []) : [];
+	const lastHandoverRow = remindable.length ? shown.findLastIndex((row) => row.kind === "take" || row.kind === "elsewhere") : -1;
+	const later = (i) => i === lastHandoverRow ? [Text({ children: [" · "] }), Button({
+		key: "remind-later",
+		label: REMIND_LATER_LABEL,
+		dimColor: true,
+		...numbered("0"),
+		onPress: () => openRemindMenu($, remindable)
+	})] : [];
 	return Box({
 		flexDirection: "column",
-		children: rows.slice(0, Math.max(1, e.props.maxRows ?? rows.length)).map((row) => {
+		children: shown.map((row, i) => {
 			if (row.kind === "starting") return Text({
 				dimColor: true,
 				children: [STARTING_TEXT]
 			});
-			if (row.kind === "elsewhere") return Text({ children: [elsewhereText(row), ...row.link ? [" · ", Link({
-				href: row.link,
-				label: SUMMARY_LABEL
-			})] : []] });
+			if (row.kind === "elsewhere") return Box({
+				key: `elsewhere-${row.from}-${row.repo}`,
+				flexDirection: "row",
+				children: [Text({ children: [elsewhereText(row), ...row.link ? [" · ", Link({
+					href: row.link,
+					label: SUMMARY_LABEL
+				})] : []] }), ...later(i)]
+			});
 			if (row.kind === "rejected") {
 				const ok = digit();
 				return Box({
@@ -1288,7 +1366,8 @@ function band($, e, next) {
 					dimColor: true,
 					children: [pending]
 				}),
-				...summary
+				...summary,
+				...later(i)
 			]);
 			if (id && confirmingRejects.has(id)) return handoverRow([
 				Text({ children: [rejectQuestionText(row)] }),
@@ -1330,10 +1409,63 @@ function band($, e, next) {
 				...mainScreen && !take ? [Text({
 					dimColor: true,
 					children: [takeCommandText(row.code)]
-				})] : []
+				})] : [],
+				...later(i)
 			]);
 		})
 	});
+}
+function openRemindMenu($, ids) {
+	closeRemindMenu($);
+	remindMenu = {
+		ids,
+		timeout: $.clock.after(REMIND_MENU_MS, () => closeRemindMenu($))
+	};
+	redraw($);
+}
+function closeRemindMenu($) {
+	if (!remindMenu) return;
+	remindMenu.timeout.cancel();
+	remindMenu = null;
+	redraw($);
+}
+async function remindLater($, ids, choice) {
+	closeRemindMenu($);
+	const now = await $.clock.now();
+	const until = choice.until(now);
+	const unhide = (id) => (remindedLater.get(id)?.cancel(), remindedLater.delete(id));
+	for (const id of ids) {
+		unhide(id);
+		remindedLater.set(id, $.clock.after(until - now, () => (remindedLater.delete(id), redraw($))));
+	}
+	redraw($);
+	let hidden = false;
+	try {
+		const cwd = await $.session.cwd();
+		const r = await $.process.run([
+			"node",
+			askScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd,
+			"--remind-later",
+			String(until),
+			...ids.flatMap((id) => ["--handover", id])
+		], {
+			cwd,
+			timeoutMs: 6e4
+		});
+		hidden = r.exitCode === 0;
+		if (!hidden) $.ui.log(`Isoplan: ${r.stdout.trim() || "the handovers can't be hidden until later right now."}`);
+	} catch (err) {
+		$.ui.log(`Isoplan: the handovers can't be hidden until later right now (${message(err)}).`);
+	} finally {
+		if (!hidden) {
+			for (const id of ids) unhide(id);
+			redraw($);
+		}
+	}
 }
 function askToReject($, id) {
 	if (confirmingRejects.has(id)) return;

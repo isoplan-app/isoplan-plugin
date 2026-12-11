@@ -12903,7 +12903,11 @@ async function pipeMain(argv, appDir) {
 	}).started;
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
-	config().then((c) => askNotices({
+	config().then((c) => (out({
+		type: "remind-later-choices",
+		minutes: c.remindLaterMinutes,
+		tomorrowHour: c.remindLaterTomorrowHour
+	}), c)).then((c) => askNotices({
 		claudeDir,
 		session,
 		cwd,

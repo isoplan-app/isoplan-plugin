@@ -49,6 +49,14 @@ export interface Config {
    */
   noticesWaitSeconds: number;
   /**
+   * The band's remind-me-later choices (`0: later`, isoplan-app#469), in minutes from the press: each
+   * one a button, labelled from its value. A handover snoozed this way hides in every session on this
+   * machine until then.
+   */
+  remindLaterMinutes: number[];
+  /** The band's last remind-me-later choice: tomorrow at this hour, local time (9.5 is 9:30). */
+  remindLaterTomorrowHour: number;
+  /**
    * Whether this machine's sessions go into the office (session sharing, isoplan-app#466): true or
    * false, set from the tray menu or the floor; null takes the office's default from its plan. An
    * office that requires it shares them whatever this says.
