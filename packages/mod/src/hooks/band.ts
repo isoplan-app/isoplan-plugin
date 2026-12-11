@@ -2,21 +2,23 @@
 // handovers waiting for this session's person, or, while Isoplan hasn't answered yet, that it is
 // starting, so the band is never empty only because Isoplan is unknown. A brand-new session in a
 // handover's repo, which hasn't had a turn, can take it there: those handovers show one at a time, in
-// two rows, the first naming the one shown (with its title and `X/Y`), the second its controls, with
-// previous and next on 4 and 6 (the numpad's left and right) when there is more than one. Any other
-// session says where to take them, one line for each person and repo, linking the handover's page and
-// naming its title when there is only one. Below them, each handover this person made that its
-// receiver rejected, which this session alone was sent, until its person clicks OK. All of it sits in
+// two rows, the first naming the one shown (with its title and `X/Y`), the second how to open the
+// menu. Any other session says where to take them, one line for each person and repo, linking the
+// handover's page and naming its title when there is only one. Below them, each handover this person
+// made that its receiver rejected, which this session alone was sent, until its person dismisses it:
+// OK beside it where a click reaches it, or OK in the menu once no handover waits. All of it sits in
 // one box with a round border in Isoplan blue, its first row led by a blue `Isoplan`, so it stands
 // out as Isoplan's notice; the text inside keeps the terminal's colour.
 //
-// The terminal reports clicks only in its fullscreen layout: on its main screen (`tui` default) a
-// click on a Button never reaches Claude Code. So every button has a digit, which a bare digit in an
-// empty prompt presses: the handover shown, 1 Take it, 2 reject, 0 later, 4 previous, 6 next; the
-// rejections' OKs the digits left, in order. Reject asks again before it rejects, and later asks when
-// to remind its person, in place of the second row, from config.json's choices; a pick hides the
-// handover in every session on this machine until then (the runner's runner/reminders.json). In a
-// session that can't take them, `0: later` ends the last line and the menu stands in for the band.
+// The band holds no choices until its person asks: the second row says to press 0 twice, which
+// opens the menu in the band itself (Options too, where a click reaches it). The band can't take the
+// keyboard ($.ui.focus is refused where the person didn't put it there), and a bare digit in the
+// prompt types there, so the menu is driven from the prompt: 0 typed twice into the empty box opens
+// it and clears the box, and while it is open the prompt's arrows, Enter and Escape are the menu's
+// (← and → step between handovers). Its choices: take the handover shown (only in a fresh session in
+// its repo), reject it (asked again, No first), be reminded of it later (config.json's choices; a
+// pick hides it in every session on this machine until then, the runner's runner/reminders.json),
+// dismiss the rejections, or close. Where a click reaches a Button, each choice and ‹ › are Buttons.
 
 import { floorUrl } from "../lead/text.js";
 import type { HandoverRejectedLine, HandoversWaitingLine } from "../lines.js";
@@ -88,38 +90,44 @@ export const elsewhereText = (row: Extract<BandRow, { kind: "elsewhere" }>) =>
   row.count === 1 ? `Handover from ${row.from} waiting: ${row.title ? `${row.title} · ` : ""}start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
 /** That a handover this person made was rejected, as the band and the lead's note say it. */
 export const rejectionWords = (row: Rejected) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
-/** Before the row's OK. */
-export const rejectedText = (row: Rejected) => `${rejectionWords(row)} · `;
-export const TAKE_LABEL = "Take it";
-/** Last on its row, lowercase and dim: the secondary action, which asks again before it rejects. */
-export const REJECT_LABEL = "reject";
+/** The collapsed band's second row: 0 twice in an empty prompt opens the menu (Options too, where a click reaches it). */
+export const OPTIONS_HINT = "press 0 twice for options";
+/** In its place for DOUBLE_TAP_MS after one 0. */
+export const ARMED_HINT = "press 0 again…";
+export const DOUBLE_TAP_MS = 2000;
+export const OPTIONS_LABEL = "Options";
 export const OK_LABEL = "OK";
 export const SUMMARY_LABEL = "See summary";
-/** In place of a row's buttons once pressed, until what came of it. */
+/** In place of the hint once an action went on, until what came of it. */
 export const TAKING_TEXT = "Taking…";
 export const REJECTING_TEXT = "Rejecting…";
-/** The band's buttons each have a digit, 0 to 9: a bare digit in an empty prompt presses one. */
-export const MAX_HOTKEY = 9;
-/** The handover shown's buttons' digits: the rejections' OKs take the others. */
-export const TAKE_HOTKEY = "1";
-export const REJECT_HOTKEY = "2";
-export const PREVIOUS_HOTKEY = "4";
-export const NEXT_HOTKEY = "6";
-export const PREVIOUS_LABEL = "‹ previous";
-export const NEXT_LABEL = "next ›";
-/** A row's reject asks first: its row becomes this question, which goes back by itself after REJECT_CONFIRM_MS. */
-export const rejectQuestionText = (w: Waiting) => (w.title ? `Reject "${w.title}"? ` : `Reject the handover from ${w.from}? `);
-export const CONFIRM_REJECT_LABEL = "Yes, reject";
+
+// The menu, drawn in the band once opened: a header naming the handover (‹ › stepping), a dim line
+// on where it can be taken, a list of choices with ❯ on the one Enter picks, and the keys.
+/** The menu's header for the handover shown, before its `X/Y`. */
+export const menuTitle = (w: Waiting) => `${w.title ? `${w.title} — from ${w.from}` : `Handover from ${w.from}`} · ${w.repo}`;
+/** Under the header: where the handover can be taken. */
+export const menuDetail = (w: Waiting, canTake: boolean) => (canTake ? "Take it to start its work in this session" : `Start a new session in ${w.repo} to take it`);
+/** The menu's header with no handover waiting, over the rejections. */
+export const NOTICES_TITLE = "Your handovers that were rejected";
+export const PREVIOUS_LABEL = "‹";
+export const NEXT_LABEL = "›";
+export const TAKE_LABEL = "Take it";
+export const REJECT_LABEL = "Reject";
+export const REMIND_LATER_LABEL = "Remind me later";
+/** Dismisses every rejection the band shows. */
+export const DISMISS_LABEL = "Dismiss rejection notices";
+export const CLOSE_LABEL = "Close";
+export const BACK_LABEL = "Back";
+/** Reject asks again, No first, so Enter at once keeps the handover. */
+export const rejectQuestion = (w: Waiting) => (w.title ? `Reject "${w.title}"?` : `Reject the handover from ${w.from}?`);
 export const KEEP_LABEL = "No, keep it";
-export const REJECT_CONFIRM_MS = 10000;
-/** Opens the remind-me-later menu, on the band's hotkey 0. */
-export const REMIND_LATER_HOTKEY = "0";
-export const REMIND_LATER_LABEL = "later";
-/** The menu's way out, on 0 too; it also goes by itself after REMIND_MENU_MS. */
-export const BACK_LABEL = "back";
-export const REMIND_MENU_MS = 30000;
-/** Before the menu's choices. */
-export const remindMenuText = (count: number) => `Remind me about ${count === 1 ? "this handover" : "these handovers"} in: `;
+export const CONFIRM_REJECT_LABEL = "Yes, reject";
+export const remindQuestion = (w: Waiting) => `Remind me about ${w.title ? `"${w.title}"` : `the handover from ${w.from}`} in:`;
+/** The menu's keys, on the terminal, which takes them at the prompt while the menu is open; ←/→ only with more than one handover. */
+export const menuKeys = (stepping: boolean) => `${stepping ? "←/→ handover · " : ""}↑/↓ choose · Enter select · Esc close`;
+/** The most remind-me-later choices the menu lists, Back aside. */
+export const MAX_CHOICES = 4;
 
 /** One remind-me-later choice: its label, and when it ends for a press at `now` (ms). */
 export interface RemindLaterChoice {
@@ -127,11 +135,11 @@ export interface RemindLaterChoice {
   until(now: number): number;
 }
 
-/** config.json's choices, at most MAX_HOTKEY of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
+/** config.json's choices, at most MAX_CHOICES of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
 export function remindLaterChoices(minutes: readonly number[], tomorrowHour: number): RemindLaterChoice[] {
   const after = minutes.filter((m) => Number.isFinite(m) && m > 0).map((m) => ({ label: durationLabel(m), until: (now: number) => now + m * 60000 }));
   const tomorrow = {
-    label: `tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round((tomorrowHour % 1) * 60)).padStart(2, "0")}`,
+    label: `Tomorrow ${Math.floor(tomorrowHour)}:${String(Math.round((tomorrowHour % 1) * 60)).padStart(2, "0")}`,
     until: (now: number) => {
       const at = new Date(now);
       at.setDate(at.getDate() + 1);
@@ -139,7 +147,7 @@ export function remindLaterChoices(minutes: readonly number[], tomorrowHour: num
       return at.getTime();
     },
   };
-  return [...after.slice(0, MAX_HOTKEY - 1), tomorrow];
+  return [...after.slice(0, MAX_CHOICES - 1), tomorrow];
 }
 
 // 15 min, 1 hour, 4 hours; under a minute (a short test duration) in seconds.

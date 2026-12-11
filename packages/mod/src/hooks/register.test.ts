@@ -6,7 +6,7 @@ import type { DataLayerLine, HandoversWaitingLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 import { BAND_LABEL, ISOPLAN_BLUE } from "./band.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "ui.render"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "prompt.edit"?: Function; "ui.key"?: Function; "ui.render"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -212,39 +212,53 @@ const ADA = { id: "h1", from: "Ada", code: "K4P9-2QXA", title: "Refund button", 
 const GRACE = { id: "h2", from: "Grace", code: "M7RT-3HWB", title: "Export page", rejectable: true as const };
 const SAM = { id: "h3", from: "Sam", code: "P2WX-8KDN", title: "Login fix", rejectable: true as const };
 
-test("hooks: the band says Isoplan is starting until the session's notices come; then, in a brand-new session in its repo, the handover in two rows, naming it with its title and 1/1, then Take it; anywhere else, where to take it, with its title; a row goes with its handover (isoplan-app#469)", async () => {
+// The person's edits of the prompt box and keys at the prompt, as Claude Code raises them: what the
+// hook left the box as (the edit itself when it let it go on), and whether it let the key go on.
+const edit = (h: ReturnType<typeof host>, text: string, inputText: string) =>
+  hooks["prompt.edit"]!(h.$, { text, cursor: text.length, start: text.length, end: text.length, inputText }, async (e: object) => e) as Promise<{ text: string; cursor: number; inputText?: string }>;
+const key = (h: ReturnType<typeof host>, k: string, mods: object = {}) => hooks["ui.key"]!(h.$, { key: k, component: "Prompt", ...mods }, async () => "went on") as Promise<unknown>;
+// 0 twice into the empty box, in one burst (the host here runs a wait's end at once, unless held).
+const zeroTwice = (h: ReturnType<typeof host>) => edit(h, "", "00");
+const HINT = "press 0 twice for options";
+const KEYS = "←/→ handover · ↑/↓ choose · Enter select · Esc close";
+
+test("hooks: the band says Isoplan is starting until the session's notices come; then, in a brand-new session in its repo, the handover in two rows, naming it with its title and 1/1, then how to open the menu; anywhere else, where to take it, with its title; a row goes with its handover (isoplan-app#469)", async () => {
   const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
   const lines = feed();
   const h = await start([], { feed: lines });
   expect((await band(h)).rows).toEqual(["starting…"]);
   lines.push([waits({ id: "h1", from: "Ada", code: "K4P9-2QXA", title: "Refund button", link }, { id: "h2", from: "Grace", code: "M7RT-3HWB", title: "Export page", repo: "cart", here: false })]);
   const grace = "Handover from Grace waiting: Export page · start a new session in cart to take it · See summary <https://office.example/handover?id=h2>";
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · Refund button · shop · 1/1 · See summary <${link}>`, "[1: Take it]", grace]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · Refund button · shop · 1/1 · See summary <${link}>`, HINT, grace]));
   await hooks["turn.start"]!(h.$, { turnId: "turn-1" }, async () => ({}));
   const page = " · See summary <https://office.example/handover?id=h1>";
-  expect((await band(h)).rows).toEqual([`Handover from Ada waiting: Refund button · start a new session in shop to take it${page}`, grace]);
+  expect((await band(h)).rows).toEqual([`Handover from Ada waiting: Refund button · start a new session in shop to take it${page}`, grace, HINT]);
   // Grace's was taken: the office's list no longer has it.
   lines.push([{ type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link }] }]);
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada waiting: start a new session in shop to take it${page}`]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada waiting: start a new session in shop to take it${page}`, HINT]));
   expect(h.status.filter((s) => s?.includes("Handover"))).toEqual([]);
 });
 
-test("hooks: the band sits in a round border in Isoplan blue, its first row led by a blue Isoplan, the darker blue on a light theme; the border's two rows count against the band's (isoplan-app#469)", async () => {
+test("hooks: the band sits in a round border in Isoplan blue, its first row led by a blue Isoplan, the darker blue on a light theme; the border's two rows count against the band's, open or not (isoplan-app#469)", async () => {
   const lines = feed();
   const h = await start([], { feed: lines, theme: "light-daltonized" });
-  lines.push([waits(ADA)]);
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", "[1: Take it] · [2: reject]"]));
+  lines.push([waits(ADA), { type: "handover-rejected", server: OFFICE, id: "h9", by: "Sam", repo: "cart" }]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", HINT, "Sam rejected your handover in cart"]));
   const { tree } = await band(h);
   expect(tree!.props).toMatchObject({ borderStyle: "round", borderColor: ISOPLAN_BLUE.light });
   const label = ((tree!.props.children![0] as Drawn).props.children![0] as Drawn).props.children![0] as Drawn;
   expect(label.props).toMatchObject({ color: ISOPLAN_BLUE.light, children: [BAND_LABEL] });
   // Three rows hold the border and the handover's name alone.
   expect((await band(h, undefined, 3)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1"]);
+  // Opened, the rejections below the keys go first.
+  await zeroTwice(h);
+  expect((await band(h)).rows).toHaveLength(8);
+  expect((await band(h, undefined, 9)).rows.at(-1)).toBe(KEYS.replace("←/→ handover · ", ""));
   await hooks["config.set"]!(h.$, { key: "theme", value: "dark" }, async () => ({}));
   expect((await band(h)).tree!.props.borderColor).toBe(ISOPLAN_BLUE.dark);
 });
 
-test("hooks: the band says where to take handovers once for each person and repo, linking the handover's page and naming its title when there is only one (isoplan-app#469)", async () => {
+test("hooks: the band says where to take handovers once for each person and repo, linking the handover's page and naming its title when there is only one, then how to open the menu (isoplan-app#469)", async () => {
   const h = await start([
     waits({ id: "h1", from: "Ada", code: "K4P9-2QXA", title: "Refund button", repo: "site", here: false }, { id: "h2", from: "Grace", code: "M7RT-3HWB", title: "Export page", repo: "site", here: false }, { id: "h3", from: "Ada", code: "P2WX-8KDN", repo: "site", here: false }),
   ]);
@@ -252,195 +266,217 @@ test("hooks: the band says where to take handovers once for each person and repo
     expect((await band(h)).rows).toEqual([
       "2 handovers from Ada waiting: start a new session in site to take one",
       "Handover from Grace waiting: Export page · start a new session in site to take it · See summary <https://office.example/handover?id=h2>",
+      HINT,
     ]),
   );
 });
 
-test("hooks: the handovers a brand-new session can take show one at a time, X/Y counting them, 4 and 6 stepping round from either end; the one shown stays put when another comes, and the next shows when it goes (isoplan-app#469)", async () => {
-  const lines = feed();
-  const h = await start([waits(ADA, GRACE, SAM)], { feed: lines });
-  const controls = "[1: Take it] · [2: reject] · [4: ‹ previous] · [6: next ›]";
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/3", controls]));
-  await (await band(h)).press("next ›");
-  expect((await band(h)).rows).toEqual(["Handover from Grace · Export page · shop · 2/3", controls]);
-  await (await band(h)).press("next ›");
-  await (await band(h)).press("next ›");
-  expect((await band(h)).rows[0]).toBe("Handover from Ada · Refund button · shop · 1/3");
-  await (await band(h)).press("‹ previous");
-  expect((await band(h)).rows[0]).toBe("Handover from Sam · Login fix · shop · 3/3");
-  // A new one comes first in the list: Sam's still shows.
-  const NEW = { id: "h4", from: "Lin", code: "Q8RS-4TUV", title: "Search box", rejectable: true as const };
-  lines.push([waits(NEW, ADA, GRACE, SAM)]);
-  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Handover from Sam · Login fix · shop · 4/4"));
-  // Sam's went (taken elsewhere, say): the next shows, round from the end.
-  lines.push([waits(NEW, ADA, GRACE)]);
-  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Handover from Lin · Search box · shop · 1/3"));
-  await (await band(h)).press("next ›");
-  lines.push([waits(NEW, GRACE)]);
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Grace · Export page · shop · 2/2", controls]));
-  // With one alone, no stepping.
-  lines.push([waits(GRACE)]);
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Grace · Export page · shop · 1/1", "[1: Take it] · [2: reject]"]));
+test("hooks: 0 typed twice into the empty prompt within two seconds opens the band's menu and clears the box; one 0 types and says to press it again; a 0 after two seconds, or after other text, just types (isoplan-app#469)", async () => {
+  const h = await start([waits(ADA)], { stays: true, heldTimers: true });
+  let now = 0;
+  h.$.clock.now = async () => now;
+  await vi.waitFor(async () => expect((await band(h)).rows[1]).toBe(HINT));
+  expect(await edit(h, "", "0")).toMatchObject({ inputText: "0" });
+  expect((await band(h)).rows[1]).toBe("press 0 again…");
+  now += 2500;
+  h.timers.shift()!();
+  expect((await band(h)).rows[1]).toBe(HINT);
+  expect(await edit(h, "0", "0")).toMatchObject({ inputText: "0" });
+  expect(await edit(h, "x", "0")).toMatchObject({ inputText: "0" });
+  expect(await edit(h, "x0", "0")).toMatchObject({ inputText: "0" });
+  expect((await band(h)).rows[1]).toBe(HINT);
+  await edit(h, "", "0");
+  now += 1500;
+  expect(await edit(h, "0", "0")).toEqual({ text: "", cursor: 0 });
+  expect((await band(h)).rows[0]).toBe("Refund button — from Ada · shop   1/1");
+  // Typing while it is open closes it, and the text goes in.
+  expect(await edit(h, "", "h")).toMatchObject({ inputText: "h" });
+  expect((await band(h)).rows[1]).toBe(HINT);
+  // A burst of both at once opens it too.
+  expect(await edit(h, "", "00")).toEqual({ text: "", cursor: 0 });
+  expect((await band(h)).rows[0]).toBe("Refund button — from Ada · shop   1/1");
 });
 
-test("hooks: the band's Take it has the runner take the handover shown in this session, as Accept does, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {
-  const h = await start([waits({ id: "h1", from: "Ada", code: "K4P9-2QXA" })], {
-    stays: true,
-    run: async () => ({ exitCode: 2, stdout: "C:/w/repo has uncommitted changes to tracked files: commit or stash them first.\n", stderr: "" }),
-  });
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · 1/1", "[1: Take it]"]));
-  await (await band(h)).press("Take it");
+test("hooks: with nothing in the band, 0 twice just types (isoplan-app#469)", async () => {
+  const h = await start([connected], { stays: true });
+  await edit(h, "", "0");
+  expect(await edit(h, "0", "0")).toMatchObject({ inputText: "0" });
+  expect(await zeroTwice(h)).toMatchObject({ inputText: "00" });
+});
+
+test("hooks: the open menu names the handover, X/Y counting, and lists Take it, Reject, Remind me later and Close, ❯ on the first; the prompt's ↑/↓ move it round, ←/→ step between handovers and the band with them, Esc closes; other keys, and every key once closed, go on (isoplan-app#469)", async () => {
+  const link = "https://office.example/handover?id=h1";
+  const h = await start([{ type: "remind-later-choices", minutes: [15, 60, 240], tomorrowHour: 9 }, waits({ ...ADA, link }, GRACE, SAM)], { stays: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([`Handover from Ada · Refund button · shop · 1/3 · See summary <${link}>`, HINT]));
+  expect(await key(h, "down")).toBe("went on");
+  await zeroTwice(h);
+  const menu = (title: string, at: string, cursor: number, detail = "Take it to start its work in this session") => [
+    `‹  ${title}  ›   ${at}`,
+    detail,
+    ...["[Take it]", "[Reject]", "[Remind me later]", "[Close]"].map((item, i) => (i === cursor ? "❯ " : "  ") + item),
+    KEYS,
+  ];
+  expect((await band(h)).rows).toEqual(menu("Refund button — from Ada · shop", "1/3", 0, `Take it to start its work in this session · See summary <${link}>`));
+  expect(await key(h, "up")).toEqual({});
+  expect((await band(h)).rows[5]).toBe("❯ [Close]");
+  await key(h, "down");
+  await key(h, "down");
+  expect((await band(h)).rows[3]).toBe("❯ [Reject]");
+  expect(await key(h, "right")).toEqual({});
+  expect((await band(h)).rows).toEqual(menu("Export page — from Grace · shop", "2/3", 0));
+  await key(h, "left");
+  await key(h, "left");
+  expect((await band(h)).rows).toEqual(menu("Login fix — from Sam · shop", "3/3", 0));
+  expect(await key(h, "a")).toBe("went on");
+  expect(await key(h, "down", { ctrl: true })).toBe("went on");
+  expect(await key(h, "escape")).toEqual({});
+  expect((await band(h)).rows).toEqual(["Handover from Sam · Login fix · shop · 3/3", HINT]);
+  expect(await key(h, "escape")).toBe("went on");
+  await zeroTwice(h);
+  await key(h, "up");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Handover from Sam · Login fix · shop · 3/3", HINT]);
+  expect(h.ran).toEqual([]);
+});
+
+test("hooks: the menu's Take it has the runner take the handover shown in this session, as Accept does: the band reads Taking… until what came of it, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {
+  const answers: ((r: { exitCode: number; stdout: string; stderr: string }) => void)[] = [];
+  const h = await start([waits({ id: "h1", from: "Ada", code: "K4P9-2QXA" })], { stays: true, run: () => new Promise((resolve) => answers.push(resolve)) });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · 1/1", HINT]));
+  await zeroTwice(h);
+  expect((await band(h)).rows.slice(0, 3)).toEqual(["Handover from Ada · shop   1/1", "Take it to start its work in this session", "❯ [Take it]"]);
+  await key(h, "return");
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · shop · 1/1", "Taking…"]));
+  answers.shift()!({ exitCode: 2, stdout: "C:/w/repo has uncommitted changes to tracked files: commit or stash them first.\n", stderr: "" });
   await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]));
   expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--take", "K4P9-2QXA"]]);
+  expect((await band(h)).rows).toEqual(["Handover from Ada · shop · 1/1", HINT]);
 });
 
 test.each([
   ["a reloaded or resumed session whose transcript has a prompt", [{ role: "user", text: "fix the build" }]],
   ["one whose transcript has a reply", [{ role: "assistant", text: "Done." }]],
   ["a build that can't read the transcript", null],
-])("hooks: the band offers no Take it in %s: it says where to take the handover instead (isoplan-app#469)", async (_case, transcript) => {
+])("hooks: the band offers no Take it in %s: it says where to take the handover instead, and its menu has no Take it (isoplan-app#469)", async (_case, transcript) => {
   const h = await start([waits(ADA)], { stays: true, transcript });
   const elsewhere = "Handover from Ada waiting: Refund button · start a new session in shop to take it · See summary <https://office.example/handover?id=h1>";
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([elsewhere]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([elsewhere, HINT]));
   await new Promise((r) => setTimeout(r, 20));
-  expect((await band(h)).rows).toEqual([elsewhere]);
+  expect((await band(h)).rows).toEqual([elsewhere, HINT]);
+  await zeroTwice(h);
+  expect((await band(h)).rows).toEqual(["Refund button — from Ada · shop   1/1", "Start a new session in shop to take it", "❯ [Reject]", "  [Close]", KEYS.replace("←/→ handover · ", "")]);
 });
 
-test("hooks: a transcript of local commands alone is still fresh, so the band offers Take it; one pressed once the session has had a turn takes nothing and says where to take it (isoplan-app#469)", async () => {
+test("hooks: a transcript of local commands alone is still fresh, so the menu offers Take it; one picked once the session has had a turn takes nothing and says where to take it (isoplan-app#469)", async () => {
   const transcript = [{ role: "user", text: "<command-name>/reload-plugins</command-name>" }, { role: "user", text: "<local-command-stdout>Reloaded</local-command-stdout>" }];
   const h = await start([waits(ADA)], { stays: true, transcript, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", "[1: Take it] · [2: reject]"]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", HINT]));
+  await zeroTwice(h);
   transcript.push({ role: "user", text: "fix the build" });
-  await (await band(h)).press("Take it");
+  await key(h, "return");
   await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: Handover from Ada waiting: Refund button · start a new session in shop to take it."]));
   expect(h.ran).toEqual([]);
-  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: Refund button · start a new session in shop to take it · See summary <https://office.example/handover?id=h1>"]);
+  expect((await band(h)).rows).toEqual(["Handover from Ada waiting: Refund button · start a new session in shop to take it · See summary <https://office.example/handover?id=h1>", HINT]);
 });
 
-test("hooks: the band's reject asks first, in place of the controls, naming the handover by its title, Yes on reject's digit and No on Take it's; Yes has the runner reject it, and says why in the transcript when it couldn't (isoplan-app#469)", async () => {
-  const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
-  const h = await start([waits({ ...ADA, link })], { stays: true, heldTimers: true, run: async () => ({ exitCode: 2, stdout: "This handover isn't waiting for you any more.\n", stderr: "" }) });
-  const naming = `Handover from Ada · Refund button · shop · 1/1 · See summary <${link}>`;
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([naming, "[1: Take it] · [2: reject]"]));
-  await (await band(h)).press("reject");
-  expect((await band(h)).rows).toEqual([naming, 'Reject "Refund button"? [2: Yes, reject] · [1: No, keep it]']);
-  expect(h.ran).toEqual([]);
-  await (await band(h)).press("Yes, reject");
-  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: This handover isn't waiting for you any more."]));
-  expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--reject", "h1"]]);
-  expect((await band(h)).rows).toEqual([naming, "[1: Take it] · [2: reject]"]);
-  expect(h.timers).toEqual([]); // Yes ended the question's timeout
-});
-
-test("hooks: the band's question whether to reject goes back on No, or by itself after 10 seconds, rejecting nothing; one without a title names who it is from (isoplan-app#469)", async () => {
-  const h = await start([waits({ id: "h1", from: "Ada", code: "K4P9-2QXA", rejectable: true })], { stays: true, heldTimers: true });
-  const rows = ["Handover from Ada · shop · 1/1", "[1: Take it] · [2: reject]"];
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(rows));
-  await (await band(h)).press("reject");
-  await (await band(h)).press("No, keep it");
-  expect((await band(h)).rows).toEqual(rows);
-  expect(h.timers).toEqual([]);
-  await (await band(h)).press("reject");
-  expect((await band(h)).rows).toEqual([rows[0], "Reject the handover from Ada? [2: Yes, reject] · [1: No, keep it]"]);
-  h.timers.shift()!();
-  expect((await band(h)).rows).toEqual(rows);
-  expect(h.ran).toEqual([]);
-});
-
-test("hooks: the handover shown reads Taking… or Rejecting… until what came of it, keeping its digits and its stepping; one that couldn't go gets its buttons back, one that went keeps it until it goes; the rejections' OKs take the digits it doesn't use (isoplan-app#469)", async () => {
+test("hooks: the menu's Reject asks again, No first, so Enter at once keeps the handover; Yes has the runner reject it, the band reading Rejecting… until its row goes, and says why in the transcript when it couldn't; one without a title names who it is from (isoplan-app#469)", async () => {
   const answers: ((r: { exitCode: number; stdout: string; stderr: string }) => void)[] = [];
-  const h = await start([waits(ADA, GRACE), { type: "handover-rejected", server: OFFICE, id: "h9", by: "Sam", repo: "cart" }, { type: "handover-rejected", server: OFFICE, id: "h8", by: "Lin", repo: "cart" }], {
-    stays: true,
-    heldTimers: true,
-    run: () => new Promise((resolve) => answers.push(resolve)),
-  });
-  const naming = "Handover from Ada · Refund button · shop · 1/2";
-  const stepping = "[4: ‹ previous] · [6: next ›]";
-  const oks = ["Sam rejected your handover in cart · [3: OK]", "Lin rejected your handover in cart · [5: OK]"];
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([naming, `[1: Take it] · [2: reject] · ${stepping}`, ...oks]));
-  void (await band(h)).press("Take it");
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([naming, `Taking… · ${stepping}`, ...oks]));
-  answers.shift()!({ exitCode: 2, stdout: "C:/w/repo has uncommitted changes to tracked files: commit or stash them first.\n", stderr: "" });
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([naming, `[1: Take it] · [2: reject] · ${stepping}`, ...oks]));
-  await (await band(h)).press("reject");
-  void (await band(h)).press("Yes, reject");
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([naming, `Rejecting… · ${stepping}`, ...oks]));
-  answers.shift()!({ exitCode: 0, stdout: "Rejecting the handover.\n", stderr: "" });
-  await vi.waitFor(() => expect(answers).toEqual([]));
-  expect((await band(h)).rows).toEqual([naming, `Rejecting… · ${stepping}`, ...oks]);
-  expect(h.logged).toEqual(["Isoplan: C:/w/repo has uncommitted changes to tracked files: commit or stash them first."]);
+  const h = await start([waits(ADA, { id: "h2", from: "Grace", code: "M7RT-3HWB", rejectable: true })], { stays: true, run: () => new Promise((resolve) => answers.push(resolve)) });
+  await vi.waitFor(async () => expect((await band(h)).rows[1]).toBe(HINT));
+  await zeroTwice(h);
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows.slice(2)).toEqual(['Reject "Refund button"?', "❯ [No, keep it]", "  [Yes, reject]", "↑/↓ choose · Enter select · Esc close"]);
+  // ← and → don't leave the question.
+  await key(h, "right");
+  expect((await band(h)).rows[2]).toBe('Reject "Refund button"?');
+  await key(h, "return");
+  expect((await band(h)).rows[3]).toBe("  [Reject]");
+  expect(h.ran).toEqual([]);
+  await key(h, "down");
+  await key(h, "return");
+  await key(h, "down");
+  await key(h, "return");
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/2", "Rejecting…"]));
+  expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--reject", "h1"]]);
+  answers.shift()!({ exitCode: 2, stdout: "This handover isn't waiting for you any more.\n", stderr: "" });
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: This handover isn't waiting for you any more."]));
+  expect((await band(h)).rows[1]).toBe(HINT);
+  await zeroTwice(h);
+  await key(h, "right");
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows[2]).toBe("Reject the handover from Grace?");
 });
 
-test("hooks: the handover shown's 0: later, once the pipe's end sent config.json's choices, puts the remind-me-later menu in place of its controls, hiding the rejections, until 0: back or 30 seconds; a pick hides it alone, and the next shows (isoplan-app#469)", async () => {
-  const lines = feed();
-  const h = await start([waits(ADA, GRACE), { type: "handover-rejected", server: OFFICE, id: "h9", by: "Sam", repo: "cart" }], { stays: true, heldTimers: true, feed: lines });
-  const ada = "Handover from Ada · Refund button · shop · 1/2";
-  const ok = "Sam rejected your handover in cart · [3: OK]";
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([ada, "[1: Take it] · [2: reject] · [4: ‹ previous] · [6: next ›]", ok]));
-  lines.push([{ type: "remind-later-choices", minutes: [15, 60, 240], tomorrowHour: 9 }]);
-  const controls = "[1: Take it] · [2: reject] · [0: later] · [4: ‹ previous] · [6: next ›]";
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([ada, controls, ok]));
-  await (await band(h)).press("later");
-  const menu = "Remind me about this handover in: [1: 15 min] · [2: 1 hour] · [3: 4 hours] · [4: tomorrow 9:00] · [0: back]";
-  expect((await band(h)).rows).toEqual([ada, menu]);
-  await (await band(h)).press("back");
-  expect((await band(h)).rows).toEqual([ada, controls, ok]);
-  await (await band(h)).press("later");
-  h.timers.shift()!();
-  expect((await band(h)).rows).toEqual([ada, controls, ok]);
-  expect(h.timers).toEqual([]);
-  await (await band(h)).press("later");
-  await (await band(h)).press("1 hour");
-  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--remind-later", "3600000", "--handover", "h1"]]));
-  expect((await band(h)).rows).toEqual(["Handover from Grace · Export page · shop · 1/1", "[1: Take it] · [2: reject] · [0: later]", ok]);
-});
-
-test("hooks: in a session that can't take them, 0: later ends the last line, and its menu stands in for the band, for every handover it showed (isoplan-app#469)", async () => {
-  const h = await start(
-    [
-      { type: "remind-later-choices", minutes: [15, 60, 240], tomorrowHour: 9 },
-      waits({ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "site", here: false }, { id: "h2", from: "Ada", code: "M7RT-3HWB", repo: "site", here: false }),
-    ],
-    { stays: true, heldTimers: true },
-  );
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["2 handovers from Ada waiting: start a new session in site to take one · [0: later]"]));
-  await (await band(h)).press("later");
-  expect((await band(h)).rows).toEqual(["Remind me about these handovers in: [1: 15 min] · [2: 1 hour] · [3: 4 hours] · [4: tomorrow 9:00] · [0: back]"]);
-  await (await band(h)).press("back");
-  expect((await band(h)).rows).toEqual(["2 handovers from Ada waiting: start a new session in site to take one · [0: later]"]);
-});
-
-test("hooks: a remind-me-later pick hides the handover at once and has the runner hide it on this machine until then; it shows again when that comes, and at once when the runner couldn't; tomorrow is the next day at its hour, local time (isoplan-app#469)", async () => {
+test("hooks: the menu's Remind me later lists config.json's choices, once the pipe's end sent them, then Back; a pick hides the handover at once and has the runner hide it on this machine until then, the next showing; it shows again when that comes, and at once when the runner couldn't; Tomorrow is the next day at its hour, local time (isoplan-app#469)", async () => {
   let answer = { exitCode: 0, stdout: "Isoplan will remind you then.\n", stderr: "" };
-  const h = await start([{ type: "remind-later-choices", minutes: [0.25, 60], tomorrowHour: 9.5 }, waits(ADA)], { stays: true, heldTimers: true, run: async () => answer });
-  const rows = ["Handover from Ada · Refund button · shop · 1/1", "[1: Take it] · [2: reject] · [0: later]"];
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(rows));
-  await (await band(h)).press("later");
-  expect((await band(h)).rows).toEqual([rows[0], "Remind me about this handover in: [1: 15 sec] · [2: 1 hour] · [3: tomorrow 9:30] · [0: back]"]);
-  await (await band(h)).press("15 sec");
+  const lines = feed();
+  const h = await start([waits(ADA, GRACE)], { stays: true, heldTimers: true, feed: lines, run: async () => answer });
+  await vi.waitFor(async () => expect((await band(h)).rows[1]).toBe(HINT));
+  await zeroTwice(h);
+  expect((await band(h)).rows).not.toContain("  [Remind me later]");
+  await key(h, "escape");
+  lines.push([{ type: "remind-later-choices", minutes: [0.25, 60, 240, 480, 600], tomorrowHour: 9.5 }]);
+  await vi.waitFor(async () => (await zeroTwice(h), expect((await band(h)).rows).toContain("  [Remind me later]")));
+  await key(h, "down");
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows.slice(2)).toEqual(['Remind me about "Refund button" in:', "❯ [15 sec]", "  [1 hour]", "  [4 hours]", "  [Tomorrow 9:30]", "  [Back]", "↑/↓ choose · Enter select · Esc close"]);
+  await key(h, "up");
+  await key(h, "return");
+  expect((await band(h)).rows[4]).toBe("  [Remind me later]");
+  await key(h, "down");
+  await key(h, "down");
+  await key(h, "return");
+  await key(h, "return");
   await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/ask.js", "--session", "s1", "--cwd", "C:/w/repo", "--remind-later", "15000", "--handover", "h1"]]));
-  expect(await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)).toBeNull();
+  expect((await band(h)).rows).toEqual(["Handover from Grace · Export page · shop · 1/1", HINT]);
   for (const fire of h.timers.splice(0)) fire();
-  expect((await band(h)).rows).toEqual(rows);
+  expect((await band(h)).rows[0]).toBe("Handover from Grace · Export page · shop · 2/2");
   answer = { exitCode: 2, stdout: "These handovers aren't waiting for you any more.\n", stderr: "" };
-  await (await band(h)).press("later");
-  await (await band(h)).press("tomorrow 9:30");
+  await key(h, "escape");
+  await zeroTwice(h);
+  await key(h, "left");
+  await key(h, "down");
+  await key(h, "down");
+  await key(h, "return");
+  await key(h, "up");
+  await key(h, "up");
+  await key(h, "return");
   await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: These handovers aren't waiting for you any more."]));
   const tomorrow = new Date(0);
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 30, 0, 0);
   expect(h.ran[1]!.argv.slice(6, 8)).toEqual(["--remind-later", String(tomorrow.getTime())]);
-  expect((await band(h)).rows).toEqual(rows);
+  expect((await band(h)).rows[0]).toBe("Handover from Ada · Refund button · shop · 1/2");
   expect(h.timers).toEqual([]);
 });
 
-test("hooks: a rejection of a handover the person made shows in the band until OK, and goes on the lead's next tool result once (isoplan-app#469)", async () => {
-  const h = await start([connected, { type: "handover-rejected", server: "wss://office.example/data-layer", id: "h1", by: "Sam", reason: "Not mine to do.", repo: "shop" }], { stays: true });
-  await vi.waitFor(async () => expect((await band(h)).rows).toContain('Sam rejected your handover in shop: "Not mine to do." · [1: OK]'));
+test("hooks: a rejection of a handover the person made shows in the band until dismissed, and goes on the lead's next tool result once; with no handover waiting, the menu lists the rejections to dismiss (isoplan-app#469)", async () => {
+  const h = await start([connected, { type: "notices", notices: [] }, { type: "handover-rejected", server: "wss://office.example/data-layer", id: "h1", by: "Sam", reason: "Not mine to do.", repo: "shop" }], { stays: true });
+  const words = 'Sam rejected your handover in shop: "Not mine to do."';
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([words, HINT]));
   expect(await call(h, {})).toEqual({ result: "ok", context: ['Isoplan: Sam rejected your handover in shop: "Not mine to do."'] });
   expect(await call(h, {})).toEqual({ result: "ok" });
-  await (await band(h)).press("OK");
-  expect((await band(h)).rows).not.toContain('Sam rejected your handover in shop: "Not mine to do." · [1: OK]');
+  await zeroTwice(h);
+  expect((await band(h)).rows).toEqual(["Your handovers that were rejected", words, "❯ [Dismiss rejection notices]", "  [Close]", "↑/↓ choose · Enter select · Esc close"]);
+  await key(h, "return");
+  expect(await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)).toBeNull();
+});
+
+test("hooks: where a click reaches a Button, the band has Options beside its hint and OK on each rejection, and the open menu's ‹ › and choices are Buttons; the terminal's fullscreen layout keeps its keys line (isoplan-app#469)", async () => {
+  const h = await start([waits(ADA, GRACE), { type: "handover-rejected", server: OFFICE, id: "h9", by: "Sam", repo: "cart" }], { stays: true });
+  await vi.waitFor(async () => expect((await band(h, true)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/2", `${HINT} · [Options]`, "Sam rejected your handover in cart · [OK]"]));
+  await (await band(h, true)).press("Options");
+  expect((await band(h, true)).rows.slice(0, 2)).toEqual(["[‹]  Refund button — from Ada · shop  [›]   1/2", "Take it to start its work in this session"]);
+  expect((await band(h, true)).rows).toContain(KEYS);
+  await (await band(h, true)).press("›");
+  expect((await band(h, true)).rows[0]).toBe("[‹]  Export page — from Grace · shop  [›]   2/2");
+  await (await band(h, true)).press("Close");
+  expect((await band(h, true)).rows[0]).toBe("Handover from Grace · Export page · shop · 2/2");
+  await (await band(h, true)).press("OK");
+  expect((await band(h, true)).rows).toEqual(["Handover from Grace · Export page · shop · 2/2", `${HINT} · [Options]`]);
 });
 
 test("hooks: in a repo the office doesn't take, Isoplan shows nothing: no status line and nothing in the transcript", async () => {

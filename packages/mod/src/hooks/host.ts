@@ -119,9 +119,30 @@ export interface Elements {
   /** `borderStyle`: `round` draws a border with round corners, in `borderColor` (a hex colour here). */
   Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; paddingX?: number; flexShrink?: number; flexWrap?: "wrap"; children?: RenderNode[] }): RenderNode;
   Text(props: { color?: string; dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
-  /** `hotkey`: a digit that presses it from an empty prompt, or a letter while the band has the focus. `plain`: drawn as `1: label`, the hotkey shown. */
-  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; hotkey?: string; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
+  /** `plain`: drawn without chrome, its label (or children) alone. A click presses it where the surface reports clicks. */
+  Button(props: { key: string; label: string; variant?: "primary" | "secondary"; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;
+}
+
+/** An edit of the main prompt box by its person: the draft before it, and the splice (`start` to `end` replaced by `inputText`). Not in every Claude Code build. */
+export interface PromptEditInput {
+  text: string;
+  cursor: number;
+  start: number;
+  end: number;
+  inputText: string;
+}
+
+/** The box as a prompt.edit hook leaves it, in place of the edit: its text and caret. */
+export type PromptEditResult = { text: string; cursor: number } | unknown;
+
+/** A key pressed at the prompt, in a pane or in the band, before anything handles it (terminal only). Not in every Claude Code build. */
+export interface UiKeyInput {
+  /** A special key's name (`up`, `left`, `return`, `escape`…) or the character typed. */
+  key: string;
+  ctrl?: true;
+  meta?: true;
+  component: string;
 }
 
 /** A row of the `/config` menu being changed (`theme` for the theme), to `value`. */
@@ -161,5 +182,8 @@ export interface On {
   (event: "turn.start", hook: Hook<TurnStartInput, unknown>): Registration<TurnStartInput, unknown>;
   (event: "turn.complete", hook: Hook<TurnCompleteInput, unknown>): Registration<TurnCompleteInput, unknown>;
   (event: "config.set", hook: Hook<ConfigSetInput, unknown>): Registration<ConfigSetInput, unknown>;
+  (event: "prompt.edit", hook: Hook<PromptEditInput, PromptEditResult>): Registration<PromptEditInput, PromptEditResult>;
+  /** `{}` takes the key; `next(e)` lets it go on. */
+  (event: "ui.key", hook: Hook<UiKeyInput, Record<string, never>>): Registration<UiKeyInput, Record<string, never>>;
   (event: "ui.render", matcher: { component: "AbovePrompt" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }
