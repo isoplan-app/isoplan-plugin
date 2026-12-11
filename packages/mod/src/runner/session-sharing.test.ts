@@ -107,14 +107,14 @@ test("a choice made on the floor is written to config.json", async () => {
   await expect.poll(() => chosen).toEqual([false]);
 });
 
-test("handovers waiting go to every session's status line, saying whether the session is in the handover's repo, a session that took one hears its ask rights, and one that handed over stays askable for the days after it is taken", async () => {
+test("handovers waiting go to every session's status line, with their titles, saying whether the session is in the handover's repo, a session that took one hears its ask rights, and one that handed over stays askable for the days after it is taken", async () => {
   const sent: [string, DataLayerLine][] = [];
   const s = await sharing(await folder(), sent);
   const takenAt = "2026-12-01T10:00:00.000Z";
   s.take(OFFICE, {
     type: "handovers",
     v: 1,
-    waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false, repos: [{ path: ".", remote: "https://example.test/acme/shop.git" }] }],
+    waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false, repos: [{ path: ".", remote: "https://example.test/acme/shop.git" }], title: "Refund button" }],
     given: [
       { id: "h2", session: `claude-code:${S1}`, open: true },
       { id: "h3", session: "claude-code:s3", open: false, takenAt },
@@ -123,8 +123,8 @@ test("handovers waiting go to every session's status line, saying whether the se
   });
   await expect.poll(() => sent).toEqual([
     ["s2", { type: "ask-rights", v: 1, room: "room:claude-code:s9", owner: ADA, granted: true, server: OFFICE }],
-    [S1, { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }] }],
-    ["s2", { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
+    [S1, { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", title: "Refund button", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: true, link: handoverPageLink(OFFICE, "h1", S1, "secret-of-h1-0123456789") }] }],
+    ["s2", { type: "handovers-waiting", server: OFFICE, waiting: [{ id: "h1", title: "Refund button", from: "Ada", code: "K4P9-2QXA", repo: "shop", here: false }] }],
   ]);
   // A click's code is checked against them, however it is written.
   expect([s.isWaiting("k4p92qxa"), s.isWaiting("K4P9-2QXB")]).toEqual([true, false]);

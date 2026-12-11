@@ -1,22 +1,20 @@
-// The rows of Isoplan's band above the prompt (isoplan-app#469), from the session's notices: one per
-// handover waiting for this session's person, or, while Isoplan hasn't answered yet, that it is
-// starting, so the band is never empty only because Isoplan is unknown. A brand-new session in the
-// handover's repo, which hasn't had a turn, can take it there, a row each, with the take code when
-// the same person has handed over more than one in that repo; any other says where to take it, one
-// row for each person and repo, linking the handover's page when there is only one. A take row can
-// be rejected there too, where its office takes that. Below them, each handover this person made that
-// its receiver rejected, which this session alone was sent, until its person clicks OK.
+// The rows of Isoplan's band above the prompt (isoplan-app#469), from the session's notices: the
+// handovers waiting for this session's person, or, while Isoplan hasn't answered yet, that it is
+// starting, so the band is never empty only because Isoplan is unknown. A brand-new session in a
+// handover's repo, which hasn't had a turn, can take it there: those handovers show one at a time, in
+// two rows, the first naming the one shown (with its title and `X/Y`), the second its controls, with
+// previous and next on 4 and 6 (the numpad's left and right) when there is more than one. Any other
+// session says where to take them, one line for each person and repo, linking the handover's page and
+// naming its title when there is only one. Below them, each handover this person made that its
+// receiver rejected, which this session alone was sent, until its person clicks OK.
 //
 // The terminal reports clicks only in its fullscreen layout: on its main screen (`tui` default) a
-// click on a Button never reaches Claude Code. The band's buttons are numbered 1 to 9 in order, a bare
-// digit in an empty prompt pressing one, and on the main screen a take row past the ninth button
-// names the command that takes it. A take row reads Take it, See summary, reject, in that order: Take
-// it the one to press, reject dim and last, and asking again before it rejects.
-//
-// The last handover row ends with `0: later`: the band becomes one row asking when to remind its
-// person of the handovers shown, from config.json's choices, until one is picked, `0: back`, or
-// REMIND_MENU_MS. A pick hides those handovers in every session on this machine until then (the
-// runner's runner/reminders.json).
+// click on a Button never reaches Claude Code. So every button has a digit, which a bare digit in an
+// empty prompt presses: the handover shown, 1 Take it, 2 reject, 0 later, 4 previous, 6 next; the
+// rejections' OKs the digits left, in order. Reject asks again before it rejects, and later asks when
+// to remind its person, in place of the second row, from config.json's choices; a pick hides the
+// handover in every session on this machine until then (the runner's runner/reminders.json). In a
+// session that can't take them, `0: later` ends the last line and the menu stands in for the band.
 
 import { floorUrl } from "../lead/text.js";
 import type { HandoverRejectedLine, HandoversWaitingLine } from "../lines.js";
@@ -26,8 +24,8 @@ type Waiting = HandoversWaitingLine["waiting"][number] & { server: string };
 
 export type BandRow =
   | { kind: "starting" }
-  | ({ kind: "take"; showCode: boolean } & Waiting)
-  | { kind: "elsewhere"; from: string; repo: string; count: number; link?: string; ids: string[] }
+  | { kind: "takes"; takes: Waiting[] }
+  | { kind: "elsewhere"; from: string; repo: string; count: number; title?: string; link?: string; ids: string[] }
   | ({ kind: "rejected" } & Rejected);
 
 /** A handover this person made that its receiver rejected. */
@@ -52,25 +50,21 @@ export function bandRows(s: BandState): BandRow[] {
 
 function waitingRows(s: BandState): BandRow[] {
   if (!s.known) return s.held ? [] : [{ kind: "starting" }];
-  const take = (w: Waiting) => w.here && !s.turned;
   const key = (w: Waiting) => JSON.stringify([w.from, w.repo]);
-  const takes = new Map<string, number>();
-  for (const w of s.waiting) if (take(w)) takes.set(key(w), (takes.get(key(w)) ?? 0) + 1);
-  const rows: BandRow[] = [];
+  const takes = s.waiting.filter((w) => w.here && !s.turned);
+  const rows: BandRow[] = takes.length ? [{ kind: "takes", takes }] : [];
   const elsewhere = new Map<string, Extract<BandRow, { kind: "elsewhere" }>>();
   for (const w of s.waiting) {
-    if (take(w)) {
-      rows.push({ kind: "take", showCode: takes.get(key(w))! > 1, ...w });
-      continue;
-    }
+    if (takes.includes(w)) continue;
     const row = elsewhere.get(key(w));
     if (row) {
       row.count++;
       if (w.id) row.ids.push(w.id);
       delete row.link; // which of them is newest isn't known
+      delete row.title;
       continue;
     }
-    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}), ids: w.id ? [w.id] : [] };
+    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.title && { title: w.title }), ...(w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}), ids: w.id ? [w.id] : [] };
     elsewhere.set(key(w), added);
     rows.push(added);
   }
@@ -78,11 +72,11 @@ function waitingRows(s: BandState): BandRow[] {
 }
 
 export const STARTING_TEXT = "Isoplan is starting…";
-/** Before the row's Take it, Reject and See summary. */
-export const takeText = (row: Extract<BandRow, { kind: "take" }>) => `Handover from ${row.from} · ${row.repo} · ${row.showCode ? `${row.code} · ` : ""}`;
+/** The first row of the handover shown, `at` of `of`, before its See summary. */
+export const takeText = (w: Waiting, at: number, of: number) => `Handover from ${w.from} · ${w.title ? `${w.title} · ` : ""}${w.repo} · ${at}/${of}`;
 /** Before the row's See summary, when it has one. */
 export const elsewhereText = (row: Extract<BandRow, { kind: "elsewhere" }>) =>
-  row.count === 1 ? `Handover from ${row.from} waiting: start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
+  row.count === 1 ? `Handover from ${row.from} waiting: ${row.title ? `${row.title} · ` : ""}start a new session in ${row.repo} to take it` : `${row.count} handovers from ${row.from} waiting: start a new session in ${row.repo} to take one`;
 /** That a handover this person made was rejected, as the band and the lead's note say it. */
 export const rejectionWords = (row: Rejected) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
 /** Before the row's OK. */
@@ -95,21 +89,21 @@ export const SUMMARY_LABEL = "See summary";
 /** In place of a row's buttons once pressed, until what came of it. */
 export const TAKING_TEXT = "Taking…";
 export const REJECTING_TEXT = "Rejecting…";
-/** The band's buttons are numbered in order across its rows, 1 to 9: a bare digit in an empty prompt presses one. */
+/** The band's buttons each have a digit, 0 to 9: a bare digit in an empty prompt presses one. */
 export const MAX_HOTKEY = 9;
+/** The handover shown's buttons' digits: the rejections' OKs take the others. */
+export const TAKE_HOTKEY = "1";
+export const REJECT_HOTKEY = "2";
+export const PREVIOUS_HOTKEY = "4";
+export const NEXT_HOTKEY = "6";
+export const PREVIOUS_LABEL = "‹ previous";
+export const NEXT_LABEL = "next ›";
 /** A row's reject asks first: its row becomes this question, which goes back by itself after REJECT_CONFIRM_MS. */
-export const rejectQuestionText = (row: Extract<BandRow, { kind: "take" }>) => `Reject the handover from ${row.from}? `;
+export const rejectQuestionText = (w: Waiting) => (w.title ? `Reject "${w.title}"? ` : `Reject the handover from ${w.from}? `);
 export const CONFIRM_REJECT_LABEL = "Yes, reject";
 export const KEEP_LABEL = "No, keep it";
 export const REJECT_CONFIRM_MS = 10000;
-/**
- * After a take row's buttons on the terminal's main screen, where a click never reaches Claude Code
- * (it turns the mouse on only in its fullscreen layout), when the row is past the ninth button and so
- * has no digit: the command that takes it.
- */
-export const takeCommandText = (code: string) => ` · or type /isoplan:take ${code}`;
-
-/** Last on the last handover row, on the band's hotkey 0: opens the remind-me-later menu. */
+/** Opens the remind-me-later menu, on the band's hotkey 0. */
 export const REMIND_LATER_HOTKEY = "0";
 export const REMIND_LATER_LABEL = "later";
 /** The menu's way out, on 0 too; it also goes by itself after REMIND_MENU_MS. */

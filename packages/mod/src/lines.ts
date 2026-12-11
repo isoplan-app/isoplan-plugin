@@ -108,8 +108,8 @@ export type MessageTaken = { taken: true; queued?: true } | { taken: false; reas
 export interface HandoversWaitingLine {
   type: "handovers-waiting";
   server: string;
-  /** `id` is the handover's; none from a runner before it was sent. */
-  waiting: { id?: string; from: string; code: string; repo: string; here: boolean; link?: string; rejectable?: true }[];
+  /** `id` is the handover's; none from a runner before it was sent. `title`: the handover's, when its office has one (isoplan-app#469). */
+  waiting: { id?: string; title?: string; from: string; code: string; repo: string; here: boolean; link?: string; rejectable?: true }[];
 }
 
 /**
