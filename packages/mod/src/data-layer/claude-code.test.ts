@@ -158,7 +158,7 @@ test("lead: an agent with startedBy null, working while its turn is open and idl
   expect([l.startedBy, l.agentType, l.status, l.statusSince]).toEqual([null, null, "working", at(40)]);
 
   session(home, "s", [prompt, thinking, read]);
-  expect((await lead()).doing).toEqual({ kind: "read", file: "a.md", since: at(30) });
+  expect((await lead()).doing).toEqual({ kind: "read", file: "a.md", name: "a.md", since: at(30) });
 
   session(home, "s", [prompt, thinking, read, line.result(main, "t1", null, 25), line.text(main, "Fixed.", 20)]);
   l = await lead();
@@ -179,7 +179,7 @@ test("lead: a new prompt opens a turn doing nothing until its first tool call", 
   const l = await lead();
   expect([l.status, l.doing]).toEqual(["working", null]);
   session(home, "s", [...lastTurn, line.user(main, "now the docs", 20), line.tool(main, "Read", { file_path: path.join(main, "b.md") }, 10)]);
-  expect((await lead()).doing).toEqual({ kind: "read", file: "b.md", since: at(10) });
+  expect((await lead()).doing).toEqual({ kind: "read", file: "b.md", name: "b.md", since: at(10) });
 });
 
 test("lead: never stalls — an open turn quiet past stalledMinutes is idle since its last message line", async () => {
@@ -293,7 +293,7 @@ test("background agent: the launch acknowledgement is not done; the task-notific
   agent(home, "s", "bg1", { agentType: "scout", toolUseId: "tu-bg", requestShape: "background" }, work, { age: 8 });
   let a = (await agentsOf(home, "s")).bg1!;
   expect(a.status).toBe("working"); // quiet for 8s only, and no notification yet
-  expect(a.doing).toEqual({ kind: "search", file: "agents", since: at(20) });
+  expect(a.doing).toEqual({ kind: "search", file: "agents", name: "agents", since: at(20) });
 
   session(home, "s", [...launch, line.notify("bg1", "completed", 5)]);
   a = (await agentsOf(home, "s")).bg1!;
@@ -422,7 +422,7 @@ test("doing: the last tool call's kind, shown while working or stalled; a file i
   const a = await agentsOf(home, "s");
   expect(Object.fromEntries(Object.keys(tools).map((id) => [id, a[id]!.doing && a[id]!.doing.kind]))).toEqual({ w: "write", r: "read", b: "run", g: "search", t: "talk", o: null });
   expect(a.w!.doing!.file).toBe("w.md");
-  expect(a.r!.doing).toEqual({ kind: "read", file: "r.md", project: localProject(other), away: true, since: at(5) });
+  expect(a.r!.doing).toEqual({ kind: "read", file: "r.md", name: "r.md", project: localProject(other), away: true, since: at(5) });
 });
 
 test("check-ins: a message sent to another agent, by id or by the name its spawn gave it, or its output or transcript read, in any case; newest last, after the turn ends too", async () => {
@@ -488,7 +488,7 @@ test("check-ins: a command that writes a repo file keeps that as what it is doin
   agent(home, "s", "B", { agentType: "worker" }, [line.tool(main, "Grep", { pattern: "x" }, 5)], { age: 5 });
   agent(home, "s", "A", { agentType: "worker" }, [line.tool(main, "Bash", { command: `tail -5 "${out}" > notes.md` }, 5)], { age: 5 });
   const a = await agentsOf(home, "s");
-  expect(a.A!.doing).toMatchObject({ kind: "write", file: "notes.md" });
+  expect(a.A!.doing).toMatchObject({ kind: "write", file: "notes.md", name: "notes.md" });
   expect(a.A!.checkIns).toEqual([{ with: cc("B"), kind: "read", since: at(5) }]);
 });
 test("usage: the newest reply's model and context; token totals summed once per reply, with the 1h cache writes and the replies over 100k apart; a made-up line is no reply", async () => {
@@ -659,7 +659,7 @@ test("worktree trap: an isolated agent's branch comes from meta.json or git, nev
   expect("branch" in a.w3!).toBe(false);
 });
 
-const byAgentAndFile = <T extends { agent: string; file: string }>(list: T[]) => [...list].sort((x, y) => (x.agent + x.file).localeCompare(y.agent + y.file));
+const byAgentAndFile = <T extends { agent: string; file?: string }>(list: T[]) => [...list].sort((x, y) => (x.agent + x.file).localeCompare(y.agent + y.file));
 
 test("edits: Edit/Write/NotebookEdit in the window, per agent with the newest time, relative to each worktree", async () => {
   const { home, main, wt, other } = office();
@@ -674,11 +674,11 @@ test("edits: Edit/Write/NotebookEdit in the window, per agent with the newest ti
   ]);
   agent(home, "s", "w", { agentType: "worker" }, [line.tool(wt, "Edit", { file_path: path.join(wt, "src", "c.mjs") }, 30)], { age: 30 });
   expect((await factsOf(home, "s")).edits).toEqual([
-    { agent: cc("s:lead"), file: "Lib/A.mjs", at: at(60) },
-    { agent: cc("s:lead"), file: "b.md", at: at(60) },
-    { agent: cc("s:lead"), file: "n.ipynb", at: at(60) },
-    { agent: cc("s:lead"), file: "outside.md", project: localProject(other), away: true, at: at(60) },
-    { agent: cc("w"), file: "src/c.mjs", at: at(30) },
+    { agent: cc("s:lead"), file: "Lib/A.mjs", name: "A.mjs", at: at(60) },
+    { agent: cc("s:lead"), file: "b.md", name: "b.md", at: at(60) },
+    { agent: cc("s:lead"), file: "n.ipynb", name: "n.ipynb", at: at(60) },
+    { agent: cc("s:lead"), file: "outside.md", name: "outside.md", project: localProject(other), away: true, at: at(60) },
+    { agent: cc("w"), file: "src/c.mjs", name: "c.mjs", at: at(30) },
   ]);
 });
 
@@ -692,13 +692,13 @@ test("shell writes: a Bash append counts as an edit and shows as a write, its cd
   const f = await factsOf(home, "s");
   const a = byId(f.agents);
   expect(byAgentAndFile(f.edits)).toEqual([
-    { agent: cc("p"), file: "notes.md", at: at(5) },
-    { agent: cc("w"), file: "docs/README.md", at: at(5) },
+    { agent: cc("p"), file: "notes.md", name: "notes.md", at: at(5) },
+    { agent: cc("w"), file: "docs/README.md", name: "README.md", at: at(5) },
   ]);
   expect([a.w!.doing, a.r!.doing, a.p!.doing]).toEqual([
-    { kind: "write", file: "docs/README.md", since: at(5) },
+    { kind: "write", file: "docs/README.md", name: "README.md", since: at(5) },
     { kind: "run", since: at(5) },
-    { kind: "write", file: "notes.md", since: at(5) },
+    { kind: "write", file: "notes.md", name: "notes.md", since: at(5) },
   ]);
 });
 
@@ -713,8 +713,8 @@ test("shell writes: a cd in an earlier call is followed through the cwd Claude C
     line.tool(docs, "PowerShell", { command: "Set-Content z.md 'x'" }, 40),
   ]);
   expect(byAgentAndFile((await factsOf(home, "s")).edits)).toEqual([
-    { agent: cc("s:lead"), file: "docs/y.md", at: at(50) },
-    { agent: cc("s:lead"), file: "docs/z.md", at: at(40) },
+    { agent: cc("s:lead"), file: "docs/y.md", name: "y.md", at: at(50) },
+    { agent: cc("s:lead"), file: "docs/z.md", name: "z.md", at: at(40) },
   ]);
 });
 
@@ -729,9 +729,9 @@ test("reads: Read on a file and a shell command's reads, per agent with the newe
     line.tool(main, "Read", { file_path: path.join(main, "stale.md") }, 40 * 60),
   ]);
   expect((await factsOf(home, "s")).reads).toEqual([
-    { agent: cc("s:lead"), file: "Lib/A.mjs", at: at(60) },
-    { agent: cc("s:lead"), file: "README.md", at: at(50) },
-    { agent: cc("s:lead"), file: "d.md", at: at(40) },
+    { agent: cc("s:lead"), file: "Lib/A.mjs", name: "A.mjs", at: at(60) },
+    { agent: cc("s:lead"), file: "README.md", name: "README.md", at: at(50) },
+    { agent: cc("s:lead"), file: "d.md", name: "d.md", at: at(40) },
   ]);
 });
 
@@ -862,11 +862,11 @@ test("attribution, paths: an edit or read in another repo names that repo and is
   const f = (await sourceIn(home)("s", main)).facts!;
   const away = { project: localProject(other), away: true };
   expect(f.edits).toEqual([
-    { agent: cc("s:lead"), file: "src/api.ts", ...away, at: at(60) },
-    { agent: cc("s:lead"), file: "src/new/deep/x.ts", ...away, at: at(50) },
-    { agent: cc("s:lead"), file: "a.ts", at: at(30) },
+    { agent: cc("s:lead"), file: "src/api.ts", name: "api.ts", ...away, at: at(60) },
+    { agent: cc("s:lead"), file: "src/new/deep/x.ts", name: "x.ts", ...away, at: at(50) },
+    { agent: cc("s:lead"), file: "a.ts", name: "a.ts", at: at(30) },
   ]);
-  expect(f.reads).toEqual([{ agent: cc("s:lead"), file: "README.md", ...away, at: at(40) }]);
+  expect(f.reads).toEqual([{ agent: cc("s:lead"), file: "README.md", name: "README.md", ...away, at: at(40) }]);
 });
 
 test("attribution, cd: a shell command that cds into another repo writes there, and a command run there is doing work there", async () => {
@@ -879,9 +879,9 @@ test("attribution, cd: a shell command that cds into another repo writes there, 
   const f = (await sourceIn(home)("s", main)).facts!;
   const a = byId(f.agents);
   const away = { project: localProject(other), away: true };
-  expect(f.edits).toEqual([{ agent: cc("w"), file: "notes.md", ...away, at: at(5) }]);
+  expect(f.edits).toEqual([{ agent: cc("w"), file: "notes.md", name: "notes.md", ...away, at: at(5) }]);
   expect([a.w!.doing, a.t!.doing, a.h!.doing]).toEqual([
-    { kind: "write", file: "notes.md", ...away, since: at(5) },
+    { kind: "write", file: "notes.md", name: "notes.md", ...away, since: at(5) },
     { kind: "run", ...away, since: at(5) },
     { kind: "run", since: at(5) },
   ]);
@@ -905,8 +905,8 @@ test("attribution, worktrees: an edit in a worktree of another repo is that repo
     line.tool(main, "Edit", { file_path: path.join(wt, "src", "own.ts") }, 50),
   ]);
   expect((await sourceIn(home)("s", main)).facts!.edits).toEqual([
-    { agent: cc("s:lead"), file: "src/tokens.ts", project: localProject(other), away: true, at: at(60) },
-    { agent: cc("s:lead"), file: "src/own.ts", at: at(50) },
+    { agent: cc("s:lead"), file: "src/tokens.ts", name: "tokens.ts", project: localProject(other), away: true, at: at(60) },
+    { agent: cc("s:lead"), file: "src/own.ts", name: "own.ts", at: at(50) },
   ]);
 });
 
@@ -925,10 +925,10 @@ test("attribution, workspace: a session in a folder holding repos reports, each 
   const f = (await sourceIn(home)("s", ws)).facts!;
   expect(f.session.checkout).toBe(normalize(ws));
   expect(f.edits).toEqual([
-    { agent: cc("s:lead"), file: "src/invoices.ts", project: localProject(api), at: at(60) },
-    { agent: cc("s:lead"), file: "src/Invoices.vue", project: localProject(web), at: at(50) },
-    { agent: cc("s:lead"), file: "notes.md", at: at(40) },
-    { agent: cc("s:lead"), file: "x.ts", project: localProject(other), away: true, at: at(30) },
+    { agent: cc("s:lead"), file: "src/invoices.ts", name: "invoices.ts", project: localProject(api), at: at(60) },
+    { agent: cc("s:lead"), file: "src/Invoices.vue", name: "Invoices.vue", project: localProject(web), at: at(50) },
+    { agent: cc("s:lead"), file: "notes.md", name: "notes.md", at: at(40) },
+    { agent: cc("s:lead"), file: "x.ts", name: "x.ts", project: localProject(other), away: true, at: at(30) },
   ]);
   // Working in one of its repos, an agent is not in a worktree, and is home.
   const w = byId(f.agents).w!;
@@ -949,9 +949,9 @@ test("attribution, nested repos: a file is credited to the innermost repo it is 
     line.tool(inner, "Edit", { file_path: path.join(main, "top.ts") }, 40),
   ]);
   expect((await sourceIn(home)("s", main)).facts!.edits).toEqual([
-    { agent: cc("s:lead"), file: "lib.ts", project: localProject(inner), at: at(60) },
-    { agent: cc("s:lead"), file: "lib2.ts", project: localProject(inner), at: at(50) },
-    { agent: cc("s:lead"), file: "top.ts", at: at(40) },
+    { agent: cc("s:lead"), file: "lib.ts", name: "lib.ts", project: localProject(inner), at: at(60) },
+    { agent: cc("s:lead"), file: "lib2.ts", name: "lib2.ts", project: localProject(inner), at: at(50) },
+    { agent: cc("s:lead"), file: "top.ts", name: "top.ts", at: at(40) },
   ]);
 });
 
@@ -960,7 +960,7 @@ test("attribution, symlinks: a path through a link is compared with the repo's r
   const link = path.join(root, "linked-other");
   fs.symlinkSync(other, link, "junction");
   session(home, "s", [line.tool(main, "Edit", { file_path: path.join(link, "src", "x.ts") }, 30)]);
-  expect((await sourceIn(home)("s", main)).facts!.edits).toEqual([{ agent: cc("s:lead"), file: "src/x.ts", project: localProject(other), away: true, at: at(30) }]);
+  expect((await sourceIn(home)("s", main)).facts!.edits).toEqual([{ agent: cc("s:lead"), file: "src/x.ts", name: "x.ts", project: localProject(other), away: true, at: at(30) }]);
 });
 
 test("attribution, a second clone with the session's remote is the session's own project, not another repo", async () => {
@@ -970,8 +970,8 @@ test("attribution, a second clone with the session's remote is the session's own
   const byRemote = (where: { toplevel: string }) => ({ id: remotes[normalize(where.toplevel)]!, name: path.basename(where.toplevel) });
   session(home, "s", [line.tool(main, "Edit", { file_path: path.join(clone, "a.ts") }, 40), line.tool(main, "Edit", { file_path: path.join(other, "a.ts") }, 30)]);
   expect((await sourceIn(home, { projectOf: byRemote })("s", main)).facts!.edits).toEqual([
-    { agent: cc("s:lead"), file: "a.ts", at: at(40) },
-    { agent: cc("s:lead"), file: "a.ts", project: { id: "github.com/team/api", name: "other" }, away: true, at: at(30) },
+    { agent: cc("s:lead"), file: "a.ts", name: "a.ts", at: at(40) },
+    { agent: cc("s:lead"), file: "a.ts", name: "a.ts", project: { id: "github.com/team/api", name: "other" }, away: true, at: at(30) },
   ]);
 });
 

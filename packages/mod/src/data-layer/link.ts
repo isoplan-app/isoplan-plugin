@@ -50,6 +50,10 @@
 // `draft-office-wide-expert-creation-suggestion`, `create-expert-from-suggestion` and `expert-creation-suggestion-ended` (`onExpertCreationSuggestionMessages`), and sends its `expert-creation-suggestion`,
 // `expert-creation-suggestion-ended` and `expert-creation-progress` live as well (runner/expert-creation-suggestions.ts).
 //
+// A conflict note with a `key` (isoplan-app#480) names the file as `{file}`, which is filled in here
+// with the path of the agent's latest edit with that key, so the agent reads the path it knows, which
+// the server never had.
+//
 // Given `onError`, a throw in any handler the link runs by itself (its socket handlers, its pacing
 // and retry timers, its callbacks on `admit` and `pairing`; in `filter` or `emit`, say) goes to it,
 // and that handler does nothing more; without it, the throw reaches the process as before.
@@ -63,7 +67,6 @@ import {
   type DrivenMessage,
   type DrivePolicyMessage,
   type HandoversMessage,
-  type SessionSharingChoiceMessage,
   type HandoverRejectMessage,
   type HandoverRejectionSeenMessage,
   type SessionSharingMessage,
@@ -137,6 +140,7 @@ import {
   type TakenMessage,
 } from "@isoplan/protocol";
 import type { DataLayerLine } from "../lines.js";
+import type { Welcome } from "./attribution.js";
 import { diffFacts } from "./changes.js";
 import type { Pairing } from "./pairing.js";
 
@@ -184,10 +188,10 @@ export interface LinkOptions {
   /** Told each time the connection drops or is closed, before any reconnect. */
   onClose?: () => void;
   /**
-   * What of the facts may go on this connection, given the projects its welcome named (null before
-   * one): applied at every send, so a reconnect's full goes by the new connection's welcome (#74).
+   * What of the facts may go on this connection, given its welcome (null before one): applied at
+   * every send, so a reconnect's full goes by the new connection's welcome (#74).
    */
-  filter?: (facts: Facts, projects: ReadonlySet<string> | null) => Facts;
+  filter?: (facts: Facts, welcome: Welcome | null) => Facts;
   /** Whether a question got an answer, so a removed one says it was answered or abandoned. */
   answered?: (question: string) => boolean;
   /** Where the hello's token comes from, for a server that signs people in. */
@@ -237,7 +241,7 @@ export interface Link {
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
   /** A driven message, an expert record message or an expert creation suggestion's, sent now if the link is up; false when it is down, and the message is dropped. */
-  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean;
+  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
    * server too old to send one, which would read another repo's files as the session's own (#74).
@@ -291,7 +295,7 @@ export function createLink({
   let refusedFor: string | null = null; // why
   let isTaken = false; // the server said the session belongs to someone else
   let refusals = 0; // hellos refused for their token, in a row
-  let projects: ReadonlySet<string> | null = null; // the office's, from this connection's welcome
+  let welcome: Welcome | null = null; // this connection's welcome
   let stable: ReturnType<typeof setTimeout> | null = null; // counts refusals from zero once the link has stayed up
 
   // A socket handler, timer or promise callback of the link's own, whose throw goes to `onError` when there is one.
@@ -354,7 +358,7 @@ export function createLink({
       failures = 0;
       isOpen = true;
       seq = 0;
-      projects = null;
+      welcome = null;
       stable = setTimeout(() => (refusals = 0), STABLE_MS);
       const said = typeof hello === "function" ? hello() : hello;
       send(token ? { ...said, token } : said);
@@ -386,7 +390,7 @@ export function createLink({
     socket = null;
     isOpen = false;
     onClose?.();
-    projects = null;
+    welcome = null;
     sent = null;
     if (pacing) clearTimeout(pacing);
     pacing = null;
@@ -434,7 +438,7 @@ export function createLink({
 
   function sendFull() {
     if (!latest) return;
-    const facts = filter(latest, projects);
+    const facts = filter(latest, welcome);
     send({ type: "full", v: PROTOCOL_VERSION, seq: seq++, facts });
     sent = facts;
     sentAt = Date.now();
@@ -443,7 +447,7 @@ export function createLink({
   function flush() {
     pacing = null;
     if (!isOpen || !latest || !sent) return;
-    const facts = filter(latest, projects);
+    const facts = filter(latest, welcome);
     const changed = diffFacts(sent, facts, answered);
     if (!changed) return;
     const wait = sentAt + minIntervalMs - Date.now();
@@ -474,7 +478,7 @@ export function createLink({
     const message = parsed.message;
     if (message.type === "welcome") {
       // What it allows goes now, not on the next update.
-      projects = new Set(message.projects.map((p) => p.toLowerCase()));
+      welcome = { projects: new Set(message.projects.map((p) => p.toLowerCase())), fileKeys: message.fileKeys === true };
       if (!pacing) flush();
     } else if (message.type === "repair") {
       if (pacing) clearTimeout(pacing);
@@ -493,6 +497,8 @@ export function createLink({
     } else if (message.type === "error" && message.code === "forged-hello") {
       isTaken = true;
       emit(message);
+    } else if (message.type === "conflict" && message.key !== undefined) {
+      emit({ ...message, text: message.text.replaceAll("{file}", pathOf(latest, message.agent, message.key) ?? message.file) });
     } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
       emit(message);
       if (message.type === "error" && message.code === "not-wanted") {
@@ -534,7 +540,7 @@ export function createLink({
       send(message);
       return true;
     },
-    projects: () => projects,
+    projects: () => welcome?.projects ?? null,
     close() {
       isClosed = true;
       if (pacing) clearTimeout(pacing);
@@ -544,4 +550,13 @@ export function createLink({
       socket?.close();
     },
   };
+}
+
+// The path of `agent`'s latest edit with `key`, named with its repo when that isn't the session's,
+// as conflict notes always named such a file; null when it has none now.
+function pathOf(facts: Facts | null, agent: string, key: string): string | null {
+  let latest: Facts["edits"][number] | null = null;
+  for (const edit of facts?.edits ?? []) if (edit.agent === agent && edit.key === key && edit.file !== undefined && (!latest || edit.at > latest.at)) latest = edit;
+  if (!latest) return null;
+  return latest.project ? `${latest.project.name}/${latest.file}` : latest.file!;
 }

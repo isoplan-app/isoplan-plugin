@@ -75,7 +75,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL_VERSION, type DrivenMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type RefusalMessage, type ReplyMessage, type SessionSharingChoiceMessage, type TakenMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type DrivenMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -91,7 +91,7 @@ import { createClaudeAnswerer, forkableId, forkEnv, killPid } from "./claude.js"
 import { endStrays } from "./strays.js";
 import { claudeBinary } from "./claude-binary.js";
 import { createClaudeSetup } from "./claude-setup.js";
-import { openSessionSharing, writeSessionSharing } from "./session-sharing.js";
+import { openSessionSharing } from "./session-sharing.js";
 import { createTakeInSession } from "./take-in-session.js";
 import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
@@ -280,8 +280,6 @@ async function worker(): Promise<number> {
   };
   // Each office's pairing and list of repos, one of each for the machine (shared-offices.ts).
   const shared = createSharedOffices({ claudeDir, account, emitFor, onEmail: (server, email) => status.email(server, email), log });
-  // Whether a session in a repo of `projects` goes to an office with config.json as the pass read it, null until the office has said (isoplan-app#466); `sharing` is made below, before any session is reported.
-  const sharedWith = (office: Office, now: Config, projects: readonly string[]) => sharing.shares(office.server, now.sessionSharing, projects);
   for (const office of answering) shared(office, first);
   // Every session on the machine is reported from here (reporting.ts), started first, so a runner
   // started again has them on the floor again soon: those of hooks modules once they say hello, the
@@ -314,33 +312,18 @@ async function worker(): Promise<number> {
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
-  // Session sharing (isoplan-app#466): each office's default and requirement, and the person's handovers, for the status line and asks.
+  // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
-    file: path.join(isoplanDir, "runner", "sharing.json"),
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
     hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, since: h.since, rejections: h.rejections, send: (line) => h.send(line) })),
     // Asked only once an office has said which handovers wait, after homeIo is made below.
     projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
-    choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
     send: (server, message) => {
       const index = answering.findIndex((office) => office.server === server);
       return index >= 0 && live(index)(message);
     },
     log,
   });
-  // config.json's choice as last read, for the look's sync gate (reporting.ts `ignored`) and the
-  // runner's hello; read again every few seconds, and said to each office as it changes, so the floor
-  // shows it (session-sharing-choice; a link that is down says it in its next hello).
-  let chosenSharing = first.sessionSharing;
-  setInterval(
-    () =>
-      void config().then((c) => {
-        if (c.sessionSharing === chosenSharing) return;
-        chosenSharing = c.sessionSharing;
-        answering.forEach((_, index) => live(index)({ type: "session-sharing-choice", v: PROTOCOL_VERSION, on: chosenSharing }));
-      }, () => {}),
-    2000,
-  ).unref();
   const git = createRunGit();
   const gitMs = async () => (await settings()).gitTimeoutSeconds * 1000;
   // Accept on a handover's page (isoplan-app#466): `/isoplan:take <code>` as the session's next turn, in a folder where no repo it checks out has anything uncommitted.
@@ -359,8 +342,6 @@ async function worker(): Promise<number> {
     },
     log,
   });
-  // Every office says no to any session: one that hasn't said yet holds its sessions in report-session.ts instead.
-  const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
@@ -425,8 +406,7 @@ async function worker(): Promise<number> {
     isOff,
     log,
     patterns: errorPatterns,
-    // With session sharing off for every office, no session is reported, not even its hello (isoplan-app#466).
-    ignored: (id, cwd) => sharesNone() || expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
+    ignored: (id, cwd) => expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
     hooked: (id) => pipe?.hooked(id) ?? null,
     removedFile: path.join(isoplanDir, "runner", "removed.json"),
     held: (id, hooks) => {
@@ -471,11 +451,10 @@ async function worker(): Promise<number> {
             },
             closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
             shared,
-            sharing: sharedWith,
             titled,
             ...expertCreationSuggestionSignals,
           }).finally(() => pairLinks.ended(sessionId, hooks.send));
-        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, sharing: sharedWith, titled, ...expertCreationSuggestionSignals });
+        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, titled, ...expertCreationSuggestionSignals });
       } catch (err) {
         said.say(`stopping: something went wrong: ${errorText(err, await errorPatterns().catch(() => null))}`);
         throw err;
@@ -579,7 +558,7 @@ async function worker(): Promise<number> {
   // One fork cap for the machine, whichever office asks.
   const forks = createForkSlots();
   let send = (_index: number): Parameters<typeof createRunner>[0]["send"] => () => {};
-  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean => false;
+  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean => false;
   const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
   const drives: DriveOffice[] = [];
   // Each office's list of this computer's repos (repo-folders.ts), with branches or without.
@@ -1152,7 +1131,7 @@ async function worker(): Promise<number> {
 
   // The supervisor holds stdin open; it closes when the supervisor has gone.
   const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
-  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | SessionSharingChoiceMessage | HandoverRejectMessage | HandoverRejectionSeenMessage>({
+  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage>({
     offices: answering,
     name: (office) => office.server,
     open: (office, said) => {
@@ -1172,8 +1151,6 @@ async function worker(): Promise<number> {
         // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
         onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
         onSharing: (message) => sharing.take(office.server, message),
-        // A session-sharing this runner can't read still says the office takes session sharing (session-sharing.ts).
-        onUnreadable: (type) => sharing.unreadable(office.server, type),
         onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
           // A first dismissals with no directory before it: a server from before 0.17.0 (expert-record-link.ts).
@@ -1184,7 +1161,6 @@ async function worker(): Promise<number> {
         // Nor does it take an expert creation suggestion's message until its first expert-creation-suggestion-dismissals.
         onOpen: () => {
           status.opened(office.server);
-          sharing.linked(office.server);
           drive.linked(office.server);
           records.onOpen();
           learned.onOpen();
@@ -1194,11 +1170,10 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
-        // Asked at every connect, so a reconnect says config.json's choice as it is now.
         hello: () => ({
           type: "runner",
           v: PROTOCOL_VERSION,
@@ -1216,7 +1191,9 @@ async function worker(): Promise<number> {
           sharesWhatExpertInstancesLearn: true,
           employees: true,
           employeeBuilder: true,
-          sessionSharing: chosenSharing,
+          // Always on (isoplan-app#480): every session goes to the office. A server tells its
+          // `handovers` only to a runner whose hello says it.
+          sessionSharing: true,
         }),
       });
     },

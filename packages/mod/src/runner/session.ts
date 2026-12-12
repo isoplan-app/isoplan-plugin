@@ -67,7 +67,9 @@
 //   there, in a room of its own (`room:<session>`), with nothing from any room passed in, only when
 //   the folder is one the office was last told of for the start's project and is still in that repo
 //   (`office.home`); otherwise it is refused `no-folder`. The server's path is checked against
-//   what this runner listed, never used unchecked.
+//   what this runner listed, never used unchecked. Each folder is listed with the home folder written
+//   as `~` (isoplan-app#480), as sessions' checkouts are sent, and a start's `~` folder is the one
+//   it stands for.
 // - From #84 each repo is listed once, by its main checkout, with the branches on its remote
 //   (repo-folders.ts, checkouts.ts), and the check runs at least every `branchRefreshMinutes`, so
 //   the office's list stays current. A start with `branch` too is refused `no-folder` unless that
@@ -192,6 +194,7 @@ import { randomUUID } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createReadStream } from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import {
@@ -215,6 +218,7 @@ import {
   type DriveRefusalReason,
   type StartMode,
 } from "@isoplan/protocol";
+import { homeAsTilde } from "../data-layer/attribution.js";
 import { pathKey } from "../data-layer/git.js";
 import { isTurn } from "../fresh-session.js";
 import { createRunGit } from "../handoff/git.js";
@@ -749,7 +753,7 @@ export function createDriver(o: DriverOptions): Driver {
     firstTurnEnds.delete(turn);
     tell(ended);
   };
-  // Office -> what its last `folders` said: the message as sent, and for each project its folders, pathKey -> the folder as listed, and its branches.
+  // Office -> what its last `folders` said: the message as sent, and for each project its folders, pathKey of the folder as listed (`~` for the home folder) -> the folder on this machine, and its branches.
   const listed = new Map<string, { said: string; repos: Map<string, { folders: Map<string, string>; branches: Set<string> }> }>();
   let foldersOut = Promise.resolve();
   let foldersCheck: ReturnType<typeof setTimeout> | "arming" | null = null;
@@ -1592,11 +1596,13 @@ export function createDriver(o: DriverOptions): Driver {
         .then(async () => {
           const office = offices.get(server);
           if (!office || !policies.has(server)) return;
-          const repos = await office.repoFolders();
+          const found = await office.repoFolders();
           if (!policies.has(server)) return;
+          const home = os.homedir();
+          const repos = found.map((r) => ({ ...r, folders: r.folders.map((f) => homeAsTilde(f, home)) }));
           const said = JSON.stringify(repos);
           if (!again && listed.get(server)?.said === said) return;
-          listed.set(server, { said, repos: new Map(repos.map((r) => [r.project, { folders: new Map(r.folders.map((f) => [pathKey(f), f])), branches: new Set(r.branches ?? []) }])) });
+          listed.set(server, { said, repos: new Map(found.map((r) => [r.project, { folders: new Map(r.folders.map((f) => [pathKey(homeAsTilde(f, home)), f])), branches: new Set(r.branches ?? []) }])) });
           sendTo(server, { ...driven, kind: "folders", repos });
         })
         .catch((err: Error) => o.log(`couldn't list the folders new sessions can start in for ${server}: ${err?.stack ?? String(err)}`)),

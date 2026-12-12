@@ -30,6 +30,13 @@ const Elsewhere = {
   away: z.boolean().optional(),
 };
 
+/** A file's key: FILE_KEY_LENGTH lower-case hex characters (see FileFactSchema). */
+export const FILE_KEY_LENGTH = 32;
+const FileKeyHex = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_KEY_LENGTH}}$`), `${FILE_KEY_LENGTH} lower-case hex characters`);
+
+/** A file's own name: the last segment of its path, as written, with no `/`. */
+const FileName = z.string().min(1).max(500).refine((name) => !name.includes("/"), "the file's own name, with no `/`");
+
 export const SessionFactSchema = z.object({
   id: z.string().min(1),
   source: SourceSchema,
@@ -99,7 +106,10 @@ export const AgentFactSchema = z.object({
   doing: z
     .object({
       kind: z.enum(["write", "read", "run", "search", "talk"]),
+      // `file`: the path, from a data layer before isoplan-app#480 only. `name` (isoplan-app#480):
+      // the file's own name, sent only to a server whose `welcome` says `fileKeys`.
       file: z.string().optional(),
+      name: FileName.optional(),
       since: Time,
       ...Elsewhere,
     })
@@ -158,16 +168,35 @@ export const WorkflowFactSchema = z.object({
 });
 
 /**
- * An edit or a read: `file` is relative to its repo's root, with forward slashes. One is known by
- * its agent, file and project, so one agent's README.md at home and in another repo are two.
+ * An edit or a read, in one of two forms. The path form (`file`, relative to its repo's root, with
+ * forward slashes) only comes from a data layer before isoplan-app#480. The key form keeps the path
+ * on the machine: `key` is the file's key and `name` its own name, for the floor. A data layer
+ * sends the key form only to a server whose `welcome` says `fileKeys`, and to any other server no
+ * file facts at all. A data layer's own facts, before they leave the machine, carry both.
+ *
+ * A file's key is the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with the
+ * repo's root commit SHA as the key (`git rev-list --max-parents=0 HEAD`; the lowest when there
+ * are several) and the file's repo-relative path, with forward slashes and lower-cased, as the
+ * message. Every clone of a repo has the same root commit, so every teammate's data layer gives a
+ * file the same key, and the office server, which never sees the root commit, can match keys but
+ * can't turn one back into a path. A clone without its root commit (a shallow one) has no key, so
+ * its data layer sends no file facts. A file in another repo (Elsewhere) is keyed with that
+ * repo's root commit.
+ *
+ * One is known by its agent, key (or file) and project, so one agent's README.md at home and in
+ * another repo are two.
  */
-export const FileFactSchema = z.object({
+const FileFactFields = z.object({
   agent: z.string().min(1),
-  file: z.string().min(1),
+  file: z.string().min(1).optional(),
+  key: FileKeyHex.optional(),
+  name: FileName.optional(),
   at: Time,
   ...Elsewhere,
   extra: Extra,
 });
+
+export const FileFactSchema = FileFactFields.refine((fact) => fact.file !== undefined || (fact.key !== undefined && fact.name !== undefined), "either `file`, or `key` and `name`");
 
 /** The longest folder or glob an area names (protocol 0.15.0). */
 export const MAX_AREA_PATH_LENGTH = 1000;
@@ -361,11 +390,11 @@ export const FactUpsertSchema = z.object({
   areas: z.array(AreaFactSchema).optional(),
 });
 
-const FileKey = FileFactSchema.pick({ agent: true, file: true, project: true });
+const FileKey = FileFactFields.pick({ agent: true, file: true, key: true, project: true });
 
 /**
- * The keys of records that went away: an agent by its id, an edit or read by agent, file and
- * project (absent for the session's own), a
+ * The keys of records that went away: an agent by its id, an edit or read by agent, key (or file,
+ * from a data layer before isoplan-app#480) and project (absent for the session's own), a
  * wait by waiter and on, a report by its agent, a question or a workflow by its id. The session itself goes with
  * the connection. `questionOutcomes`: how each question in `questions` ended, by its id: `answered`,
  * in the terminal or from the floor, or `abandoned`, with no answer (interrupted, or a new prompt

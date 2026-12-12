@@ -9,19 +9,33 @@
 // too), and remembers the answer. Paths are compared after symlinks are resolved, as git reports
 // its top level resolved.
 //
+// A file is keyed by its repo's root commit (file-key.ts, isoplan-app#480), so the office server can
+// match two agents' edits of one file without the path: a file in a repo with no root commit to go
+// by (a shallow clone) has no key.
+//
 // What is worked out here never leaves the machine by itself: `forOffice` keeps a file, command or
 // subagent's checkout in another repo only when the server's office holds that repo and the server
-// said it reads them.
+// said it reads them, and a file only by its key and name.
 
 import type { Facts, Project } from "@isoplan/protocol";
+import { fileKey } from "./file-key.js";
 import { dirname, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 
-/** Where something landed: `file` relative to its repo's root, and the repo when it isn't the session's. */
+/**
+ * Where something landed: `file` relative to its repo's root, and the repo when it isn't the
+ * session's. `key` is the file's key, absent when its repo has no root commit to go by, and `name`
+ * the file's own name, the last part of `file`.
+ */
 export interface Placed {
   file: string;
+  key?: string;
+  name: string;
   project?: Project;
   away?: true;
 }
+
+/** Where a command or a folder landed: the repo, as for a file. */
+type Landed = Omit<Placed, "file" | "key" | "name">;
 
 export interface AttributionInput {
   /** The session's folder. */
@@ -30,6 +44,8 @@ export interface AttributionInput {
   where: Where | null;
   resolve: (dir: string) => Promise<Where | null>;
   projectOf: (where: Where) => MaybePromise<Project>;
+  /** The root commit of a repo, which its files' keys are made with; null when it has none to go by (root-commit.ts). */
+  rootCommit: (where: Where) => MaybePromise<string | null>;
   stat: (path: string) => MaybePromise<Stat | null>;
   /** The path with symlinks resolved; the path itself when it can't be. */
   realpath: (path: string) => MaybePromise<string>;
@@ -53,17 +69,17 @@ export interface Attribution {
   /** The file at absolute `path`; null when it is in no repo and not in a workspace. */
   file(path: string): Promise<Placed | null>;
   /** The repo a command run in `dir` works in: {} for the session's own, null when it is in none. */
-  dir(dir: string): Promise<Omit<Placed, "file"> | null>;
+  dir(dir: string): Promise<Landed | null>;
   /**
    * The nearest folder that exists at or above absolute `path` (a folder, or a file in one),
    * relative to its repo's root (`.` for the root itself), with the repo as for a file; null when
    * it is in no repo and not in a workspace.
    */
-  folder(path: string): Promise<(Omit<Placed, "file"> & { folder: string }) | null>;
+  folder(path: string): Promise<(Landed & { folder: string }) | null>;
 }
 
 /** One pass's: what folders are is remembered across passes in `cache`. */
-export function createAttribution({ folder, where: home, resolve, projectOf, stat, realpath, cache, now }: AttributionInput): Attribution {
+export function createAttribution({ folder, where: home, resolve, projectOf, rootCommit, stat, realpath, cache, now }: AttributionInput): Attribution {
   const homeProject = home ? Promise.resolve(projectOf(home)) : null;
   const remember = <T>(map: Map<string, { at: number; value: Promise<T> }>, p: string, look: () => Promise<T>): Promise<T> => {
     const key = pathKey(p);
@@ -96,7 +112,7 @@ export function createAttribution({ folder, where: home, resolve, projectOf, sta
   // `dir` relative to `root`: `.` for the root itself, null outside it.
   const under = (root: string, dir: string) => (pathKey(root) === pathKey(dir) ? "." : relativeTo(root, dir));
 
-  async function elsewhere(where: Where, real: string): Promise<Omit<Placed, "file">> {
+  async function elsewhere(where: Where, real: string): Promise<Landed> {
     if (home && pathKey(where.commonDir) === pathKey(home.commonDir)) return {};
     const project = await projectOf(where);
     if (homeProject && (await homeProject).id === project.id) return {};
@@ -108,10 +124,13 @@ export function createAttribution({ folder, where: home, resolve, projectOf, sta
     async file(path) {
       const { real: p, where } = await locate(path, false);
       const file = where && relativeTo(where.toplevel, p);
-      if (where && file) return { file, ...(await elsewhere(where, p)) };
-      // A workspace's own files, outside any of its repos.
+      if (where && file) {
+        const root = await rootCommit(where);
+        return { file, ...(root !== null && { key: fileKey(root, file) }), name: nameOf(file), ...(await elsewhere(where, p)) };
+      }
+      // A workspace's own files, outside any of its repos, which have no root commit to key them by.
       const own = !home && relativeTo(await homeFolder, p);
-      return own ? { file: own } : null;
+      return own ? { file: own, name: nameOf(own) } : null;
     },
     async dir(dir) {
       const { real: d, where } = await locate(dir, true);
@@ -129,29 +148,56 @@ export function createAttribution({ folder, where: home, resolve, projectOf, sta
   };
 }
 
+const nameOf = (file: string) => file.slice(file.lastIndexOf("/") + 1);
+
+/** What a connection's welcome said: the office's projects, lower-cased, and whether it reads file facts by key (isoplan-app#480). */
+export interface Welcome {
+  projects: ReadonlySet<string>;
+  fileKeys: boolean;
+}
+
 /**
- * The facts as they may leave the machine: a file, command, area or subagent's checkout in another repo
- * only when `projects`, the office's from the server's welcome, holds that repo. Without a welcome
- * (an older server, or none yet on this connection) none of them leave. `checkouts` names the
- * project of each subagent whose worktree is another repo's, by agent id.
+ * The facts as they may leave the machine: a file, command, area or subagent's checkout in another
+ * repo only when the welcome's projects hold that repo. Without a welcome (an older server, or none
+ * yet on this connection) none of them leave. An edit or read leaves only to a server that reads
+ * them by key, by its key and name, never its path; to any other server none does, and `doing`
+ * names no file. `checkouts` names the project of each subagent whose worktree is another repo's,
+ * by agent id. Checkouts leave with the home folder `home` written as `~`, with forward slashes.
  */
-export function forOffice(facts: Facts, projects: ReadonlySet<string> | null, checkouts: Readonly<Record<string, string>> = {}): Facts {
-  const held = (id: string) => projects !== null && projects.has(id.toLowerCase());
+export function forOffice(facts: Facts, welcome: Welcome | null, home: string, checkouts: Readonly<Record<string, string>> = {}): Facts {
+  const held = (id: string) => welcome !== null && welcome.projects.has(id.toLowerCase());
   const ok = (p: Project | undefined) => !p || held(p.id);
-  const files = (list: Facts["edits"]) => (list.every((f) => ok(f.project)) ? list : list.filter((f) => ok(f.project)));
+  const keyed = !!welcome?.fileKeys;
+  const files = (list: Facts["edits"]) =>
+    keyed ? list.flatMap(({ file: _file, ...f }) => (f.key !== undefined && ok(f.project) ? [f] : [])) : [];
+  const tilde = (checkout: string | undefined) => checkout && homeAsTilde(checkout, home);
+  const { checkout, ...session } = facts.session;
   return {
     ...facts,
+    session: checkout === undefined ? session : { ...session, checkout: tilde(checkout) },
     agents: facts.agents.map((a) => {
-      let out = a.doing && !ok(a.doing.project) ? { ...a, doing: { kind: a.doing.kind, since: a.doing.since } } : a;
+      let out = a;
+      if (a.doing) {
+        const { file: _file, name, ...doing } = a.doing;
+        out = { ...a, doing: !ok(a.doing.project) ? { kind: doing.kind, since: doing.since } : keyed && name !== undefined ? { ...doing, name } : doing };
+      }
       const elsewhere = Object.hasOwn(checkouts, a.id) ? checkouts[a.id]! : null;
       if (elsewhere !== null && !held(elsewhere) && (out.checkout !== undefined || out.branch !== undefined)) {
         const { checkout: _c, branch: _b, ...rest } = out;
         out = rest;
       }
-      return out;
+      return out.checkout === undefined ? out : { ...out, checkout: tilde(out.checkout) };
     }),
     edits: files(facts.edits),
     reads: files(facts.reads),
     ...(facts.areas && { areas: facts.areas.every((a) => ok(a.project)) ? facts.areas : facts.areas.filter((a) => ok(a.project)) }),
   };
+}
+
+/** `path` with forward slashes, and the home folder `home` at its start written as `~` (compared as paths are, case-insensitively on Windows). */
+export function homeAsTilde(path: string, home: string): string {
+  const slashed = path.replace(/\\/g, "/");
+  if (pathKey(slashed) === pathKey(home)) return "~";
+  const rest = relativeTo(home, slashed);
+  return rest === null ? slashed : `~/${rest}`;
 }

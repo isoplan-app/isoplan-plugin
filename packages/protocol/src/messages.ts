@@ -2498,12 +2498,19 @@ export const RepairMessageSchema = z.object({
   reason: z.string().optional(),
 });
 
-/** A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result. */
+/**
+ * A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result.
+ * With `key` (isoplan-app#480), from a server that reads file facts by key: `file` is the file's own
+ * name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
+ * `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
+ * path it knows and the server never had.
+ */
 export const ConflictMessageSchema = z.object({
   type: z.literal("conflict"),
   v: Version,
   agent: z.string().min(1),
   file: z.string().min(1),
+  key: z.string().min(1).optional(),
   text: z.string().min(1),
 });
 
@@ -2519,6 +2526,10 @@ export const WelcomeMessageSchema = z.object({
   type: z.literal("welcome"),
   v: Version,
   projects: z.array(z.string().min(1)),
+  // `fileKeys` (isoplan-app#480): this server reads file facts only by `key` and `name`
+  // (FileFactSchema). A data layer sends it edits and reads with a key, and no path anywhere in
+  // them or in `doing`; to a server without it, it sends no edits or reads and no `doing.file`.
+  fileKeys: z.literal(true).optional(),
 });
 
 /** Something the data layer should show. */

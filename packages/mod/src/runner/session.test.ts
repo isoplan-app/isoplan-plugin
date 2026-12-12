@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { MAX_DETAIL_LENGTH, MAX_TOOL_NAME_LENGTH, PROTOCOL_VERSION, type DriveMessage, type DrivenMessage, type RunnerHelloMessage } from "@isoplan/protocol";
@@ -12,6 +13,7 @@ import { git, remoteAndClone } from "../handoff/fixture.js";
 import { createRunGit } from "../handoff/git.js";
 import { createLink, type Link, type ServerAsk } from "../data-layer/link.js";
 import type { Woken } from "../pipe/pipe.js";
+import { homeAsTilde } from "../data-layer/attribution.js";
 import { alive } from "../wake/lock.js";
 import { branchFolder } from "./checkouts.js";
 import type { Spawn } from "./claude.js";
@@ -162,6 +164,9 @@ process.stdin.setEncoding("utf8").on("data", (d) => {
 `;
 
 // An office of a driver's that lists no folders a new session can start in, and keeps its `folders` out of what `send` gets.
+// A folder as the office is told of it and names it back: with the home folder as `~` (isoplan-app#480).
+const shown = (folder: string) => homeAsTilde(folder, os.homedir());
+
 const listsNone = (server: string, send: (m: DrivenMessage) => boolean, folder: DriveOffice["folder"] = async () => null): DriveOffice => ({
   server,
   send: (m) => m.kind === "folders" || send(m),
@@ -289,7 +294,7 @@ test("folders: with the connection's first drive-policy they go right after hold
   t.policy([]);
   await t.until(() => t.folders.length === 1);
   expect(t.all.map((m) => m.kind)).toEqual(["holding", "folders"]);
-  expect(t.folders[0]).toEqual({ type: "driven", v: 1, kind: "folders", repos: [{ project: PROJECT.id, folders: [t.folder] }] });
+  expect(t.folders[0]).toEqual({ type: "driven", v: 1, kind: "folders", repos: [{ project: PROJECT.id, folders: [shown(t.folder)] }] });
   // Unchanged across several checks: nothing more goes.
   await new Promise((r) => setTimeout(r, 500));
   expect(t.folders).toHaveLength(1);
@@ -312,7 +317,7 @@ test("folders: a check every branchRefreshMinutes, when that is sooner, sends th
   await t.until(() => t.folders.length === 1);
   t.listing.repos = [{ project: PROJECT.id, folders: [t.folder], branches: ["main", "feat/dark"] }];
   await t.until(() => t.folders.length === 2);
-  expect(t.folders[1]!.repos).toEqual([{ project: PROJECT.id, folders: [t.folder], branches: ["main", "feat/dark"] }]);
+  expect(t.folders[1]!.repos).toEqual([{ project: PROJECT.id, folders: [shown(t.folder)], branches: ["main", "feat/dark"] }]);
 });
 
 test("start on a branch: a listed one opens in the folder the office gives for it; one not listed is no-folder, and one with no folder for it unavailable, with nothing started", async () => {
@@ -324,12 +329,12 @@ test("start on a branch: a listed one opens in the folder the office gives for i
   t.listing.branchFolders.set(`${t.folder} feat/broken`, { error: "git worktree add failed" });
   t.policy([]);
   await t.until(() => t.folders.length === 1);
-  t.drive({ id: "d1", kind: "start", folder: t.folder, branch: "feat/dark", project: PROJECT, permissions: "auto", instruction: "first" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.folder), branch: "feat/dark", project: PROJECT, permissions: "auto", instruction: "first" });
   await t.until(() => t.of("turn-ended").length === 1);
   expect(fs.realpathSync(t.fakeLog()[0].cwd)).toBe(fs.realpathSync(worktree));
   expect(t.registry.list()[0]!.folder).toBe(worktree);
-  t.drive({ id: "d2", kind: "start", folder: t.folder, branch: "feat/gone", project: PROJECT, permissions: "auto" });
-  t.drive({ id: "d3", kind: "start", folder: t.folder, branch: "feat/broken", project: PROJECT, permissions: "auto" });
+  t.drive({ id: "d2", kind: "start", folder: shown(t.folder), branch: "feat/gone", project: PROJECT, permissions: "auto" });
+  t.drive({ id: "d3", kind: "start", folder: shown(t.folder), branch: "feat/broken", project: PROJECT, permissions: "auto" });
   await t.until(() => t.of("refused").length === 2);
   expect(t.of("refused").map((m) => [m.id, m.reason]).sort()).toEqual([
     ["d2", "no-folder"],
@@ -425,7 +430,7 @@ async function hiddenSetUp() {
 test("hidden start on a branch: it runs in a worktree of Isoplan's own clone, in the clones folder, never in the person's clone", async () => {
   const t = await hiddenSetUp();
   const before = git(t.person, "worktree", "list");
-  t.drive({ id: "d1", kind: "start", folder: t.person, branch: "feat/dark", hidden: true, project: PROJECT, permissions: "auto", instruction: "first" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.person), branch: "feat/dark", hidden: true, project: PROJECT, permissions: "auto", instruction: "first" });
   await t.until(() => t.of("turn-ended").length === 1);
   const cwd = fs.realpathSync(t.fakeLog()[0].cwd);
   expect(path.dirname(cwd)).toBe(t.clones);
@@ -437,7 +442,7 @@ test("hidden start on a branch: it runs in a worktree of Isoplan's own clone, in
 
 test("hidden start with no branch: it runs in Isoplan's own clone's checkout, on the default branch", async () => {
   const t = await hiddenSetUp();
-  t.drive({ id: "d1", kind: "start", folder: t.person, hidden: true, project: PROJECT, permissions: "auto", instruction: "first" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.person), hidden: true, project: PROJECT, permissions: "auto", instruction: "first" });
   await t.until(() => t.of("turn-ended").length === 1);
   const cwd = fs.realpathSync(t.fakeLog()[0].cwd);
   expect(path.dirname(cwd)).toBe(t.clones);
@@ -447,7 +452,7 @@ test("hidden start with no branch: it runs in Isoplan's own clone's checkout, on
 
 test("hidden start that can't have Isoplan's own clone: refused unavailable with why, nothing started", async () => {
   const t = await hiddenSetUp();
-  t.drive({ id: "d1", kind: "start", folder: t.plain, hidden: true, project: { id: "local:plain", name: "plain" }, permissions: "auto", instruction: "first" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.plain), hidden: true, project: { id: "local:plain", name: "plain" }, permissions: "auto", instruction: "first" });
   await t.until(() => t.of("refused").length === 1);
   expect(t.of("refused")[0]).toMatchObject({ id: "d1", reason: "unavailable", detail: expect.stringContaining("This repo has no remote, so Isoplan can't keep a copy of its own") });
   expect(t.fakeLog()).toEqual([]);
@@ -460,7 +465,7 @@ test("start elsewhere: in a listed folder, on a listed branch, it opens where as
   t.listing.repos = [{ project: PROJECT.id, folders: [t.folder], branches: ["main", "feat/docs"] }];
   t.policy([]);
   await t.until(() => t.folders.length === 1);
-  t.drive({ id: "d1", kind: "start", folder: t.folder, branch: "feat/docs", project: PROJECT, permissions: "bypassPermissions", instruction: "Write the docs page.", mode: "orca" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.folder), branch: "feat/docs", project: PROJECT, permissions: "bypassPermissions", instruction: "Write the docs page.", mode: "orca" });
   await t.until(() => t.of("opened").length === 1);
   expect(asked).toEqual([{ id: "d1", mode: "orca", folder: t.folder, branch: "feat/docs", instruction: "Write the docs page.", session: UUIDS[0] }]);
   expect(t.of("opened")).toEqual([{ type: "driven", v: 1, kind: "opened", id: "d1", session: S1, room: `room:${S1}`, mode: "orca" }]);
@@ -469,7 +474,7 @@ test("start elsewhere: in a listed folder, on a listed branch, it opens where as
   expect(t.driver.held()).toBe(0);
   expect(t.registry.list()).toEqual([]);
   expect(t.listing.branchAsked).toEqual([]);
-  t.drive({ id: "d2", kind: "start", folder: t.folder, branch: "feat/gone", project: PROJECT, permissions: "auto", instruction: "x", mode: "terminal" });
+  t.drive({ id: "d2", kind: "start", folder: shown(t.folder), branch: "feat/gone", project: PROJECT, permissions: "auto", instruction: "x", mode: "terminal" });
   t.drive({ id: "d3", kind: "start", folder: path.join(t.root, "elsewhere"), project: PROJECT, permissions: "auto", instruction: "x", mode: "headless" });
   await t.until(() => t.of("refused").length === 2);
   expect(t.of("refused").map((m) => [m.id, m.reason]).sort()).toEqual([
@@ -490,7 +495,7 @@ test("start elsewhere: one that didn't open is refused unavailable with why, one
   t.policy([]);
   await t.until(() => t.folders.length === 1);
   const answered = () => t.sent.filter((m) => m.kind === "opened" || m.kind === "refused");
-  const elsewhere = (id: string, mode: string) => t.drive({ id, kind: "start", folder: t.folder, project: PROJECT, permissions: "auto", instruction: "Write the docs page.", mode });
+  const elsewhere = (id: string, mode: string) => t.drive({ id, kind: "start", folder: shown(t.folder), project: PROJECT, permissions: "auto", instruction: "Write the docs page.", mode });
   elsewhere("d1", "orca");
   await t.until(() => answered().length === 1);
   elsewhere("d2", "desktop");
@@ -506,7 +511,7 @@ test("start elsewhere: one that didn't open is refused unavailable with why, one
   // Cut to the protocol's limit, so the server takes it.
   expect(t.of("opened")[0]!.note!.length).toBeLessThanOrEqual(MAX_DETAIL_LENGTH);
   // Someone other than the runner's own person opens nothing.
-  t.driver.take(SERVER, { type: "drive", v: PROTOCOL_VERSION, by: { id: "github:999", name: "Eve" }, id: "d4", kind: "start", folder: t.folder, project: PROJECT, permissions: "auto", instruction: "x", mode: "headless" } as DriveMessage);
+  t.driver.take(SERVER, { type: "drive", v: PROTOCOL_VERSION, by: { id: "github:999", name: "Eve" }, id: "d4", kind: "start", folder: shown(t.folder), project: PROJECT, permissions: "auto", instruction: "x", mode: "headless" } as DriveMessage);
   await t.until(() => answered().length === 4);
   expect(answered()[3]).toMatchObject({ id: "d4", reason: "not-owner" });
   expect(answers).toHaveLength(0);
@@ -515,7 +520,7 @@ test("start elsewhere: one that didn't open is refused unavailable with why, one
   old.listing.repos = [{ project: PROJECT.id, folders: [old.folder] }];
   old.policy([]);
   await old.until(() => old.folders.length === 1);
-  old.drive({ id: "d5", kind: "start", folder: old.folder, project: PROJECT, permissions: "auto", instruction: "x", mode: "headless" });
+  old.drive({ id: "d5", kind: "start", folder: shown(old.folder), project: PROJECT, permissions: "auto", instruction: "x", mode: "headless" });
   await old.until(() => old.of("refused").length === 1);
   expect(old.of("refused")[0]).toMatchObject({ kind: "refused", id: "d5", reason: "unavailable" });
   expect(old.fakeLog()).toEqual([]);
@@ -537,7 +542,7 @@ test("start in a folder: a fresh session in a folder the office was told of, in 
   t.listing.repos = [{ project: PROJECT.id, folders: [t.folder, other] }];
   t.policy([]);
   await t.until(() => t.folders.length === 1);
-  t.drive({ id: "d1", kind: "start", folder: t.folder, project: PROJECT, permissions: "auto", instruction: "first" });
+  t.drive({ id: "d1", kind: "start", folder: shown(t.folder), project: PROJECT, permissions: "auto", instruction: "first" });
   await t.until(() => t.of("turn-ended").length === 1);
   expect([...t.of("started"), ...t.of("held")]).toEqual([
     { type: "driven", v: 1, kind: "started", id: "d1", session: S1, room: `room:${S1}`, permissions: "auto" },
@@ -550,8 +555,8 @@ test("start in a folder: a fresh session in a folder the office was told of, in 
   // Not listed; listed for another repo; listed, but no longer in the repo.
   t.listing.gone.add(other);
   t.drive({ id: "d2", kind: "start", folder: path.join(t.root, "elsewhere"), project: PROJECT, permissions: "auto" });
-  t.drive({ id: "d3", kind: "start", folder: t.folder, project: { id: "github.com/ada/other", name: "other" }, permissions: "auto" });
-  t.drive({ id: "d4", kind: "start", folder: other, project: PROJECT, permissions: "auto" });
+  t.drive({ id: "d3", kind: "start", folder: shown(t.folder), project: { id: "github.com/ada/other", name: "other" }, permissions: "auto" });
+  t.drive({ id: "d4", kind: "start", folder: shown(other), project: PROJECT, permissions: "auto" });
   await t.until(() => t.of("refused").length === 3);
   expect(t.of("refused").map((m) => [m.id, m.reason]).sort()).toEqual([
     ["d2", "no-folder"],
@@ -561,7 +566,7 @@ test("start in a folder: a fresh session in a folder the office was told of, in 
   for (const m of t.of("refused")) expect(m.detail).toContain("isn't one this computer offers for this repo");
   expect(t.fakeLog().filter((l) => l.argv)).toHaveLength(1);
   // The server's spelling of a listed folder opens it, but the session runs in and records the folder as listed.
-  t.drive({ id: "d5", kind: "start", folder: `${t.folder}${path.sep}`, project: PROJECT, permissions: "auto", instruction: "second" });
+  t.drive({ id: "d5", kind: "start", folder: `${shown(t.folder)}/`, project: PROJECT, permissions: "auto", instruction: "second" });
   await t.until(() => t.of("turn-ended").length === 2);
   const session = `claude-code:${UUIDS[1]}`;
   expect(t.registry.list().find((r) => r.session === session)!.folder).toBe(t.folder);

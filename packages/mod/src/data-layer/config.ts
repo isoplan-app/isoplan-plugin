@@ -56,12 +56,6 @@ export interface Config {
   remindLaterMinutes: number[];
   /** The band's last remind-me-later choice: tomorrow at this hour, local time (9.5 is 9:30). */
   remindLaterTomorrowHour: number;
-  /**
-   * Whether this machine's sessions go into the office (session sharing, isoplan-app#466): true or
-   * false, set from the tray menu or the floor; null takes the office's default from its plan. An
-   * office that requires it shares them whatever this says.
-   */
-  sessionSharing: boolean | null;
   /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
   handoverAskableDays: number;
 }
@@ -163,8 +157,6 @@ const ZERO_OFF = new Set(["lightsOffHours", "updateCheckHours"]);
 
 function fits(key: string, value: unknown, fallback: unknown): boolean {
   if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
-  // Its default is null, the office's: the person's choice is true or false.
-  if (key === "sessionSharing") return value === null || typeof value === "boolean";
   if (typeof fallback === "number") {
     if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && (value as number) > 0;
     if (ZERO_OFF.has(key) && value === 0) return true;

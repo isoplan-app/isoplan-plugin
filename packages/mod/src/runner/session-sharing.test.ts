@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { DataLayerLine } from "../lines.js";
-import { openSessionSharing, sharingNow, writeSessionSharing } from "./session-sharing.js";
+import { openSessionSharing } from "./session-sharing.js";
 import { handoverPageLink } from "./take-in-session.js";
 
 const OFFICE = "wss://office.test/data-layer";
@@ -13,7 +13,7 @@ const S1 = "0b9f3c1e-2d4a-4e8b-9c7d-5a6b7c8d9e0f";
 const dirs: string[] = [];
 
 afterEach(async () => {
-  // A test may end while sharing.json is still being written.
+  // A test may end while reminders.json is still being written.
   await new Promise((r) => setTimeout(r, 50));
   for (const dir of dirs.splice(0)) await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
@@ -25,87 +25,16 @@ async function folder() {
 }
 
 // `office`: what went to an office, and whether its link takes it now; `hooked`: the sessions connected now, and when each started.
-async function sharing(dir: string, sent: [string, DataLayerLine][] = [], chosen: boolean[] = [], logged: string[] = [], office: { sent: unknown[]; up: boolean } = { sent: [], up: true }, hooked: [string, number][] = [[S1, 0], ["s2", 0]]) {
+async function sharing(dir: string, sent: [string, DataLayerLine][] = [], logged: string[] = [], office: { sent: unknown[]; up: boolean } = { sent: [], up: true }, hooked: [string, number][] = [[S1, 0], ["s2", 0]]) {
   return openSessionSharing({
-    file: path.join(dir, "runner", "sharing.json"),
     remindersFile: path.join(dir, "runner", "reminders.json"),
     // S1 is in the shop repo, s2 in another.
     hooked: () => hooked.map(([session, since]) => ({ session, cwd: `/work/${session}`, since, rejections: true, send: (line: DataLayerLine) => void sent.push([session, line]) })),
     send: (_server, message) => office.up && !!office.sent.push(message),
     projectsOf: async (cwd) => (cwd === `/work/${S1}` ? ["github.com/acme/shop"] : ["github.com/acme/other"]),
-    choose: async (on) => void chosen.push(on),
     log: (text) => void logged.push(text),
-    oldServerMs: 100,
   });
 }
-
-test("a session is shared when its office requires it, else as config.json says, else as the office's default; nothing goes before the office has said", async () => {
-  const dir = await folder();
-  const s = await sharing(dir);
-  expect(s.shares(OFFICE, true)).toBeNull();
-  s.linked(OFFICE);
-  s.take(OFFICE, { type: "session-sharing", v: 1, default: false, required: false });
-  expect([s.shares(OFFICE, null), s.shares(OFFICE, true), s.shares(OFFICE, false)]).toEqual([false, true, false]);
-  s.take(OFFICE, { type: "session-sharing", v: 1, default: false, required: true });
-  expect(s.shares(OFFICE, false)).toBe(true);
-  // Kept for the next start, before the link is up.
-  await expect.poll(async () => (await sharing(dir)).shares(OFFICE, false)).toBe(true);
-});
-
-test("an office requiring it for some of the server's offices shares the sessions in their repos alone, and says some may be (isoplan-app#466)", async () => {
-  const s = await sharing(await folder());
-  s.take(OFFICE, { type: "session-sharing", v: 1, default: false, required: false, requiredRepos: ["github.com/acme/shop"] });
-  expect(s.shares(OFFICE, false, ["github.com/Acme/Shop"])).toBe(true);
-  expect(s.shares(OFFICE, false, ["github.com/acme/other"])).toBe(false);
-  expect(s.shares(OFFICE, false)).toBe(true);
-});
-
-test("a server is taken for one from before session sharing only once no session-sharing came in time after the hello, and then gets sessions as before unless config.json says off; a server not yet heard from gets none (isoplan-app#466)", async () => {
-  const logged: string[] = [];
-  const s = await sharing(await folder(), [], [], logged);
-  s.linked(OFFICE);
-  expect(s.shares(OFFICE, null)).toBeNull();
-  await expect.poll(() => s.shares(OFFICE, null)).toBe(true);
-  expect(s.shares(OFFICE, false)).toBe(false);
-  expect(logged).toHaveLength(1);
-  // A link that drops before the time is up leaves it unheard.
-  const third = "wss://third.test/data-layer";
-  s.linked(third);
-  s.unlinked(third);
-  await new Promise((r) => setTimeout(r, 200));
-  expect(s.shares(third, null)).toBeNull();
-});
-
-test("a session-sharing the runner can't read doesn't make the server one from before: it is logged, and sessions stay held (isoplan-app#466)", async () => {
-  const logged: string[] = [];
-  const s = await sharing(await folder(), [], [], logged);
-  s.linked(OFFICE);
-  s.unreadable(OFFICE, "drive-policy");
-  s.unreadable(OFFICE, "session-sharing");
-  await new Promise((r) => setTimeout(r, 200));
-  expect(s.shares(OFFICE, null)).toBeNull();
-  expect(logged).toEqual([expect.stringContaining("sent a session-sharing this runner can't read")]);
-});
-
-test("a server whose word is kept, and that later says no session-sharing in time, is taken for one from before, and its kept word goes (isoplan-app#466)", async () => {
-  const dir = await folder();
-  const s = await sharing(dir);
-  s.linked(OFFICE);
-  s.take(OFFICE, { type: "session-sharing", v: 1, default: false, required: true });
-  await expect.poll(async () => (await sharing(dir)).shares(OFFICE, false)).toBe(true);
-  // Downgraded: the next link says nothing of it. Its last word holds until the time is up.
-  s.linked(OFFICE);
-  expect(s.shares(OFFICE, false)).toBe(true);
-  await expect.poll(() => s.shares(OFFICE, false)).toBe(false);
-  await expect.poll(async () => (await sharing(dir)).shares(OFFICE, false)).toBeNull();
-});
-
-test("a choice made on the floor is written to config.json", async () => {
-  const chosen: boolean[] = [];
-  const s = await sharing(await folder(), [], chosen);
-  s.take(OFFICE, { type: "session-sharing", v: 1, default: true, required: false, set: false });
-  await expect.poll(() => chosen).toEqual([false]);
-});
 
 test("handovers waiting go to every session's status line, with their titles, saying whether the session is in the handover's repo, a session that took one hears its ask rights, and one that handed over stays askable for the days after it is taken", async () => {
   const sent: [string, DataLayerLine][] = [];
@@ -174,7 +103,7 @@ test("a handover to a new session of the person's own waits in every session but
 test("the band's Reject goes to the office the handover waits in, which says it takes rejects; its rows say they can be rejected there (isoplan-app#469)", async () => {
   const sent: [string, DataLayerLine][] = [];
   const office = { sent: [] as unknown[], up: true };
-  const s = await sharing(await folder(), sent, [], [], office);
+  const s = await sharing(await folder(), sent, [], office);
   const waiting = [{ id: "h1", from: "Ada", code: "K4P9-2QXA", project: "github.com/Acme/shop", linkSecret: "secret-of-h1-0123456789", task: false }];
   s.take(OFFICE, { type: "handovers", v: 1, waiting, given: [], took: [] });
   expect(s.reject("h1")).toBe("not-waiting");
@@ -231,7 +160,7 @@ test("a rejection of a handover the person made goes to one session alone: the o
   const at = "2026-12-10T10:00:00.000Z";
   const later = Date.parse(at) + 1000;
   const hooked: [string, number][] = [[S1, 0], ["s2", later], ["s3", later]];
-  const s = await sharing(await folder(), sent, [], [], office, hooked);
+  const s = await sharing(await folder(), sent, [], office, hooked);
   const rejection = (id: string, session: string) => ({ id, by: "Sam", reason: "Not mine.", repo: "shop", session: `claude-code:${session}`, at });
   s.take(OFFICE, { type: "handovers", v: 1, waiting: [], given: [], took: [], rejected: [rejection("h1", S1), rejection("h2", "gone")] });
   const rejected = () => sent.filter(([, line]) => line.type === "handover-rejected");
@@ -245,25 +174,4 @@ test("a rejection of a handover the person made goes to one session alone: the o
   await new Promise((r) => setTimeout(r, 20));
   expect(rejected()).toHaveLength(2);
   expect(office.sent).toHaveLength(4);
-});
-
-test("the tray's toggle writes config.json's sessionSharing whole, keeping the rest, from a file with a byte order mark too, and reads it back", async () => {
-  const dir = await folder();
-  await fs.writeFile(path.join(dir, "config.json"), `${String.fromCharCode(0xfeff)}${JSON.stringify({ server: "wss://office.test/data-layer" })}`);
-  expect(await sharingNow(dir)).toEqual({ on: true, required: false, some: false });
-  await writeSessionSharing(path.join(dir, "config.json"), false);
-  expect(JSON.parse(await fs.readFile(path.join(dir, "config.json"), "utf8"))).toEqual({ server: "wss://office.test/data-layer", sessionSharing: false });
-  expect(await fs.readdir(dir)).toEqual(["config.json"]);
-  expect(await sharingNow(dir)).toEqual({ on: false, required: false, some: false });
-});
-
-test("the tray shows the person's own choice, and that some offices require it when they differ (isoplan-app#466)", async () => {
-  const dir = await folder();
-  await fs.mkdir(path.join(dir, "runner"));
-  const kept = { [OFFICE]: { default: false, required: true }, "wss://other.test/data-layer": { default: false, required: false } };
-  await fs.writeFile(path.join(dir, "runner", "sharing.json"), JSON.stringify(kept));
-  await fs.writeFile(path.join(dir, "config.json"), JSON.stringify({ sessionSharing: false }));
-  expect(await sharingNow(dir)).toEqual({ on: false, required: false, some: true });
-  await fs.writeFile(path.join(dir, "runner", "sharing.json"), JSON.stringify({ [OFFICE]: { default: false, required: true } }));
-  expect(await sharingNow(dir)).toEqual({ on: false, required: true, some: false });
 });

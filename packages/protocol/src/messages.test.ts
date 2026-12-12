@@ -1301,6 +1301,18 @@ test("an edit, a read or a command in another repo carries that repo, and whethe
   expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, edits: [{ ...edit, project: { id: "", name: "x" } }] } })).toMatchObject({ ok: false, kind: "invalid" });
 });
 
+test("an edit or a read carries either its path, or its key and its own name (isoplan-app#480)", () => {
+  const keyed = { agent: worker.id, key: "0123456789abcdef0123456789abcdef", name: "api.ts", at };
+  const doing = { kind: "write" as const, name: "api.ts", since: at };
+  const ok = { ...facts, agents: [lead, { ...worker, doing }], edits: [keyed], reads: [keyed] };
+  expect(parseDataLayerMessage({ ...valid.full, facts: ok })).toEqual({ ok: true, message: { ...valid.full, facts: ok } });
+  for (const wrong of [{ name: undefined }, { key: undefined }, { key: "0123456789ABCDEF0123456789ABCDEF" }, { key: "0123" }, { name: "src/api.ts" }]) {
+    expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, edits: [{ ...keyed, ...wrong }] } })).toMatchObject({ ok: false, kind: "invalid" });
+  }
+  expect(parseOfficeServerMessage({ ...valid.welcome, fileKeys: true })).toMatchObject({ ok: true });
+  expect(parseOfficeServerMessage({ ...valid.conflict, file: "a.ts", key: keyed.key, text: "Another agent edited {file}." })).toMatchObject({ ok: true });
+});
+
 describe("workflows", () => {
   const workflow: WorkflowFact = {
     id: "wf_66acbd07-57e",
