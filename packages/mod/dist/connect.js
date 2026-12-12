@@ -66,7 +66,6 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
-	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -5767,6 +5766,9 @@ const Elsewhere = {
 	project: ProjectSchema.optional(),
 	away: boolean().optional()
 };
+const FileKeyHex = string().regex(new RegExp(`^[0-9a-f]{32}$`), `32 lower-case hex characters`);
+/** A file's own name: the last segment of its path, as written, with no `/`. */
+const FileName = string().min(1).max(500).refine((name) => !name.includes("/"), "the file's own name, with no `/`");
 const SessionFactSchema = object({
 	id: string().min(1),
 	source: SourceSchema,
@@ -5821,6 +5823,7 @@ const AgentFactSchema = object({
 			"talk"
 		]),
 		file: string().optional(),
+		name: FileName.optional(),
 		since: Time$1,
 		...Elsewhere
 	}).nullable(),
@@ -5878,16 +5881,34 @@ const WorkflowFactSchema = object({
 	extra: Extra
 });
 /**
-* An edit or a read: `file` is relative to its repo's root, with forward slashes. One is known by
-* its agent, file and project, so one agent's README.md at home and in another repo are two.
+* An edit or a read, in one of two forms. The path form (`file`, relative to its repo's root, with
+* forward slashes) only comes from a data layer before isoplan-app#480. The key form keeps the path
+* on the machine: `key` is the file's key and `name` its own name, for the floor. A data layer
+* sends the key form only to a server whose `welcome` says `fileKeys`, and to any other server no
+* file facts at all. A data layer's own facts, before they leave the machine, carry both.
+*
+* A file's key is the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with the
+* repo's root commit SHA as the key (`git rev-list --max-parents=0 HEAD`; the lowest when there
+* are several) and the file's repo-relative path, with forward slashes and lower-cased, as the
+* message. Every clone of a repo has the same root commit, so every teammate's data layer gives a
+* file the same key, and the office server, which never sees the root commit, can match keys but
+* can't turn one back into a path. A clone without its root commit (a shallow one) has no key, so
+* its data layer sends no file facts. A file in another repo (Elsewhere) is keyed with that
+* repo's root commit.
+*
+* One is known by its agent, key (or file) and project, so one agent's README.md at home and in
+* another repo are two.
 */
-const FileFactSchema = object({
+const FileFactFields = object({
 	agent: string().min(1),
-	file: string().min(1),
+	file: string().min(1).optional(),
+	key: FileKeyHex.optional(),
+	name: FileName.optional(),
 	at: Time$1,
 	...Elsewhere,
 	extra: Extra
 });
+const FileFactSchema = FileFactFields.refine((fact) => fact.file !== void 0 || fact.key !== void 0 && fact.name !== void 0, "either `file`, or `key` and `name`");
 /**
 * A folder or a glob in a repo (protocol 0.15.0), relative to the repo's root, with forward slashes:
 * `.` for the root itself, or named parts (`packages/server`, `docs/adr/*.md`) with no empty, `.` or
@@ -6061,14 +6082,15 @@ const FactUpsertSchema = object({
 	workflows: array(WorkflowFactSchema).optional(),
 	areas: array(AreaFactSchema).optional()
 });
-const FileKey = FileFactSchema.pick({
+const FileKey = FileFactFields.pick({
 	agent: true,
 	file: true,
+	key: true,
 	project: true
 });
 /**
-* The keys of records that went away: an agent by its id, an edit or read by agent, file and
-* project (absent for the session's own), a
+* The keys of records that went away: an agent by its id, an edit or read by agent, key (or file,
+* from a data layer before isoplan-app#480) and project (absent for the session's own), a
 * wait by waiter and on, a report by its agent, a question or a workflow by its id. The session itself goes with
 * the connection. `questionOutcomes`: how each question in `questions` ended, by its id: `answered`,
 * in the terminal or from the floor, or `abandoned`, with no answer (interrupted, or a new prompt
@@ -9263,12 +9285,19 @@ const RepairMessageSchema = object({
 	v: Version,
 	reason: string().optional()
 });
-/** A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result. */
+/**
+* A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result.
+* With `key` (isoplan-app#480), from a server that reads file facts by key: `file` is the file's own
+* name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
+* `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
+* path it knows and the server never had.
+*/
 const ConflictMessageSchema = object({
 	type: literal("conflict"),
 	v: Version,
 	agent: string().min(1),
 	file: string().min(1),
+	key: string().min(1).optional(),
 	text: string().min(1)
 });
 /**
@@ -9282,7 +9311,8 @@ const ConflictMessageSchema = object({
 const WelcomeMessageSchema = object({
 	type: literal("welcome"),
 	v: Version,
-	projects: array(string().min(1))
+	projects: array(string().min(1)),
+	fileKeys: literal(true).optional()
 });
 /** Something the data layer should show. */
 const ErrorMessageSchema = object({

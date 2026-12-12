@@ -5723,6 +5723,9 @@ const Elsewhere = {
 	project: ProjectSchema.optional(),
 	away: boolean().optional()
 };
+const FileKeyHex = string().regex(new RegExp(`^[0-9a-f]{32}$`), `32 lower-case hex characters`);
+/** A file's own name: the last segment of its path, as written, with no `/`. */
+const FileName = string().min(1).max(500).refine((name) => !name.includes("/"), "the file's own name, with no `/`");
 const SessionFactSchema = object({
 	id: string().min(1),
 	source: SourceSchema,
@@ -5777,6 +5780,7 @@ const AgentFactSchema = object({
 			"talk"
 		]),
 		file: string().optional(),
+		name: FileName.optional(),
 		since: Time$1,
 		...Elsewhere
 	}).nullable(),
@@ -5834,16 +5838,34 @@ const WorkflowFactSchema = object({
 	extra: Extra
 });
 /**
-* An edit or a read: `file` is relative to its repo's root, with forward slashes. One is known by
-* its agent, file and project, so one agent's README.md at home and in another repo are two.
+* An edit or a read, in one of two forms. The path form (`file`, relative to its repo's root, with
+* forward slashes) only comes from a data layer before isoplan-app#480. The key form keeps the path
+* on the machine: `key` is the file's key and `name` its own name, for the floor. A data layer
+* sends the key form only to a server whose `welcome` says `fileKeys`, and to any other server no
+* file facts at all. A data layer's own facts, before they leave the machine, carry both.
+*
+* A file's key is the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with the
+* repo's root commit SHA as the key (`git rev-list --max-parents=0 HEAD`; the lowest when there
+* are several) and the file's repo-relative path, with forward slashes and lower-cased, as the
+* message. Every clone of a repo has the same root commit, so every teammate's data layer gives a
+* file the same key, and the office server, which never sees the root commit, can match keys but
+* can't turn one back into a path. A clone without its root commit (a shallow one) has no key, so
+* its data layer sends no file facts. A file in another repo (Elsewhere) is keyed with that
+* repo's root commit.
+*
+* One is known by its agent, key (or file) and project, so one agent's README.md at home and in
+* another repo are two.
 */
-const FileFactSchema = object({
+const FileFactFields = object({
 	agent: string().min(1),
-	file: string().min(1),
+	file: string().min(1).optional(),
+	key: FileKeyHex.optional(),
+	name: FileName.optional(),
 	at: Time$1,
 	...Elsewhere,
 	extra: Extra
 });
+const FileFactSchema = FileFactFields.refine((fact) => fact.file !== void 0 || fact.key !== void 0 && fact.name !== void 0, "either `file`, or `key` and `name`");
 /**
 * A folder or a glob in a repo (protocol 0.15.0), relative to the repo's root, with forward slashes:
 * `.` for the root itself, or named parts (`packages/server`, `docs/adr/*.md`) with no empty, `.` or
@@ -6017,14 +6039,15 @@ const FactUpsertSchema = object({
 	workflows: array(WorkflowFactSchema).optional(),
 	areas: array(AreaFactSchema).optional()
 });
-const FileKey = FileFactSchema.pick({
+const FileKey = FileFactFields.pick({
 	agent: true,
 	file: true,
+	key: true,
 	project: true
 });
 /**
-* The keys of records that went away: an agent by its id, an edit or read by agent, file and
-* project (absent for the session's own), a
+* The keys of records that went away: an agent by its id, an edit or read by agent, key (or file,
+* from a data layer before isoplan-app#480) and project (absent for the session's own), a
 * wait by waiter and on, a report by its agent, a question or a workflow by its id. The session itself goes with
 * the connection. `questionOutcomes`: how each question in `questions` ended, by its id: `answered`,
 * in the terminal or from the floor, or `abandoned`, with no answer (interrupted, or a new prompt
@@ -9380,12 +9403,19 @@ const RepairMessageSchema = object({
 	v: Version,
 	reason: string().optional()
 });
-/** A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result. */
+/**
+* A note for the later editor of `file`, which the data layer adds to `agent`'s next tool result.
+* With `key` (isoplan-app#480), from a server that reads file facts by key: `file` is the file's own
+* name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
+* `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
+* path it knows and the server never had.
+*/
 const ConflictMessageSchema = object({
 	type: literal$1("conflict"),
 	v: Version,
 	agent: string().min(1),
 	file: string().min(1),
+	key: string().min(1).optional(),
 	text: string().min(1)
 });
 /**
@@ -9399,7 +9429,8 @@ const ConflictMessageSchema = object({
 const WelcomeMessageSchema = object({
 	type: literal$1("welcome"),
 	v: Version,
-	projects: array(string().min(1))
+	projects: array(string().min(1)),
+	fileKeys: literal$1(true).optional()
 });
 /** Something the data layer should show. */
 const ErrorMessageSchema = object({
@@ -11502,7 +11533,6 @@ const FLOORS = /* @__PURE__ */ new Map([
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
 function fits(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
-	if (key === "sessionSharing") return value === null || typeof value === "boolean";
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
 		if (ZERO_OFF.has(key) && value === 0) return true;
@@ -13038,11 +13068,11 @@ function diffFacts(before, after, answered) {
 	if (agents.upsert.length) upsert.agents = agents.upsert;
 	if (agents.remove.length) remove.agents = agents.remove.map((a) => a.id);
 	for (const list of ["edits", "reads"]) {
-		const d = diff(before[list], after[list], (f) => key(f.agent, f.file, f.project?.id ?? ""));
+		const d = diff(before[list], after[list], (f) => key(f.agent, f.key ?? f.file ?? "", f.project?.id ?? ""));
 		if (d.upsert.length) upsert[list] = d.upsert;
-		if (d.remove.length) remove[list] = d.remove.map(({ agent, file, project }) => ({
+		if (d.remove.length) remove[list] = d.remove.map(({ agent, file, key, project }) => ({
 			agent,
-			file,
+			...key !== void 0 ? { key } : { file },
 			...project ? { project } : {}
 		}));
 	}
@@ -13132,7 +13162,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 	let refusedFor = null;
 	let isTaken = false;
 	let refusals = 0;
-	let projects = null;
+	let welcome = null;
 	let stable = null;
 	const contained = (fn) => (...args) => {
 		if (!onError) return fn(...args);
@@ -13193,7 +13223,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			failures = 0;
 			isOpen = true;
 			seq = 0;
-			projects = null;
+			welcome = null;
 			stable = setTimeout(() => refusals = 0, STABLE_MS$1);
 			const said = typeof hello === "function" ? hello() : hello;
 			send(token ? {
@@ -13227,7 +13257,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		socket = null;
 		isOpen = false;
 		onClose?.();
-		projects = null;
+		welcome = null;
 		sent = null;
 		if (pacing) clearTimeout(pacing);
 		pacing = null;
@@ -13287,7 +13317,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 	}
 	function sendFull() {
 		if (!latest) return;
-		const facts = filter(latest, projects);
+		const facts = filter(latest, welcome);
 		send({
 			type: "full",
 			v: 1,
@@ -13300,7 +13330,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 	function flush() {
 		pacing = null;
 		if (!isOpen || !latest || !sent) return;
-		const facts = filter(latest, projects);
+		const facts = filter(latest, welcome);
 		const changed = diffFacts(sent, facts, answered);
 		if (!changed) return;
 		const wait = sentAt + minIntervalMs - Date.now();
@@ -13340,7 +13370,10 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		}
 		const message = parsed.message;
 		if (message.type === "welcome") {
-			projects = new Set(message.projects.map((p) => p.toLowerCase()));
+			welcome = {
+				projects: new Set(message.projects.map((p) => p.toLowerCase())),
+				fileKeys: message.fileKeys === true
+			};
 			if (!pacing) flush();
 		} else if (message.type === "repair") {
 			if (pacing) clearTimeout(pacing);
@@ -13362,7 +13395,11 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		} else if (message.type === "error" && message.code === "forged-hello") {
 			isTaken = true;
 			emit(message);
-		} else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
+		} else if (message.type === "conflict" && message.key !== void 0) emit({
+			...message,
+			text: message.text.replaceAll("{file}", pathOf(latest, message.agent, message.key) ?? message.file)
+		});
+		else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
 			emit(message);
 			if (message.type === "error" && message.code === "not-wanted") {
 				isUnwanted = true;
@@ -13400,7 +13437,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			send(message);
 			return true;
 		},
-		projects: () => projects,
+		projects: () => welcome?.projects ?? null,
 		close() {
 			isClosed = true;
 			if (pacing) clearTimeout(pacing);
@@ -13410,6 +13447,12 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 			socket?.close();
 		}
 	};
+}
+function pathOf(facts, agent, key) {
+	let latest = null;
+	for (const edit of facts?.edits ?? []) if (edit.agent === agent && edit.key === key && edit.file !== void 0 && (!latest || edit.at > latest.at)) latest = edit;
+	if (!latest) return null;
+	return latest.project ? `${latest.project.name}/${latest.file}` : latest.file;
 }
 //#endregion
 //#region src/runner/approved-list-cue.ts
@@ -13490,6 +13533,10 @@ const isEntry = (e) => {
 	].every((k) => Number.isFinite(o.usage[k]));
 };
 //#endregion
+//#region src/data-layer/file-key.ts
+/** `path` relative to its repo's root, with forward slashes; `rootCommit` that repo's root commit SHA. */
+const fileKey = (rootCommit, path) => createHmac("sha256", rootCommit).update(path.replace(/\\/g, "/").toLowerCase()).digest("hex").slice(0, 32);
+//#endregion
 //#region src/data-layer/attribution.ts
 /** How long what a folder is (there or not, where its links lead) is believed. */
 const CACHE_MS = 1e4;
@@ -13499,7 +13546,7 @@ const attributionCache = () => ({
 	real: /* @__PURE__ */ new Map()
 });
 /** One pass's: what folders are is remembered across passes in `cache`. */
-function createAttribution({ folder, where: home, resolve, projectOf, stat, realpath, cache, now }) {
+function createAttribution({ folder, where: home, resolve, projectOf, rootCommit, stat, realpath, cache, now }) {
 	const homeProject = home ? Promise.resolve(projectOf(home)) : null;
 	const remember = (map, p, look) => {
 		const key = pathKey(p);
@@ -13553,12 +13600,20 @@ function createAttribution({ folder, where: home, resolve, projectOf, stat, real
 		async file(path) {
 			const { real: p, where } = await locate(path, false);
 			const file = where && relativeTo(where.toplevel, p);
-			if (where && file) return {
-				file,
-				...await elsewhere(where, p)
-			};
+			if (where && file) {
+				const root = await rootCommit(where);
+				return {
+					file,
+					...root !== null && { key: fileKey(root, file) },
+					name: nameOf$4(file),
+					...await elsewhere(where, p)
+				};
+			}
 			const own = !home && relativeTo(await homeFolder, p);
-			return own ? { file: own } : null;
+			return own ? {
+				file: own,
+				name: nameOf$4(own)
+			} : null;
 		},
 		async dir(dir) {
 			const { real: d, where } = await locate(dir, true);
@@ -13577,37 +13632,64 @@ function createAttribution({ folder, where: home, resolve, projectOf, stat, real
 		}
 	};
 }
+const nameOf$4 = (file) => file.slice(file.lastIndexOf("/") + 1);
 /**
-* The facts as they may leave the machine: a file, command, area or subagent's checkout in another repo
-* only when `projects`, the office's from the server's welcome, holds that repo. Without a welcome
-* (an older server, or none yet on this connection) none of them leave. `checkouts` names the
-* project of each subagent whose worktree is another repo's, by agent id.
+* The facts as they may leave the machine: a file, command, area or subagent's checkout in another
+* repo only when the welcome's projects hold that repo. Without a welcome (an older server, or none
+* yet on this connection) none of them leave. An edit or read leaves only to a server that reads
+* them by key, by its key and name, never its path; to any other server none does, and `doing`
+* names no file. `checkouts` names the project of each subagent whose worktree is another repo's,
+* by agent id. Checkouts leave with the home folder `home` written as `~`, with forward slashes.
 */
-function forOffice(facts, projects, checkouts = {}) {
-	const held = (id) => projects !== null && projects.has(id.toLowerCase());
+function forOffice(facts, welcome, home, checkouts = {}) {
+	const held = (id) => welcome !== null && welcome.projects.has(id.toLowerCase());
 	const ok = (p) => !p || held(p.id);
-	const files = (list) => list.every((f) => ok(f.project)) ? list : list.filter((f) => ok(f.project));
+	const keyed = !!welcome?.fileKeys;
+	const files = (list) => keyed ? list.flatMap(({ file: _file, ...f }) => f.key !== void 0 && ok(f.project) ? [f] : []) : [];
+	const tilde = (checkout) => checkout && homeAsTilde(checkout, home);
+	const { checkout, ...session } = facts.session;
 	return {
 		...facts,
+		session: checkout === void 0 ? session : {
+			...session,
+			checkout: tilde(checkout)
+		},
 		agents: facts.agents.map((a) => {
-			let out = a.doing && !ok(a.doing.project) ? {
-				...a,
-				doing: {
-					kind: a.doing.kind,
-					since: a.doing.since
-				}
-			} : a;
+			let out = a;
+			if (a.doing) {
+				const { file: _file, name, ...doing } = a.doing;
+				out = {
+					...a,
+					doing: !ok(a.doing.project) ? {
+						kind: doing.kind,
+						since: doing.since
+					} : keyed && name !== void 0 ? {
+						...doing,
+						name
+					} : doing
+				};
+			}
 			const elsewhere = Object.hasOwn(checkouts, a.id) ? checkouts[a.id] : null;
 			if (elsewhere !== null && !held(elsewhere) && (out.checkout !== void 0 || out.branch !== void 0)) {
 				const { checkout: _c, branch: _b, ...rest } = out;
 				out = rest;
 			}
-			return out;
+			return out.checkout === void 0 ? out : {
+				...out,
+				checkout: tilde(out.checkout)
+			};
 		}),
 		edits: files(facts.edits),
 		reads: files(facts.reads),
 		...facts.areas && { areas: facts.areas.every((a) => ok(a.project)) ? facts.areas : facts.areas.filter((a) => ok(a.project)) }
 	};
+}
+/** `path` with forward slashes, and the home folder `home` at its start written as `~` (compared as paths are, case-insensitively on Windows). */
+function homeAsTilde(path, home) {
+	const slashed = path.replace(/\\/g, "/");
+	if (pathKey(slashed) === pathKey(home)) return "~";
+	const rest = relativeTo(home, slashed);
+	return rest === null ? slashed : `~/${rest}`;
 }
 //#endregion
 //#region src/runner/scan.ts
@@ -14873,7 +14955,7 @@ function createClaudeCode(io) {
 	const runs = createWorkflowReader(io);
 	const areaStates = /* @__PURE__ */ new Map();
 	let used = /* @__PURE__ */ new Set();
-	async function read({ sessionId, cwd, now, config, resolve, projectOf, corrected }) {
+	async function read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null, corrected }) {
 		used = /* @__PURE__ */ new Set();
 		runs.begin();
 		const errors = {
@@ -14924,6 +15006,7 @@ function createClaudeCode(io) {
 				where: workspace ? null : home ?? where,
 				resolve,
 				projectOf,
+				rootCommit,
 				stat: (p) => io.stat(p),
 				realpath: (p) => io.realpath ? io.realpath(p) : p,
 				cache: places,
@@ -15806,9 +15889,10 @@ async function doingOf(st, place, fallbackMs, config) {
 	const t = st.lastTool;
 	const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : void 0);
 	if (!t || !kind) return null;
+	const { key: _key, ...shown } = (t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null) ?? {};
 	return {
 		kind,
-		...t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null,
+		...shown,
 		since: iso$5(t.at, fallbackMs)
 	};
 }
@@ -17446,24 +17530,8 @@ const bare = (session) => session.replace(/^claude-code:/, "");
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 const codeKey = (code) => code.replace("-", "").toUpperCase();
 async function openSessionSharing(o) {
-	const kept = await readJson$3(o.file) ?? {};
 	const handovers = /* @__PURE__ */ new Map();
 	const reminders = await readJson$3(o.remindersFile) ?? {};
-	const old = /* @__PURE__ */ new Set();
-	const waits = /* @__PURE__ */ new Map();
-	const stopWaiting = (server) => (clearTimeout(waits.get(server)), waits.delete(server));
-	const isOld = (server) => {
-		waits.delete(server);
-		if (kept[server]) {
-			delete kept[server];
-			save();
-		}
-		if (old.has(server)) return;
-		old.add(server);
-		o.log(`${server} didn't say session-sharing within ${o.oldServerMs ?? 5e3} ms of the runner's hello, so it is taken for a server from before session sharing, and gets sessions as before unless config.json says off`);
-	};
-	let saving = Promise.resolve();
-	const save = () => saving = saving.then(() => writeAtomically(o.file, `${JSON.stringify(kept, null, 2)}\n`).catch((err) => o.log(`session sharing couldn't be kept in ${o.file}: ${err.message}`)));
 	const rejectionsShown = /* @__PURE__ */ new Set();
 	const showRejections = (server) => {
 		for (const r of handovers.get(server)?.rejected ?? []) {
@@ -17579,43 +17647,7 @@ async function openSessionSharing(o) {
 				changes++;
 				for (const session of o.hooked()) tell(session, server);
 				showRejections(server);
-				return;
 			}
-			stopWaiting(server);
-			old.delete(server);
-			const before = kept[server];
-			const requiredRepos = (message.requiredRepos ?? []).map((r) => r.toLowerCase()).sort();
-			if (before?.default !== message.default || before.required !== message.required || (before.requiredRepos ?? []).join("\n") !== requiredRepos.join("\n")) {
-				kept[server] = {
-					default: message.default,
-					required: message.required,
-					...requiredRepos.length && { requiredRepos }
-				};
-				save();
-			}
-			if (message.set !== void 0) o.choose(message.set).then(() => o.log(`session sharing turned ${message.set ? "on" : "off"} on this computer from the floor`), (err) => o.log(`session sharing couldn't be written to config.json: ${err.message}`));
-		},
-		linked(server) {
-			if (waits.has(server)) return;
-			const wait = setTimeout(() => isOld(server), o.oldServerMs ?? 5e3);
-			wait.unref?.();
-			waits.set(server, wait);
-		},
-		unreadable(server, type) {
-			if (type !== "session-sharing") return;
-			stopWaiting(server);
-			old.delete(server);
-			o.log(`${server} sent a session-sharing this runner can't read, so sessions it hasn't said it takes stay held: update the Isoplan plugin`);
-		},
-		unlinked(server) {
-			stopWaiting(server);
-		},
-		shares(server, chosen, projects) {
-			const office = kept[server];
-			if (!office) return old.has(server) ? chosen ?? true : null;
-			const required = office.requiredRepos ?? [];
-			const requiredHere = projects ? projects.some((p) => required.includes(p.toLowerCase())) : required.length > 0;
-			return office.required || requiredHere || (chosen ?? office.default);
 		},
 		askableUntil(session, askableDays) {
 			let until = null;
@@ -17693,13 +17725,6 @@ async function writeAtomically(file, text) {
 		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
 	}
-}
-/** Writes `sessionSharing` into the config.json at `file`, keeping everything else in it. */
-async function writeSessionSharing(file, on) {
-	const text = await fs$1.readFile(file, "utf8").catch((err) => err.code === "ENOENT" ? "{}" : Promise.reject(err));
-	const config = JSON.parse(text.replace(/^\uFEFF/, ""));
-	config.sessionSharing = on;
-	await writeAtomically(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 //#endregion
 //#region src/runner/repo-folders.ts
@@ -22574,14 +22599,19 @@ function createDriver(o) {
 		foldersOut = count(foldersOut.then(async () => {
 			const office = offices.get(server);
 			if (!office || !policies.has(server)) return;
-			const repos = await office.repoFolders();
+			const found = await office.repoFolders();
 			if (!policies.has(server)) return;
+			const home = os.homedir();
+			const repos = found.map((r) => ({
+				...r,
+				folders: r.folders.map((f) => homeAsTilde(f, home))
+			}));
 			const said = JSON.stringify(repos);
 			if (!again && listed.get(server)?.said === said) return;
 			listed.set(server, {
 				said,
-				repos: new Map(repos.map((r) => [r.project, {
-					folders: new Map(r.folders.map((f) => [pathKey(f), f])),
+				repos: new Map(found.map((r) => [r.project, {
+					folders: new Map(r.folders.map((f) => [pathKey(homeAsTilde(f, home)), f])),
 					branches: new Set(r.branches ?? [])
 				}]))
 			});
@@ -23494,13 +23524,14 @@ const TITLE_SYSTEM = "You name coding sessions for a floor plan of a team's work
 function titleInputs(facts) {
 	const subs = facts.agents.filter((a) => a.startedBy !== null);
 	const files = /* @__PURE__ */ new Map();
-	for (const e of facts.edits) {
-		const hit = files.get(e.file.toLowerCase());
-		if (!hit) files.set(e.file.toLowerCase(), {
-			file: e.file,
-			at: e.at
+	for (const { file, at } of facts.edits) {
+		if (file === void 0) continue;
+		const hit = files.get(file.toLowerCase());
+		if (!hit) files.set(file.toLowerCase(), {
+			file,
+			at
 		});
-		else if (e.at > hit.at) hit.at = e.at;
+		else if (at > hit.at) hit.at = at;
 	}
 	const tasks = subs.filter((a) => a.task).sort((a, b) => cmp(b.lastActive, a.lastActive));
 	return {
@@ -25644,6 +25675,66 @@ function detachedStop({ now, lastActive, idleMinutes, downSince }) {
 	return null;
 }
 //#endregion
+//#region src/data-layer/root-commit.ts
+/** The root commit of the repo `dir` is in; null when it has none to go by, and whether that is because it is shallow. */
+async function rootCommitOf(run, dir) {
+	const ask = (argv) => Promise.resolve(run(["git", ...argv], { cwd: dir })).catch(() => null);
+	const shallow = await ask(["rev-parse", "--is-shallow-repository"]);
+	if (!shallow || shallow.code !== 0 || shallow.stdout.trim() !== "false") return {
+		root: null,
+		shallow: shallow?.code === 0 && shallow.stdout.trim() === "true"
+	};
+	const roots = await ask([
+		"rev-list",
+		"--max-parents=0",
+		"HEAD"
+	]);
+	if (!roots || roots.code !== 0) return {
+		root: null,
+		shallow: false
+	};
+	return {
+		root: roots.stdout.split(/\r?\n/).map((s) => s.trim().toLowerCase()).filter((s) => /^[0-9a-f]{40,64}$/.test(s)).sort()[0] ?? null,
+		shallow: false
+	};
+}
+/** Keep one for the life of the data layer. `log` hears once per repo that a shallow clone sends no file facts. */
+function createRootCommits(run, log) {
+	const known = /* @__PURE__ */ new Map();
+	const said = /* @__PURE__ */ new Set();
+	return { of(where, now, maxAgeMs) {
+		const key = pathKey(where.commonDir || where.toplevel);
+		const hit = known.get(key);
+		if (hit && now - hit.at <= maxAgeMs) return hit.value;
+		if (hit) {
+			const again = hit.value.then((root) => root ?? look());
+			known.set(key, {
+				at: now,
+				value: again
+			});
+			return again;
+		}
+		const value = look();
+		known.set(key, {
+			at: now,
+			value
+		});
+		return value;
+		async function look() {
+			if (!run || !where.commonDir) return null;
+			const { root, shallow } = await rootCommitOf(run, where.toplevel).catch(() => ({
+				root: null,
+				shallow: false
+			}));
+			if (shallow && !said.has(key)) {
+				said.add(key);
+				log(`${where.toplevel} is a shallow clone, which has no root commit to key its files by, so no edits or reads of it are sent`);
+			}
+			return root;
+		}
+	} };
+}
+//#endregion
 //#region src/data-layer/owner-answers.ts
 const TAKEN_WAIT_MS = 1e4;
 const POLL_MS = 100;
@@ -25947,6 +26038,10 @@ async function reporting(o, c) {
 	const git = createGit(io);
 	const projects = /* @__PURE__ */ new Map();
 	const names = askingRemoteNames(claudeDir);
+	const roots = createRootCommits(io.run, (text) => o.emit({
+		type: "log",
+		text
+	}));
 	const source = createClaudeCode({
 		...io,
 		claudeDir,
@@ -26146,7 +26241,7 @@ async function reporting(o, c) {
 			run.unwanted = !hooked;
 			run.gate.notWanted();
 		}),
-		filter: (f, projects) => forOffice(candidates?.workspace ? inRepos(f) : f, projects, checkouts),
+		filter: (f, welcome) => forOffice(candidates?.workspace ? inRepos(f) : f, welcome, os.homedir(), checkouts),
 		onError: c.fail,
 		answered: c.guard((id) => answered(id), false),
 		onMessage: c.guard((message) => {
@@ -26429,40 +26524,10 @@ async function reporting(o, c) {
 		clearTimeout(slow);
 		for (const run of runs) apply(run);
 		gatedOn = lists();
-		const ids = homes.map((p) => p.id.toLowerCase());
-		const homed = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-		const shares = new Map(homed.map((r) => [r, o.sharing ? o.sharing(r.office, config, ids) : true]));
-		const taking = homed.filter((r) => shares.get(r) === true);
-		const unheard = homed.some((r) => shares.get(r) === null);
-		for (const run of runs) {
-			const off = shares.get(run) === false;
-			if (off && !run.notShared) {
-				if (run.gate.current()) run.gate.drop();
-				run.emit({
-					type: "status",
-					server: run.office.server,
-					label: run.office.label,
-					state: "not-shared"
-				});
-				emit({
-					type: "log",
-					text: `session sharing is off for ${run.office.server}, so nothing of this session is sent to it`
-				});
-			} else if (!off && run.notShared && shares.has(run)) run.emit({
-				type: "status",
-				server: run.office.server,
-				label: run.office.label,
-				state: "waiting"
-			});
-			run.notShared = off;
-		}
-		pending = runs.some((r) => !r.known) || unheard;
+		const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
+		pending = runs.some((r) => !r.known);
 		dormant = taking.length ? null : pending ? "no-list" : runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved";
 		if (!taking.length) {
-			if (!hooked && homed.length && !unheard) {
-				stopping("session sharing is off for the offices that take it, so nothing of it is sent");
-				break;
-			}
 			if (!hooked && dormant === "not-approved") {
 				notApproved = candidates.projects.map((p) => p.id.toLowerCase());
 				stopping(`no office this reports to takes ${notApproved.join(", ") || cwd}, so it holds off until one does`);
@@ -26480,6 +26545,7 @@ async function reporting(o, c) {
 			}
 			continue;
 		}
+		const rootCommit = (where) => roots.of(where, now, gitOpts.maxAgeMs);
 		const read = await source.read({
 			sessionId,
 			cwd,
@@ -26487,6 +26553,7 @@ async function reporting(o, c) {
 			config,
 			resolve,
 			projectOf: projectOfRepo,
+			rootCommit,
 			...o.corrected && { corrected: c.guard(o.corrected, null) }
 		}).catch((err) => ({
 			facts: null,
@@ -40336,7 +40403,6 @@ async function worker() {
 		onEmail: (server, email) => status.email(server, email),
 		log
 	});
-	const sharedWith = (office, now, projects) => sharing.shares(office.server, now.sessionSharing, projects);
 	for (const office of answering) shared(office, first);
 	const paths = {
 		claudeDir,
@@ -40367,7 +40433,6 @@ async function worker() {
 		log
 	});
 	const sharing = await openSessionSharing({
-		file: path.join(isoplanDir, "runner", "sharing.json"),
 		remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
 		hooked: () => (pipe?.all() ?? []).map((h) => ({
 			session: h.session,
@@ -40377,23 +40442,12 @@ async function worker() {
 			send: (line) => h.send(line)
 		})),
 		projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
-		choose: (on) => writeSessionSharing(path.join(isoplanDir, "config.json"), on),
 		send: (server, message) => {
 			const index = answering.findIndex((office) => office.server === server);
 			return index >= 0 && live(index)(message);
 		},
 		log
 	});
-	let chosenSharing = first.sessionSharing;
-	setInterval(() => void config().then((c) => {
-		if (c.sessionSharing === chosenSharing) return;
-		chosenSharing = c.sessionSharing;
-		answering.forEach((_, index) => live(index)({
-			type: "session-sharing-choice",
-			v: 1,
-			on: chosenSharing
-		}));
-	}, () => {}), 2e3).unref();
 	const git = createRunGit();
 	const gitMs = async () => (await settings()).gitTimeoutSeconds * 1e3;
 	const takeInSession = createTakeInSession({
@@ -40410,7 +40464,6 @@ async function worker() {
 		},
 		log
 	});
-	const sharesNone = () => answering.length > 0 && answering.every((o) => sharing.shares(o.server, chosenSharing) === false);
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
@@ -40501,7 +40554,7 @@ async function worker() {
 		isOff,
 		log,
 		patterns: errorPatterns,
-		ignored: (id, cwd) => sharesNone() || expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
+		ignored: (id, cwd) => expertIgnored(expertsDir, () => experts, clones.folders)(id, cwd) || employeeIgnored(employeesDir, () => employees, clones.folder)(id, cwd),
 		hooked: (id) => pipe?.hooked(id) ?? null,
 		removedFile: path.join(isoplanDir, "runner", "removed.json"),
 		held: (id, hooks) => {
@@ -40549,7 +40602,6 @@ async function worker() {
 					},
 					closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
 					shared,
-					sharing: sharedWith,
 					titled,
 					...expertCreationSuggestionSignals
 				}).finally(() => pairLinks.ended(sessionId, hooks.send));
@@ -40563,7 +40615,6 @@ async function worker() {
 					notWanted,
 					isOff: () => isOff(cwd),
 					shared,
-					sharing: sharedWith,
 					titled,
 					...expertCreationSuggestionSignals
 				});
@@ -41297,7 +41348,6 @@ async function worker() {
 				onMessage: (message) => runner.take(message),
 				onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
 				onSharing: (message) => sharing.take(office.server, message),
-				onUnreadable: (type) => sharing.unreadable(office.server, type),
 				onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
 				onExpertCreationSuggestionMessages: (message) => {
 					if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();
@@ -41305,7 +41355,6 @@ async function worker() {
 				},
 				onOpen: () => {
 					status.opened(office.server);
-					sharing.linked(office.server);
 					drive.linked(office.server);
 					records.onOpen();
 					learned.onOpen();
@@ -41314,7 +41363,7 @@ async function worker() {
 					expertCreationSuggestions.linked(answering.indexOf(office));
 					readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
 				},
-				onClose: () => (status.closed(office.server), sharing.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+				onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
 				onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
 				onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
 				hello: () => ({
@@ -41334,7 +41383,7 @@ async function worker() {
 					sharesWhatExpertInstancesLearn: true,
 					employees: true,
 					employeeBuilder: true,
-					sessionSharing: chosenSharing
+					sessionSharing: true
 				})
 			});
 		},
