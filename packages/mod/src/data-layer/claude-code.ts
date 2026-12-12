@@ -114,6 +114,8 @@ export interface ReadInput {
   resolve: (dir: string) => Promise<Where | null>;
   /** The project a repo is (the caller caches it), for an edit or command that lands in another repo. */
   projectOf: (where: Where) => MaybePromise<Project>;
+  /** A repo's root commit, which its files' keys are made with (the caller caches it); without it, no file has a key. */
+  rootCommit?: (where: Where) => MaybePromise<string | null>;
   /**
    * Whether the person's message `text` (its line's `key`), sent after the agent's turn that ended
    * with `reply`, tells the agent it was wrong: a local model's word, or null while there is none
@@ -182,7 +184,7 @@ export function createClaudeCode(io: SourceIo) {
   const areaStates = new Map<string, AreaSource>();
   let used = new Set<string>(); // the cache keys this pass has used
 
-  async function read({ sessionId, cwd, now, config, resolve, projectOf, corrected }: ReadInput): Promise<SourceRead> {
+  async function read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null, corrected }: ReadInput): Promise<SourceRead> {
     used = new Set();
     runs.begin();
     const errors = { count: 0, first: null as string | null };
@@ -222,6 +224,7 @@ export function createClaudeCode(io: SourceIo) {
         where: workspace ? null : (home ?? where),
         resolve,
         projectOf,
+        rootCommit,
         stat: (p) => io.stat(p),
         realpath: (p) => (io.realpath ? io.realpath(p) : p),
         cache: places,
@@ -859,9 +862,9 @@ function iso(ms: number, fallback?: number): string {
   return new Date(Number.isFinite(ms) ? ms : fallback!).toISOString();
 }
 
-// Pushes { agent, file, at } to `list` for each file `touches` names by one of `tools`: the file
-// relative to the innermost worktree it is in, with that repo when it isn't the session's own
-// (attribution.ts), at its newest time, one per repo and file. In no repo: dropped. Whether it may
+// Pushes { agent, file, key, name, at } to `list` for each file `touches` names by one of `tools`: the
+// file relative to the innermost worktree it is in, its key and its own name, with that repo when it
+// isn't the session's own (attribution.ts), at its newest time, one per repo and file. In no repo: dropped. Whether it may
 // leave the machine is decided later (forOffice). Returns the touches still inside the window.
 async function addFiles(list: FileFact[], agent: string, touches: Touch[], tools: string[], now: number, config: Config, place: Attribution): Promise<Touch[]> {
   const since = now - config.touchedWindowMinutes * 60000;
@@ -1268,16 +1271,18 @@ function checkIns(name: string, input: Record<string, unknown>, writes: readonly
   return [...new Set(ids)].map((to) => ({ to, kind: "read" as const }));
 }
 
-// The agent's last tool call as { kind, file?, since }, the file relative to the worktree it is in,
-// with its repo when that isn't the session's, as for edits; in no repo the file is dropped. A
+// The agent's last tool call as { kind, file?, name?, since }, the file relative to the worktree it is
+// in, with its own name and its repo when that isn't the session's, as for edits (its key isn't
+// kept: the server matches edits, not what an agent is doing); in no repo the file is dropped. A
 // shell command with no file names the repo its programs ran in. A tool with no kind in DOING shows
 // as nothing; a shell tool's write shows as "write".
 async function doingOf(st: TranscriptState, place: Attribution, fallbackMs: number, config: Config): Promise<AgentFact["doing"]> {
   const t = st.lastTool;
   const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : undefined);
   if (!t || !kind) return null;
-  const placed = t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null;
-  return { kind, ...placed, since: iso(t.at, fallbackMs) };
+  const placed: Partial<Placed> | null = t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null;
+  const { key: _key, ...shown } = placed ?? {};
+  return { kind, ...shown, since: iso(t.at, fallbackMs) };
 }
 
 // Areas (see the top of this file).

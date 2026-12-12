@@ -3,7 +3,7 @@ import { PROTOCOL_VERSION, type ExpertInstanceStatesMessage, type Facts, type He
 import { afterEach, expect, test } from "vitest";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import type { DataLayerLine } from "../lines.js";
-import { forOffice } from "./attribution.js";
+import { forOffice, type Welcome } from "./attribution.js";
 import { createLink, type Link, type LinkOptions, type ServerAsk } from "./link.js";
 import type { Refusal } from "./pairing.js";
 
@@ -183,6 +183,25 @@ test("link: not-wanted is passed on, then the link waits and asks again only aft
   await new Promise((r) => setTimeout(r, 150)); // the fast backoff would have tried again by now
   expect(s.sockets.length).toBe(1);
   await until(() => s.sockets.length === 2);
+});
+
+test("link: a conflict note with a key names the file by the path of the agent's latest edit with that key, else by its name (isoplan-app#480)", async () => {
+  const s = await server();
+  const { link: l, lines } = link(s.url, { minIntervalMs: 0 });
+  const key = "0123456789abcdef0123456789abcdef";
+  const web = { id: "github.com/team/web", name: "web" };
+  const edit = (file: string, project?: typeof web) => ({ agent: "claude-code:s:lead", file, key, name: "a.md", at, ...(project && { project, away: true }) });
+  l.update({ ...facts("active"), edits: [edit("docs/a.md")] });
+  await until(() => s.got.length === 2);
+  const note = { type: "conflict", v: PROTOCOL_VERSION, agent: "claude-code:s:lead", file: "a.md", key, text: "Possible conflict: {file} was also edited 2m ago by Bea's lead" };
+  s.sockets[0]!.send(JSON.stringify(note));
+  await until(() => lines.length >= 3);
+  expect(lines[2]).toEqual({ ...note, text: "Possible conflict: docs/a.md was also edited 2m ago by Bea's lead" });
+  l.update({ ...facts("active"), edits: [edit("src/a.md", web)] });
+  s.sockets[0]!.send(JSON.stringify(note));
+  s.sockets[0]!.send(JSON.stringify({ ...note, key: "f".repeat(32) }));
+  await until(() => lines.length >= 5);
+  expect(lines.slice(3).map((x) => (x as { text?: string }).text)).toEqual(["Possible conflict: web/src/a.md was also edited 2m ago by Bea's lead", "Possible conflict: a.md was also edited 2m ago by Bea's lead"]);
 });
 
 test("link: a conflict note for an agent outside this session is not passed on", async () => {
@@ -413,23 +432,25 @@ test("link: a token that runs out on a link that stayed up is renewed and the li
   expect(lines.some((x) => x.type === "status" && x.state === "disconnected")).toBe(false);
 });
 
-test("link: another repo's edits go only after this connection's welcome, and a reconnect's full goes by the new connection's", async () => {
+test("link: edits go only after this connection's welcome says it reads keys, another repo's only once it names that repo, and a reconnect's full goes by the new connection's", async () => {
   const s = await server();
   const web = { id: "github.com/team/web", name: "web" };
-  const filter = (f: Facts, projects: ReadonlySet<string> | null) => forOffice(f, projects);
+  const filter = (f: Facts, welcome: Welcome | null) => forOffice(f, welcome, "/home/ada");
   const { link: l } = link(s.url, { minIntervalMs: 0, filter });
-  const away = { ...facts("active", ["a.md"]), edits: [{ agent: "claude-code:s:lead", file: "a.md", at: "2026-10-20T09:00:00.000Z" }, { agent: "claude-code:s:lead", file: "x.ts", at: "2026-10-20T09:00:00.000Z", project: web, away: true }] };
+  const edit = (file: string, key: string) => ({ agent: "claude-code:s:lead", file, key: key.repeat(32), name: file, at: "2026-10-20T09:00:00.000Z" });
+  const away = { ...facts("active"), edits: [edit("a.md", "a"), { ...edit("x.ts", "b"), project: web, away: true }] };
   l.update(away);
   await until(() => s.got.length === 2);
-  const edits = (m: { [key: string]: unknown }) => ((m.facts ?? m.upsert) as Facts).edits?.map((e) => e.file);
-  expect([l.projects(), edits(s.got[1]!)]).toEqual([null, ["a.md"]]);
-  s.sockets[0]!.send(JSON.stringify({ type: "welcome", v: PROTOCOL_VERSION, projects: ["GitHub.com/team/web"] }));
+  const edits = (m: { [key: string]: unknown }) => ((m.facts ?? m.upsert) as Facts).edits?.map((e) => e.file ?? e.name);
+  expect([l.projects(), edits(s.got[1]!)]).toEqual([null, []]);
+  s.sockets[0]!.send(JSON.stringify({ type: "welcome", v: PROTOCOL_VERSION, projects: ["GitHub.com/team/web"], fileKeys: true }));
   await until(() => s.got.length === 3);
-  expect([[...l.projects()!], s.got[2]!.type, edits(s.got[2]!)]).toEqual([["github.com/team/web"], "changes", ["x.ts"]]);
-  // A new connection has had no welcome: its full keeps the other repo's edit on the machine.
+  expect([[...l.projects()!], s.got[2]!.type, edits(s.got[2]!)]).toEqual([["github.com/team/web"], "changes", ["a.md", "x.ts"]]);
+  expect(JSON.stringify(s.got[2])).not.toContain('"file"');
+  // A new connection has had no welcome: its full keeps every edit on the machine.
   s.sockets[0]!.close();
   await until(() => s.got.filter((m) => m.type === "full").length === 2);
-  expect([l.projects(), edits(s.got.filter((m) => m.type === "full")[1]!)]).toEqual([null, ["a.md"]]);
+  expect([l.projects(), edits(s.got.filter((m) => m.type === "full")[1]!)]).toEqual([null, []]);
   l.close();
 });
 

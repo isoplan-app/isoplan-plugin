@@ -43,10 +43,12 @@ export function titleInputs(facts: Facts): TitleInputs {
   // The newest edits and tasks, when there are more than a prompt needs. Files match
   // case-insensitively, named by the first spelling seen.
   const files = new Map<string, { file: string; at: string }>(); // lower-cased file → newest
-  for (const e of facts.edits) {
-    const hit = files.get(e.file.toLowerCase());
-    if (!hit) files.set(e.file.toLowerCase(), { file: e.file, at: e.at });
-    else if (e.at > hit.at) hit.at = e.at;
+  // The facts here are this machine's own, which name every edit's file.
+  for (const { file, at } of facts.edits) {
+    if (file === undefined) continue;
+    const hit = files.get(file.toLowerCase());
+    if (!hit) files.set(file.toLowerCase(), { file, at });
+    else if (at > hit.at) hit.at = at;
   }
   const tasks = subs.filter((a) => a.task).sort((a, b) => cmp(b.lastActive, a.lastActive));
   return {

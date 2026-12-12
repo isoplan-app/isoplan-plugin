@@ -105,9 +105,3 @@ test("settings: a block is overridden key by key, each key that doesn't fit keep
   fs.writeFileSync(user, JSON.stringify({ expertCreationSuggestions: "off" }));
   expect(await loadSettings(nodeIo(), mod, user)).toEqual({ maxForks: 2, expertCreationSuggestions: { tokens: 30000, minutes: 10, draftModel: "haiku" } });
 });
-
-test("config: sessionSharing is the office's default (null) until the person chooses true or false (isoplan-app#466)", async () => {
-  expect(defaults.sessionSharing).toBeNull();
-  expect((await withUser({ sessionSharing: false })).sessionSharing).toBe(false);
-  expect((await withUser({ sessionSharing: "off" })).sessionSharing).toBeNull();
-});
