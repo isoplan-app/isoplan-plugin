@@ -6,13 +6,13 @@
 //   $.fs.read, or a file that can't be read, leaves the notes as the office wrote them.
 // - conflict_resolved is registered with the first conflict note, so a session that never gets one
 //   never lists it. A call is checked and answered with a short ack; nothing is sent anywhere.
-// - Its row is drawn as the notice: a round box filled with Isoplan blue for the theme, white text
-//   inside, the meter in its severity's colour. On mobile the box holds the engine's own row too,
+// - Its row is drawn as the notice: a round box with an Isoplan blue border and label, like the handover
+//   band, the words in the theme's own colour, the meter in its severity's colour. On mobile the box holds the engine's own row too,
 //   which makes it a card under that row. A call that failed, an input that isn't a report, and the
 //   expanded transcript (ctrl+o) get the engine's own row.
 
 import { BAND_LABEL, isoplanBlue } from "./band.js";
-import { CONFLICT_ACK, CONFLICT_PROMPT, CONFLICT_TOOL, CONFLICT_TOOL_DESCRIPTION, CONFLICT_TOOL_SCHEMA, conflictReport, meterText, NOTICE_TEXT_COLOR, noticeText, SEVERITY_METER } from "./conflict-notice.js";
+import { CONFLICT_ACK, CONFLICT_PROMPT, CONFLICT_TOOL, CONFLICT_TOOL_DESCRIPTION, CONFLICT_TOOL_SCHEMA, conflictReport, meterText, noticeText, SEVERITY_METER } from "./conflict-notice.js";
 import type { Host, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 let instructions: string | undefined; // prompts/conflict.md, once read
@@ -65,11 +65,11 @@ export async function conflictRow($: Host, e: RenderInput, next: (e: RenderInput
   const { report } = r;
   const { Box, Text } = $.ui.resolve(e);
   const blue = isoplanBlue(theme);
-  const white = (text: string, bold?: true) => Text({ color: NOTICE_TEXT_COLOR, ...(bold && { bold }), children: [text] });
+  const plain = (text: string) => Text({ children: [text] });
   const lines = [
-    Box({ key: "isoplan-conflict-headline", flexDirection: "row", flexWrap: "wrap", children: [white(BAND_LABEL, true), white(` · ${noticeText(report)} · `), Text({ color: SEVERITY_METER[report.severity].color, bold: true, children: [meterText(report.severity)] })] }),
-    white(report.summary),
+    Box({ key: "isoplan-conflict-headline", flexDirection: "row", flexWrap: "wrap", children: [Text({ color: blue, bold: true, children: [BAND_LABEL] }), plain(` · ${noticeText(report)} · `), Text({ color: SEVERITY_METER[report.severity].color, bold: true, children: [meterText(report.severity)] })] }),
+    plain(report.summary),
   ];
   const row = e.surface === "mobile" ? [await next(e)] : [];
-  return Box({ key: "isoplan-conflict", flexDirection: "column", borderStyle: "round", borderColor: blue, backgroundColor: blue, paddingX: 1, children: [...row, ...lines] });
+  return Box({ key: "isoplan-conflict", flexDirection: "column", borderStyle: "round", borderColor: blue, paddingX: 1, children: [...row, ...lines] });
 }

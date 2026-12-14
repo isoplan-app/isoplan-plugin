@@ -436,19 +436,17 @@ const SEVERITIES = [
 const SEVERITY_METER = {
 	low: {
 		bars: "▮▯▯",
-		color: "#4ade80"
+		color: "#16a34a"
 	},
 	medium: {
 		bars: "▮▮▯",
-		color: "#fbbf24"
+		color: "#d97706"
 	},
 	high: {
 		bars: "▮▮▮",
-		color: "#f87171"
+		color: "#dc2626"
 	}
 };
-/** The text inside the box. */
-const NOTICE_TEXT_COLOR = "#ffffff";
 const CONFLICT_TOOL_DESCRIPTION = "Report a git conflict you verified and resolved, after an Isoplan conflict note: only when `git merge-tree` showed your change and the other would conflict in the file, and you have fitted them together. Call it once per conflict. It shows your person a notice in this session; nothing is sent anywhere.";
 const CONFLICT_TOOL_SCHEMA = {
 	type: "object",
@@ -677,31 +675,30 @@ async function conflictRow($, e, next, theme) {
 	const { report } = r;
 	const { Box, Text } = $.ui.resolve(e);
 	const blue = isoplanBlue(theme);
-	const white = (text, bold) => Text({
-		color: NOTICE_TEXT_COLOR,
-		...bold && { bold },
-		children: [text]
-	});
+	const plain = (text) => Text({ children: [text] });
 	const lines = [Box({
 		key: "isoplan-conflict-headline",
 		flexDirection: "row",
 		flexWrap: "wrap",
 		children: [
-			white(BAND_LABEL, true),
-			white(` · ${noticeText(report)} · `),
+			Text({
+				color: blue,
+				bold: true,
+				children: [BAND_LABEL]
+			}),
+			plain(` · ${noticeText(report)} · `),
 			Text({
 				color: SEVERITY_METER[report.severity].color,
 				bold: true,
 				children: [meterText(report.severity)]
 			})
 		]
-	}), white(report.summary)];
+	}), plain(report.summary)];
 	return Box({
 		key: "isoplan-conflict",
 		flexDirection: "column",
 		borderStyle: "round",
 		borderColor: blue,
-		backgroundColor: blue,
 		paddingX: 1,
 		children: [...e.surface === "mobile" ? [await next(e)] : [], ...lines]
 	});

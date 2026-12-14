@@ -1,4 +1,4 @@
-// The conflict notice (isoplan-app#484): conflict_resolved's row drawn as a box in Isoplan blue, white
+// The conflict notice (isoplan-app#484): conflict_resolved's row drawn as a box with an Isoplan blue border and label, plain
 // text inside, with the severity's meter in its colour and the summary, on each surface; and, from a
 // session's pipe, a conflict note followed by prompts/conflict.md on the agent's next tool result,
 // with the tool registered for it, whose call is checked and acked. Against Claude Code's own engine,
@@ -11,13 +11,13 @@ const report = { title: 'Cart rounding', severity: 'high', summary: 'We both cha
 const row = (input: object, more: object = {}) => ({ tool_use_id: 't1', tool: 'mcp__isoplan__conflict_resolved', input, isRunning: false, isErrored: false, isInterrupted: false, ...more })
 
 for (const surface of SURFACES) {
-  test(`on ${surface} conflict_resolved's row is a box in Isoplan blue with the person, the title, the severity's meter and the summary in white`, async ($) => {
+  test(`on ${surface} conflict_resolved's row is a box in Isoplan blue with the person, the title, the severity's meter and the summary in the theme's text colour`, async ($) => {
     const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'ToolUse', props: row(report) as never })
-    expect((await ui.find({ key: 'isoplan-conflict' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#7aa7f5', backgroundColor: '#7aa7f5' })
-    expect((await ui.find({ type: 'Text', text: "Isoplan" }))?.props).toMatchObject({ color: '#ffffff', bold: true })
-    expect((await ui.find({ type: 'Text', text: " · Conflict resolved with Ada's agent · Cart rounding · " }))?.props).toMatchObject({ color: '#ffffff' })
-    expect((await ui.find({ type: 'Text', text: '▮▮▮ high' }))?.props).toMatchObject({ color: '#f87171' })
-    expect((await ui.find({ type: 'Text', text: report.summary }))?.props).toMatchObject({ color: '#ffffff' })
+    expect((await ui.find({ key: 'isoplan-conflict' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#7aa7f5' })
+    expect((await ui.find({ type: 'Text', text: "Isoplan" }))?.props).toMatchObject({ color: '#7aa7f5', bold: true })
+    expect((await ui.find({ type: 'Text', text: " · Conflict resolved with Ada's agent · Cart rounding · " }))?.props.color).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: '▮▮▮ high' }))?.props).toMatchObject({ color: '#dc2626' })
+    expect((await ui.find({ type: 'Text', text: report.summary }))?.props.color).toBeUndefined()
     await ui.unmount()
   })
 }

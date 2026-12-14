@@ -1,7 +1,7 @@
 // The conflict notice (isoplan-app#484): a conflict note from the office is followed by the
 // instructions in prompts/conflict.md, which have the agent check in git whether its change and the
 // other would conflict, and, only when they would, fit them together and call conflict_resolved once.
-// That call's row in the transcript is the notice: a box in Isoplan blue, white text inside, naming
+// That call's row in the transcript is the notice: a box with an Isoplan blue border and label, naming
 // whose agent it was resolved with, a title, the severity as a three-step meter, and the summary.
 // Nothing about it leaves the machine.
 
@@ -15,12 +15,10 @@ export const SEVERITIES = ["low", "medium", "high"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 /** Each severity's meter and its colour, drawn on the Isoplan-blue box. */
 export const SEVERITY_METER: Record<Severity, { bars: string; color: string }> = {
-  low: { bars: "▮▯▯", color: "#4ade80" },
-  medium: { bars: "▮▮▯", color: "#fbbf24" },
-  high: { bars: "▮▮▮", color: "#f87171" },
+  low: { bars: "▮▯▯", color: "#16a34a" },
+  medium: { bars: "▮▮▯", color: "#d97706" },
+  high: { bars: "▮▮▮", color: "#dc2626" },
 };
-/** The text inside the box. */
-export const NOTICE_TEXT_COLOR = "#ffffff";
 
 export interface ConflictReport {
   title: string;

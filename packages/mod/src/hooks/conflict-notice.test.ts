@@ -5,7 +5,7 @@ const report = { title: "Cart rounding", severity: "medium", summary: "Both roun
 
 test("conflict notice: each severity has its meter and colour: low green, medium amber, high red", () => {
   expect([meterText("low"), meterText("medium"), meterText("high")]).toEqual(["▮▯▯ low", "▮▮▯ medium", "▮▮▮ high"]);
-  expect([SEVERITY_METER.low.color, SEVERITY_METER.medium.color, SEVERITY_METER.high.color]).toEqual(["#4ade80", "#fbbf24", "#f87171"]);
+  expect([SEVERITY_METER.low.color, SEVERITY_METER.medium.color, SEVERITY_METER.high.color]).toEqual(["#16a34a", "#d97706", "#dc2626"]);
 });
 
 test("conflict notice: a report is checked for its lengths, its severity and every field", () => {
