@@ -7,7 +7,10 @@
 // to each office in one status line, by the office's label (`Isoplan: internal ✓ · dev ✓`, #105),
 // leaving out an office that doesn't take the repo, with "Isoplan updated: type /reload-plugins" beside it once the data layer says
 // a newer version of the plugin is on disk (src/update), writes the room titles the data layer asks for on the owner's own login,
-// and adds the office server's conflict notes to the agent's next tool result. When the office
+// and adds the office server's conflict notes to the agent's next tool result, each followed by
+// prompts/conflict.md: the agent checks in git whether the two changes would conflict, and only when
+// they would, fits them together and calls conflict_resolved, whose row is drawn as a notice in
+// Isoplan blue with the conflict's severity (conflict-register.ts, isoplan-app#484). When the office
 // server wants the machine paired, a "Pair this machine" link is in the status line while it waits,
 // and in the transcript once per session start, so nobody types a command or is nagged.
 //
@@ -201,6 +204,8 @@ import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWE
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { isTurn } from "../fresh-session.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
+import { conflictNoteText } from "./conflict-notice.js";
+import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
 import { ARMED_HINT, BACK_LABEL, BAND_LABEL, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -371,6 +376,7 @@ export function register(on: On): void {
     const result = await next(e);
     pairSaid.clear();
     void readTheme($);
+    void readConflictPrompt($);
     if (!started) {
       started = true;
       void run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -459,6 +465,8 @@ export function register(on: On): void {
     if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
     const builderTool = builderToolCall($, e);
     if (builderTool) return builderTool;
+    const conflictTool = conflictToolCall(e);
+    if (conflictTool) return conflictTool;
     // A session working on an attempt never asks with a local prompt: its lead can't see it (ADR 0014).
     if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
     const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
@@ -498,6 +506,8 @@ export function register(on: On): void {
 
   // The band above the prompt (isoplan-app#469); a drawing that fails leaves the band to the rest.
   on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
+  // conflict_resolved's row, drawn as the conflict notice (conflict-register.ts); any other row, and one that fails, is the engine's.
+  on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
 }
 
 // Runs the question's call, so the terminal shows it, and answers it with the floor's answers if
@@ -1881,9 +1891,11 @@ function officeText(line: StatusLine): string | undefined {
 
 const pairText = (line: PairLine) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
 
+// The office's text, cut to NOTE_MAX, then prompts/conflict.md whole, which can call for conflict_resolved.
 function addNote($: Host, line: ConflictMessage): void {
+  addConflictTool($);
   const waiting = notes.get(line.agent) ?? [];
-  waiting.push({ text: line.text.length > NOTE_MAX ? line.text.slice(0, NOTE_MAX - 1) + "…" : line.text, at: arrivals++ });
+  waiting.push({ text: conflictNoteText(line.text, conflictInstructions(), NOTE_MAX), at: arrivals++ });
   notes.set(line.agent, waiting);
   void wake($);
 }
