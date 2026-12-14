@@ -134,6 +134,8 @@ beforeEach(async () => {
   hooks = {};
   catches = {};
   const on = ((event: keyof Hooks, matcher: Function | object, hook?: Function) => {
+    // The band's drawing is the one these tests draw; conflict_resolved's row is kit/conflict.test.ts's.
+    if ((matcher as { component?: string }).component === "ToolUse") return { catch: () => {} };
     hooks[event] = hook ?? (matcher as Function);
     return { catch: (handler: Function) => void (catches[event] = handler) };
   }) as unknown as On;

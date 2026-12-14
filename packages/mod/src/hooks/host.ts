@@ -77,6 +77,8 @@ export interface Host {
     complete(request: { model: string; prompt: string; system?: string; maxTokens?: number }): Promise<ModelCompleteResult>;
   };
   fs: {
+    /** Reads a file's text. Not in every Claude Code build: call it inside a try. */
+    read?(path: string): Promise<string>;
     write(path: string, text: string): Promise<void>;
     /** Not in every Claude Code build: check before calling. */
     exists?(path: string): Promise<boolean>;
@@ -102,11 +104,11 @@ export interface Host {
   };
 }
 
-/** The band above the prompt's input (`AbovePrompt`), as much of it as this module reads. */
+/** The band above the prompt's input (`AbovePrompt`), or a tool call's row (`ToolUse`), as much of either as this module reads. */
 export interface RenderInput {
   surface: string;
   component: string;
-  props: { hasSurvey?: boolean; maxRows?: number };
+  props: { hasSurvey?: boolean; maxRows?: number; tool?: string; input?: unknown; isErrored?: boolean; isExpanded?: boolean };
   /** What the surface measured; `isFullscreen` false on the terminal's main screen, where a click never reaches a Button. */
   viewport?: { isFullscreen?: boolean };
 }
@@ -117,7 +119,7 @@ export type RenderNode = unknown;
 /** The elements the band draws with, from `$.ui.resolve(e)`: each a constructor from props, children among them. */
 export interface Elements {
   /** `borderStyle`: `round` draws a border with round corners, in `borderColor` (a hex colour here). */
-  Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; paddingX?: number; flexShrink?: number; flexWrap?: "wrap"; children?: RenderNode[] }): RenderNode;
+  Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; backgroundColor?: string; paddingX?: number; flexShrink?: number; flexWrap?: "wrap"; children?: RenderNode[] }): RenderNode;
   Text(props: { color?: string; dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
   /** `plain`: drawn without chrome, its label (or children) alone. A click presses it where the surface reports clicks. */
   Button(props: { key: string; label: string; variant?: "primary" | "secondary"; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
@@ -185,5 +187,5 @@ export interface On {
   (event: "prompt.edit", hook: Hook<PromptEditInput, PromptEditResult>): Registration<PromptEditInput, PromptEditResult>;
   /** `{}` takes the key; `next(e)` lets it go on. */
   (event: "ui.key", hook: Hook<UiKeyInput, Record<string, never>>): Registration<UiKeyInput, Record<string, never>>;
-  (event: "ui.render", matcher: { component: "AbovePrompt" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
+  (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }

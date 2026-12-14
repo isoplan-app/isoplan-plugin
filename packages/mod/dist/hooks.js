@@ -422,6 +422,100 @@ async function call($, name, e) {
 	};
 }
 //#endregion
+//#region src/hooks/conflict-notice.ts
+/** The tool's own name; the model sees it as `mcp__<plugin>__conflict_resolved`. */
+const CONFLICT_TOOL = "conflict_resolved";
+/** The prompt file, under the plugin's folder, that follows each conflict note. */
+const CONFLICT_PROMPT = "prompts/conflict.md";
+const SEVERITIES = [
+	"low",
+	"medium",
+	"high"
+];
+/** Each severity's meter and its colour, drawn on the Isoplan-blue box. */
+const SEVERITY_METER = {
+	low: {
+		bars: "▮▯▯",
+		color: "#16a34a"
+	},
+	medium: {
+		bars: "▮▮▯",
+		color: "#d97706"
+	},
+	high: {
+		bars: "▮▮▮",
+		color: "#dc2626"
+	}
+};
+const CONFLICT_TOOL_DESCRIPTION = "Report a git conflict you verified and resolved, after an Isoplan conflict note: only when `git merge-tree` showed your change and the other would conflict in the file, and you have fitted them together. Call it once per conflict. It shows your person a notice in this session; nothing is sent anywhere.";
+const CONFLICT_TOOL_SCHEMA = {
+	type: "object",
+	properties: {
+		title: {
+			type: "string",
+			maxLength: 40,
+			description: `At most 40 characters, plain words for a person.`
+		},
+		severity: {
+			type: "string",
+			enum: [...SEVERITIES],
+			description: "low: overlapping lines, trivially reconciled; medium: you changed your approach to fit theirs; high: the same code was changed in opposing ways, so your person should talk to the other owner."
+		},
+		summary: {
+			type: "string",
+			maxLength: 300,
+			description: `At most 300 characters: one or two sentences on what clashed and what you did.`
+		},
+		with: {
+			type: "string",
+			description: "The other person's name, as the note gives it."
+		},
+		file: {
+			type: "string",
+			description: "The file's path."
+		}
+	},
+	required: [
+		"title",
+		"severity",
+		"summary",
+		"with",
+		"file"
+	]
+};
+const CONFLICT_ACK = "Noted: your person sees the conflict notice in this session. Carry on.";
+/** The report in a call's input, or why it isn't one. */
+function conflictReport(input) {
+	const text = (key) => typeof input[key] === "string" ? input[key].trim() : "";
+	const [title, summary, who, file] = [
+		text("title"),
+		text("summary"),
+		text("with"),
+		text("file")
+	];
+	if (!title || title.length > 40) return { why: `Give a title of 1 to 40 characters.` };
+	if (!SEVERITIES.includes(input.severity)) return { why: `Set severity to one of ${SEVERITIES.join(", ")}.` };
+	if (!summary || summary.length > 300) return { why: `Give a summary of 1 to 300 characters.` };
+	if (!who) return { why: "Give the other person's name as `with`." };
+	if (!file) return { why: "Give the file's path as `file`." };
+	return { report: {
+		title,
+		severity: input.severity,
+		summary,
+		with: who,
+		file
+	} };
+}
+/** The meter and its word, such as `▮▮▯ medium`. */
+const meterText = (severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
+/** The notice's first line, after the Isoplan label and before the meter. */
+const noticeText = (report) => `Conflict resolved with ${report.with}'s agent · ${report.title}`;
+/** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
+function conflictNoteText(text, instructions, max) {
+	const note = text.length > max ? text.slice(0, max - 1) + "…" : text;
+	return instructions?.trim() ? `${note}\n\n${instructions.trim()}` : note;
+}
+//#endregion
 //#region src/hooks/band.ts
 function bandRows(s) {
 	return [...waitingRows(s), ...s.rejected.map((r) => ({
@@ -530,6 +624,84 @@ function durationLabel(minutes) {
 	if (minutes < 1) return `${Math.round(minutes * 60)} sec`;
 	if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
 	return `${minutes} min`;
+}
+//#endregion
+//#region src/hooks/conflict-register.ts
+let instructions;
+let toolName$1 = null;
+let adding = false;
+/** Reads prompts/conflict.md for the notes to come. */
+async function readConflictPrompt($) {
+	try {
+		instructions = await $.fs.read($.plugin.root.replace(/\\/g, "/") + "/prompts/conflict.md");
+	} catch (err) {
+		$.ui.log(`isoplan: ${CONFLICT_PROMPT} couldn't be read: ` + String(err?.message ?? err), { to: "debug" });
+	}
+}
+/** What follows each conflict note: prompts/conflict.md, once read. */
+const conflictInstructions = () => instructions;
+/** A conflict note came: the tool the instructions name is registered, once. */
+function addConflictTool($) {
+	if (adding) return;
+	adding = true;
+	$.tool.register({
+		name: CONFLICT_TOOL,
+		description: CONFLICT_TOOL_DESCRIPTION,
+		inputSchema: CONFLICT_TOOL_SCHEMA,
+		isDeferred: false
+	}).then(({ tool }) => void (toolName$1 = tool)).catch((err) => {
+		adding = false;
+		$.ui.log(`isoplan: the ${CONFLICT_TOOL} tool couldn't be added: ` + String(err?.message ?? err), { to: "debug" });
+	});
+}
+/** Answers a call of conflict_resolved; null for any other tool. */
+function conflictToolCall(e) {
+	if (toolName$1 === null || e.tool !== toolName$1) return null;
+	const { tool: _, tool_use_id: __, agentId: ___, ...input } = e;
+	const r = conflictReport(input);
+	return "why" in r ? {
+		result: r.why,
+		isError: true
+	} : { result: CONFLICT_ACK };
+}
+const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${CONFLICT_TOOL}$`);
+const isConflictTool = (name) => name !== void 0 && (name === toolName$1 || EARLIER_TOOL.test(name));
+/** The tool's row in the transcript, drawn as the notice in the blue for `theme`. */
+async function conflictRow($, e, next, theme) {
+	const { tool, input, isErrored, isExpanded } = e.props;
+	if (!isConflictTool(tool) || isErrored || isExpanded || !input || typeof input !== "object") return next(e);
+	const r = conflictReport(input);
+	if ("why" in r) return next(e);
+	const { report } = r;
+	const { Box, Text } = $.ui.resolve(e);
+	const blue = isoplanBlue(theme);
+	const plain = (text) => Text({ children: [text] });
+	const lines = [Box({
+		key: "isoplan-conflict-headline",
+		flexDirection: "row",
+		flexWrap: "wrap",
+		children: [
+			Text({
+				color: blue,
+				bold: true,
+				children: [BAND_LABEL]
+			}),
+			plain(` · ${noticeText(report)} · `),
+			Text({
+				color: SEVERITY_METER[report.severity].color,
+				bold: true,
+				children: [meterText(report.severity)]
+			})
+		]
+	}), plain(report.summary)];
+	return Box({
+		key: "isoplan-conflict",
+		flexDirection: "column",
+		borderStyle: "round",
+		borderColor: blue,
+		paddingX: 1,
+		children: [...e.surface === "mobile" ? [await next(e)] : [], ...lines]
+	});
 }
 //#endregion
 //#region src/hooks/register.ts
@@ -643,6 +815,7 @@ function register(on) {
 		const result = await next(e);
 		pairSaid.clear();
 		readTheme($);
+		readConflictPrompt($);
 		if (!started) {
 			started = true;
 			run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -715,6 +888,8 @@ function register(on) {
 		if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
 		const builderTool = builderToolCall($, e);
 		if (builderTool) return builderTool;
+		const conflictTool = conflictToolCall(e);
+		if (conflictTool) return conflictTool;
 		if (e.tool === ASK_TOOL && attemptRights) return { deny: NO_LOCAL_QUESTION };
 		const r = await (e.tool === ASK_TOOL ? askBoth($, e, next) : next(e));
 		try {
@@ -758,6 +933,7 @@ function register(on) {
 		}
 	}).catch(($, e, next) => next(e));
 	on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
+	on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
 }
 async function askBoth($, e, next) {
 	const ran = next(e);
@@ -2470,9 +2646,10 @@ function officeText(line) {
 }
 const pairText = (line) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
 function addNote($, line) {
+	addConflictTool($);
 	const waiting = notes.get(line.agent) ?? [];
 	waiting.push({
-		text: line.text.length > NOTE_MAX ? line.text.slice(0, 999) + "…" : line.text,
+		text: conflictNoteText(line.text, conflictInstructions(), NOTE_MAX),
 		at: arrivals++
 	});
 	notes.set(line.agent, waiting);
