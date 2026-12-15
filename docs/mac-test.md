@@ -27,7 +27,9 @@ Ask the person to type these in a Claude Code session, one at a time, then quit 
 /plugin install isoplan@isoplan
 ```
 
-Then, in the new session, check `~/.claude/plugins/installed_plugins.json` for an `isoplan` entry and record its version. Pass when it is there.
+If the plugin is already installed on this Mac, ask the person instead to type `/plugin update`, then quit and start a new Claude Code session in this repo's folder.
+
+Then, in the new session, check `~/.claude/plugins/installed_plugins.json` for an `isoplan` entry and record its version. Pass when it is 0.26.5 or later.
 
 ## S3. What the first session installed
 
@@ -42,9 +44,13 @@ tail -20 ~/.claude/isoplan/logs/runner.log
 ls -d ~/Applications/Isoplan.app 2>&1
 ```
 
+If this Mac isn't paired yet (no `~/.claude/isoplan/pairing.json`), ask the person what Isoplan's part of the status line, under the prompt, says now. Expected: `not connected · get started: https://accounts.isoplan.app/start?plan=free`, with no "Isoplan" repeated. Record it exactly.
+
 Pass when the link handler app, the LaunchAgent plist and a running runner are all there. `~/Applications/Isoplan.app` is expected to be missing: the desktop app has no release yet, so the runner runs on node. Record any error lines in `runner.log`.
 
 ## S4. Pair this Mac with internal (the person does this)
+
+If `~/.claude/isoplan/pairing.json` exists and `runner.log` shows the runner answering through `wss://internal.isoplan.app/data-layer`, this Mac is already paired: mark S4 `skipped` with that evidence and go to S5.
 
 Ask the person to:
 1. open `https://internal.isoplan.app` in their browser and sign in;
@@ -52,7 +58,7 @@ Ask the person to:
 3. let the browser open the `isoplan://` link;
 4. approve in the macOS dialog that appears.
 
-Ask them what each step showed: whether the browser asked to open "Isoplan Connect", whether a dialog appeared and what it said. Record their answers in `observed`.
+Ask them what each step showed: whether the browser asked to open "Isoplan Connect", whether a dialog appeared and what it said, word for word. Expected dialog: "Connect this computer to internal.isoplan.app as <name> (<email>)?" and one line "Only connect if you just pressed Connect Claude Code there." Also ask what the status line says afterwards. Record their answers in `observed`.
 
 Then check:
 
@@ -66,7 +72,7 @@ Pass when `runner.log` has a line saying the runner is answering through `wss://
 
 ## S5. This session reaches the office
 
-Run `/isoplan:connect` (ask the person to type it). Record what it prints. Pass when it says this machine is connected to internal and this repo is taken.
+Run `/isoplan:connect` (ask the person to type it). Record what it prints. Pass when it says this computer is connected to internal.
 
 ## S6. Conflict detection between two sessions
 
@@ -101,17 +107,23 @@ This needs two sessions in two worktrees of this repo, on two branches, both pus
 
 5. Read `../mac-test-b-result.txt` and record it.
 
-Pass when the second session received the possible-conflict note, and the person saw the blue Isoplan conflict notice with a severity. Record the note's first line exactly.
+Pass when the second session received the possible-conflict note naming branch `mac-test/conflict-a` (not `main`), and the person saw the blue Isoplan conflict notice with a severity. Record the note's first line exactly.
 
 ## S7. Hand over to yourself
 
 1. In **this** session, make a commit on a new branch so there is work to hand over:
 
    ```sh
-   cd ../mac-test-a && git checkout -b mac-test/handover && echo "handover test" >> MAC-TEST-SCRATCH.md && git commit -am "test: mac handover" && git push -u origin mac-test/handover
+   git -C ../mac-test-a checkout -b mac-test/handover
    ```
 
-   Then go back to this repo's folder.
+   Using your Edit tool (not a shell command), add a third line `handover test` to `../mac-test-a/MAC-TEST-SCRATCH.md`. Then commit and push it:
+
+   ```sh
+   git -C ../mac-test-a commit -am "test: mac handover" && git -C ../mac-test-a push -u origin mac-test/handover
+   ```
+
+   Stay in this repo's folder: the handover should find that the work is in `../mac-test-a`.
 
 2. Ask the person to type, in this session:
 
@@ -121,7 +133,7 @@ Pass when the second session received the possible-conflict note, and the person
 
    Follow the command's instructions (write the title, summary and brief it asks for). Record what it prints, including the take code (8 letters and digits) and whether it says an email was sent or a band will show.
 
-Pass when the handover is made and a take code is printed.
+Pass when the handover is made, the output names the take code (`/isoplan:take XXXX-XXXX`), and it says the handoff branch was made from `mac-test/handover` in `../mac-test-a` (not from `main`).
 
 ## S8. A take in the wrong folder
 
@@ -131,15 +143,17 @@ Expected: it refuses, says which repo to open, and the handover is still waiting
 
 ## S9. Take it from the band, and ask the earlier session
 
-1. Ask the person to start a **new** Claude Code session in this repo's folder (`claude` in a new terminal here, no first prompt yet). Ask them: is there a blue Isoplan band above the prompt offering the handover? What does it say?
-2. Ask them to press `0` twice to open the band's menu and choose **Take it**. Ask what happened: did the brief appear, and is the session on the `mac-test/handover` branch (`git branch --show-current` in that folder)?
-3. Ask them to paste this into that new session:
+1. Ask the person to start a **new** Claude Code session in this repo's folder (`claude` in a new terminal here, no first prompt yet). Ask them: is there a blue Isoplan band above the prompt offering the handover? What does it say, word for word? Is the handover on one line, and does a long web address with `key=` appear anywhere?
+2. Ask them to press `0` twice to open the band's menu and choose **Open summary**. Did the handover's page open in their default browser?
+3. Ask them to press `0` twice again and choose **Take it**. Ask what happened: did the brief appear, and is the session on the `mac-test/handover` branch (`git branch --show-current` in that folder)?
+4. Ask them to paste this into that new session:
 
    > Use the ask_earlier_session tool to ask the earlier session: "What did you put in MAC-TEST-SCRATCH.md?" Then tell me its answer word for word.
 
    Ask them for the answer it got.
+5. In this repo's folder, run `git log -1 --format=%s` and `grep -c "handover test" MAC-TEST-SCRATCH.md`: the handoff branch should hold the work from S7.
 
-Pass when the band showed the handover, Take it worked, and the earlier session answered.
+Pass when the band showed the handover on one line without a raw address, Open summary opened the page, Take it worked, the branch holds the S7 work, and the earlier session answered.
 
 ## S10. Clean up
 
@@ -151,6 +165,14 @@ git worktree remove --force ../mac-test-a
 git worktree remove --force ../mac-test-b
 git branch -D mac-test/conflict-a mac-test/conflict-b mac-test/handover
 rm -f ../mac-test-b-result.txt
+```
+
+Then put this folder back on `main` and delete the handoff branch S7 made (its name is `isoplan/handoff/<id>`, from S7's output):
+
+```sh
+git checkout main
+git branch -D isoplan/handoff/<id>
+git push origin --delete isoplan/handoff/<id>
 ```
 
 Leave the plugin installed and paired.
@@ -175,19 +197,19 @@ A single fenced JSON block, with nothing else between these two marker lines:
 ```
 ISOPLAN-MAC-TEST-RESULT-BEGIN
 {
-  "test": "mac-headless-v1",
+  "test": "mac-headless-v2",
   "finishedAt": "<ISO time>",
   "computer": { "macos": "", "arch": "", "git": "", "node": "", "claude": "", "plugin": "" },
   "steps": {
     "S1": { "status": "", "observed": "", "evidence": "" },
     "S2": { "status": "", "observed": "", "evidence": "" },
-    "S3": { "status": "", "observed": "", "evidence": "", "linkHandlerApp": false, "launchAgent": false, "runnerRunning": false, "desktopAppInstalled": false },
-    "S4": { "status": "", "observed": "", "evidence": "", "browserOfferedToOpen": null, "dialogShown": null, "answeringInternal": false },
+    "S3": { "status": "", "observed": "", "evidence": "", "statusLineBeforePairing": "", "linkHandlerApp": false, "launchAgent": false, "runnerRunning": false, "desktopAppInstalled": false },
+    "S4": { "status": "", "observed": "", "evidence": "", "browserOfferedToOpen": null, "dialogShown": null, "dialogText": "", "statusLineAfter": "", "answeringInternal": false },
     "S5": { "status": "", "observed": "", "evidence": "" },
-    "S6": { "status": "", "observed": "", "evidence": "", "noteReceived": null, "noteFirstLine": "", "mergeTreeRun": null, "noticeShown": null, "severity": "" },
-    "S7": { "status": "", "observed": "", "evidence": "", "takeCodeMade": false, "emailSaid": "" },
+    "S6": { "status": "", "observed": "", "evidence": "", "noteReceived": null, "noteFirstLine": "", "noteBranch": "", "mergeTreeRun": null, "noticeShown": null, "severity": "" },
+    "S7": { "status": "", "observed": "", "evidence": "", "takeCodeMade": false, "takeCodePrinted": null, "madeFrom": "", "emailSaid": "" },
     "S8": { "status": "", "observed": "", "evidence": "", "refused": null, "printed": "" },
-    "S9": { "status": "", "observed": "", "evidence": "", "bandShown": null, "bandText": "", "takeWorked": null, "branchAfterTake": "", "earlierSessionAnswered": null, "answer": "" },
+    "S9": { "status": "", "observed": "", "evidence": "", "bandShown": null, "bandText": "", "bandOneLine": null, "rawAddressShown": null, "openSummaryWorked": null, "branchHoldsWork": null, "takeWorked": null, "branchAfterTake": "", "earlierSessionAnswered": null, "answer": "" },
     "S10": { "status": "", "observed": "", "evidence": "" }
   },
   "runnerLogErrors": [],
