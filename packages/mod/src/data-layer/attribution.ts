@@ -24,12 +24,15 @@ import { dirname, normalize, pathKey, relativeTo, type MaybePromise, type Stat, 
 /**
  * Where something landed: `file` relative to its repo's root, and the repo when it isn't the
  * session's. `key` is the file's key, absent when its repo has no root commit to go by, and `name`
- * the file's own name, the last part of `file`.
+ * the file's own name, the last part of `file`. `branch` is the branch of the checkout the file is
+ * in, absent with HEAD detached: an agent may write in a sibling worktree by path, on a branch that
+ * isn't the session's (isoplan-app#484).
  */
 export interface Placed {
   file: string;
   key?: string;
   name: string;
+  branch?: string;
   project?: Project;
   away?: true;
 }
@@ -126,7 +129,7 @@ export function createAttribution({ folder, where: home, resolve, projectOf, roo
       const file = where && relativeTo(where.toplevel, p);
       if (where && file) {
         const root = await rootCommit(where);
-        return { file, ...(root !== null && { key: fileKey(root, file) }), name: nameOf(file), ...(await elsewhere(where, p)) };
+        return { file, ...(root !== null && { key: fileKey(root, file) }), name: nameOf(file), ...(where.branch && { branch: where.branch }), ...(await elsewhere(where, p)) };
       }
       // A workspace's own files, outside any of its repos, which have no root commit to key them by.
       const own = !home && relativeTo(await homeFolder, p);

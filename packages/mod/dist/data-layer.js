@@ -5801,12 +5801,18 @@ const WorkflowFactSchema = object({
 *
 * One is known by its agent, key (or file) and project, so one agent's README.md at home and in
 * another repo are two.
+*
+* `branch` (isoplan-app#484): on an edit, the branch of the checkout the file was edited in, which
+* may not be the session's own (an agent can write in a sibling worktree by path), so a conflict
+* note names where the edit really is. Absent on a read, with HEAD detached, and from a data layer
+* before it; the server then goes by the agent's branch, then the session's.
 */
 const FileFactFields = object({
 	agent: string().min(1),
 	file: string().min(1).optional(),
 	key: FileKeyHex.optional(),
 	name: FileName.optional(),
+	branch: string().min(1).optional(),
 	at: Time$1,
 	...Elsewhere,
 	extra: Extra

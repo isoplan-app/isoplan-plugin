@@ -5855,12 +5855,18 @@ const WorkflowFactSchema = object({
 *
 * One is known by its agent, key (or file) and project, so one agent's README.md at home and in
 * another repo are two.
+*
+* `branch` (isoplan-app#484): on an edit, the branch of the checkout the file was edited in, which
+* may not be the session's own (an agent can write in a sibling worktree by path), so a conflict
+* note names where the edit really is. Absent on a read, with HEAD detached, and from a data layer
+* before it; the server then goes by the agent's branch, then the session's.
 */
 const FileFactFields = object({
 	agent: string().min(1),
 	file: string().min(1).optional(),
 	key: FileKeyHex.optional(),
 	name: FileName.optional(),
+	branch: string().min(1).optional(),
 	at: Time$1,
 	...Elsewhere,
 	extra: Extra
@@ -13606,6 +13612,7 @@ function createAttribution({ folder, where: home, resolve, projectOf, rootCommit
 					file,
 					...root !== null && { key: fileKey(root, file) },
 					name: nameOf$4(file),
+					...where.branch && { branch: where.branch },
 					...await elsewhere(where, p)
 				};
 			}
@@ -15281,7 +15288,7 @@ function createClaudeCode(io) {
 			at: iso$5(main.answer.at, c.ownMtime),
 			text: main.answer.text
 		});
-		main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
+		main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
 		main.reads = await addFiles(facts.reads, lead, main.reads, [...READ_TOOLS$1, ...config.shellTools], now, config, place);
 		if (main.turnOpen) addQuestions(facts.questions, lead, main, results, c.ownMtime);
 		for (const a of agentFiles) {
@@ -15343,7 +15350,7 @@ function createClaudeCode(io) {
 				at: iso$5(a.t.lastTextAt, a.mtimeMs),
 				text: a.t.lastText
 			});
-			a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
+			a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
 			a.t.reads = await addFiles(facts.reads, id, a.t.reads, [...READ_TOOLS$1, ...config.shellTools], now, config, place);
 		}
 		facts.reports = facts.reports.map(cutReport);
@@ -15469,7 +15476,7 @@ const message = (err) => String(err && err.message || err);
 function iso$5(ms, fallback) {
 	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
 }
-async function addFiles(list, agent, touches, tools, now, config, place) {
+async function addFiles(list, agent, touches, tools, now, config, place, withBranch = false) {
 	const since = now - config.touchedWindowMinutes * 6e4;
 	const kept = touches.filter((t) => t.at >= since);
 	const newest = /* @__PURE__ */ new Map();
@@ -15483,9 +15490,10 @@ async function addFiles(list, agent, touches, tools, now, config, place) {
 			at: t.at
 		});
 	}
-	for (const { placed, at } of newest.values()) list.push({
+	for (const { placed: { branch, ...placed }, at } of newest.values()) list.push({
 		agent,
 		...placed,
+		...withBranch && branch && { branch },
 		at: iso$5(at)
 	});
 	return kept;
@@ -15889,7 +15897,7 @@ async function doingOf(st, place, fallbackMs, config) {
 	const t = st.lastTool;
 	const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : void 0);
 	if (!t || !kind) return null;
-	const { key: _key, ...shown } = (t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null) ?? {};
+	const { key: _key, branch: _branch, ...shown } = (t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null) ?? {};
 	return {
 		kind,
 		...shown,

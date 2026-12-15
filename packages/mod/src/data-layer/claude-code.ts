@@ -492,7 +492,7 @@ export function createClaudeCode(io: SourceIo) {
     });
     // Its last reply, as its owner reads it on the floor: the server sends it to them alone.
     if (main.answer) facts.reports.push({ agent: lead, at: iso(main.answer.at, c.ownMtime), text: main.answer.text });
-    main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
+    main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
     main.reads = await addFiles(facts.reads, lead, main.reads, [...READ_TOOLS, ...config.shellTools], now, config, place);
     // The lead's question is open while its turn is: a prompt after it means it was never answered.
     if (main.turnOpen) addQuestions(facts.questions!, lead, main, results, c.ownMtime);
@@ -560,7 +560,7 @@ export function createClaudeCode(io: SourceIo) {
       } else if ((s.status === "done" || s.status === "failed") && a.t.lastText !== null) {
         facts.reports.push({ agent: id, at: iso(a.t.lastTextAt, a.mtimeMs), text: a.t.lastText });
       }
-      a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place);
+      a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
       a.t.reads = await addFiles(facts.reads, id, a.t.reads, [...READ_TOOLS, ...config.shellTools], now, config, place);
     }
     facts.reports = facts.reports.map(cutReport);
@@ -865,8 +865,10 @@ function iso(ms: number, fallback?: number): string {
 // Pushes { agent, file, key, name, at } to `list` for each file `touches` names by one of `tools`: the
 // file relative to the innermost worktree it is in, its key and its own name, with that repo when it
 // isn't the session's own (attribution.ts), at its newest time, one per repo and file. In no repo: dropped. Whether it may
-// leave the machine is decided later (forOffice). Returns the touches still inside the window.
-async function addFiles(list: FileFact[], agent: string, touches: Touch[], tools: string[], now: number, config: Config, place: Attribution): Promise<Touch[]> {
+// leave the machine is decided later (forOffice). With `withBranch` (edits), the branch of the
+// checkout the newest touch was in, so a conflict note names it (isoplan-app#484); reads go without.
+// Returns the touches still inside the window.
+async function addFiles(list: FileFact[], agent: string, touches: Touch[], tools: string[], now: number, config: Config, place: Attribution, withBranch = false): Promise<Touch[]> {
   const since = now - config.touchedWindowMinutes * 60000;
   const kept = touches.filter((t) => t.at >= since);
   const newest = new Map<string, { placed: Placed; at: number }>();
@@ -877,7 +879,7 @@ async function addFiles(list: FileFact[], agent: string, touches: Touch[], tools
     const key = `${placed.project?.id ?? ""}\n${placed.file}`;
     if (!((newest.get(key)?.at ?? -Infinity) >= t.at)) newest.set(key, { placed, at: t.at });
   }
-  for (const { placed, at } of newest.values()) list.push({ agent, ...placed, at: iso(at) });
+  for (const { placed: { branch, ...placed }, at } of newest.values()) list.push({ agent, ...placed, ...(withBranch && branch && { branch }), at: iso(at) });
   return kept;
 }
 
@@ -1281,7 +1283,7 @@ async function doingOf(st: TranscriptState, place: Attribution, fallbackMs: numb
   const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : undefined);
   if (!t || !kind) return null;
   const placed: Partial<Placed> | null = t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null;
-  const { key: _key, ...shown } = placed ?? {};
+  const { key: _key, branch: _branch, ...shown } = placed ?? {};
   return { kind, ...shown, since: iso(t.at, fallbackMs) };
 }
 

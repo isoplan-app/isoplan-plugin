@@ -93,8 +93,8 @@ test("a file is keyed by its repo's root commit, and a repo with none (a shallow
   const place = (rootCommit: () => string | null) =>
     createAttribution({ folder: "/r", where, resolve: async () => where, projectOf: () => web, rootCommit, stat: () => ({ isDir: true, mtimeMs: 0, size: 0 }), realpath: (p) => p, cache: attributionCache(), now: 0 });
   const root = "0f".repeat(20);
-  expect(await place(() => root).file("/r/src/App.vue")).toEqual({ file: "src/App.vue", key: fileKey(root, "src/App.vue"), name: "App.vue" });
-  expect(await place(() => null).file("/r/src/App.vue")).toEqual({ file: "src/App.vue", name: "App.vue" });
+  expect(await place(() => root).file("/r/src/App.vue")).toEqual({ file: "src/App.vue", key: fileKey(root, "src/App.vue"), name: "App.vue", branch: "main" });
+  expect(await place(() => null).file("/r/src/App.vue")).toEqual({ file: "src/App.vue", name: "App.vue", branch: "main" });
 
   // The lowest of several roots; none from a shallow clone, which the log says once.
   const said: string[] = [];

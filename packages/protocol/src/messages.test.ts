@@ -1313,6 +1313,13 @@ test("an edit or a read carries either its path, or its key and its own name (is
   expect(parseOfficeServerMessage({ ...valid.conflict, file: "a.ts", key: keyed.key, text: "Another agent edited {file}." })).toMatchObject({ ok: true });
 });
 
+test("an edit may carry the branch of the checkout it was made in, and never an empty one (isoplan-app#484)", () => {
+  const edit = { agent: worker.id, key: "0123456789abcdef0123456789abcdef", name: "api.ts", at, branch: "mac-test/conflict-a" };
+  const ok = { ...facts, edits: [edit] };
+  expect(parseDataLayerMessage({ ...valid.full, facts: ok })).toEqual({ ok: true, message: { ...valid.full, facts: ok } });
+  expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, edits: [{ ...edit, branch: "" }] } })).toMatchObject({ ok: false, kind: "invalid" });
+});
+
 describe("workflows", () => {
   const workflow: WorkflowFact = {
     id: "wf_66acbd07-57e",
