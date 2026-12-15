@@ -400,7 +400,7 @@ const valid = {
     took: [],
     rejected: [{ id: "h8m3", by: "Sam", reason: "Not mine to do.", repo: "shop", session: "claude-code:s1", at: "2026-12-10T10:00:00.000Z" }],
   },
-  "handed-over with an invite": { type: "handed-over", v, handoff: "h7k2", to: sam, notice: "Send Sam the link to join the office, below.", invite: "https://office.acme.test/#join=t0k3n" },
+  "handed-over with an invite": { type: "handed-over", v, handoff: "h7k2", to: sam, code: "L36Y-8528", notice: "Send Sam the link to join the office, below.", invite: "https://office.acme.test/#join=t0k3n" },
   "ask-check": { type: "ask-check", v, question: "q-4f9c" },
   asked: { type: "asked", v, question: "q-4f9c", text: "Why does the CRLF check exist?", state: "answered", answer: "Windows checkouts.", owner: "Adam", key: "toolu_01" },
   "asked queued": { type: "asked", v, question: "q-4f9c", text: "Why does the CRLF check exist?", state: "queued", note: "Adam's machine isn't reachable." },
@@ -1318,6 +1318,12 @@ test("an edit may carry the branch of the checkout it was made in, and never an 
   const ok = { ...facts, edits: [edit] };
   expect(parseDataLayerMessage({ ...valid.full, facts: ok })).toEqual({ ok: true, message: { ...valid.full, facts: ok } });
   expect(parseDataLayerMessage({ ...valid.full, facts: { ...facts, edits: [{ ...edit, branch: "" }] } })).toMatchObject({ ok: false, kind: "invalid" });
+});
+
+test("handed-over may carry the take code, and never an empty one (isoplan-app#466)", () => {
+  const { code: _code, ...without } = valid["handed-over with an invite"];
+  expect(parseOfficeServerMessage(without)).toMatchObject({ ok: true });
+  expect(parseOfficeServerMessage({ ...without, code: "" })).toMatchObject({ ok: false, kind: "invalid" });
 });
 
 describe("workflows", () => {

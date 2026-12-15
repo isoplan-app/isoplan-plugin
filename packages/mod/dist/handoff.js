@@ -9415,13 +9415,16 @@ const HandOverReadyMessageSchema = object({
 * office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
 * the link that invites them to join the office, while it is the sender's to pass on (the email
 * didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
-* session's transcript.
+* session's transcript. `code` (isoplan-app#466), from a server that sends it: the take code the
+* handover waits under now, which the command always prints, so the sender can pass it on whatever
+* the notice says, a handover to themselves included.
 */
 const HandedOverMessageSchema = object({
 	type: literal("handed-over"),
 	v: Version,
 	handoff: HandoffId,
 	to: Account,
+	code: string().min(1).max(20).optional(),
 	notice: string().min(1).max(2e3).optional(),
 	invite: string().min(1).max(2e3).optional()
 });
@@ -11095,6 +11098,20 @@ async function recordTakenOffice(claudeDir, session, server) {
 	const file = recordPath(claudeDir, session);
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	await fs.writeFile(file, JSON.stringify({ server }) + "\n");
+}
+//#endregion
+//#region src/handoff/handed-over-text.ts
+function handedOverText({ what, name, on, repo, page, code, notice, passOn, carryOn }) {
+	const take = code && `/isoplan:take ${code}`;
+	const offered = "a new Claude Code session there also offers it above the prompt";
+	const said = (...sentences) => sentences.filter(Boolean).join(" ");
+	if (name === null) {
+		const how = take ? `You take it with ${take} in your clone of ${repo}; ${offered}. You can also open ${page}.` : `Take it from a new session in ${repo}, or open ${page}.`;
+		return said(`${what} to a new session of yours, on ${on}.`, carryOn, how);
+	}
+	if (!take) return said(`${what} to ${name}, on ${on}.`, notice ?? `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`, passOn, carryOn, `${name} can take it from a new session in ${repo}, or open ${page}.`);
+	const how = !notice?.includes(take) && `${name} takes it with ${take} in their clone of ${repo}${notice ? "" : `; ${offered}, and the floor shows it`}.`;
+	return said(`${what} to ${name}, on ${on}.`, notice, passOn, how, carryOn, `${name} can also open ${page}.`);
 }
 //#endregion
 //#region src/handoff/summary.ts
@@ -13063,6 +13080,136 @@ async function repoAt(run, base, repo, folder, timeoutMs, cloneFrom, names) {
 	return error ? refused(error) : null;
 }
 //#endregion
+//#region src/runner/trunk-transcript.ts
+function createTrunkTranscripts(projectsDir) {
+	const transcripts = /* @__PURE__ */ new Map();
+	async function transcriptOf(trunk) {
+		const there = (file) => fs.stat(file).then(() => true, () => false);
+		const known = transcripts.get(trunk);
+		if (known && await there(known)) return known;
+		const dirs = await fs.readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+		for (const d of dirs) {
+			const file = path.join(projectsDir, d.name, `${trunk}.jsonl`);
+			if (d.isDirectory() && await there(file)) return transcripts.set(trunk, file), file;
+		}
+		return null;
+	}
+	async function lastTurn(trunk) {
+		const file = await transcriptOf(trunk);
+		const lines = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) try {
+			const e = JSON.parse(lines[i]);
+			if ((e.type === "user" || e.type === "assistant") && typeof e.uuid === "string") return e.uuid;
+		} catch {}
+		return null;
+	}
+	async function onlyOurs(trunk, after, ours) {
+		const file = await transcriptOf(trunk);
+		const entries = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n").flatMap((l) => {
+			try {
+				return [JSON.parse(l)];
+			} catch {
+				return [];
+			}
+		});
+		const from = after === null ? 0 : entries.findIndex((e) => e.uuid === after) + 1;
+		if (from === 0 && after !== null) return false;
+		const wanted = new Set(ours.map((t) => t.trim()));
+		return entries.slice(from).every((e) => {
+			if (e.type !== "user" || e.isMeta === true || e.isSidechain === true) return true;
+			const content = e.message?.content;
+			const blocks = typeof content === "string" ? [{
+				type: "text",
+				text: content
+			}] : Array.isArray(content) ? content : [];
+			if (blocks.some((b) => b?.type === "tool_result")) return true;
+			return wanted.has(blocks.map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "").join("").trim());
+		});
+	}
+	return {
+		transcriptOf,
+		lastTurn,
+		onlyOurs,
+		forget: (trunk) => void transcripts.delete(trunk)
+	};
+}
+//#endregion
+//#region src/handoff/worked-in.ts
+const EDIT_TOOLS = /* @__PURE__ */ new Set([
+	"Edit",
+	"Write",
+	"NotebookEdit"
+]);
+const MAX_FOLDERS = 20;
+/** The absolute paths of the files a transcript's lead edited, newest first. */
+function editedFiles(transcript) {
+	const files = [];
+	const lines = transcript.split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i];
+		if (!line.includes("\"tool_use\"")) continue;
+		let ev;
+		try {
+			ev = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (ev?.type !== "assistant" || ev.isSidechain === true || !Array.isArray(ev.message?.content)) continue;
+		for (const c of [...ev.message.content].reverse()) {
+			if (c?.type !== "tool_use" || typeof c.name !== "string" || !EDIT_TOOLS.has(c.name)) continue;
+			const file = c.input?.file_path ?? c.input?.notebook_path;
+			if (typeof file === "string" && path.isAbsolute(file)) files.push(file);
+		}
+	}
+	return files;
+}
+/** The top of `dir`'s checkout and its repo's common dir, both absolute; null outside a repo. */
+async function placeOf(run, dir, timeoutMs) {
+	const r = await run([
+		"rev-parse",
+		"--show-toplevel",
+		"--git-common-dir"
+	], {
+		cwd: dir,
+		timeoutMs
+	});
+	const [top, common] = r.code === 0 && !r.timedOut ? r.stdout.trim().split(/\r?\n/) : [];
+	return top && common ? {
+		top,
+		common: path.resolve(dir, common)
+	} : null;
+}
+async function nearestFolder(p) {
+	let dir = p;
+	while (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) {
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+		dir = up;
+	}
+	return dir;
+}
+/** `cwd`, or the top of another worktree of its repo that the newest of `files` in that repo is in. */
+async function workedIn(run, cwd, files, timeoutMs) {
+	const here = files.length ? await placeOf(run, cwd, timeoutMs) : null;
+	if (!here) return cwd;
+	const looked = /* @__PURE__ */ new Set();
+	for (const file of files) {
+		const dir = await nearestFolder(path.dirname(file));
+		if (!dir || looked.has(pathKey(dir))) continue;
+		if (looked.size >= MAX_FOLDERS) break;
+		looked.add(pathKey(dir));
+		const there = await placeOf(run, dir, timeoutMs);
+		if (!there || pathKey(there.common) !== pathKey(here.common)) continue;
+		return pathKey(there.top) === pathKey(here.top) ? cwd : there.top;
+	}
+	return cwd;
+}
+/** The folder session `sessionId`'s hand-over is made from: see the top of this file. */
+async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
+	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
+	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
+}
+//#endregion
 //#region src/handoff/main.ts
 const ANSWER_MS = 2e4;
 const ABANDONED_MS = 864e5;
@@ -13078,6 +13225,8 @@ const flag = (argv, name) => {
 };
 /** The session's own folder. */
 const sessionDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+/** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
+const workDir = (timeoutMs) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
 /** Where a prepare keeps the brief until it is sent. */
 const outDir = (id) => path.join(claudeDir, "isoplan", "handoffs", "out", id);
 async function tidyOut() {
@@ -13271,7 +13420,8 @@ async function prepareCommand(argv) {
 	const s = await settings();
 	await tidyOut();
 	const { office, several } = await officeHere(sessionDir(), argv);
-	const prepared = await prepare(run, sessionDir(), s.gitTimeoutSeconds * 1e3, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
+	const work = await workDir(s.gitTimeoutSeconds * 1e3);
+	const prepared = await prepare(run, work, s.gitTimeoutSeconds * 1e3, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
 	const id = newHandoffId();
 	const folder = outDir(id);
 	await fs.mkdir(folder, { recursive: true });
@@ -13296,7 +13446,7 @@ async function prepareCommand(argv) {
 		`Brief file: ${path.join(folder, "brief.md")}`,
 		...task,
 		...offices,
-		`Branch: ${handoffBranch(id)}${prepared.from ? `, made from ${prepared.from}` : ""}`,
+		`Branch: ${handoffBranch(id)}, ${prepared.from ? `made from ${prepared.from} in` : "made in"} ${prepared.toplevel}${work === sessionDir() ? "" : ", where this session last edited a file"}`,
 		...repos,
 		...left,
 		"",
@@ -13340,7 +13490,8 @@ async function handOverCommand(argv) {
 	const s = await settings();
 	const timeoutMs = s.gitTimeoutSeconds * 1e3;
 	const { office, home } = await officeHere(cwd, argv);
-	const prepared = await prepare(run, cwd, timeoutMs, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
+	const work = await workDir(timeoutMs);
+	const prepared = await prepare(run, work, timeoutMs, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
 	const { from, files, repos, left } = prepared;
 	const unknown = Object.keys(pushAnyway).filter((repo) => !repos.some((r) => r.path === repo));
 	if (unknown.length) stop(`--push-anyway names ${unknown.map((r) => r === "." ? "this folder's own repo" : r).join(", ")}, which this doesn't hand over (it hands over ${repos.map((r) => r.path).join(", ")}). Nothing was pushed.`);
@@ -13366,7 +13517,7 @@ async function handOverCommand(argv) {
 	}, (m) => m.type === "hand-over-ready" && m.handoff === id, "Nothing was pushed. ", home);
 	try {
 		if (ready.type === "error") stop(`Nothing was pushed. ${said(ready)}`);
-		const pushed = await pushHandoff(run, cwd, id, timeoutMs, {
+		const pushed = await pushHandoff(run, work, id, timeoutMs, {
 			scan: async (text) => scan(text, patterns),
 			pushAnyway,
 			prepared,
@@ -13403,17 +13554,33 @@ async function handOverCommand(argv) {
 		}).catch(() => {});
 		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
 		const what = task ? "Spun off, with its new task," : "Handed over";
-		const carryOn = task ? " This session carries on with its own work." : "";
+		const carryOn = task ? "This session carries on with its own work." : void 0;
 		const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
-		if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}.${carryOn} Take it from a new session in ${home.name}, or open ${page}.`;
-		const { notice, invite } = answer;
+		const { notice, invite, code } = answer;
+		const text = {
+			what,
+			on: `${branch}${inRepos}`,
+			repo: home.name,
+			page,
+			code: code && CODE.test(code) ? code : null,
+			carryOn
+		};
+		if (toSelf(to)) return handedOverText({
+			...text,
+			name: null
+		});
 		const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
 		if (inviteFile) {
 			await fs.mkdir(outDir(id), { recursive: true });
 			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
 		}
-		const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? `They will see it above the prompt of a new Claude Code session in ${home.name}, and on the floor.`}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
+		const passOn = inviteFile ? `The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : void 0;
+		return handedOverText({
+			...text,
+			name,
+			notice,
+			passOn
+		});
 	} finally {
 		await link.close();
 	}
