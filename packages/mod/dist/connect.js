@@ -19,8 +19,8 @@ async function loadConfig(io, defaultsPath, userPath) {
 /**
 * The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
 * to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone. An entry without a label is labelled by its host, and a label
-* already taken gets -2, -3 and so on, so each names one office.
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
 */
 function officesOf(config) {
 	const offices = [];
@@ -39,7 +39,8 @@ function officesOf(config) {
 		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
 		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
 	}
-	if (!offices.length) add(config.plainRefused ?? config.server, new URL(config.plainRefused ?? config.server).host, !!config.plainRefused);
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
 	return offices;
 }
 /**
@@ -12065,7 +12066,7 @@ function withOffice(user, config, link) {
 	const offices = officesOf(config);
 	if (offices.some((o) => o.server === link.server)) return null;
 	const servers = Array.isArray(user.servers) ? [...user.servers] : [];
-	if (!offices.filter((o) => config.servers.some((e) => e?.server === o.server)).length && offices[0].server === user.server) servers.push({
+	if (!offices.filter((o) => config.servers.some((e) => e?.server === o.server)).length && offices[0] && offices[0].server === user.server) servers.push({
 		label: offices[0].label,
 		server: offices[0].server
 	});
@@ -12125,8 +12126,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 		if (answer.status !== 200 || !person || !email) return fail(answer.status === 200 ? "the office didn't say whose link this is" : refusal(answer), link.host);
 		whose = {
 			person,
-			email,
-			office: typeof body.office === "string" && shown(body.office) || link.name
+			email
 		};
 	} catch (err) {
 		return fail(`the office couldn't be reached (${String(err?.message ?? err)})`, link.host);
@@ -12193,16 +12193,16 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. Claude Code reports to it from your next prompt.`);
 	return true;
 }
-/** What the person is asked: the host first, then who this machine reports as, then what the office calls itself. */
+/**
+* What the person is asked. A link can come from someone else, so the host and the person this
+* computer will report as come first, and the last line says when to connect.
+*/
 function dialogText(host, whose, replaces) {
 	return [
-		`Connect to ${host}?`,
+		`Connect this computer to ${host} as ${whose.person} (${whose.email})?`,
+		...replaces ? [`This replaces its current pairing with ${host}.`] : [],
 		"",
-		`This computer's Claude Code sessions, in the repos that office's admins approve, will be reported to ${host} as ${whose.person} (${whose.email}).`,
-		`The office calls itself "${whose.office}".`,
-		...replaces ? ["", `This replaces this computer's current pairing with ${host}.`] : [],
-		"",
-		`Only connect if you just pressed Connect Claude Code there, signed in as ${whose.person}.`
+		"Only connect if you just pressed Connect Claude Code there."
 	].join("\n");
 }
 /** The person's config.json, or {} when there is none; rejects with why when it isn't a JSON object. */
@@ -12286,6 +12286,8 @@ function floorUrl(server) {
 	url.hash = "";
 	return url.toString();
 }
+/** /isoplan:connect's and /isoplan:repos's answer. */
+const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
 //#region src/connect/status.ts
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
@@ -12365,6 +12367,7 @@ function statusSentence(offices) {
 	const yes = offices.filter((o) => o.connected).map(named);
 	const no = offices.filter((o) => !o.connected).map(named);
 	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
+	if (!offices.length) return NOT_CONNECTED_SENTENCE;
 	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
 	const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;

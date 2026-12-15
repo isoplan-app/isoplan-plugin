@@ -16,6 +16,7 @@
 import type { Project } from "@isoplan/protocol";
 import { createApproved, getJson, type Get } from "../data-layer/approved.js";
 import { httpUrl, keepToken, pairingEntry, postJson, readPairing, RENEW_EARLY_MS, type Pairing, type Post } from "../data-layer/pairing.js";
+import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 import { floorUrl } from "../lead/text.js";
 
 /** What an office answered just now. */
@@ -87,4 +88,4 @@ export function sentence(label: string, answer: Answer, projects: readonly Proje
 }
 
 /** Said in place of every office's sentence when config.json names no office. */
-export const NO_OFFICE = "This computer isn't connected to an Isoplan office yet. Connecting is done once, in the browser: on your office's Isoplan page, press Connect Claude Code.";
+export const NO_OFFICE = NOT_CONNECTED_SENTENCE;

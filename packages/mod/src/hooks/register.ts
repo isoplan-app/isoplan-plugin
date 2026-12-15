@@ -4,8 +4,9 @@
 // src/pipe), which it starts for the session and keeps running: Claude Code gives a hooks module no
 // sockets of its own. "The data layer" below is the runner reporting the session, whose lines come
 // through that pipe. It shows the link
-// to each office in one status line, by the office's label (`Isoplan: internal ✓ · dev ✓`, #105),
-// leaving out an office that doesn't take the repo, with "Isoplan updated: type /reload-plugins" beside it once the data layer says
+// to each office in one status line, by the office's label (`internal ✓ · dev ✓`, #105; Claude Code
+// puts `isoplan:` before it), or, with no office on this computer, how to get one (connect/not-connected.ts),
+// leaving out an office that doesn't take the repo, with "type /reload-plugins to update" beside it once the data layer says
 // a newer version of the plugin is on disk (src/update), writes the room titles the data layer asks for on the owner's own login,
 // and adds the office server's conflict notes to the agent's next tool result, each followed by
 // prompts/conflict.md: the agent checks in git whether the two changes would conflict, and only when
@@ -203,10 +204,12 @@ import { ESCALATE_TOOL_DESCRIPTION, GATE_TOOL_DESCRIPTION, gateEndText, leadEsca
 import { leadBriefText, leadOfferStatusText, leadOfferTranscriptText, NOT_ALLOWED, startToolDescription, steeredText, waitedRefusedText, waitedStartedText } from "../lead/text.js";
 import { SUPERSEDED_RECHECK_MS, type AnswerTaken, type ContextWindow, type DataLayerLine, type ExpertCreationSuggestionLine, type ExpertReadyLine, type ExpertSetUpOfferLine, type FromOffice, type LeadRightsLine, type EmployeeCreationSuggestionLine, type MessageTaken, type OwnerAnswerLine, type OwnerMessageLine, type PairLine, type HandoverRejectedLine, type HandoversWaitingLine, type NoticesLine, type StatusLine, type TitleAskLine, type WaitMark } from "../lines.js";
 import { isTurn } from "../fresh-session.js";
+import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
-import { ARMED_HINT, BACK_LABEL, BAND_LABEL, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { ARMED_HINT, BACK_LABEL, BAND_LABEL, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { terminalDrawsLinks } from "./terminal-links.js";
 import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
@@ -290,6 +293,7 @@ const mayAsk = new Map<string, boolean>();
 // The handovers waiting for this session's person, by office, for the band (isoplan-app#466, #469).
 const waitingHandovers = new Map<string, HandoversWaitingLine["waiting"]>();
 let theme: unknown; // the Claude Code theme's name, for the band's Isoplan blue: unknown until read
+let terminalLinks = false; // the terminal draws a Link as a hyperlink (terminal-links.ts): false until read
 let noticesKnown = false; // this session id's notices came: the band no longer says Isoplan is starting
 let runnerHeld = false; // the runner won't start (held off, or not installed): the band says nothing of it
 const taking = new Set<string>(); // the take codes the band's Take it is taking now
@@ -376,6 +380,7 @@ export function register(on: On): void {
     const result = await next(e);
     pairSaid.clear();
     void readTheme($);
+    void readTerminal($);
     void readConflictPrompt($);
     if (!started) {
       started = true;
@@ -828,7 +833,7 @@ async function run($: Host): Promise<void> {
     stop = null;
     if (superseded) {
       if (superseded === "newer") updated = true;
-      show($, superseded === "newer" ? undefined : superseded === "earlier" ? EARLIER_TEXT : "Isoplan: this session is reported from its other window");
+      show($, superseded === "newer" ? undefined : superseded === "earlier" ? EARLIER_TEXT : OTHER_WINDOW_TEXT);
       superseded = null;
       failures = 0;
       await $.clock.sleep(SUPERSEDED_RECHECK_MS);
@@ -845,8 +850,8 @@ async function run($: Host): Promise<void> {
     show(
       $,
       !began
-        ? "Isoplan needs Node.js on PATH (couldn't start `node`)"
-        : `Isoplan: the link to Isoplan's runner stopped${code === null ? "" : ` (node exited with code ${code})`}; restarting in ${Math.round(delay / 1000)}s`,
+        ? "needs Node.js on PATH (couldn't start `node`)"
+        : `the link to Isoplan's runner stopped${code === null ? "" : ` (node exited with code ${code})`}; restarting in ${Math.round(delay / 1000)}s`,
     );
     await $.clock.sleep(delay);
   }
@@ -886,6 +891,10 @@ function handle($: Host, text: string): void {
       show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
       runnerHeld = line.state === "down" && !!line.held;
       redraw($);
+      break;
+    case "connection":
+      // No office on this computer: the one line says how to get one, until Connect Claude Code adds it.
+      show($, line.connected ? statusText() : NOT_CONNECTED_STATUS);
       break;
     case "title-ask":
       writeTitle($, line);
@@ -1030,13 +1039,15 @@ function show($: Host, text: string | undefined): void {
   $.ui.status(updated && text !== EARLIER_TEXT ? [text, UPDATED_TEXT].filter(Boolean).join(" · ") : text);
 }
 
-const UPDATED_TEXT = "Isoplan updated: type /reload-plugins";
+// Claude Code puts `isoplan:` (the plugin's name) before the line, so none of it names Isoplan first.
+const UPDATED_TEXT = "type /reload-plugins to update";
 const RUNNER_DOWN_TEXT = {
-  starting: "Isoplan: this session isn't reaching the office until Isoplan's runner is back; starting it",
-  "held-off": "Isoplan: this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
-  "not-installed": "Isoplan: this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script",
+  starting: "this session isn't reaching the office until Isoplan's runner is back; starting it",
+  "held-off": "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
+  "not-installed": "this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script",
 };
-const EARLIER_TEXT = "Isoplan: an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
+const EARLIER_TEXT = "an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
+const OTHER_WINDOW_TEXT = "this session is reported from its other window";
 
 // The status line: each office's part that shows anything, each followed by its newest open expert creation suggestion
 // not already shown after an office before it, and its open set-up offers; or nothing at all.
@@ -1055,7 +1066,7 @@ function statusText(): string | undefined {
     linked.add(suggestion.id);
     parts.push(expertCreationSuggestionStatusLineText(suggestion));
   }
-  return parts.length ? `Isoplan: ${parts.join(" · ")}` : undefined;
+  return parts.length ? parts.join(" · ") : undefined;
 }
 
 // The session has had a turn: a handover the band offered to take here becomes where to take it.
@@ -1111,6 +1122,18 @@ async function readTheme($: Host): Promise<void> {
   }
 }
 
+// Whether the terminal draws links, for the band; a build without $.env.get draws none on the terminal.
+async function readTerminal($: Host): Promise<void> {
+  try {
+    // Each name written out at its call: Claude Code reads only those. Throws when the host has no env.get.
+    const [FORCE_HYPERLINK, WT_SESSION, TERM_PROGRAM, TERM] = await Promise.all([$.env!.get!("FORCE_HYPERLINK"), $.env!.get!("WT_SESSION"), $.env!.get!("TERM_PROGRAM"), $.env!.get!("TERM")]);
+    terminalLinks = terminalDrawsLinks({ FORCE_HYPERLINK, WT_SESSION, TERM_PROGRAM, TERM });
+    redraw($);
+  } catch {
+    // No links on the terminal: Open summary in the menu.
+  }
+}
+
 // Has the band drawn again. A build without $.ui.invalidate draws it again only when it would anyway.
 function redraw($: Host): void {
   try {
@@ -1140,7 +1163,12 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   const framed = ([first, ...rest]: RenderNode[]) =>
     Box({ key: "isoplan-band", flexDirection: "column", borderStyle: "round", borderColor: blue, paddingX: 1, children: [line("isoplan", [Box({ flexShrink: 0, children: [Text({ color: blue, bold: true, children: [BAND_LABEL] }), between()] }), first]), ...rest] });
   const fit = (drawn: RenderNode[]) => framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
-  const link = (href: string | undefined) => (href ? [" · ", Link({ href, label: SUMMARY_LABEL })] : []);
+  // A Link where it is drawn as one: on the terminal only where it takes OSC 8, else Claude Code prints the whole address, its key too.
+  const links = e.surface !== "terminal" || terminalLinks;
+  const link = (href: string | undefined) => (href && links ? [" · ", Link({ href, label: SUMMARY_LABEL })] : []);
+  // A row of the band in one line, its text cut short before the link where it is too wide, so the first row never wraps into a column beside the label.
+  const oneLine = (key: string, text: string, href: string | undefined) =>
+    line(key, [Box({ flexShrink: 1, children: [Text({ wrap: "truncate-end", children: [text] })] }), ...(href && links ? [Box({ flexShrink: 0, children: [Text({ children: link(href) })] })] : [])]);
   const rejectionRows = (ok: boolean) =>
     [...rejections.values()].map((row) =>
       Box({ key: `rejected-${row.id}`, flexDirection: "row", flexWrap: "wrap", children: [Text({ children: [rejectionWords(row)] }), ...(ok && clicks ? [between(), Button({ key: `ok-${row.id}`, label: OK_LABEL, onPress: () => dismiss($) })] : [])] }),
@@ -1171,10 +1199,10 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   let rejected = -1;
   const drawn = rows.flatMap((row, i): RenderNode[] => {
     if (row.kind === "starting") return [Text({ dimColor: true, children: [STARTING_TEXT] })];
-    if (row.kind === "elsewhere") return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...link(row.link)] })]), ...(i === hintAt ? [hintRow()] : [])];
+    if (row.kind === "elsewhere") return [oneLine(`elsewhere-${row.from}-${row.repo}`, elsewhereText(row), row.link), ...(i === hintAt ? [hintRow()] : [])];
     if (row.kind === "rejected") return [rejectionRows(true)[++rejected] as RenderNode, ...(i === hintAt ? [hintRow()] : [])];
     const { w, at } = shown!;
-    const naming = line(`handover-${w.code}`, [Text({ children: [takeText(w, at + 1, takes.length)] }), ...(w.link ? [Text({ children: link(w.link) })] : [])]);
+    const naming = oneLine(`handover-${w.code}`, takeText(w, at + 1, takes.length), w.link);
     const pending = taking.has(w.code) ? TAKING_TEXT : w.id && rejecting.has(w.id) ? REJECTING_TEXT : null;
     return [naming, pending ? line(`controls-${w.code}`, [Text({ dimColor: true, children: [pending] })]) : hintRow()];
   });
@@ -1219,6 +1247,7 @@ function menuNow() {
         ? [...remindChoices.map((choice, i) => item(`later-${i}`, choice.label)), item("back", BACK_LABEL)]
         : [
             ...(takes.length && !taking.has(w.code) ? [item("take", TAKE_LABEL)] : []),
+            ...(summaryLink(w, takes.length > 0) ? [item("open", OPEN_SUMMARY_LABEL)] : []),
             ...(w.rejectable && w.id && !rejecting.has(w.id) ? [item("reject", REJECT_LABEL)] : []),
             ...(w.id && remindChoices.length ? [item("later", REMIND_LATER_LABEL)] : []),
             ...(rejections.size ? [item("dismiss", DISMISS_LABEL)] : []),
@@ -1279,6 +1308,8 @@ function pickMenu($: Host, value: string): void {
   } else {
     menu = null;
     if (value === "take" && w) void takeHere($, w);
+    const summary = w && summaryLink(w, open.takes.length > 0);
+    if (value === "open" && summary) void openSummary($, summary);
     if (value === "confirm-reject" && w?.id) void rejectHere($, w.id);
     const choice = value.startsWith("later-") ? remindChoices[Number(value.slice("later-".length))] : undefined;
     if (choice && w?.id) void remindLater($, [w.id], choice);
@@ -1333,6 +1364,19 @@ async function remindLater($: Host, ids: string[], choice: RemindLaterChoice): P
       for (const id of ids) unhide(id);
       redraw($);
     }
+  }
+}
+
+// The menu's Open summary: the system opens the summary in the browser (dist/open-url.js), since a
+// link in the band can't be clicked in every terminal. One that couldn't open says so in the
+// transcript, without the address, which carries the handover's key.
+async function openSummary($: Host, url: string): Promise<void> {
+  const failed = (why: string) => $.ui.log(`Isoplan: the summary couldn't be opened in your browser (${why}); open the handover from its email or the floor.`);
+  try {
+    const r = await $.process.run(["node", $.plugin.root.replace(/\\/g, "/") + "/dist/open-url.js", url], { timeoutMs: 30000 });
+    if (r.exitCode !== 0) failed(r.stdout.trim() || `exit code ${r.exitCode}`);
+  } catch (err) {
+    failed(message(err));
   }
 }
 

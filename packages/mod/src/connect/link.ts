@@ -86,7 +86,7 @@ export function withOffice(user: Record<string, unknown>, config: Config, link: 
   if (offices.some((o) => o.server === link.server)) return null;
   const servers = Array.isArray(user.servers) ? [...(user.servers as unknown[])] : [];
   const listed = offices.filter((o) => config.servers.some((e) => (e as { server?: unknown } | null)?.server === o.server));
-  if (!listed.length && offices[0]!.server === user.server) servers.push({ label: offices[0]!.label, server: offices[0]!.server });
+  if (!listed.length && offices[0] && offices[0].server === user.server) servers.push({ label: offices[0]!.label, server: offices[0]!.server });
   const base = labelOf(link.name) || link.host;
   let label = base;
   for (let n = 2; offices.some((o) => o.label.toLowerCase() === label); n++) label = `${base}-${n}`;

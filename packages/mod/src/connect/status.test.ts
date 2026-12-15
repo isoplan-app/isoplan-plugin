@@ -56,5 +56,7 @@ test("without a link, it says which offices this computer is connected to, and a
   expect(statusSentence([team, { ...dev, connected: true }])).toBe("This computer is connected to Isoplan at team (office.team.com) and dev (127.0.0.1:4747).");
   expect(statusSentence([team, dev])).toContain("It isn't connected to dev (127.0.0.1:4747)");
   expect(statusSentence([team, dev])).toContain("Connecting is done once, in the browser: open http://127.0.0.1:4747/ and press Connect Claude Code.");
+  // With no office at all: where to start one, or how to connect to the team's (isoplan-app#466).
+  expect(statusSentence([])).toBe("This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.");
   expect(statusSentence([dev])).toBe("This computer isn't connected to an Isoplan office yet. Connecting is done once, in the browser: open http://127.0.0.1:4747/ and press Connect Claude Code.");
 });

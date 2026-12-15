@@ -75,6 +75,7 @@ import { NEEDS_PAIRING, openPairedLink, PairingRefused, type CommandPairing } fr
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, newHandoffId, prepare, pushHandoff, repoBranch, untrackedLine, type Takes } from "./git.js";
 import { checkoutHere, handoffDir, notItsFolder, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
 import { workFolder } from "./worked-in.js";
+import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 
 const ANSWER_MS = 20000;
 // A prepare's folder not handed over within this long was abandoned.
@@ -142,6 +143,7 @@ const loadOwnConfig = () => loadConfig(io, path.join(modDir, "config.json"), pat
 /** The offices config.json names that may be used, and the one `--office` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
 async function officesNamed(argv: string[]): Promise<{ offices: Office[]; picked: Office | null }> {
   const all = officesOf(await loadOwnConfig());
+  if (!all.length) stop(NOT_CONNECTED_SENTENCE);
   const offices = all.filter((o) => !o.plainRefused);
   const name = flag(argv, "--office");
   const picked = name === null ? null : (officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`));

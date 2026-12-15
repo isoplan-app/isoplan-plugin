@@ -10949,8 +10949,8 @@ async function loadConfig(io, defaultsPath, userPath) {
 /**
 * The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
 * to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone. An entry without a label is labelled by its host, and a label
-* already taken gets -2, -3 and so on, so each names one office.
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
 */
 function officesOf(config) {
 	const offices = [];
@@ -10969,7 +10969,8 @@ function officesOf(config) {
 		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
 		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
 	}
-	if (!offices.length) add(config.plainRefused ?? config.server, new URL(config.plainRefused ?? config.server).host, !!config.plainRefused);
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
 	return offices;
 }
 /** The office `--office` names: by its label (in any case), its address, or its address's host. */
@@ -13209,6 +13210,8 @@ async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
 	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
 	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
 }
+/** /isoplan:connect's and /isoplan:repos's answer. */
+const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
 //#region src/handoff/main.ts
 const ANSWER_MS = 2e4;
@@ -13272,6 +13275,7 @@ const loadOwnConfig = () => loadConfig(io, path.join(modDir, "config.json"), pat
 /** The offices config.json names that may be used, and the one `--office` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
 async function officesNamed(argv) {
 	const all = officesOf(await loadOwnConfig());
+	if (!all.length) stop(NOT_CONNECTED_SENTENCE);
 	const offices = all.filter((o) => !o.plainRefused);
 	const name = flag(argv, "--office");
 	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);

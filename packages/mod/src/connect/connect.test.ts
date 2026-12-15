@@ -68,17 +68,15 @@ test("on Connect, the code is swapped for the machine's credential, kept in pair
   expect(fs.existsSync(connectLockPath(s.claudeDir))).toBe(false);
 });
 
-test("the dialog names the host first, the person the machine will report as, what the office calls itself, and a pairing it replaces", async () => {
+test("the dialog names the host and the person the machine will report as first, then a pairing it replaces, then when to connect", async () => {
   const s = setup({ yes: false });
   await writePairing(path.join(s.claudeDir, "isoplan", "pairing.json"), { accounts: {}, offices: { [SERVER]: { [ADA.id]: { server: SERVER, credential: "old" } } } });
   expect(await s.run()).toBe(false);
-  expect(s.asked).toEqual([dialogText("office.team.com", { person: "Sam", email: "sam@team.com", office: "Team" }, true)]);
-  const [first, ...rest] = s.asked[0]!.split("\n");
-  expect(first).toBe("Connect to office.team.com?");
-  expect(rest.join("\n")).toContain("as Sam (sam@team.com)");
-  expect(rest.join("\n")).toContain('The office calls itself "Team".');
-  expect(rest.join("\n")).toContain("This replaces this computer's current pairing with office.team.com.");
-  expect(dialogText("office.team.com", { person: "Sam", email: "sam@team.com", office: "Team" }, false)).not.toContain("replaces");
+  expect(s.asked).toEqual([
+    "Connect this computer to office.team.com as Sam (sam@team.com)?\nThis replaces its current pairing with office.team.com.\n\nOnly connect if you just pressed Connect Claude Code there.",
+  ]);
+  expect(s.asked[0]).not.toContain("Team");
+  expect(dialogText("office.team.com", { person: "Sam", email: "sam@team.com" }, false)).toBe("Connect this computer to office.team.com as Sam (sam@team.com)?\n\nOnly connect if you just pressed Connect Claude Code there.");
   // Cancelled: nothing swapped, nothing written.
   expect(s.calls.map((c) => c.url)).toEqual(["https://office.team.com/data-layer/connect/peek"]);
   expect(fs.existsSync(s.config())).toBe(false);

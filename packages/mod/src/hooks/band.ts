@@ -16,7 +16,8 @@
 // prompt types there, so the menu is driven from the prompt: 0 typed twice into the empty box opens
 // it and clears the box, and while it is open the prompt's arrows, Enter and Escape are the menu's
 // (← and → step between handovers). Its choices: take the handover shown (only in a fresh session in
-// its repo), reject it (asked again, No first), be reminded of it later (config.json's choices; a
+// its repo), open its summary in the browser (a link in the band isn't clickable in every terminal, and
+// is drawn only where it is: terminal-links.ts), reject it (asked again, No first), be reminded of it later (config.json's choices; a
 // pick hides it in every session on this machine until then, the runner's runner/reminders.json),
 // dismiss the rejections, or close. Where a click reaches a Button, each choice and ‹ › are Buttons.
 
@@ -68,12 +69,20 @@ function waitingRows(s: BandState): BandRow[] {
       delete row.title;
       continue;
     }
-    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.title && { title: w.title }), ...(w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {}), ids: w.id ? [w.id] : [] };
+    const link = summaryLink(w, false);
+    const added = { kind: "elsewhere" as const, from: w.from, repo: w.repo, count: 1, ...(w.title && { title: w.title }), ...(link && { link }), ids: w.id ? [w.id] : [] };
     elsewhere.set(key(w), added);
     rows.push(added);
   }
   return rows;
 }
+
+/**
+ * The handover's summary page: where it can be taken here, the page that takes it in this session
+ * (runner/take-in-session.ts); elsewhere, its page by its id alone, which needs a sign-in.
+ */
+export const summaryLink = (w: Waiting, canTake: boolean): string | undefined =>
+  (canTake && w.link) || (w.id ? `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` : undefined);
 
 /** What leads the band's first row, in Isoplan blue, so the band reads as Isoplan's and not as the last message. */
 export const BAND_LABEL = "Isoplan";
@@ -98,6 +107,8 @@ export const DOUBLE_TAP_MS = 2000;
 export const OPTIONS_LABEL = "Options";
 export const OK_LABEL = "OK";
 export const SUMMARY_LABEL = "See summary";
+/** The menu's way to the summary where a link can't be clicked: the system opens it in the browser. */
+export const OPEN_SUMMARY_LABEL = "Open summary";
 /** In place of the hint once an action went on, until what came of it. */
 export const TAKING_TEXT = "Taking…";
 export const REJECTING_TEXT = "Rejecting…";

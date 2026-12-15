@@ -5,7 +5,8 @@
 // As it starts, unless a newer version of the plugin is on disk, it puts this version's wake hook
 // and the runner's copy in place and starts the runner (startMachine), as the plugin's data layer
 // did, so a session that loads a new version brings the machine's runner up to it, and, in the
-// background, the desktop app this version names (src/install/app.ts). Meanwhile it asks the runner
+// background, the desktop app this version names (src/install/app.ts). With no office set up on this
+// computer, it says so and waits for one before anything else (office-wait.ts). Meanwhile it asks the runner
 // for the session's notices (notices.ts, isoplan-app#469), and passes the answer on unless the runner
 // has already sent them with its hello, after the band's remind-me-later choices from config.json. Then it relays
 // the runner's lines for the session to stdout. Claude Code ends it with the session; as a backstop
@@ -17,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DataLayerLine } from "../lines.js";
-import { loadConfig } from "../data-layer/config.js";
+import { loadConfig, officesOf } from "../data-layer/config.js";
 import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { appComputer, sessionLog, spawnHidden, startMachine, systemPlaces } from "../data-layer/report-session.js";
@@ -26,6 +27,7 @@ import { startRunner } from "../runner/start.js";
 import { alive } from "../wake/lock.js";
 import { relay } from "./client.js";
 import { askNotices } from "./notices.js";
+import { waitForOffice } from "./office-wait.js";
 import { sessionEnv } from "./pipe.js";
 
 // How often it checks that its parent is still there.
@@ -67,6 +69,10 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
 
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+  const retryMs = async () => (await config()).runnerRetrySeconds * 1000;
+  if (!(await waitForOffice({ hasOffice: async () => officesOf(await config()).length > 0, out, goOn, retryMs }))) return 0;
+  // The empty notices said while waiting aren't the runner's: its answer still goes on.
+  noticed = false;
   void config()
     // The band's remind-me-later choices go first, so they are known by the time the band shows a handover.
     .then((c) => (out({ type: "remind-later-choices", minutes: c.remindLaterMinutes, tomorrowHour: c.remindLaterTomorrowHour }), c))
@@ -93,7 +99,7 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
     goOn,
     startRunner: () => startRunner({ claudeDir, spawn: spawnHidden }),
     say: said.say,
-    retryMs: async () => (await config()).runnerRetrySeconds * 1000,
+    retryMs,
   });
   await said.flushed();
   return 0;

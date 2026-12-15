@@ -11495,8 +11495,8 @@ async function loadConfig(io, defaultsPath, userPath) {
 /**
 * The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
 * to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone. An entry without a label is labelled by its host, and a label
-* already taken gets -2, -3 and so on, so each names one office.
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
 */
 function officesOf(config) {
 	const offices = [];
@@ -11515,7 +11515,8 @@ function officesOf(config) {
 		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
 		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
 	}
-	if (!offices.length) add(config.plainRefused ?? config.server, new URL(config.plainRefused ?? config.server).host, !!config.plainRefused);
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
 	return offices;
 }
 /**
@@ -40368,6 +40369,7 @@ async function worker() {
 	const first = await config();
 	const offices = officesOf(first);
 	for (const { server } of offices.filter((o) => o.plainRefused)) log(`the runner doesn't answer through ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`);
+	if (!offices.length) log("no office is set up on this computer yet: Connect Claude Code on an office's page adds one");
 	if (offices.every((o) => o.plainRefused)) return 0;
 	const started = await settings();
 	const clones = await useClonesFolder(claudeDir, started.clonesFolder, log).catch(async (err) => {
