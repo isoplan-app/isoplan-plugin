@@ -9,7 +9,7 @@ import { fakeClaude, fakeOrca, git, remoteAndClone, workspace } from "./fixture.
 import { orcaRunner } from "./orca.js";
 import type { PreparedTake } from "../runner/session.js";
 import { remoteNames, remoteNamesPath } from "../data-layer/remote-names.js";
-import { checkoutHere, findClone, findWorkspace, launch, noHooks, onTheWire, parseSetup, removeOldNoHooks, sessionArgv, sessionFolders, takeHandoff, takePrompt, trustFolder, trustKey, uncommittedFor, uncommittedHere, type Background, type Launch, type TakeOptions } from "./take.js";
+import { checkoutHere, findClone, findWorkspace, launch, noHooks, notItsFolder, onTheWire, parseSetup, removeOldNoHooks, sessionArgv, sessionFolders, takeHandoff, takePrompt, trustFolder, trustKey, uncommittedFor, uncommittedHere, type Background, type Launch, type TakeOptions } from "./take.js";
 
 import { clonesFoldersPath } from "../runner/repo-folders.js";
 
@@ -690,6 +690,28 @@ test("/isoplan:take refuses a folder with uncommitted changes to tracked files, 
   const plain = path.join(root, "plain");
   fs.mkdirSync(plain);
   expect(await uncommittedHere(run, plain, 30000)).toBeNull();
+}, SLOW);
+
+test("/isoplan:take refuses a session not in the handover's repo, naming the repo to open it in; its clone, or the folder of its repos, passes (isoplan-app#466)", async () => {
+  const root = tempRoot();
+  const { remote, clone } = remoteAndClone(root, "app");
+  const other = remoteAndClone(tempRoot(), "other").clone;
+  const plain = path.join(root, "plain");
+  fs.mkdirSync(plain);
+  const own = [{ path: ".", remote }];
+  const words = { repo: "app", code: "ABCD-EFGH" };
+  expect(await notItsFolder(run, clone, own, 30000, words)).toBeNull();
+  fs.mkdirSync(path.join(clone, "src"));
+  expect(await notItsFolder(run, path.join(clone, "src"), own, 30000, words)).toBeNull();
+  for (const cwd of [other, plain]) {
+    expect(await notItsFolder(run, cwd, own, 30000, words)).toBe(
+      `This handover is in app, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open Claude Code in your clone of app and run /isoplan:take ABCD-EFGH there. If you have no clone of it yet, clone ${remote} first.`,
+    );
+  }
+  // Repos under a folder: any folder in no repo takes them, cloning what's missing; another repo doesn't.
+  const api = [{ path: "api", remote }];
+  expect(await notItsFolder(run, plain, api, 30000, words)).toBeNull();
+  expect(await notItsFolder(run, other, api, 30000, words)).toMatch(/^This handover is of the repos api in one folder, and this session is in another repo, at .*other, so nothing was taken: the handover still waits for you\./);
 }, SLOW);
 
 test("/isoplan:take refuses uncommitted changes only in a repo the handover checks out: the folder's own when it has one, and each of its repos under the folder (isoplan-app#466)", async () => {

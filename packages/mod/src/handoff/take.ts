@@ -1018,6 +1018,28 @@ export async function uncommittedFor(run: RunGit, cwd: string, repos: readonly {
   return null;
 }
 
+/**
+ * Why /isoplan:take won't take the handover in `cwd` (isoplan-app#466): the session's folder isn't
+ * where the handover's repos are, so checkoutHere could check nothing out there. A handover of one
+ * repo needs `cwd` in a clone of it, by its remote; one of repos under a folder needs `cwd` in one of
+ * them, in the folder that holds them, or in a folder that is in no repo, where the missing ones are
+ * cloned. Asked once the code is looked up, before the office is told anything, so a take in the wrong
+ * folder doesn't use the handover up: it still waits, under the same code. `repo` is the handover's
+ * repo by its short name, and `code` the take code, for the person to run it again in the right place.
+ */
+export async function notItsFolder(run: RunGit, cwd: string, repos: readonly { path: string; remote: string }[], timeoutMs: number, { repo, code, names = null }: { repo: string; code: string; names?: RemoteNames | null }): Promise<string | null> {
+  const own = repos.find((r) => r.path === ".");
+  const subs = repos.filter((r) => r.path !== ".");
+  const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+  const again = `run /isoplan:take ${code} there`;
+  if (own) {
+    if (at && (await remoteFor(await remotesOf(run, base, timeoutMs), own.remote, names))) return null;
+    return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open Claude Code in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
+  }
+  if (!at || inside) return null;
+  return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open Claude Code in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
+}
+
 // Uncommitted changes to tracked files in the repo `dir` is in, or, `own`, the repo `dir` is the top
 // of: why the take changes nothing, else null, as for a folder that isn't there or in no such repo.
 async function uncommittedIn(run: RunGit, dir: string, timeoutMs: number, own: boolean): Promise<string | null> {

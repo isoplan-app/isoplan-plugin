@@ -35,7 +35,7 @@ export class TokenExpired extends Error {}
 
 /** What the agent is told when the office server won't let this session in (pairing, #23). */
 export const REFUSED: Record<string, string> = {
-  "not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person approves it on the floor, ask again.",
+  "not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
   "pairing-ended": "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
   "forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here.",
 };

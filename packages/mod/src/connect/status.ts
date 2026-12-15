@@ -7,6 +7,8 @@
 // is passed on: a refusal is a fixed sentence, and the email the office gave is shown only when it
 // looks like one, after the person pressed Connect.
 
+import { floorUrl } from "../lead/text.js";
+
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
 export const WAIT_MS = 310 * 1000;
 
@@ -67,19 +69,20 @@ export async function waitForResult(
   return null;
 }
 
-const AGAIN = "press Connect Claude Code on the Isoplan page to try again";
+// Connecting starts in the browser, on the office's page: there is no other way to get a link.
+const again = (host: string) => `press Connect Claude Code on ${host} in the browser to try again`;
 
 /** The sentence for `result` (null: no answer yet) of connecting to the office at `host`. */
 export function resultSentence(result: Result | null, host: string): string {
   if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type /isoplan:connect to check.`;
-  const not = (why: string) => `Not connected to ${host}, because ${why}; ${AGAIN}.`;
+  const not = (why: string) => `Not connected to ${host}, because ${why}; ${again(host)}.`;
   switch (result.kind) {
     case "connected":
-      return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. Your Claude Code work shows on its floor in new Claude Code windows.`;
+      return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New Claude Code sessions on this computer in its repos report to it from now on.`;
     case "cancelled":
       return not("the window was cancelled or ran out of time");
     case "gone":
-      return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on the Isoplan page for a new one.`;
+      return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on ${host} in the browser for a new one.`;
     case "busy":
       return `Not connected to ${host}, because another window asking to connect is already open on this computer; answer that one first.`;
     case "unfinished":
@@ -95,7 +98,7 @@ export function resultSentence(result: Result | null, host: string): string {
     case "failed":
       return not("something went wrong on this computer");
     case "died":
-      return `Not connected to ${host}, because the window didn't open; ${AGAIN}.`;
+      return `Not connected to ${host}, because the window didn't open; ${again(host)}.`;
   }
 }
 
@@ -117,7 +120,8 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 export function statusSentence(offices: readonly OfficeState[]): string {
   const yes = offices.filter((o) => o.connected).map(named);
   const no = offices.filter((o) => !o.connected).map(named);
-  if (!yes.length) return "This computer isn't connected to an Isoplan office yet: press Connect Claude Code on your office's Isoplan page.";
-  const also = no.length ? ` It isn't connected to ${list(no)}: press Connect Claude Code on that office's Isoplan page to connect it.` : "";
+  const connect = (os: readonly OfficeState[]) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
+  if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
+  const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
   return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
 }

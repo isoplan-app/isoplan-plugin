@@ -105,5 +105,5 @@ export async function commandHome(folder: string, io: HomeIo, list: { file: stri
   const { projects, workspace } = await candidatesOf(folder, io);
   const home = projects.find((p) => repos.has(p.id.toLowerCase()));
   if (home) return { home };
-  return { refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.`, unlisted: true };
+  return { refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the office's Isoplan page.`, unlisted: true };
 }

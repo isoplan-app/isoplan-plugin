@@ -72,7 +72,7 @@ export async function openSideLink(url: string, hello: HelloMessage, timeoutMs: 
 
 /** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
 export const NEEDS_PAIRING =
-  "This machine needs pairing with the office before it takes this: open Claude Code on this computer to see its \"Pair this machine\" link in the status line, approve it in the office, then run this again.";
+  "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
 
 /** What a command is told when the office server refuses its hello for this machine's pairing. */
 export const PAIRING_REFUSED: Record<"not-paired" | "pairing-ended" | "forged-hello", string> = {

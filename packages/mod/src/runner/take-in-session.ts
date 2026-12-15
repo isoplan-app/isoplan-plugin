@@ -1,5 +1,6 @@
 // Taking a handover in a fresh session with one click (isoplan-app#466). A brand-new session in the
-// handover's repo shows a link to the office's handover page in its status line (hooks/register.ts):
+// handover's repo shows a link to the office's handover page in Isoplan's band above its prompt
+// (hooks/band.ts, hooks/register.ts):
 // https://<office>/handover?id=<handover>&session=<session id>&key=<key>. The key is the HMAC of the
 // session id under the handover's link secret, which only its receiver's runners are sent (the
 // `handovers` message), so the link opens the page, and takes the handover there, for that session

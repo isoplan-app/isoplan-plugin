@@ -12856,7 +12856,7 @@ async function commandHome(folder, io, list) {
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
 	return {
-		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.`,
+		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the office's Isoplan page.`,
 		unlisted: true
 	};
 }
@@ -21240,7 +21240,7 @@ const NOT_CLOSED = "Claude Code couldn't be closed for this session on this comp
 const TURN_GONE = "This computer no longer has that instruction's output (Isoplan restarted since, or it was long ago). Ask for the whole session's output instead.";
 const RELEASE_GONE = "Nothing is held back under that id on this computer any more: Isoplan may have restarted since.";
 const MISSING = "Claude Code can't find this session's saved conversation on this computer any more, so it can't be continued from the floor.";
-const WITHHELD = "Held back on this computer: it may contain a secret. Release it from the floor to see it.";
+const WITHHELD = "Held back on this computer: it may contain a secret. Press Release beside it to see it.";
 const NOT_YOURS_TAKE = "This handoff was taken from the floor by someone other than this computer's own person, so nothing was opened here.";
 const capReached = (limit) => `This project already has ${limit} sessions running from the floor on this computer, the most allowed. Stop one, then try again.`;
 const BYPASS_OFF = "This office doesn't let sessions in this project skip permission prompts, so nothing was started. Start it again with prompts on.";
@@ -27274,7 +27274,7 @@ const isAsked = (id) => (m) => m.type === "asked" && (id === null || m.question 
 var TokenExpired = class extends Error {};
 /** What the agent is told when the office server won't let this session in (pairing, #23). */
 const REFUSED = {
-	"not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person approves it on the floor, ask again.",
+	"not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
 	"pairing-ended": "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
 	"forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here."
 };
