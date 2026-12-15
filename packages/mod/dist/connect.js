@@ -12163,7 +12163,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	} catch (err) {
 		const why = String(err?.message ?? err);
 		log(`paired by ${link.server}, but its credential couldn't be saved: ${why}`);
-		await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on the floor again.`, true);
+		await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on ${link.host} in the browser again.`, true);
 		return false;
 	}
 	let added;
@@ -12267,6 +12267,17 @@ async function stopReporting(claudeDir, { isAlive = alive, commandOf = processCo
 	return stopped;
 }
 //#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+//#endregion
 //#region src/connect/status.ts
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
 const WAIT_MS = 31e4;
@@ -12316,15 +12327,15 @@ async function waitForResult(read, run, { waitMs = WAIT_MS, everyMs = 1e3, now =
 	}
 	return null;
 }
-const AGAIN = "press Connect Claude Code on the Isoplan page to try again";
+const again = (host) => `press Connect Claude Code on ${host} in the browser to try again`;
 /** The sentence for `result` (null: no answer yet) of connecting to the office at `host`. */
 function resultSentence(result, host) {
 	if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type /isoplan:connect to check.`;
-	const not = (why) => `Not connected to ${host}, because ${why}; ${AGAIN}.`;
+	const not = (why) => `Not connected to ${host}, because ${why}; ${again(host)}.`;
 	switch (result.kind) {
-		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. Your Claude Code work shows on its floor in new Claude Code windows.`;
+		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New Claude Code sessions on this computer in its repos report to it from now on.`;
 		case "cancelled": return not("the window was cancelled or ran out of time");
-		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on the Isoplan page for a new one.`;
+		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on ${host} in the browser for a new one.`;
 		case "busy": return `Not connected to ${host}, because another window asking to connect is already open on this computer; answer that one first.`;
 		case "unfinished": return `${host} paired this computer, but it couldn't finish setting up here; the window that opened says what to do.`;
 		case "unreachable": return not("the office couldn't be reached");
@@ -12332,7 +12343,7 @@ function resultSentence(result, host) {
 		case "settings": return not("Isoplan's settings on this computer couldn't be read");
 		case "refused": return not("the office refused the link");
 		case "failed": return not("something went wrong on this computer");
-		case "died": return `Not connected to ${host}, because the window didn't open; ${AGAIN}.`;
+		case "died": return `Not connected to ${host}, because the window didn't open; ${again(host)}.`;
 	}
 }
 const named = (o) => {
@@ -12344,8 +12355,9 @@ const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1
 function statusSentence(offices) {
 	const yes = offices.filter((o) => o.connected).map(named);
 	const no = offices.filter((o) => !o.connected).map(named);
-	if (!yes.length) return "This computer isn't connected to an Isoplan office yet: press Connect Claude Code on your office's Isoplan page.";
-	const also = no.length ? ` It isn't connected to ${list(no)}: press Connect Claude Code on that office's Isoplan page to connect it.` : "";
+	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
+	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
+	const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
 }
 //#endregion

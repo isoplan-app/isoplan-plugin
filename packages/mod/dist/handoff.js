@@ -11644,7 +11644,7 @@ async function commandHome(folder, io, list) {
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
 	return {
-		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the floor.`,
+		refused: `${workspace ? "No repo in this folder is" : "This repo isn't"} one the office at ${list.server} takes, so nothing of it is sent there. An admin adds it under Repos on the office's Isoplan page.`,
 		unlisted: true
 	};
 }
@@ -11872,7 +11872,7 @@ async function openSideLink(url, hello, timeoutMs) {
 	};
 }
 /** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
-const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: open Claude Code on this computer to see its \"Pair this machine\" link in the status line, approve it in the office, then run this again.";
+const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
 /** What a command is told when the office server refuses its hello for this machine's pairing. */
 const PAIRING_REFUSED = {
 	"not-paired": NEEDS_PAIRING,
@@ -12798,6 +12798,27 @@ async function uncommittedFor(run, cwd, repos, timeoutMs, names = null) {
 	}
 	return null;
 }
+/**
+* Why /isoplan:take won't take the handover in `cwd` (isoplan-app#466): the session's folder isn't
+* where the handover's repos are, so checkoutHere could check nothing out there. A handover of one
+* repo needs `cwd` in a clone of it, by its remote; one of repos under a folder needs `cwd` in one of
+* them, in the folder that holds them, or in a folder that is in no repo, where the missing ones are
+* cloned. Asked once the code is looked up, before the office is told anything, so a take in the wrong
+* folder doesn't use the handover up: it still waits, under the same code. `repo` is the handover's
+* repo by its short name, and `code` the take code, for the person to run it again in the right place.
+*/
+async function notItsFolder(run, cwd, repos, timeoutMs, { repo, code, names = null }) {
+	const own = repos.find((r) => r.path === ".");
+	const subs = repos.filter((r) => r.path !== ".");
+	const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+	const again = `run /isoplan:take ${code} there`;
+	if (own) {
+		if (at && await remoteFor(await remotesOf(run, base, timeoutMs), own.remote, names)) return null;
+		return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open Claude Code in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
+	}
+	if (!at || inside) return null;
+	return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open Claude Code in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
+}
 async function uncommittedIn(run, dir, timeoutMs, own) {
 	if (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) return null;
 	const top = await run(["rev-parse", "--show-toplevel"], {
@@ -13386,7 +13407,7 @@ async function handOverCommand(argv) {
 			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
 		}
 		const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
+		return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? `They will see it above the prompt of a new Claude Code session in ${home.name}, and on the floor.`}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
 	} finally {
 		await link.close();
 	}
@@ -13437,7 +13458,7 @@ async function roomOf(server, code, cwd) {
 async function takeCommand(argv) {
 	const code = (argv[0] ?? "").trim();
 	const { offices, picked } = await officesNamed(argv.slice(1));
-	if (!CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits the floor shows, like ABCD-EFGH.");
+	if (!CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits in the handover's email, on its page, or on the floor, like ABCD-EFGH.");
 	const cwd = sessionDir();
 	const timeoutMs = (await settings()).gitTimeoutSeconds * 1e3;
 	const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
@@ -13455,6 +13476,13 @@ async function takeCommand(argv) {
 	if ("refused" in room) stop(room.refused);
 	const { office, project } = room;
 	const repos = looked.get(office);
+	const name = project.split("/").pop() || project;
+	const elsewhere = repos ? await notItsFolder(run, cwd, repos, timeoutMs, {
+		repo: name,
+		code,
+		names: cachedRemoteNames(claudeDir)
+	}) : null;
+	if (elsewhere) stop(elsewhere);
 	const uncommitted = repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
 	if (uncommitted) stop(uncommitted);
 	const { link, answer } = await exchange(office.server, cwd, {
@@ -13463,7 +13491,7 @@ async function takeCommand(argv) {
 		code
 	}, (m) => m.type === "handoff", "", {
 		id: project,
-		name: project.split("/").pop() || project
+		name
 	});
 	try {
 		if (answer.type === "error") stop(said(answer));
@@ -13479,11 +13507,12 @@ async function takeCommand(argv) {
 			handoff: handoff.id,
 			failures: sent
 		});
-		await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
 		const branch = handoffBranch(handoff.id);
 		const own = failures.find((f) => !f.repo);
+		if (own) stop(`The checkout of ${branch} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
+		await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
 		const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
-		const checkout = own ? `The checkout of ${branch} failed, so this folder and the repos in it are as they were:\n${own.output}` : [
+		const checkout = [
 			handoff.repos.some((r) => r.path === ".") ? `The repo at ${dir} is now on ${branch}.` : "",
 			done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
 			...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`)

@@ -484,7 +484,7 @@ const NOT_CLOSED = "Claude Code couldn't be closed for this session on this comp
 const TURN_GONE = "This computer no longer has that instruction's output (Isoplan restarted since, or it was long ago). Ask for the whole session's output instead.";
 const RELEASE_GONE = "Nothing is held back under that id on this computer any more: Isoplan may have restarted since.";
 const MISSING = "Claude Code can't find this session's saved conversation on this computer any more, so it can't be continued from the floor.";
-const WITHHELD = "Held back on this computer: it may contain a secret. Release it from the floor to see it.";
+const WITHHELD = "Held back on this computer: it may contain a secret. Press Release beside it to see it.";
 const NOT_YOURS_TAKE = "This handoff was taken from the floor by someone other than this computer's own person, so nothing was opened here.";
 const capReached = (limit: number) => `This project already has ${limit} sessions running from the floor on this computer, the most allowed. Stop one, then try again.`;
 const BYPASS_OFF = "This office doesn't let sessions in this project skip permission prompts, so nothing was started. Start it again with prompts on.";

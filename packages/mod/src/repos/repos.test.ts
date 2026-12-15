@@ -12,7 +12,7 @@ const APP = "github.com/isoplan-app/isoplan";
 const MINUTE = 60000;
 const LIST = { refreshMs: 5 * MINUTE, maxAgeMs: 15 * MINUTE, log: () => {} };
 const TOKEN = "t0k3n-" + "of-the-machine";
-const SHOWS = "this session shows on its floor within a minute; if it doesn't, send any message in it.";
+const SHOWS = "this session shows in it within a minute; if it doesn't, send any message in it.";
 const project = (id: string): Project => ({ id, name: id.split("/").pop()! });
 
 const cleanups: (() => unknown)[] = [];
@@ -77,7 +77,7 @@ test("an office that doesn't take the repo, refuses this machine, can't be reach
     const file = path.join(folder(), "approved.json");
     return sentence("office", await checkOffice({ ...LIST, server: SERVER, file, pairing: pairing(null).pairing, get }), [project(APP)], false);
   };
-  expect(await say(listing("v1", ["github.com/isoplan-app/other"]))).toBe(`office doesn't take this repo (${APP}): an admin can add it under Repos on the floor.`);
+  expect(await say(listing("v1", ["github.com/isoplan-app/other"]))).toBe(`office doesn't take this repo (${APP}): an admin can add it under Repos on the office's Isoplan page.`);
   expect(await say(async () => ({ status: 401, body: { code: "not-paired" } }))).toMatch(/^This computer isn't connected to office/);
   expect(await say(async () => Promise.reject(new Error("ECONNREFUSED")))).toMatch(/^Couldn't reach office/);
   expect(await say(async () => ({ status: 404, body: null }))).toMatch(/^office is too old/);

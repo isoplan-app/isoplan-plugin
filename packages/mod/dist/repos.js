@@ -11987,18 +11987,19 @@ async function checkOffice(options) {
 function sentence(label, answer, projects, workspace, server) {
 	switch (answer.kind) {
 		case "plain": return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
-		case "not-paired": return `This computer isn't connected to ${label}, so nothing of this session is sent to it: press Connect Claude Code on its floor to connect.`;
+		case "not-paired": return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} Connect Claude Code.`;
 		case "too-old": return `${label} is too old to say which repos it takes, so nothing is sent to it: it needs updating.`;
 		case "unreachable": return `Couldn't reach ${label} to ask which repos it takes: try /isoplan:repos again in a minute.`;
 	}
 	if (!projects.length) return `Git couldn't read the repos in this folder, so nothing of this session is sent to ${label}.`;
 	const home = projects.find((p) => answer.repos.has(p.id.toLowerCase()));
-	const shows = "this session shows on its floor within a minute; if it doesn't, send any message in it.";
+	const shows = "this session shows in it within a minute; if it doesn't, send any message in it.";
 	if (home && workspace) return `${label} takes ${home.id}, a repo in this folder: ${shows}`;
 	if (home) return `${label} takes this repo (${home.id}): ${shows}`;
 	const ids = projects.map((p) => p.id).join(", ");
-	if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one under Repos on the floor.`;
-	if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+	const repos = server ? `under Repos at ${floorUrl(server)}` : "under Repos on the office's Isoplan page";
+	if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one ${repos}.`;
+	if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it ${repos}.`;
 	return `${label} doesn't take this repo (${ids}). An admin can add it here: ${floorUrl(server)}#add-repo=${encodeURIComponent(projects[0].id)}`;
 }
 //#endregion
@@ -12012,7 +12013,7 @@ const log = (text) => {
 };
 const io = nodeIo();
 const mine = await fs.readFile(userConfigPath, "utf8").then((t) => JSON.parse(t), () => null) ?? {};
-if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") process.stdout.write("This computer isn't connected to an Isoplan office yet: press Connect Claude Code on your office's Isoplan page.\n");
+if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") process.stdout.write("This computer isn't connected to an Isoplan office yet. Connecting is done once, in the browser: on your office's Isoplan page, press Connect Claude Code.\n");
 else {
 	const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
 	const account = await accountOf({

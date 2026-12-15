@@ -68,7 +68,7 @@ export function sentence(label: string, answer: Answer, projects: readonly Proje
     case "plain":
       return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
     case "not-paired":
-      return `This computer isn't connected to ${label}, so nothing of this session is sent to it: press Connect Claude Code on its floor to connect.`;
+      return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} Connect Claude Code.`;
     case "too-old":
       return `${label} is too old to say which repos it takes, so nothing is sent to it: it needs updating.`;
     case "unreachable":
@@ -76,14 +76,15 @@ export function sentence(label: string, answer: Answer, projects: readonly Proje
   }
   if (!projects.length) return `Git couldn't read the repos in this folder, so nothing of this session is sent to ${label}.`;
   const home = projects.find((p) => answer.repos.has(p.id.toLowerCase()));
-  const shows = "this session shows on its floor within a minute; if it doesn't, send any message in it.";
+  const shows = "this session shows in it within a minute; if it doesn't, send any message in it.";
   if (home && workspace) return `${label} takes ${home.id}, a repo in this folder: ${shows}`;
   if (home) return `${label} takes this repo (${home.id}): ${shows}`;
   const ids = projects.map((p) => p.id).join(", ");
-  if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one under Repos on the floor.`;
-  if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it under Repos on the floor.`;
+  const repos = server ? `under Repos at ${floorUrl(server)}` : "under Repos on the office's Isoplan page";
+  if (workspace) return `${label} takes none of the repos in this folder (${ids}): an admin can add one ${repos}.`;
+  if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it ${repos}.`;
   return `${label} doesn't take this repo (${ids}). An admin can add it here: ${floorUrl(server)}#add-repo=${encodeURIComponent(projects[0]!.id)}`;
 }
 
 /** Said in place of every office's sentence when config.json names no office. */
-export const NO_OFFICE = "This computer isn't connected to an Isoplan office yet: press Connect Claude Code on your office's Isoplan page.";
+export const NO_OFFICE = "This computer isn't connected to an Isoplan office yet. Connecting is done once, in the browser: on your office's Isoplan page, press Connect Claude Code.";

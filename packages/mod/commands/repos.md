@@ -1,5 +1,5 @@
 ---
-description: Check now which Isoplan offices take this repo, so a repo an admin just added shows on the floor within a minute
+description: Check now which Isoplan offices take this repo, so a repo an admin just added starts showing in the office within a minute
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/dist/repos.js":*)
 ---
 

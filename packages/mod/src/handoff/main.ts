@@ -71,7 +71,7 @@ import { loadPatterns, scan } from "../runner/scan.js";
 import { httpUrl, isPlainRemote, pairingEntry, pairingPath, postJson, readPairing } from "../data-layer/pairing.js";
 import { NEEDS_PAIRING, openPairedLink, PairingRefused, type CommandPairing } from "./connection.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, newHandoffId, prepare, pushHandoff, repoBranch, untrackedLine, type Takes } from "./git.js";
-import { checkoutHere, handoffDir, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
+import { checkoutHere, handoffDir, notItsFolder, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
 
 const ANSWER_MS = 20000;
 // A prepare's folder not handed over within this long was abandoned.
@@ -396,7 +396,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
       await fs.writeFile(inviteFile, `${invite}\n`, { mode: 0o600 });
     }
     const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-    return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? "They will see a Take handoff button on the floor."}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
+    return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? `They will see it above the prompt of a new Claude Code session in ${home.name}, and on the floor.`}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
   } finally {
     await link.close();
   }
@@ -434,7 +434,7 @@ async function roomOf(server: string, code: string, cwd: string): Promise<{ proj
 async function takeCommand(argv: string[]): Promise<string> {
   const code = (argv[0] ?? "").trim();
   const { offices, picked } = await officesNamed(argv.slice(1));
-  if (!CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits the floor shows, like ABCD-EFGH.");
+  if (!CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits in the handover's email, on its page, or on the floor, like ABCD-EFGH.");
   const cwd = sessionDir();
   const s = await settings();
   const timeoutMs = s.gitTimeoutSeconds * 1000;
@@ -453,12 +453,18 @@ async function takeCommand(argv: string[]): Promise<string> {
   });
   if ("refused" in room) stop(room.refused);
   const { office, project } = room as { office: Office; project: string };
+  const repos = looked.get(office);
+  const name = project.split("/").pop() || project;
+  // A session in the wrong folder stops here, before the office is told anything, so the handover
+  // still waits under the same code (isoplan-app#466). An office that doesn't say which repos it
+  // checks out can't be checked against.
+  const elsewhere = repos ? await notItsFolder(run, cwd, repos, timeoutMs, { repo: name, code, names: cachedRemoteNames(claudeDir) }) : null;
+  if (elsewhere) stop(elsewhere);
   // Uncommitted changes in a repo it checks out stop it here, before the office marks the code used
   // and anything changes (isoplan-app#466); an office that doesn't say which, for the folder's own repo.
-  const repos = looked.get(office);
   const uncommitted = repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
   if (uncommitted) stop(uncommitted);
-  const { link, answer } = await exchange(office.server, cwd, { type: "take", v: PROTOCOL_VERSION, code }, (m): m is HandoffMessage => m.type === "handoff", "", { id: project, name: project.split("/").pop() || project });
+  const { link, answer } = await exchange(office.server, cwd, { type: "take", v: PROTOCOL_VERSION, code }, (m): m is HandoffMessage => m.type === "handoff", "", { id: project, name });
   try {
     if (answer.type === "error") stop(said(answer));
     const { handoff } = answer as HandoffMessage;
@@ -466,20 +472,21 @@ async function takeCommand(argv: string[]): Promise<string> {
     // Git's output leaves this machine only after the scan.
     const sent = failures.map((f) => (scan(f.output, patterns) ? { ...f, output: "The end of its output is withheld here: it matches a secret pattern." } : f));
     link.send({ type: "taken", v: PROTOCOL_VERSION, handoff: handoff.id, failures: sent });
+    const branch = handoffBranch(handoff.id);
+    // Nothing changed in this folder: the office puts the handover back, waiting under a new code,
+    // rather than giving it to a session that doesn't have the work.
+    const own = failures.find((f) => !f.repo);
+    if (own) stop(`The checkout of ${branch} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
     // This session asks the room in the office it took the handoff from.
     await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
-    const branch = handoffBranch(handoff.id);
-    const own = failures.find((f) => !f.repo);
     const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
-    const checkout = own
-      ? `The checkout of ${branch} failed, so this folder and the repos in it are as they were:\n${own.output}`
-      : [
-          handoff.repos.some((r) => r.path === ".") ? `The repo at ${dir} is now on ${branch}.` : "",
-          done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
-          ...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`),
-        ]
-          .filter(Boolean)
-          .join("\n");
+    const checkout = [
+      handoff.repos.some((r) => r.path === ".") ? `The repo at ${dir} is now on ${branch}.` : "",
+      done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
+      ...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`),
+    ]
+      .filter(Boolean)
+      .join("\n");
     // No setup runs on this path; the agent is told when the repo has one, in case it matters here.
     const setup = remote ? await setupCommand(run, { dir, remote }, process.platform, timeoutMs) : null;
     const setupNote = setup ? [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`] : [];

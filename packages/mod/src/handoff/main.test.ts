@@ -1,12 +1,17 @@
 // The handoff commands' script, run as it ships (dist/handoff.js), with a throwaway Claude config
-// folder: what hand-over makes of a spin-off's task before it reaches any office.
+// folder: what hand-over makes of a spin-off's task before it reaches any office, and what a take in
+// the wrong folder sends it.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH } from "@isoplan/protocol";
 import { expect, test } from "vitest";
+import { approvedPath } from "../data-layer/approved-file.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
+import { remoteAndClone } from "./fixture.js";
 
 function handOver(claudeDir: string, ...args: string[]) {
   const r = spawnSync(process.execPath, [path.join(modDir, "dist", "handoff.js"), "hand-over", ...args], { cwd: tempRoot(), env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, CLAUDE_PROJECT_DIR: "" }, encoding: "utf8", windowsHide: true });
@@ -52,3 +57,41 @@ test("a task written at prepare --spin-off goes with the hand-over even when --t
   expect(r.code).toBe(1);
   expect(r.out).toContain(`The task at ${task} is ${MAX_TASK_LENGTH + 1} characters long`);
 });
+
+test("a take in a folder that isn't a clone of the handover's repo tells the office nothing, so the handover still waits (isoplan-app#466)", async () => {
+  const remote = "https://example.com/team/app.git";
+  const elsewhere = remoteAndClone(tempRoot(), "other").clone;
+  // The office: it knows the code, and says which repo the handover checks out. Anything else asked of it is noted.
+  const asked: string[] = [];
+  const office = http.createServer((request, response) => {
+    asked.push(`${request.method} ${request.url}`);
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ project: "github.com/team/app", repos: [{ path: ".", remote }] }));
+  });
+  office.on("upgrade", (request, socket) => {
+    asked.push(`upgrade ${request.url}`);
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => office.listen(0, "127.0.0.1", resolve));
+  try {
+    const server = `ws://127.0.0.1:${(office.address() as AddressInfo).port}/data-layer`;
+    const claudeDir = path.join(tempRoot(), "claude");
+    fs.mkdirSync(path.join(claudeDir, "isoplan"), { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ server }));
+    fs.mkdirSync(path.dirname(approvedPath(claudeDir, server)), { recursive: true });
+    fs.writeFileSync(approvedPath(claudeDir, server), JSON.stringify({ server, version: "v1", repos: ["github.com/team/app"], fetched: Date.now(), checked: Date.now() }));
+    const child = spawn(process.execPath, [path.join(modDir, "dist", "handoff.js"), "take", "ABCD-EFGH"], {
+      cwd: elsewhere,
+      env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, CLAUDE_PROJECT_DIR: elsewhere, CLAUDE_CODE_SESSION_ID: "0b5c4d3e-0000-4000-8000-000000000002" },
+      windowsHide: true,
+    });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    expect({ code, out: out.trim() }).toEqual({ code: 1, out: expect.stringMatching(/^This handover is in app, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you\. Open Claude Code in your clone of app and run \/isoplan:take ABCD-EFGH there\./) });
+    // Only the code was looked up: no link was opened, so no take or taken reached the office.
+    expect(asked).toEqual(["POST /data-layer/handoff-room"]);
+  } finally {
+    office.close();
+  }
+}, 60000);

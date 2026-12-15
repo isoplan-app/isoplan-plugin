@@ -123,7 +123,7 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
   } catch (err) {
     const why = String((err as Error)?.message ?? err);
     log(`paired by ${link.server}, but its credential couldn't be saved: ${why}`);
-    await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on the floor again.`, true);
+    await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on ${link.host} in the browser again.`, true);
     return false;
   }
   let added: boolean;
