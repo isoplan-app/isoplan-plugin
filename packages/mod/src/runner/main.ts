@@ -251,6 +251,7 @@ async function worker(): Promise<number> {
   // Plain ws:// to another machine would send the machine's credential unencrypted.
   const offices = officesOf(first);
   for (const { server } of offices.filter((o) => o.plainRefused)) log(`the runner doesn't answer through ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`);
+  if (!offices.length) log("no office is set up on this computer yet: Connect Claude Code on an office's page adds one");
   if (offices.every((o) => o.plainRefused)) return 0;
   const started = await settings(); // a broken runner.json of the plugin's is a crash to see at once
   // Where new clones and experts' copies go, read as the runner starts, and every folder it has

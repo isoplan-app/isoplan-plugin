@@ -97,6 +97,11 @@ export interface Host {
     /** The rows of the `/config` menu, each with its current value: the built-in `theme` among them. */
     list?(): Promise<{ key: string; value: unknown }[]>;
   };
+  /** Not in every Claude Code build: call it inside a try, never read it as a value. */
+  env?: {
+    /** A variable of Claude Code's environment, by a name written out; undefined when unset. */
+    get?(name: string): Promise<string | undefined>;
+  };
   clock: {
     now(): Promise<number>;
     sleep(ms: number): Promise<void>;
@@ -120,7 +125,8 @@ export type RenderNode = unknown;
 export interface Elements {
   /** `borderStyle`: `round` draws a border with round corners, in `borderColor` (a hex colour here). */
   Box(props: { key?: string; flexDirection?: "row" | "column"; borderStyle?: "round"; borderColor?: string; backgroundColor?: string; paddingX?: number; flexShrink?: number; flexWrap?: "wrap"; children?: RenderNode[] }): RenderNode;
-  Text(props: { color?: string; dimColor?: boolean; bold?: boolean; children?: RenderNode[] }): RenderNode;
+  /** `wrap`: `truncate-end` keeps a line too wide for its Box on one row, cut with an ellipsis. */
+  Text(props: { color?: string; dimColor?: boolean; bold?: boolean; wrap?: "wrap" | "truncate-end"; children?: RenderNode[] }): RenderNode;
   /** `plain`: drawn without chrome, its label (or children) alone. A click presses it where the surface reports clicks. */
   Button(props: { key: string; label: string; variant?: "primary" | "secondary"; plain?: true; dimColor?: boolean; children?: RenderNode[]; onPress(): void }): RenderNode;
   Link(props: { href: string; label?: string }): RenderNode;

@@ -258,6 +258,8 @@ const SUPERSEDED_RECHECK_MS = 6e4;
 const LOCAL_COMMAND = /^\s*<(command-name|command-message|local-command-[a-z]+)>/;
 /** Whether a message, by its role and text, is a turn: an assistant's, or a user's that isn't a local command. */
 const isTurn = (role, text) => role === "assistant" || role === "user" && !LOCAL_COMMAND.test(text);
+/** The session's status line, after the `isoplan:` Claude Code puts before every line of the plugin's. */
+const NOT_CONNECTED_STATUS = `not connected · get started: https://accounts.isoplan.app/start?plan=free`;
 //#endregion
 //#region src/builder-tool/text.ts
 /** No office the session's link is connected to gives it the tools now. */
@@ -542,13 +544,14 @@ function waitingRows(s) {
 			delete row.title;
 			continue;
 		}
+		const link = summaryLink(w, false);
 		const added = {
 			kind: "elsewhere",
 			from: w.from,
 			repo: w.repo,
 			count: 1,
 			...w.title && { title: w.title },
-			...w.id ? { link: `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` } : {},
+			...link && { link },
 			ids: w.id ? [w.id] : []
 		};
 		elsewhere.set(key(w), added);
@@ -556,6 +559,11 @@ function waitingRows(s) {
 	}
 	return rows;
 }
+/**
+* The handover's summary page: where it can be taken here, the page that takes it in this session
+* (runner/take-in-session.ts); elsewhere, its page by its id alone, which needs a sign-in.
+*/
+const summaryLink = (w, canTake) => canTake && w.link || (w.id ? `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` : void 0);
 /** What leads the band's first row, in Isoplan blue, so the band reads as Isoplan's and not as the last message. */
 const BAND_LABEL = "Isoplan";
 /** After BAND_LABEL, while Isoplan hasn't answered yet. */
@@ -580,6 +588,8 @@ const ARMED_HINT = "press 0 again…";
 const DOUBLE_TAP_MS = 2e3;
 const OPTIONS_LABEL = "Options";
 const SUMMARY_LABEL = "See summary";
+/** The menu's way to the summary where a link can't be clicked: the system opens it in the browser. */
+const OPEN_SUMMARY_LABEL = "Open summary";
 /** In place of the hint once an action went on, until what came of it. */
 const TAKING_TEXT = "Taking…";
 const REJECTING_TEXT = "Rejecting…";
@@ -704,6 +714,21 @@ async function conflictRow($, e, next, theme) {
 	});
 }
 //#endregion
+//#region src/hooks/terminal-links.ts
+const PROGRAMS = /* @__PURE__ */ new Set([
+	"iTerm.app",
+	"WezTerm",
+	"vscode",
+	"ghostty"
+]);
+/** Whether the terminal with these variables draws OSC 8 links. */
+function terminalDrawsLinks(env) {
+	if (env.FORCE_HYPERLINK !== void 0) return env.FORCE_HYPERLINK !== "0";
+	if (env.WT_SESSION) return true;
+	if (env.TERM_PROGRAM && PROGRAMS.has(env.TERM_PROGRAM)) return true;
+	return env.TERM === "xterm-kitty" || env.TERM === "xterm-ghostty";
+}
+//#endregion
 //#region src/hooks/register.ts
 const RETRY_CAP_MS = 3e4;
 const STABLE_MS = 6e4;
@@ -750,6 +775,7 @@ let toolAdded = false;
 const mayAsk = /* @__PURE__ */ new Map();
 const waitingHandovers = /* @__PURE__ */ new Map();
 let theme;
+let terminalLinks = false;
 let noticesKnown = false;
 let runnerHeld = false;
 const taking = /* @__PURE__ */ new Set();
@@ -815,6 +841,7 @@ function register(on) {
 		const result = await next(e);
 		pairSaid.clear();
 		readTheme($);
+		readTerminal($);
 		readConflictPrompt($);
 		if (!started) {
 			started = true;
@@ -1259,7 +1286,7 @@ async function run($) {
 		stop = null;
 		if (superseded) {
 			if (superseded === "newer") updated = true;
-			show($, superseded === "newer" ? void 0 : superseded === "earlier" ? EARLIER_TEXT : "Isoplan: this session is reported from its other window");
+			show($, superseded === "newer" ? void 0 : superseded === "earlier" ? EARLIER_TEXT : OTHER_WINDOW_TEXT);
 			superseded = null;
 			failures = 0;
 			await $.clock.sleep(SUPERSEDED_RECHECK_MS);
@@ -1271,7 +1298,7 @@ async function run($) {
 		}
 		failures = await $.clock.now() - startedAt >= STABLE_MS ? 1 : failures + 1;
 		const delay = Math.min(RETRY_CAP_MS, 1e3 * failures);
-		show($, !began ? "Isoplan needs Node.js on PATH (couldn't start `node`)" : `Isoplan: the link to Isoplan's runner stopped${code === null ? "" : ` (node exited with code ${code})`}; restarting in ${Math.round(delay / 1e3)}s`);
+		show($, !began ? "needs Node.js on PATH (couldn't start `node`)" : `the link to Isoplan's runner stopped${code === null ? "" : ` (node exited with code ${code})`}; restarting in ${Math.round(delay / 1e3)}s`);
 		await $.clock.sleep(delay);
 	}
 }
@@ -1306,6 +1333,9 @@ function handle($, text) {
 			show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
 			runnerHeld = line.state === "down" && !!line.held;
 			redraw($);
+			break;
+		case "connection":
+			show($, line.connected ? statusText() : NOT_CONNECTED_STATUS);
 			break;
 		case "title-ask":
 			writeTitle($, line);
@@ -1452,13 +1482,14 @@ function show($, text) {
 	shownStatus = text;
 	$.ui.status(updated && text !== EARLIER_TEXT ? [text, UPDATED_TEXT].filter(Boolean).join(" · ") : text);
 }
-const UPDATED_TEXT = "Isoplan updated: type /reload-plugins";
+const UPDATED_TEXT = "type /reload-plugins to update";
 const RUNNER_DOWN_TEXT = {
-	starting: "Isoplan: this session isn't reaching the office until Isoplan's runner is back; starting it",
-	"held-off": "Isoplan: this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
-	"not-installed": "Isoplan: this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script"
+	starting: "this session isn't reaching the office until Isoplan's runner is back; starting it",
+	"held-off": "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
+	"not-installed": "this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script"
 };
-const EARLIER_TEXT = "Isoplan: an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
+const EARLIER_TEXT = "an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
+const OTHER_WINDOW_TEXT = "this session is reported from its other window";
 function statusText() {
 	const parts = [];
 	const linked = /* @__PURE__ */ new Set();
@@ -1477,7 +1508,7 @@ function statusText() {
 		linked.add(suggestion.id);
 		parts.push(expertCreationSuggestionStatusLineText(suggestion));
 	}
-	return parts.length ? `Isoplan: ${parts.join(" · ")}` : void 0;
+	return parts.length ? parts.join(" · ") : void 0;
 }
 function hadTurn($) {
 	if (fresh === false) return;
@@ -1516,6 +1547,23 @@ function noticesCame($, line) {
 async function readTheme($) {
 	try {
 		theme = (await $.config.list()).find((row) => row.key === "theme")?.value;
+		redraw($);
+	} catch {}
+}
+async function readTerminal($) {
+	try {
+		const [FORCE_HYPERLINK, WT_SESSION, TERM_PROGRAM, TERM] = await Promise.all([
+			$.env.get("FORCE_HYPERLINK"),
+			$.env.get("WT_SESSION"),
+			$.env.get("TERM_PROGRAM"),
+			$.env.get("TERM")
+		]);
+		terminalLinks = terminalDrawsLinks({
+			FORCE_HYPERLINK,
+			WT_SESSION,
+			TERM_PROGRAM,
+			TERM
+		});
 		redraw($);
 	} catch {}
 }
@@ -1560,10 +1608,21 @@ function band($, e, next) {
 		}), first]), ...rest]
 	});
 	const fit = (drawn) => framed(drawn.slice(0, Math.max(1, (e.props.maxRows ?? drawn.length + BORDER_ROWS) - BORDER_ROWS)));
-	const link = (href) => href ? [" · ", Link({
+	const links = e.surface !== "terminal" || terminalLinks;
+	const link = (href) => href && links ? [" · ", Link({
 		href,
 		label: SUMMARY_LABEL
 	})] : [];
+	const oneLine = (key, text, href) => line(key, [Box({
+		flexShrink: 1,
+		children: [Text({
+			wrap: "truncate-end",
+			children: [text]
+		})]
+	}), ...href && links ? [Box({
+		flexShrink: 0,
+		children: [Text({ children: link(href) })]
+	})] : []]);
 	const rejectionRows = (ok) => [...rejections.values()].map((row) => Box({
 		key: `rejected-${row.id}`,
 		flexDirection: "row",
@@ -1637,10 +1696,10 @@ function band($, e, next) {
 			dimColor: true,
 			children: [STARTING_TEXT]
 		})];
-		if (row.kind === "elsewhere") return [line(`elsewhere-${row.from}-${row.repo}`, [Text({ children: [elsewhereText(row), ...link(row.link)] })]), ...i === hintAt ? [hintRow()] : []];
+		if (row.kind === "elsewhere") return [oneLine(`elsewhere-${row.from}-${row.repo}`, elsewhereText(row), row.link), ...i === hintAt ? [hintRow()] : []];
 		if (row.kind === "rejected") return [rejectionRows(true)[++rejected], ...i === hintAt ? [hintRow()] : []];
 		const { w, at } = shown;
-		const naming = line(`handover-${w.code}`, [Text({ children: [takeText(w, at + 1, takes.length)] }), ...w.link ? [Text({ children: link(w.link) })] : []]);
+		const naming = oneLine(`handover-${w.code}`, takeText(w, at + 1, takes.length), w.link);
 		const pending = taking.has(w.code) ? TAKING_TEXT : w.id && rejecting.has(w.id) ? REJECTING_TEXT : null;
 		return [naming, pending ? line(`controls-${w.code}`, [Text({
 			dimColor: true,
@@ -1678,6 +1737,7 @@ function menuNow() {
 	});
 	const items = !w ? [...rejections.size ? [item("dismiss", DISMISS_LABEL)] : [], item("close", CLOSE_LABEL)] : menu.view === "reject" ? [item("keep", KEEP_LABEL), item("confirm-reject", CONFIRM_REJECT_LABEL)] : menu.view === "later" ? [...remindChoices.map((choice, i) => item(`later-${i}`, choice.label)), item("back", BACK_LABEL)] : [
 		...takes.length && !taking.has(w.code) ? [item("take", TAKE_LABEL)] : [],
+		...summaryLink(w, takes.length > 0) ? [item("open", OPEN_SUMMARY_LABEL)] : [],
 		...w.rejectable && w.id && !rejecting.has(w.id) ? [item("reject", REJECT_LABEL)] : [],
 		...w.id && remindChoices.length ? [item("later", REMIND_LATER_LABEL)] : [],
 		...rejections.size ? [item("dismiss", DISMISS_LABEL)] : [],
@@ -1756,6 +1816,8 @@ function pickMenu($, value) {
 	} else {
 		menu = null;
 		if (value === "take" && w) takeHere($, w);
+		const summary = w && summaryLink(w, open.takes.length > 0);
+		if (value === "open" && summary) openSummary($, summary);
 		if (value === "confirm-reject" && w?.id) rejectHere($, w.id);
 		const choice = value.startsWith("later-") ? remindChoices[Number(value.slice(6))] : void 0;
 		if (choice && w?.id) remindLater($, [w.id], choice);
@@ -1821,6 +1883,19 @@ async function remindLater($, ids, choice) {
 			for (const id of ids) unhide(id);
 			redraw($);
 		}
+	}
+}
+async function openSummary($, url) {
+	const failed = (why) => $.ui.log(`Isoplan: the summary couldn't be opened in your browser (${why}); open the handover from its email or the floor.`);
+	try {
+		const r = await $.process.run([
+			"node",
+			$.plugin.root.replace(/\\/g, "/") + "/dist/open-url.js",
+			url
+		], { timeoutMs: 3e4 });
+		if (r.exitCode !== 0) failed(r.stdout.trim() || `exit code ${r.exitCode}`);
+	} catch (err) {
+		failed(message(err));
 	}
 }
 async function takeHere($, w) {

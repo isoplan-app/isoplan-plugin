@@ -48,8 +48,12 @@ test("config.json: the office is added to servers, after what is there, under it
   const user = { servers: listed, streamSeconds: 2 };
   expect(withOffice(user, config({ servers: listed }), team)).toEqual({ streamSeconds: 2, servers: [...listed, { label: "team-office", server: team.server }] });
   expect(withOffice(user, config({ servers: [...listed, { server: team.server }] }), team)).toBeNull();
-  // The default office, reported to with no config.json at all, is already there.
-  expect(withOffice({}, config(), { ...team, server: "ws://127.0.0.1:4747/data-layer" })).toBeNull();
+  // An office the person's own `server` names is already there.
+  expect(withOffice({ server: "ws://127.0.0.1:4747/data-layer" }, config(), { ...team, server: "ws://127.0.0.1:4747/data-layer" })).toBeNull();
+});
+
+test("config.json: on a fresh install, with no office at all, the office is the one entry of servers (isoplan-app#466)", () => {
+  expect(withOffice({}, config({ server: "" }), team)).toEqual({ servers: [{ label: "team-office", server: team.server }] });
 });
 
 test("config.json: with only a `server` of the person's own, that office goes into servers first so it is still reported to; a label already taken gets -2", () => {

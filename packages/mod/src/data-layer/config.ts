@@ -4,11 +4,13 @@
 //
 // The plugin reports to every office server in `servers` (#105), each `{ "label", "server" }`, the
 // label naming it in the status line; without a usable one, to `server` alone, labelled by its host.
+// The mod's own `server` is empty, so a fresh install reports to no office until Connect Claude Code
+// adds one (a development office is set in the person's config.json like any other).
 
 import type { MaybePromise, Stat } from "./git.js";
 
 export interface Config {
-  /** The office server's data-layer address: wss://, or ws:// to this machine, or anywhere with allowPlainWs. */
+  /** The office server's data-layer address: wss://, or ws:// to this machine, or anywhere with allowPlainWs; empty for none. */
   server: string;
   /** Lets `server` be plain ws:// to another machine, which sends facts and credentials unencrypted. */
   allowPlainWs: boolean;
@@ -93,8 +95,8 @@ export interface Office {
 /**
  * The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
  * to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
- * address; with none, `server` alone. An entry without a label is labelled by its host, and a label
- * already taken gets -2, -3 and so on, so each names one office.
+ * address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+ * labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
  */
 export function officesOf(config: Config): Office[] {
   const offices: Office[] = [];
@@ -108,7 +110,8 @@ export function officesOf(config: Config): Office[] {
     if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
     add(server, (typeof label === "string" && label.trim()) || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
   }
-  if (!offices.length) add(config.plainRefused ?? config.server, new URL(config.plainRefused ?? config.server).host, !!config.plainRefused);
+  const single = config.plainRefused ?? config.server;
+  if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
   return offices;
 }
 

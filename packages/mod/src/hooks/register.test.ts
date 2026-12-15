@@ -39,6 +39,8 @@ interface HostOptions {
   heldTimers?: boolean;
   /** $.process.run, in place of one that answers every command as an answered ask. */
   run?: Host["process"]["run"];
+  /** Claude Code's environment, as $.env.get reads it: Windows Terminal's, which draws links, unless given. */
+  env?: Record<string, string>;
 }
 
 // Lines for a data layer to write once pushed, batch by batch.
@@ -57,7 +59,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme, transcript = [] }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme, transcript = [], env = { WT_SESSION: "1" } }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -80,6 +82,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
     ...(commandRun ? { command: { run: commandRun } } : {}),
     ...(abort ? { turn: { abort } } : {}),
     ...(theme ? { config: { list: async () => [{ key: "verbose", value: false }, { key: "theme", value: theme }] } } : {}),
+    env: { get: async (name) => env[name] },
     process: {
       spawn: ({ argv, cwd }) => {
         spawned.push(argv);
@@ -158,7 +161,7 @@ test("hooks: starts its end of the runner's pipe for its session and shows the l
   const h = await start([connected]);
   await stopped(h);
   expect(h.spawned).toEqual([["node", "C:/plugins/isoplan/dist/pipe.js", "--session", "s1", "--cwd", "C:/w/repo", "--since", "0"]]);
-  expect(h.status).toEqual(["Isoplan: dev ✓", "Isoplan: the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s"]);
+  expect(h.status).toEqual(["dev ✓", "the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s"]);
 });
 
 test("hooks: the status line names each office by its label, leaving out one that doesn't take the repo", async () => {
@@ -174,17 +177,17 @@ test("hooks: the status line names each office by its label, leaving out one tha
   ]);
   await stopped(h);
   expect(h.status.slice(0, -1)).toEqual([
-    "Isoplan: internal ready",
-    "Isoplan: internal ready · dev ready",
-    "Isoplan: internal ✓ · dev ready",
-    "Isoplan: internal ✓ · dev ✓",
-    "Isoplan: internal can't be reached; retrying in 3s · dev ✓",
-    "Isoplan: dev ✓",
+    "internal ready",
+    "internal ready · dev ready",
+    "internal ✓ · dev ready",
+    "internal ✓ · dev ✓",
+    "internal can't be reached; retrying in 3s · dev ✓",
+    "dev ✓",
     undefined,
   ]);
 });
 
-type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; hotkey?: string; plain?: true; onPress?: () => void; borderStyle?: string; borderColor?: string; color?: string } };
+type Drawn = { type: string; props: { children?: (Drawn | string)[]; label?: string; href?: string; hotkey?: string; plain?: true; onPress?: () => void; borderStyle?: string; borderColor?: string; color?: string; flexShrink?: number; wrap?: string } };
 // The band as the engine would draw it: each row's words, a Button as [its label] (a plain one with
 // its hotkey as [1: label]), a Link as its label and address;
 // on the terminal's main screen when `isFullscreen` is false.
@@ -254,8 +257,8 @@ test("hooks: the band sits in a round border in Isoplan blue, its first row led 
   expect((await band(h, undefined, 3)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1"]);
   // Opened, the rejections below the keys go first.
   await zeroTwice(h);
-  expect((await band(h)).rows).toHaveLength(8);
-  expect((await band(h, undefined, 9)).rows.at(-1)).toBe(KEYS.replace("←/→ handover · ", ""));
+  expect((await band(h)).rows).toHaveLength(9);
+  expect((await band(h, undefined, 10)).rows.at(-1)).toBe(KEYS.replace("←/→ handover · ", ""));
   await hooks["config.set"]!(h.$, { key: "theme", value: "dark" }, async () => ({}));
   expect((await band(h)).tree!.props.borderColor).toBe(ISOPLAN_BLUE.dark);
 });
@@ -299,6 +302,43 @@ test("hooks: 0 typed twice into the empty prompt within two seconds opens the ba
   expect((await band(h)).rows[0]).toBe("Refund button — from Ada · shop   1/1");
 });
 
+test("hooks: with no office on this computer the status line says so, with where to start one, and the band says nothing; once an office is set up the line goes (isoplan-app#466)", async () => {
+  const lines = feed();
+  const h = await start([{ type: "connection", connected: false }, { type: "notices", notices: [] }], { feed: lines });
+  await vi.waitFor(() => expect(h.status).toEqual(["not connected · get started: https://accounts.isoplan.app/start?plan=free"]));
+  expect(await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)).toBeNull();
+  lines.push([{ type: "connection", connected: true }, connected]);
+  await vi.waitFor(() => expect(h.status).toEqual(["not connected · get started: https://accounts.isoplan.app/start?plan=free", undefined, "dev ✓"]));
+});
+
+test("hooks: on a terminal that doesn't take links the band shows no summary link, never its address; the menu's Open summary opens it in the browser, and says so in the transcript, without the address, when it couldn't (isoplan-app#466)", async () => {
+  const link = "https://office.example/handover?id=h1&session=s1&key=k3y";
+  const h = await start([waits({ ...ADA, link })], { stays: true, env: { TERM_PROGRAM: "Apple_Terminal" }, run: async () => ({ exitCode: 2, stdout: "open couldn't run: spawn open ENOENT\n", stderr: "" }) });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", HINT]));
+  // The desktop app draws a link as an anchor.
+  const desktop = (await hooks["ui.render"]!(h.$, { surface: "desktop", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 12 } }, async () => null)) as Drawn;
+  expect(JSON.stringify(desktop)).toContain(`"href":"${link}"`);
+  await zeroTwice(h);
+  expect((await band(h)).rows.slice(1, 4)).toEqual(["Take it to start its work in this session", "❯ [Take it]", "  [Open summary]"]);
+  await key(h, "down");
+  await key(h, "return");
+  await vi.waitFor(() => expect(h.ran.map((r) => r.argv)).toEqual([["node", "C:/plugins/isoplan/dist/open-url.js", link]]));
+  await vi.waitFor(() => expect(h.logged).toEqual(["Isoplan: the summary couldn't be opened in your browser (open couldn't run: spawn open ENOENT); open the handover from its email or the floor."]));
+  expect((await band(h)).rows).toEqual(["Handover from Ada · Refund button · shop · 1/1", HINT]);
+});
+
+test("hooks: the handover's row is one line, cut short before its link when too wide, so it never wraps into a column beside the band's label (isoplan-app#466)", async () => {
+  const link = "https://office.example/handover?id=h1";
+  const h = await start([waits({ ...ADA, link })], { stays: true });
+  await vi.waitFor(async () => expect((await band(h)).rows[1]).toBe(HINT));
+  const first = (await band(h)).tree!.props.children![0] as Drawn;
+  const [label, row] = first.props.children as Drawn[];
+  expect(label!.props).toMatchObject({ flexShrink: 0 });
+  const [text, linked] = row!.props.children as Drawn[];
+  expect((text!.props.children![0] as Drawn).props).toMatchObject({ wrap: "truncate-end", children: ["Handover from Ada · Refund button · shop · 1/1"] });
+  expect(linked!.props).toMatchObject({ flexShrink: 0 });
+});
+
 test("hooks: with nothing in the band, 0 twice just types (isoplan-app#469)", async () => {
   const h = await start([connected], { stays: true });
   await edit(h, "", "0");
@@ -315,15 +355,15 @@ test("hooks: the open menu names the handover, X/Y counting, and lists Take it, 
   const menu = (title: string, at: string, cursor: number, detail = "Take it to start its work in this session") => [
     `‹  ${title}  ›   ${at}`,
     detail,
-    ...["[Take it]", "[Reject]", "[Remind me later]", "[Close]"].map((item, i) => (i === cursor ? "❯ " : "  ") + item),
+    ...["[Take it]", "[Open summary]", "[Reject]", "[Remind me later]", "[Close]"].map((item, i) => (i === cursor ? "❯ " : "  ") + item),
     KEYS,
   ];
   expect((await band(h)).rows).toEqual(menu("Refund button — from Ada · shop", "1/3", 0, `Take it to start its work in this session · See summary <${link}>`));
   expect(await key(h, "up")).toEqual({});
-  expect((await band(h)).rows[5]).toBe("❯ [Close]");
+  expect((await band(h)).rows[6]).toBe("❯ [Close]");
   await key(h, "down");
   await key(h, "down");
-  expect((await band(h)).rows[3]).toBe("❯ [Reject]");
+  expect((await band(h)).rows[3]).toBe("❯ [Open summary]");
   expect(await key(h, "right")).toEqual({});
   expect((await band(h)).rows).toEqual(menu("Export page — from Grace · shop", "2/3", 0));
   await key(h, "left");
@@ -366,7 +406,7 @@ test.each([
   await new Promise((r) => setTimeout(r, 20));
   expect((await band(h)).rows).toEqual([elsewhere, HINT]);
   await zeroTwice(h);
-  expect((await band(h)).rows).toEqual(["Refund button — from Ada · shop   1/1", "Start a new session in shop to take it", "❯ [Reject]", "  [Close]", KEYS.replace("←/→ handover · ", "")]);
+  expect((await band(h)).rows).toEqual(["Refund button — from Ada · shop   1/1", "Start a new session in shop to take it", "❯ [Open summary]", "  [Reject]", "  [Close]", KEYS.replace("←/→ handover · ", "")]);
 });
 
 test("hooks: a transcript of local commands alone is still fresh, so the menu offers Take it; one picked once the session has had a turn takes nothing and says where to take it (isoplan-app#469)", async () => {
@@ -387,14 +427,16 @@ test("hooks: the menu's Reject asks again, No first, so Enter at once keeps the 
   await vi.waitFor(async () => expect((await band(h)).rows[1]).toBe(HINT));
   await zeroTwice(h);
   await key(h, "down");
+  await key(h, "down");
   await key(h, "return");
   expect((await band(h)).rows.slice(2)).toEqual(['Reject "Refund button"?', "❯ [No, keep it]", "  [Yes, reject]", "↑/↓ choose · Enter select · Esc close"]);
   // ← and → don't leave the question.
   await key(h, "right");
   expect((await band(h)).rows[2]).toBe('Reject "Refund button"?');
   await key(h, "return");
-  expect((await band(h)).rows[3]).toBe("  [Reject]");
+  expect((await band(h)).rows[4]).toBe("  [Reject]");
   expect(h.ran).toEqual([]);
+  await key(h, "down");
   await key(h, "down");
   await key(h, "return");
   await key(h, "down");
@@ -406,6 +448,7 @@ test("hooks: the menu's Reject asks again, No first, so Enter at once keeps the 
   expect((await band(h)).rows[1]).toBe(HINT);
   await zeroTwice(h);
   await key(h, "right");
+  await key(h, "down");
   await key(h, "down");
   await key(h, "return");
   expect((await band(h)).rows[2]).toBe("Reject the handover from Grace?");
@@ -423,11 +466,13 @@ test("hooks: the menu's Remind me later lists config.json's choices, once the pi
   await vi.waitFor(async () => (await zeroTwice(h), expect((await band(h)).rows).toContain("  [Remind me later]")));
   await key(h, "down");
   await key(h, "down");
+  await key(h, "down");
   await key(h, "return");
   expect((await band(h)).rows.slice(2)).toEqual(['Remind me about "Refund button" in:', "❯ [15 sec]", "  [1 hour]", "  [4 hours]", "  [Tomorrow 9:30]", "  [Back]", "↑/↓ choose · Enter select · Esc close"]);
   await key(h, "up");
   await key(h, "return");
-  expect((await band(h)).rows[4]).toBe("  [Remind me later]");
+  expect((await band(h)).rows[5]).toBe("  [Remind me later]");
+  await key(h, "down");
   await key(h, "down");
   await key(h, "down");
   await key(h, "return");
@@ -440,6 +485,7 @@ test("hooks: the menu's Remind me later lists config.json's choices, once the pi
   await key(h, "escape");
   await zeroTwice(h);
   await key(h, "left");
+  await key(h, "down");
   await key(h, "down");
   await key(h, "down");
   await key(h, "return");
@@ -498,38 +544,38 @@ test("hooks: once a newer version is on disk, the status line says to reload, be
   const h = await start([connected, { type: "updated" }, { type: "status", server: "ws://127.0.0.1:4747/data-layer", label: "dev", state: "disconnected", retryInMs: 2000 }]);
   await stopped(h);
   expect(h.status).toEqual([
-    "Isoplan: dev ✓",
-    "Isoplan: dev ✓ · Isoplan updated: type /reload-plugins",
-    "Isoplan: dev can't be reached; retrying in 2s · Isoplan updated: type /reload-plugins",
-    "Isoplan: the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s · Isoplan updated: type /reload-plugins",
+    "dev ✓",
+    "dev ✓ · type /reload-plugins to update",
+    "dev can't be reached; retrying in 2s · type /reload-plugins to update",
+    "the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s · type /reload-plugins to update",
   ]);
   // Before any other status, the note stands alone.
   vi.resetModules();
   const { register } = await import("./register.js");
   register(((event: keyof Hooks, hook: Function) => ((hooks[event] = hook), { catch: () => {} })) as unknown as On);
   const first = await start([{ type: "updated" }], { stays: true });
-  await vi.waitFor(() => expect(first.status.at(-1)).toBe("Isoplan updated: type /reload-plugins"));
+  await vi.waitFor(() => expect(first.status.at(-1)).toBe("type /reload-plugins to update"));
 });
 
 test("hooks: a data layer that hands the session to a reloaded one is tried again only a minute later, and the status line asks for the reload", async () => {
   const h = await start([connected, { type: "superseded", reason: "newer" }], { wakes: 1 });
   await vi.waitFor(() => expect(h.spawned).toHaveLength(2));
   expect(h.slept[0]).toBe(60000);
-  expect(h.status).toContain("Isoplan updated: type /reload-plugins");
+  expect(h.status).toContain("type /reload-plugins to update");
   // Each run keeps the time this window's module started, so it never counts as the later window.
   expect(h.spawned[1]).toEqual(h.spawned[0]);
 });
 
 test("hooks: one that gives the session to its other window says so, not that there is an update", async () => {
   const h = await start([{ type: "superseded", reason: "window" }]);
-  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan: this session is reported from its other window"));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("this session is reported from its other window"));
   expect(h.slept).toEqual([60000]);
 });
 
 test("hooks: while the runner can't be reached the status line says the session isn't reaching the office; once it is back, each office shows afresh", async () => {
   const h = await start([connected, { type: "runner", state: "down" }, { type: "runner", state: "up" }, connected], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(4));
-  expect(h.status).toEqual(["Isoplan: dev ✓", "Isoplan: this session isn't reaching the office until Isoplan's runner is back; starting it", undefined, "Isoplan: dev ✓"]);
+  expect(h.status).toEqual(["dev ✓", "this session isn't reaching the office until Isoplan's runner is back; starting it", undefined, "dev ✓"]);
   expect(h.spawned).toHaveLength(1);
 });
 
@@ -537,21 +583,21 @@ test("hooks: a runner that won't start is said plainly, not as starting", async 
   const h = await start([{ type: "runner", state: "down" }, { type: "runner", state: "down", held: "held-off" }, { type: "runner", state: "down", held: "not-installed" }], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(3));
   expect(h.status.slice(1)).toEqual([
-    "Isoplan: this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
-    "Isoplan: this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script",
+    "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
+    "this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script",
   ]);
 });
 
 test("hooks: one an earlier version's data layer keeps the session from says so, not that it is another window", async () => {
   const h = await start([{ type: "superseded", reason: "earlier" }]);
-  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan: an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins"));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins"));
   expect(h.slept).toEqual([60000]);
 });
 
 test("hooks: the earlier copy's line, which already asks for /reload-plugins, has no update note beside it", async () => {
   const h = await start([{ type: "updated" }, { type: "superseded", reason: "earlier" }]);
   await vi.waitFor(() => expect(h.slept).toEqual([60000]));
-  expect(h.status.at(-1)).toBe("Isoplan: an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins");
+  expect(h.status.at(-1)).toBe("an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins");
 });
 
 test("hooks: a host with no $.fs.exists, or one that throws, still starts the data layer", async () => {
@@ -576,7 +622,7 @@ test("hooks: once this copy's folder has gone, nothing is started again, and the
   // Claude Code cleans the old version up while the data layer is down, waiting to restart.
   h.$.clock.sleep = async (ms) => void (h.slept.push(ms), (h.folder.gone = true));
   await hooks["session.start"]!(h.$, { cwd: "C:/w/repo" }, async () => ({ cwd: "C:/w/repo" }));
-  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan updated: type /reload-plugins"));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("type /reload-plugins to update"));
   expect(h.spawned).toHaveLength(1);
   expect(h.slept).toHaveLength(1);
 });
@@ -632,7 +678,7 @@ test("hooks: the backoff stops at 30 s; a data layer that never starts says Node
   const h = await start([], { wakes: 31, noNode: true });
   await vi.waitFor(() => expect(h.slept).toHaveLength(32));
   expect(h.slept.slice(28)).toEqual([29000, 30000, 30000, 30000]);
-  expect(h.status.at(-1)).toBe("Isoplan needs Node.js on PATH (couldn't start `node`)");
+  expect(h.status.at(-1)).toBe("needs Node.js on PATH (couldn't start `node`)");
 });
 
 test("hooks: a failed tool call leaves the note for the next; a hook that threw answers with what the tool settled to", async () => {
@@ -666,12 +712,12 @@ test("hooks: a pairing link is in the status line while it waits, and in the tra
   const h = await start([pair, pairing, later, pairing, dev, connected]);
   await stopped(h);
   expect(h.status.slice(0, 6)).toEqual([
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r1",
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r1",
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r2",
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r2",
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r2 · dev: Pair this machine: http://127.0.0.1:4747/#pair=d1",
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r2 · dev ✓",
+    "team: Pair this machine: https://office.team.example/#pair=r1",
+    "team: Pair this machine: https://office.team.example/#pair=r1",
+    "team: Pair this machine: https://office.team.example/#pair=r2",
+    "team: Pair this machine: https://office.team.example/#pair=r2",
+    "team: Pair this machine: https://office.team.example/#pair=r2 · dev: Pair this machine: http://127.0.0.1:4747/#pair=d1",
+    "team: Pair this machine: https://office.team.example/#pair=r2 · dev ✓",
   ]);
   // A new link ten minutes on goes to the status line, not the transcript again; another office's goes there too.
   expect(h.logged).toEqual([
@@ -698,7 +744,7 @@ test("hooks: an open expert creation suggestion is in the status line after its 
   const h = await start([suggestion, connected, suggestion, { type: "expert-creation-suggestion-ended", server: "ws://127.0.0.1:4747/data-layer", id: "o1", why: "dismissed" }], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(4));
   // Before its office's status, a suggestion shows nothing.
-  expect(h.status).toEqual([undefined, "Isoplan: dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "Isoplan: dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "Isoplan: dev ✓"]);
+  expect(h.status).toEqual([undefined, "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "dev ✓"]);
   expect(h.logged).toEqual(["Isoplan: this session has spent about 12 minutes and 18% of its context on src/parser. A Parser Expert could answer questions about src/parser without searching it again. Review it: http://127.0.0.1:4747/?expert-creation-suggestion=o1 (or type /isoplan:review-expert-suggestion)"]);
 });
 
@@ -707,13 +753,13 @@ test("hooks: the offer to set up an expert this computer has no instance of is i
   const h = await start([connected, offer, { type: "expert-set-up-offer-ended", server: "ws://127.0.0.1:4747/data-layer", key: "parser" }, offer, { type: "runner", state: "down" }, { type: "runner", state: "up" }, connected], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(7));
   expect(h.status).toEqual([
-    "Isoplan: dev ✓",
-    "Isoplan: dev ✓ · The Parser Expert isn't set up on this computer · set up: http://127.0.0.1:4747/?expert-set-up=parser",
-    "Isoplan: dev ✓",
-    "Isoplan: dev ✓ · The Parser Expert isn't set up on this computer · set up: http://127.0.0.1:4747/?expert-set-up=parser",
-    "Isoplan: this session isn't reaching the office until Isoplan's runner is back; starting it",
+    "dev ✓",
+    "dev ✓ · The Parser Expert isn't set up on this computer · set up: http://127.0.0.1:4747/?expert-set-up=parser",
+    "dev ✓",
+    "dev ✓ · The Parser Expert isn't set up on this computer · set up: http://127.0.0.1:4747/?expert-set-up=parser",
+    "this session isn't reaching the office until Isoplan's runner is back; starting it",
     undefined,
-    "Isoplan: dev ✓",
+    "dev ✓",
   ]);
 });
 
@@ -722,12 +768,12 @@ test("hooks: a suggestion open in two offices shows once, after the first; each 
   const h = await start([connected, team, expertCreationSuggestionLine(DEV, "o1"), expertCreationSuggestionLine(TEAM, "o1"), expertCreationSuggestionLine(TEAM, "o2", "billing"), { type: "runner", state: "down" }, { type: "runner", state: "up" }, connected], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(8));
   expect(h.status.slice(2)).toEqual([
-    "Isoplan: dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓",
-    "Isoplan: dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓",
-    "Isoplan: dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓ · A Billing Expert could help · review: https://office.team.example/?expert-creation-suggestion=o2",
-    "Isoplan: this session isn't reaching the office until Isoplan's runner is back; starting it",
+    "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓",
+    "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓",
+    "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1 · team ✓ · A Billing Expert could help · review: https://office.team.example/?expert-creation-suggestion=o2",
+    "this session isn't reaching the office until Isoplan's runner is back; starting it",
     undefined,
-    "Isoplan: dev ✓",
+    "dev ✓",
   ]);
   expect(h.logged).toHaveLength(2);
 });
@@ -736,7 +782,7 @@ test("hooks: once the expert created from the session's suggestion is ready, its
   const ready: DataLayerLine = { type: "expert-ready", server: DEV, id: "o1", key: "parser-rules", name: "Parser Rules Expert", folder: "src/parser" };
   const h = await start([connected, expertCreationSuggestionLine(DEV, "o1"), ready, ready], { stays: true });
   await vi.waitFor(() => expect(h.status).toHaveLength(4));
-  expect(h.status.at(-1)).toBe("Isoplan: dev ✓");
+  expect(h.status.at(-1)).toBe("dev ✓");
   // A subagent's result doesn't carry it; the lead's next does, and only that one.
   expect(await call(h, { agentId: "w1" })).toEqual({ result: "ok" });
   expect(await call(h, {})).toEqual({ result: "ok", context: ["Isoplan: the Parser Rules Expert is ready. Ask it with ask_expert, expert \"parser-rules\", before you search src/parser again."] });
@@ -802,10 +848,10 @@ test("hooks: an office's pairing link goes once it stops pairing, and a plain ws
   ]);
   await stopped(h);
   expect(h.status.slice(0, 4)).toEqual([
-    "Isoplan: team: Pair this machine: https://office.team.example/#pair=r1",
-    "Isoplan: team ✓",
-    "Isoplan: team waiting for this machine to be paired",
-    `Isoplan: team waiting for this machine to be paired · plain: not reporting: ${plain} is plain ws:// to another machine (whether its office takes this repo can't be checked); use wss://, or set "allowPlainWs": true in config.json`,
+    "team: Pair this machine: https://office.team.example/#pair=r1",
+    "team ✓",
+    "team waiting for this machine to be paired",
+    `team waiting for this machine to be paired · plain: not reporting: ${plain} is plain ws:// to another machine (whether its office takes this repo can't be checked); use wss://, or set "allowPlainWs": true in config.json`,
   ]);
 });
 
@@ -1514,7 +1560,7 @@ const leadRights = (more: Record<string, unknown>): DataLayerLine => ({ type: "l
 
 test("hooks: an office's offer to let the session start sessions is in the status line, with the floor's link, and in the transcript once; until allowed there is no start_session (isoplan-app#253)", async () => {
   const h = await start([connected, leadRights({ offer: { open: 3 } }), leadRights({ offer: { open: 4 } })], { stays: true });
-  await vi.waitFor(() => expect(h.status.at(-1)).toBe("Isoplan: dev ✓ · this session's plan has 4 open items · let it start sessions for them: http://127.0.0.1:4747/"));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("dev ✓ · this session's plan has 4 open items · let it start sessions for them: http://127.0.0.1:4747/"));
   expect(h.logged.filter((l) => l.includes("plan has"))).toEqual([
     "Isoplan: this session's plan has 3 open items. It can start sessions for them, each working headless on this computer in a worktree of its own and shown on the floor. Only you can allow it, on the floor (http://127.0.0.1:4747/).",
   ]);
@@ -1527,7 +1573,7 @@ test("hooks: allowed, the session gets start_session, whose description is the l
   await vi.waitFor(() => expect(h.status.at(-1)).toContain("let it start sessions"));
   more.push([leadRights({ allowed: true })]);
   await vi.waitFor(() => expect(h.tools).toEqual(["start_session", "message", "gate"]));
-  expect(h.status.at(-1)).toBe("Isoplan: dev ✓");
+  expect(h.status.at(-1)).toBe("dev ✓");
   const spec = h.specs[0]!;
   expect(spec.description).toContain("Delegate by default: plan the work, start a session for each piece of building with start_session, and review what they report.");
   expect(spec.description).toContain("At most 4 of this session's sessions run at once");

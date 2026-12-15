@@ -8,6 +8,7 @@
 // looks like one, after the person pressed Connect.
 
 import { floorUrl } from "../lead/text.js";
+import { NOT_CONNECTED_SENTENCE } from "./not-connected.js";
 
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
 export const WAIT_MS = 310 * 1000;
@@ -121,6 +122,7 @@ export function statusSentence(offices: readonly OfficeState[]): string {
   const yes = offices.filter((o) => o.connected).map(named);
   const no = offices.filter((o) => !o.connected).map(named);
   const connect = (os: readonly OfficeState[]) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
+  if (!offices.length) return NOT_CONNECTED_SENTENCE;
   if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
   const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
   return `This computer is connected to Isoplan at ${list(yes)}.${also}`;

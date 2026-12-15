@@ -14,9 +14,10 @@ async function withUser(user: string | object) {
   return loadConfig(nodeIo(), defaultsPath, p);
 }
 
-test("config: the mod's defaults when the person has no file", async () => {
+test("config: the mod's defaults when the person has no file, which name no office, so a fresh install reports nowhere until connected (isoplan-app#466)", async () => {
   expect(await loadConfig(nodeIo(), defaultsPath, path.join(tempRoot(), "missing.json"))).toEqual(defaults);
-  expect(defaults.server).toBe("ws://127.0.0.1:4747/data-layer");
+  expect(defaults.server).toBe("");
+  expect(officesOf(defaults)).toEqual([]);
 });
 
 test("config: a missing, null or wrong-typed user value falls back to the default", async () => {
@@ -54,11 +55,11 @@ test("config: a person's own lightsOffHours 0 turns lights-off rooms off", async
   expect((await withUser({ lightsOffHours: 0 })).lightsOffHours).toBe(0);
 });
 
-test("config: the offices are the entries of servers with a ws:// or wss:// address, labelled, once each; without one, server alone, labelled by its host (#105)", async () => {
+test("config: the offices are the entries of servers with a ws:// or wss:// address, labelled, once each; without one, server alone, labelled by its host; with neither, none (#105)", async () => {
   const single = await withUser({ server: "wss://office.example.com/data-layer" });
   // The server a version before #105 reports to is marked, so its pairing lock and releases stay put.
   expect(officesOf(single)).toEqual([{ label: "office.example.com", server: "wss://office.example.com/data-layer", legacy: true }]);
-  expect(officesOf(defaults)).toEqual([{ label: "127.0.0.1:4747", server: "ws://127.0.0.1:4747/data-layer", legacy: true }]);
+  expect(officesOf(await withUser({ server: "ws://127.0.0.1:4747/data-layer" }))).toEqual([{ label: "127.0.0.1:4747", server: "ws://127.0.0.1:4747/data-layer", legacy: true }]);
 
   const both = await withUser({
     servers: [
@@ -74,7 +75,7 @@ test("config: the offices are the entries of servers with a ws:// or wss:// addr
   });
   expect(officesOf(both)).toEqual([
     { label: "internal", server: "wss://isoplan-internal.example/data-layer" },
-    { label: "dev", server: "ws://127.0.0.1:4747/data-layer", legacy: true },
+    { label: "dev", server: "ws://127.0.0.1:4747/data-layer" },
     { label: "plain", server: "ws://10.0.0.5:4747/data-layer", plainRefused: true },
     { label: "other.example:8443", server: "wss://other.example:8443/data-layer" },
     // A label already taken, in any case, is made unique.
@@ -83,7 +84,7 @@ test("config: the offices are the entries of servers with a ws:// or wss:// addr
   expect(officesOf({ ...both, allowPlainWs: true })[2]).toEqual({ label: "plain", server: "ws://10.0.0.5:4747/data-layer" });
   // A plain ws:// server to another machine, alone, is kept to say why it isn't used.
   expect(officesOf(await withUser({ server: "ws://10.0.0.5:4747/data-layer" }))).toEqual([{ label: "10.0.0.5:4747", server: "ws://10.0.0.5:4747/data-layer", plainRefused: true }]);
-  expect(officesOf(await withUser({ servers: [{ server: "nope" }] }))).toEqual(officesOf(defaults));
+  expect(officesOf(await withUser({ servers: [{ server: "nope" }] }))).toEqual([]);
 });
 
 test("config: --office names an office by its label in any case, its address or its host (#105)", async () => {

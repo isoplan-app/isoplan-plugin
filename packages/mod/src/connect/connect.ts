@@ -3,8 +3,8 @@
 // while a dialog is open is refused, so a page can't stack them. It reads the link strictly
 // (link.ts), then asks the office whose code it is (POST <office>/data-layer/connect/peek, which
 // doesn't use it up), since a link can come from someone else: the dialog names the office's host
-// first, the person this machine will report as, what the office calls itself, and whether this
-// replaces the machine's pairing with it. On Connect it swaps the code, with the machine and the
+// first, then the person this machine will report as, and whether this replaces the machine's pairing
+// with it. On Connect it swaps the code, with the machine and the
 // Claude account pairing.ts names, for the machine's credential (POST <office>/data-layer/connect),
 // keeps it in pairing.json as pairing does, and adds the office to config.json's `servers`, read
 // again and written under config.write.lock so a change made meanwhile isn't lost. The data layers
@@ -80,14 +80,14 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
   const unreadable = await readUser(userPath).then(() => null, (why: string) => why);
   if (unreadable) return fail(unreadable, link.host);
 
-  let whose: { person: string; email: string; office: string };
+  let whose: { person: string; email: string };
   try {
     const answer = await post(httpUrl(link.server, "/connect/peek"), { code: link.code });
-    const body = answer.body as { person?: { name?: unknown; email?: unknown }; office?: unknown };
+    const body = answer.body as { person?: { name?: unknown; email?: unknown } };
     const person = typeof body.person?.name === "string" ? shown(body.person.name) : null;
     const email = typeof body.person?.email === "string" ? shown(body.person.email, MAX_SAID) : null;
     if (answer.status !== 200 || !person || !email) return fail(answer.status === 200 ? "the office didn't say whose link this is" : refusal(answer), link.host);
-    whose = { person, email, office: (typeof body.office === "string" && shown(body.office)) || link.name };
+    whose = { person, email };
   } catch (err) {
     return fail(`the office couldn't be reached (${String((err as Error)?.message ?? err)})`, link.host);
   }
@@ -142,16 +142,16 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
   return true;
 }
 
-/** What the person is asked: the host first, then who this machine reports as, then what the office calls itself. */
-export function dialogText(host: string, whose: { person: string; email: string; office: string }, replaces: boolean): string {
+/**
+ * What the person is asked. A link can come from someone else, so the host and the person this
+ * computer will report as come first, and the last line says when to connect.
+ */
+export function dialogText(host: string, whose: { person: string; email: string }, replaces: boolean): string {
   return [
-    `Connect to ${host}?`,
+    `Connect this computer to ${host} as ${whose.person} (${whose.email})?`,
+    ...(replaces ? [`This replaces its current pairing with ${host}.`] : []),
     "",
-    `This computer's Claude Code sessions, in the repos that office's admins approve, will be reported to ${host} as ${whose.person} (${whose.email}).`,
-    `The office calls itself "${whose.office}".`,
-    ...(replaces ? ["", `This replaces this computer's current pairing with ${host}.`] : []),
-    "",
-    `Only connect if you just pressed Connect Claude Code there, signed in as ${whose.person}.`,
+    "Only connect if you just pressed Connect Claude Code there.",
   ].join("\n");
 }
 

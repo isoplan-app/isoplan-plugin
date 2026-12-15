@@ -491,8 +491,8 @@ async function loadConfig(io, defaultsPath, userPath) {
 /**
 * The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
 * to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone. An entry without a label is labelled by its host, and a label
-* already taken gets -2, -3 and so on, so each names one office.
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
 */
 function officesOf(config) {
 	const offices = [];
@@ -511,7 +511,8 @@ function officesOf(config) {
 		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
 		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
 	}
-	if (!offices.length) add(config.plainRefused ?? config.server, new URL(config.plainRefused ?? config.server).host, !!config.plainRefused);
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
 	return offices;
 }
 /**
@@ -11945,6 +11946,8 @@ async function writeEntry(file, id, entry) {
 }
 /** The resolver a one-shot command uses: it only reads the cache. */
 const cachedRemoteNames = (claudeDir) => remoteNames({ file: remoteNamesPath(claudeDir) });
+/** /isoplan:connect's and /isoplan:repos's answer. */
+const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */
@@ -12011,6 +12014,8 @@ function sentence(label, answer, projects, workspace, server) {
 	if (!server) return `${label} doesn't take this repo (${ids}): an admin can add it ${repos}.`;
 	return `${label} doesn't take this repo (${ids}). An admin can add it here: ${floorUrl(server)}#add-repo=${encodeURIComponent(projects[0].id)}`;
 }
+/** Said in place of every office's sentence when config.json names no office. */
+const NO_OFFICE = NOT_CONNECTED_SENTENCE;
 //#endregion
 //#region src/repos/main.ts
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -12022,7 +12027,7 @@ const log = (text) => {
 };
 const io = nodeIo();
 const mine = await fs.readFile(userConfigPath, "utf8").then((t) => JSON.parse(t), () => null) ?? {};
-if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") process.stdout.write("This computer isn't connected to an Isoplan office yet. Connecting is done once, in the browser: on your office's Isoplan page, press Connect Claude Code.\n");
+if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") process.stdout.write(NO_OFFICE + "\n");
 else {
 	const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
 	const account = await accountOf({

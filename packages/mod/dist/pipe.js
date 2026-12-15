@@ -19,6 +19,33 @@ async function loadConfig(io, defaultsPath, userPath) {
 	return config;
 }
 /**
+* The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
+* to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
+*/
+function officesOf(config) {
+	const offices = [];
+	const add = (server, label, refused) => {
+		let unique = label;
+		for (let n = 2; offices.some((o) => o.label.toLowerCase() === unique.toLowerCase()); n++) unique = `${label}-${n}`;
+		offices.push({
+			label: unique,
+			server,
+			...refused && { plainRefused: true },
+			...server === config.server && { legacy: true }
+		});
+	};
+	for (const entry of config.servers) {
+		const { label, server } = entry ?? {};
+		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
+		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
+	}
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
+	return offices;
+}
+/**
 * The same per-key override for any settings file of the mod's, such as the runner's runner.json. A
 * block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
 */
@@ -12864,6 +12891,32 @@ async function askNotices(o) {
 	}
 }
 //#endregion
+//#region src/pipe/office-wait.ts
+/** Waits for an office; true once there is one, false when the session went first. */
+async function waitForOffice(o) {
+	if (await o.hasOffice()) return true;
+	const sleep = o.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+	o.out({
+		type: "connection",
+		connected: false
+	});
+	o.out({
+		type: "notices",
+		notices: []
+	});
+	while (o.goOn()) {
+		await sleep(await o.retryMs());
+		if (await o.hasOffice()) {
+			o.out({
+				type: "connection",
+				connected: true
+			});
+			return true;
+		}
+	}
+	return false;
+}
+//#endregion
 //#region src/pipe/main.ts
 const PARENT_CHECK_MS = 5e3;
 const value = (argv, flag) => {
@@ -12910,6 +12963,14 @@ async function pipeMain(argv, appDir) {
 	}).started;
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+	const retryMs = async () => (await config()).runnerRetrySeconds * 1e3;
+	if (!await waitForOffice({
+		hasOffice: async () => officesOf(await config()).length > 0,
+		out,
+		goOn,
+		retryMs
+	})) return 0;
+	noticed = false;
 	config().then((c) => (out({
 		type: "remind-later-choices",
 		minutes: c.remindLaterMinutes,
@@ -12960,7 +13021,7 @@ async function pipeMain(argv, appDir) {
 			spawn: spawnHidden
 		}),
 		say: said.say,
-		retryMs: async () => (await config()).runnerRetrySeconds * 1e3
+		retryMs
 	});
 	await said.flushed();
 	return 0;

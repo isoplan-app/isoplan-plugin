@@ -20,11 +20,12 @@ const three = { type: 'notices', notices: [waiting('h1', 'Ada', 'K4P9-2QXA', 'Ta
 const NOT_WAITING = "This handover isn't waiting for you any more."
 const SURFACES = ['terminal', 'desktop', 'mobile', 'vscode'] as const
 
-// A session on `surface` whose pipe's end sends `sent`, with the band mounted; `transcript` is what $.session.messages reads.
-async function session($: Parameters<Parameters<typeof test>[2]>[0], on: Parameters<Parameters<typeof test>[2]>[1], surface: (typeof SURFACES)[number], sent: object[], transcript: object[] = []) {
+// A session on `surface` whose pipe's end sends `sent`, with the band mounted `columns` wide; `transcript` is what $.session.messages reads, `env` what $.env.get does.
+async function session($: Parameters<Parameters<typeof test>[2]>[0], on: Parameters<Parameters<typeof test>[2]>[1], surface: (typeof SURFACES)[number], sent: object[], transcript: object[] = [], { columns = 100, env = {} }: { columns?: number; env?: Record<string, string> } = {}) {
   const ran: string[][] = []
   const logged: string[] = []
   const clock = mock.clock(on)
+  mock.env(on, env)
   let installed = true
   let end = () => {}
   const ended = new Promise<void>((resolve) => (end = resolve))
@@ -44,7 +45,7 @@ async function session($: Parameters<Parameters<typeof test>[2]>[0], on: Paramet
     return { value: { code: 0, signal: null } }
   })
   await $.session.start({ cwd: 'C:/w/repo', surface, isInteractive: true })
-  const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100 } as never, viewport: { columns: 100, rows: 40, isFullscreen: true } as never })
+  const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: columns } as never, viewport: { columns, rows: 40, isFullscreen: true } as never })
   for (let i = 0; i < 20 && !(await ui.find({ key: 'options' })); i++) await clock.settle()
   // The pipe's end goes and its script with it, so the hooks module's loop stops rather than wait to start it again.
   const close = async () => {
@@ -130,6 +131,30 @@ for (const surface of SURFACES) {
     await ui.press({ key: 'options' })
     expect(await ui.find({ key: 'menu-take' })).toBeUndefined()
     expect(await ui.find({ key: 'menu-reject' })).toBeDefined()
+    await close()
+  })
+}
+
+const SUMMARY = 'https://office.example/handover?id=h5&session=s1&key=k3y'
+const long = { type: 'notices', notices: [{ ...waiting('h5', 'adamrlinscott', 'R8VN-4TZC', 'Check the scratch file and tidy what it left behind'), repo: 'isoplan-plugin', link: SUMMARY }] }
+
+for (const surface of SURFACES) {
+  test(`on ${surface} at 40 columns the band keeps its two rows, the handover's one line cut short rather than wrapped; on a terminal that takes no links (a Mac's Terminal) it draws no link and never the summary's address, and the menu's Open summary opens it through the system (isoplan-app#466)`, { timeoutMs: 30000 }, async ($, on) => {
+    const { ui, ran, logged, close } = await session($, on, surface, [long], [], { columns: 40, env: { TERM_PROGRAM: 'Apple_Terminal' } })
+    const band = await ui.find({ key: 'isoplan-band' })
+    // The label's row, then the hint's: nothing else stacks under them.
+    expect(band?.children).toHaveLength(2)
+    expect((await ui.find({ type: 'Text', text: /^Handover from adamrlinscott · Check the scratch file/ }))?.props).toMatchObject({ wrap: 'truncate-end' })
+    const links = await ui.findAll({ type: 'Link' })
+    if (surface === 'terminal') expect(links).toEqual([])
+    else expect(links.map((l) => l.props)).toEqual([{ href: SUMMARY, label: 'See summary' }])
+    if (surface === 'terminal') expect(JSON.stringify(band)).not.toContain('key=')
+
+    await ui.press({ key: 'options' })
+    expect((await ui.find({ key: 'menu-open' }))?.props).toMatchObject({ label: 'Open summary' })
+    await ui.press({ key: 'menu-open' })
+    expect(ran.map((argv) => argv.slice(1))).toEqual([[expect.stringContaining('/dist/open-url.js'), SUMMARY]])
+    expect(logged.at(-1)).not.toContain('key=')
     await close()
   })
 }

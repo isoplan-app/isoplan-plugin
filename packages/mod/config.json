@@ -1,5 +1,5 @@
 {
-  "server": "ws://127.0.0.1:4747/data-layer",
+  "server": "",
   "servers": [],
   "allowPlainWs": false,
   "activeMinutes": 2,
