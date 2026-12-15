@@ -11,7 +11,7 @@ test("conflict notice: each severity has its meter and colour: low green, medium
 test("conflict notice: a report is checked for its lengths, its severity and every field", () => {
   expect(conflictReport(report)).toEqual({ report });
   expect(conflictReport({ ...report, title: "x".repeat(41) })).toEqual({ why: "Give a title of 1 to 40 characters." });
-  expect(conflictReport({ ...report, summary: "x".repeat(301) })).toEqual({ why: "Give a summary of 1 to 300 characters." });
+  expect(conflictReport({ ...report, summary: "x".repeat(121) })).toEqual({ why: "Give a summary of 1 to 120 characters." });
   expect(conflictReport({ ...report, severity: "critical" })).toEqual({ why: "Set severity to one of low, medium, high." });
   expect(conflictReport({ ...report, with: " " })).toEqual({ why: "Give the other person's name as `with`." });
   expect(conflictReport({ ...report, file: undefined })).toEqual({ why: "Give the file's path as `file`." });

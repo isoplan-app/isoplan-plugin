@@ -465,8 +465,8 @@ const CONFLICT_TOOL_SCHEMA = {
 		},
 		summary: {
 			type: "string",
-			maxLength: 300,
-			description: `At most 300 characters: one or two sentences on what clashed and what you did.`
+			maxLength: 120,
+			description: `At most 120 characters: one short sentence on what you did, in plain words.`
 		},
 		with: {
 			type: "string",
@@ -497,7 +497,7 @@ function conflictReport(input) {
 	];
 	if (!title || title.length > 40) return { why: `Give a title of 1 to 40 characters.` };
 	if (!SEVERITIES.includes(input.severity)) return { why: `Set severity to one of ${SEVERITIES.join(", ")}.` };
-	if (!summary || summary.length > 300) return { why: `Give a summary of 1 to 300 characters.` };
+	if (!summary || summary.length > 120) return { why: `Give a summary of 1 to 120 characters.` };
 	if (!who) return { why: "Give the other person's name as `with`." };
 	if (!file) return { why: "Give the file's path as `file`." };
 	return { report: {
@@ -511,7 +511,7 @@ function conflictReport(input) {
 /** The meter and its word, such as `▮▮▯ medium`. */
 const meterText = (severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
 /** The notice's first line, after the Isoplan label and before the meter. */
-const noticeText = (report) => `Conflict resolved with ${report.with}'s agent · ${report.title}`;
+const noticeText = (report) => `Conflict with ${report.with} · ${report.title}`;
 /** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
 function conflictNoteText(text, instructions, max) {
 	const note = text.length > max ? text.slice(0, max - 1) + "…" : text;

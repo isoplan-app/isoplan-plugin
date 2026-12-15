@@ -2,7 +2,8 @@
 // instructions in prompts/conflict.md, which have the agent check in git whether its change and the
 // other would conflict, and, only when they would, fit them together and call conflict_resolved once.
 // That call's row in the transcript is the notice: a box with an Isoplan blue border and label, naming
-// whose agent it was resolved with, a title, the severity as a three-step meter, and the summary.
+// whose work it clashed with, a title and the severity as a three-step meter on one line, and one short
+// sentence on what the agent did: people read it at a glance.
 // Nothing about it leaves the machine.
 
 /** The tool's own name; the model sees it as `mcp__<plugin>__conflict_resolved`. */
@@ -10,7 +11,7 @@ export const CONFLICT_TOOL = "conflict_resolved";
 /** The prompt file, under the plugin's folder, that follows each conflict note. */
 export const CONFLICT_PROMPT = "prompts/conflict.md";
 export const TITLE_MAX = 40;
-export const SUMMARY_MAX = 300;
+export const SUMMARY_MAX = 120;
 export const SEVERITIES = ["low", "medium", "high"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 /** Each severity's meter and its colour, drawn on the Isoplan-blue box. */
@@ -36,7 +37,7 @@ export const CONFLICT_TOOL_SCHEMA = {
   properties: {
     title: { type: "string", maxLength: TITLE_MAX, description: `At most ${TITLE_MAX} characters, plain words for a person.` },
     severity: { type: "string", enum: [...SEVERITIES], description: "low: overlapping lines, trivially reconciled; medium: you changed your approach to fit theirs; high: the same code was changed in opposing ways, so your person should talk to the other owner." },
-    summary: { type: "string", maxLength: SUMMARY_MAX, description: `At most ${SUMMARY_MAX} characters: one or two sentences on what clashed and what you did.` },
+    summary: { type: "string", maxLength: SUMMARY_MAX, description: `At most ${SUMMARY_MAX} characters: one short sentence on what you did, in plain words.` },
     with: { type: "string", description: "The other person's name, as the note gives it." },
     file: { type: "string", description: "The file's path." },
   },
@@ -61,7 +62,7 @@ export function conflictReport(input: Record<string, unknown>): { report: Confli
 export const meterText = (severity: Severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
 
 /** The notice's first line, after the Isoplan label and before the meter. */
-export const noticeText = (report: Pick<ConflictReport, "with" | "title">) => `Conflict resolved with ${report.with}'s agent · ${report.title}`;
+export const noticeText = (report: Pick<ConflictReport, "with" | "title">) => `Conflict with ${report.with} · ${report.title}`;
 
 /** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
 export function conflictNoteText(text: string, instructions: string | undefined, max: number): string {
