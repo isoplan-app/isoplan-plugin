@@ -13210,6 +13210,8 @@ async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
 	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
 	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
 }
+/** /isoplan:connect's and /isoplan:repos's answer. */
+const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
 //#region src/handoff/main.ts
 const ANSWER_MS = 2e4;
@@ -13273,6 +13275,7 @@ const loadOwnConfig = () => loadConfig(io, path.join(modDir, "config.json"), pat
 /** The offices config.json names that may be used, and the one `--office` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
 async function officesNamed(argv) {
 	const all = officesOf(await loadOwnConfig());
+	if (!all.length) stop(NOT_CONNECTED_SENTENCE);
 	const offices = all.filter((o) => !o.plainRefused);
 	const name = flag(argv, "--office");
 	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);
