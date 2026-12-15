@@ -11946,6 +11946,13 @@ async function writeEntry(file, id, entry) {
 }
 /** The resolver a one-shot command uses: it only reads the cache. */
 const cachedRemoteNames = (claudeDir) => remoteNames({ file: remoteNamesPath(claudeDir) });
+//#endregion
+//#region src/session-folder.ts
+async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
+	const session = env.CLAUDE_CODE_SESSION_ID;
+	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
+	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
+}
 /** /isoplan:connect's and /isoplan:repos's answer. */
 const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
@@ -12034,9 +12041,7 @@ else {
 		readText: (p) => fs.readFile(p, "utf8").catch(() => null),
 		run: io.run
 	}, claudeJson, os.homedir());
-	const session = process.env.CLAUDE_CODE_SESSION_ID;
-	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
-	const { projects, workspace } = await candidatesOf(typeof locked === "string" && locked ? locked : process.env.CLAUDE_PROJECT_DIR || process.cwd(), machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
+	const { projects, workspace } = await candidatesOf(await sessionFolder(claudeDir), machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
 	const lines = await Promise.all(officesOf(config).map(async (office) => {
 		const answer = office.plainRefused ? { kind: "plain" } : await checkOffice({
 			server: office.server,
