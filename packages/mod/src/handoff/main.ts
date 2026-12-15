@@ -11,9 +11,9 @@
 // names; without it, each office in config.json's order, and takes it from the first that knows the
 // code (offices.ts); the session then asks the room in that office.
 //
-// The session is $CLAUDE_CODE_SESSION_ID and its folder $CLAUDE_PROJECT_DIR (else this process's
-// folder, which a cd in the agent's shell may have moved), both of which Claude Code sets for the
-// commands it runs. Each talks to the office server over its own short link (connection.ts), as that
+// The session is $CLAUDE_CODE_SESSION_ID and its folder the one its live lock names (session-folder.ts),
+// else $CLAUDE_PROJECT_DIR, else this process's: a cd in the agent's shell, such as into the
+// hand-over's own folder to write the brief, doesn't move it. Each talks to the office server over its own short link (connection.ts), as that
 // session. With sign-in on, its hello carries this machine's pairing token (#23), renewed once when
 // the server says it has run out; the commands never pair the machine, and say what to do when the
 // server refuses them for it.
@@ -75,6 +75,7 @@ import { NEEDS_PAIRING, openPairedLink, PairingRefused, type CommandPairing } fr
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, newHandoffId, prepare, pushHandoff, repoBranch, untrackedLine, type Takes } from "./git.js";
 import { checkoutHere, handoffDir, notItsFolder, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
 import { workFolder } from "./worked-in.js";
+import { sessionFolder } from "../session-folder.js";
 import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 
 const ANSWER_MS = 20000;
@@ -93,8 +94,9 @@ const flag = (argv: string[], name: string) => {
   return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1]! : null;
 };
 
-/** The session's own folder. */
-const sessionDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+/** The session's own folder (session-folder.ts), not the shell's: the agent may have cd-ed into the hand-over's own folder to write the brief. */
+const theSessionDir = await sessionFolder(claudeDir);
+const sessionDir = () => theSessionDir;
 /** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
 const workDir = (timeoutMs: number) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
 /** Where a prepare keeps the brief until it is sent. */

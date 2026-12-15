@@ -19,7 +19,7 @@ import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { pairingPath, pairingWriteLockPath } from "../data-layer/pairing.js";
-import { lockPath, readLock } from "../wake/lock.js";
+import { sessionFolder } from "../session-folder.js";
 import { checkOffice, commandPairing, NO_OFFICE, sentence } from "./repos.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -42,9 +42,7 @@ if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server 
   const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
   // The pairing is the machine's, whichever folder the session is in.
   const account = await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, os.homedir());
-  const session = process.env.CLAUDE_CODE_SESSION_ID;
-  const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : undefined;
-  const folder = typeof locked === "string" && locked ? locked : process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const folder = await sessionFolder(claudeDir);
   const { projects, workspace } = await candidatesOf(folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
   const lines = await Promise.all(
     officesOf(config).map(async (office) => {

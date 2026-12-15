@@ -11162,6 +11162,37 @@ function freshRepos(copy, maxAgeMs, now) {
 	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
 }
 //#endregion
+//#region src/wake/lock.ts
+const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
+async function readText(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+//#endregion
 //#region src/data-layer/pairing.ts
 const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
 /** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
@@ -13210,6 +13241,13 @@ async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
 	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
 	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
 }
+//#endregion
+//#region src/session-folder.ts
+async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
+	const session = env.CLAUDE_CODE_SESSION_ID;
+	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
+	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
+}
 /** /isoplan:connect's and /isoplan:repos's answer. */
 const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
@@ -13226,8 +13264,9 @@ const flag = (argv, name) => {
 	const i = argv.indexOf(name);
 	return i >= 0 && argv[i + 1] !== void 0 ? argv[i + 1] : null;
 };
-/** The session's own folder. */
-const sessionDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+/** The session's own folder (session-folder.ts), not the shell's: the agent may have cd-ed into the hand-over's own folder to write the brief. */
+const theSessionDir = await sessionFolder(claudeDir);
+const sessionDir = () => theSessionDir;
 /** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
 const workDir = (timeoutMs) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
 /** Where a prepare keeps the brief until it is sent. */
