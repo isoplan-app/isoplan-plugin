@@ -18,7 +18,7 @@ Hand this session's work over, through Isoplan, to the person named here, with a
    `node "${CLAUDE_PLUGIN_ROOT}/dist/handoff.js" hand-over --id <handoff id> --to "<name>" --brief "<brief file>"`
    With a task, add `--task "<task file>"`. If step 2 printed an `Office:` line, add the `--office "<label>"` it names.
    It checks with the office server first, then commits the tracked changes to the handoff's own branch, in this folder's repo and in each repo under it with work of its own, scans the brief and the commits for secrets, pushes that branch alone and sends the brief.
-5. Tell me what it printed, including how the person is told, or the take command to pass on to them, word for word. If it names a file holding the link to join the office, tell me the file's path; never open that file or repeat the link.
+5. Tell me what it printed, word for word, including how the person is told. Always give me the take command it names (`/isoplan:take` and the code) on a line of its own, so I can pass it on, or, for a handover to me, run it in a new session. If it names a file holding the link to join the office, tell me the file's path; never open that file or repeat the link.
    - If it says the person isn't in the office and only an admin can invite them, or that no seat is free, tell me that and stop.
    - If it says the brief has no title or no summary, or either is too long, fix the top of the brief file as it says and run step 4 again with the same id.
    - If the brief or the task matched a secret pattern, take that part out of the file it names and run step 4 again with the same id.

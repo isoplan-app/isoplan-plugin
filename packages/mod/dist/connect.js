@@ -5898,12 +5898,18 @@ const WorkflowFactSchema = object({
 *
 * One is known by its agent, key (or file) and project, so one agent's README.md at home and in
 * another repo are two.
+*
+* `branch` (isoplan-app#484): on an edit, the branch of the checkout the file was edited in, which
+* may not be the session's own (an agent can write in a sibling worktree by path), so a conflict
+* note names where the edit really is. Absent on a read, with HEAD detached, and from a data layer
+* before it; the server then goes by the agent's branch, then the session's.
 */
 const FileFactFields = object({
 	agent: string().min(1),
 	file: string().min(1).optional(),
 	key: FileKeyHex.optional(),
 	name: FileName.optional(),
+	branch: string().min(1).optional(),
 	at: Time$1,
 	...Elsewhere,
 	extra: Extra
@@ -9453,13 +9459,16 @@ const HandOverReadyMessageSchema = object({
 * office couldn't email them, the take command to pass on, never the invite link itself. `invite`:
 * the link that invites them to join the office, while it is the sender's to pass on (the email
 * didn't go, or is still being sent), kept beside the notice so the command can keep it out of the
-* session's transcript.
+* session's transcript. `code` (isoplan-app#466), from a server that sends it: the take code the
+* handover waits under now, which the command always prints, so the sender can pass it on whatever
+* the notice says, a handover to themselves included.
 */
 const HandedOverMessageSchema = object({
 	type: literal("handed-over"),
 	v: Version,
 	handoff: HandoffId,
 	to: Account,
+	code: string().min(1).max(20).optional(),
 	notice: string().min(1).max(2e3).optional(),
 	invite: string().min(1).max(2e3).optional()
 });

@@ -45,9 +45,10 @@
 // the office server takes it as the sender when nobody in the office is called that, the brief is
 // asked for as written for that new session, and what is printed says so.
 //
-// What hand-over prints ends with the handover's page on the office (isoplan-app#469), by its id alone,
-// the same whoever it went to: it opens for its receiver alone, signed in, so it is safe in the
-// session's transcript, as an invite link is not.
+// What hand-over prints (handed-over-text.ts) always names the take code, when the office sends it,
+// a handover to yourself included (isoplan-app#466), and ends with the handover's page on the office
+// (isoplan-app#469), by its id alone, the same whoever it went to: it opens for its receiver alone,
+// signed in, so it is safe in the session's transcript, as an invite link is not.
 
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -58,6 +59,7 @@ import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from ".
 import { findRoom, handOverOffice } from "./offices.js";
 import { floorUrl } from "../lead/text.js";
 import { recordTakenOffice } from "./taken-office.js";
+import { handedOverText } from "./handed-over-text.js";
 import { splitSummary } from "./summary.js";
 import { splitTitle } from "./title.js";
 
@@ -72,6 +74,7 @@ import { httpUrl, isPlainRemote, pairingEntry, pairingPath, postJson, readPairin
 import { NEEDS_PAIRING, openPairedLink, PairingRefused, type CommandPairing } from "./connection.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, newHandoffId, prepare, pushHandoff, repoBranch, untrackedLine, type Takes } from "./git.js";
 import { checkoutHere, handoffDir, notItsFolder, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
+import { workFolder } from "./worked-in.js";
 
 const ANSWER_MS = 20000;
 // A prepare's folder not handed over within this long was abandoned.
@@ -91,6 +94,8 @@ const flag = (argv: string[], name: string) => {
 
 /** The session's own folder. */
 const sessionDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+/** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
+const workDir = (timeoutMs: number) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
 /** Where a prepare keeps the brief until it is sent. */
 const outDir = (id: string) => path.join(claudeDir, "isoplan", "handoffs", "out", id);
 
@@ -286,7 +291,8 @@ async function prepareCommand(argv: string[]): Promise<string> {
   const s = await settings();
   await tidyOut();
   const { office, several } = await officeHere(sessionDir(), argv);
-  const prepared = await prepare(run, sessionDir(), s.gitTimeoutSeconds * 1000, s.repoSearchDepth, undefined, await takesHere(office.server)).catch((err: unknown) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
+  const work = await workDir(s.gitTimeoutSeconds * 1000);
+  const prepared = await prepare(run, work, s.gitTimeoutSeconds * 1000, s.repoSearchDepth, undefined, await takesHere(office.server)).catch((err: unknown) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
   const id = newHandoffId();
   const folder = outDir(id);
   await fs.mkdir(folder, { recursive: true });
@@ -302,7 +308,7 @@ async function prepareCommand(argv: string[]): Promise<string> {
   if (prepared.notInOffice.length) left.push(`Left out, not in the office (named here only, never sent): ${prepared.notInOffice.join(", ")}`);
   const offices = several ? [`Office: ${office.label} (pass --office "${office.label}" to hand-over)`] : [];
   const task = spinOff ? [`Task file: ${taskFile} (write the new task there first, as it was given)`] : [];
-  return [`Handoff id: ${id}`, `Brief file: ${path.join(folder, "brief.md")}`, ...task, ...offices, `Branch: ${handoffBranch(id)}${prepared.from ? `, made from ${prepared.from}` : ""}`, ...repos, ...left, "", brief].join("\n");
+  return [`Handoff id: ${id}`, `Brief file: ${path.join(folder, "brief.md")}`, ...task, ...offices, `Branch: ${handoffBranch(id)}, ${prepared.from ? `made from ${prepared.from} in` : "made in"} ${prepared.toplevel}${work === sessionDir() ? "" : ", where this session last edited a file"}`, ...repos, ...left, "", brief].join("\n");
 }
 
 // --push-anyway <commit> for the session folder's own repo, or <repo>=<commit> for one under it, once per held repo.
@@ -346,7 +352,8 @@ async function handOverCommand(argv: string[]): Promise<string> {
   const timeoutMs = s.gitTimeoutSeconds * 1000;
   const { office, home } = await officeHere(cwd, argv);
   // Prepared once: the note names the repos the push then hands over.
-  const prepared = await prepare(run, cwd, timeoutMs, s.repoSearchDepth, undefined, await takesHere(office.server)).catch((err: unknown) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
+  const work = await workDir(timeoutMs);
+  const prepared = await prepare(run, work, timeoutMs, s.repoSearchDepth, undefined, await takesHere(office.server)).catch((err: unknown) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
   const { from, files, repos, left } = prepared;
   const unknown = Object.keys(pushAnyway).filter((repo) => !repos.some((r) => r.path === repo));
   if (unknown.length) stop(`--push-anyway names ${unknown.map((r) => (r === "." ? "this folder's own repo" : r)).join(", ")}, which this doesn't hand over (it hands over ${repos.map((r) => r.path).join(", ")}). Nothing was pushed.`);
@@ -361,7 +368,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
   const { link, answer: ready } = await exchange(office.server, cwd, { type: "hand-over-check", v: PROTOCOL_VERSION, to, handoff: id, ...(task ? { task } : {}) }, (m): m is HandOverReadyMessage => m.type === "hand-over-ready" && m.handoff === id, "Nothing was pushed. ", home);
   try {
     if (ready.type === "error") stop(`Nothing was pushed. ${said(ready)}`);
-    const pushed = await pushHandoff(run, cwd, id, timeoutMs, { scan: async (text) => scan(text, patterns), pushAnyway, prepared, names: cachedRemoteNames(claudeDir) }).catch((err: unknown) =>
+    const pushed = await pushHandoff(run, work, id, timeoutMs, { scan: async (text) => scan(text, patterns), pushAnyway, prepared, names: cachedRemoteNames(claudeDir) }).catch((err: unknown) =>
       stop(
         err instanceof HandoffGitError
           ? `The handoff wasn't sent: ${gitFailed(err)}.${err.pushed.length ? ` Run hand-over again with --id ${id} once that is fixed: it pushes the rest.` : ""}\n${err.detail}`
@@ -384,19 +391,20 @@ async function handOverCommand(argv: string[]): Promise<string> {
     if (path.resolve(path.dirname(file)) === path.resolve(outDir(id))) await fs.rm(outDir(id), { recursive: true, force: true }).catch(() => {});
     const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => (r.branch === branch ? r.path : `${r.path} (as ${r.branch})`)).join(", ")}` : "";
     const what = task ? "Spun off, with its new task," : "Handed over";
-    const carryOn = task ? " This session carries on with its own work." : "";
+    const carryOn = task ? "This session carries on with its own work." : undefined;
     const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
-    if (toSelf(to)) return `${what} to a new session of yours, on ${branch}${inRepos}.${carryOn} Take it from a new session in ${home.name}, or open ${page}.`;
     // How they are told, or what to pass on to them, when the office says (isoplan-app#466). An invite
     // link to pass on goes in a file, never in what this prints, which the session's transcript keeps.
-    const { notice, invite } = answer as HandedOverMessage;
+    const { notice, invite, code } = answer as HandedOverMessage;
+    const text = { what, on: `${branch}${inRepos}`, repo: home.name, page, code: code && CODE.test(code) ? code : null, carryOn };
+    if (toSelf(to)) return handedOverText({ ...text, name: null });
     const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
     if (inviteFile) {
       await fs.mkdir(outDir(id), { recursive: true });
       await fs.writeFile(inviteFile, `${invite}\n`, { mode: 0o600 });
     }
-    const passOn = inviteFile ? ` The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : "";
-    return `${what} to ${name}, on ${branch}${inRepos}. ${notice ?? `They will see it above the prompt of a new Claude Code session in ${home.name}, and on the floor.`}${passOn}${carryOn} ${name} can take it from a new session in ${home.name}, or open ${page}.`;
+    const passOn = inviteFile ? `The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : undefined;
+    return handedOverText({ ...text, name, notice, passOn });
   } finally {
     await link.close();
   }
