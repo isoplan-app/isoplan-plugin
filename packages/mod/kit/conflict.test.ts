@@ -7,7 +7,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const SURFACES = ['terminal', 'desktop', 'mobile', 'vscode'] as const
-const report = { title: 'Cart rounding', severity: 'high', summary: 'We both changed how totals round, in opposite ways; I kept theirs and moved mine behind a flag.', with: 'Ada', file: 'src/cart.ts' }
+const report = { title: 'Cart rounding', severity: 'high', summary: 'Kept theirs; moved mine behind a flag.', with: 'Ada', file: 'src/cart.ts' }
 const row = (input: object, more: object = {}) => ({ tool_use_id: 't1', tool: 'mcp__isoplan__conflict_resolved', input, isRunning: false, isErrored: false, isInterrupted: false, ...more })
 
 for (const surface of SURFACES) {
@@ -15,7 +15,7 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'ToolUse', props: row(report) as never })
     expect((await ui.find({ key: 'isoplan-conflict' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#7aa7f5' })
     expect((await ui.find({ type: 'Text', text: "Isoplan" }))?.props).toMatchObject({ color: '#7aa7f5', bold: true })
-    expect((await ui.find({ type: 'Text', text: " · Conflict resolved with Ada's agent · Cart rounding · " }))?.props.color).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: " · Conflict with Ada · Cart rounding · " }))?.props.color).toBeUndefined()
     expect((await ui.find({ type: 'Text', text: '▮▮▮ high' }))?.props).toMatchObject({ color: '#dc2626' })
     expect((await ui.find({ type: 'Text', text: report.summary }))?.props.color).toBeUndefined()
     await ui.unmount()

@@ -12,6 +12,6 @@ Isoplan: before you go on with that file, check whether your change and theirs w
     - low: the same lines overlap, but they were easy to reconcile (formatting, imports, edits next to each other);
     - medium: you changed your approach to fit theirs;
     - high: the same code was changed in opposing ways; your person should talk to the other change's owner;
-  - summary: at most 300 characters, one or two plain sentences on what clashed and what you did;
+  - summary: at most 120 characters, one short plain sentence on what you did, such as "Kept green; agree the colour with Sam before merging.";
   - with: the other person's name, as the note gives it;
   - file: the file's path.
