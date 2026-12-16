@@ -13,5 +13,5 @@ Isoplan: before you go on with that file, check whether your change and theirs w
     - medium: you changed your approach to fit theirs;
     - high: the same code was changed in opposing ways; your person should talk to the other change's owner;
   - summary: at most 120 characters, one short plain sentence on what you did, such as "Kept green; agree the colour with Sam before merging.";
-  - with: the other person's name, as the note gives it;
+  - with: the other person's name, as the note gives it; when the note names no person, the other agent is your person's own, so write `your session "<its session title from the note>"`;
   - file: the file's path.

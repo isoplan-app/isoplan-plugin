@@ -470,7 +470,7 @@ const CONFLICT_TOOL_SCHEMA = {
 		},
 		with: {
 			type: "string",
-			description: "The other person's name, as the note gives it."
+			description: "The other person's name, as the note gives it; for your person's own other session, `your session \"<its title>\"`."
 		},
 		file: {
 			type: "string",
