@@ -38,7 +38,7 @@ export const CONFLICT_TOOL_SCHEMA = {
     title: { type: "string", maxLength: TITLE_MAX, description: `At most ${TITLE_MAX} characters, plain words for a person.` },
     severity: { type: "string", enum: [...SEVERITIES], description: "low: overlapping lines, trivially reconciled; medium: you changed your approach to fit theirs; high: the same code was changed in opposing ways, so your person should talk to the other owner." },
     summary: { type: "string", maxLength: SUMMARY_MAX, description: `At most ${SUMMARY_MAX} characters: one short sentence on what you did, in plain words.` },
-    with: { type: "string", description: "The other person's name, as the note gives it." },
+    with: { type: "string", description: "The other person's name, as the note gives it; for your person's own other session, `your session \"<its title>\"`." },
     file: { type: "string", description: "The file's path." },
   },
   required: ["title", "severity", "summary", "with", "file"],
