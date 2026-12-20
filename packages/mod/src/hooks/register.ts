@@ -453,27 +453,44 @@ export function register(on: On): void {
   // own check, then opens Repos. Before an Isoplan command that needs the office to take this repo,
   // an admin is offered to add it there, and the command runs again once it is; a member is told whom to ask (#515).
   try {
-    const opens = (section: "home" | "repos" | "people") => ($: Host): CommandRunResult => {
+    // The engine reads each hook where it is registered: a function literal, with $ handed only to named functions.
+    on("command.run", { command: "isoplan:settings" }, ($) => {
       menu = null;
-      openSettings($, section);
+      openSettings($, "home");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
-    };
-    const offered = async ($: Host, e: CommandRunInput): Promise<CommandRunResult | null> => {
-      const said = await offerBeforeCommand($, e.command, e.args);
-      if (!said) return null;
+    }).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:menu" }, ($) => {
       menu = null;
-      return { ...said, isTextDisplayOnly: true };
-    };
-    on("command.run", { command: "isoplan:settings" }, opens("home")).catch(($, e, next) => next(e));
-    on("command.run", { command: "isoplan:menu" }, opens("home")).catch(($, e, next) => next(e));
-    on("command.run", { command: "isoplan:people" }, opens("people")).catch(($, e, next) => next(e));
+      openSettings($, "home");
+      return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
+    }).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:people" }, ($) => {
+      menu = null;
+      openSettings($, "people");
+      return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
+    }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
-      const said = await offered($, e);
-      if (said) return said;
-      opens("repos")($);
+      const said = await offerBeforeCommand($, e.command, e.args);
+      if (said) {
+        menu = null;
+        return { ...said, isTextDisplayOnly: true };
+      }
+      menu = null;
+      openSettings($, "repos");
       return next(e);
     }).catch(($, e, next) => next(e));
-    for (const command of ["isoplan:handover", "isoplan:review-expert-suggestion"]) on("command.run", { command }, async ($, e, next) => (await offered($, e)) ?? next(e)).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:handover" }, async ($, e, next) => {
+      const said = await offerBeforeCommand($, e.command, e.args);
+      if (!said) return next(e);
+      menu = null;
+      return { ...said, isTextDisplayOnly: true };
+    }).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:review-expert-suggestion" }, async ($, e, next) => {
+      const said = await offerBeforeCommand($, e.command, e.args);
+      if (!said) return next(e);
+      menu = null;
+      return { ...said, isTextDisplayOnly: true };
+    }).catch(($, e, next) => next(e));
   } catch {
     // The commands' own text says to change settings on the floor.
   }
