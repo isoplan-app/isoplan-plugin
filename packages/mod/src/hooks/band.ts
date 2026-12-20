@@ -170,8 +170,27 @@ function durationLabel(minutes: number): string {
 
 // The settings menu (isoplan-app#513), opened by /isoplan:settings, /isoplan:menu, /isoplan:people or
 // /isoplan:repos and drawn in the band as the handover menu is, driven by the same keys, with ← or
-// Back between its levels. An admin has Repos and People; a member is told whom to ask.
+// Back between its levels. It lists each office this computer is connected to; in one, an admin has
+// Repos and People, and a member is told whom to ask.
 export const SETTINGS_TITLE = "Settings";
+/** An office in the menu's list, marked with the person's role there, or why there is none. */
+export const officeRow = (office: string, mark: "admin" | "member" | "not-paired" | "unreachable" | "too-old") =>
+  `${office} · ${{ admin: "admin", member: "member", "not-paired": "not connected", unreachable: "can't reach", "too-old": "needs updating" }[mark]}`;
+export const ADD_REPO_LABEL = "Add repo";
+export const ADD_REPO_TITLE = "Add a repo to which office?";
+export const ADD_OFFICE_LABEL = "Add office…";
+export const ADD_OFFICE_TITLE = "Add office";
+export const ADD_OFFICE_TEXT = "Make a new office here, then connect this computer to it:";
+export const SIGN_UP_URL = "https://accounts.isoplan.app/start";
+export const addToTitle = (office: string) => `Add a repo to ${office}`;
+export const thisRepoLabel = (repo: string) => `This repo (${repo})`;
+export const TYPE_REPO_LABEL = "Type a repo…";
+export const TYPE_REPO_HINT = "Type its git remote URL, or host/owner/repo, then Enter.";
+export const repoField = (typed: string) => `Repo: ${typed}▏`;
+export const CHECK_REPO_LABEL = "Check repo";
+export const NO_REPO_TEXT = "Type a repo first.";
+export const CHECKING_TEXT = "Checking…";
+export const CANCEL_LABEL = "Cancel";
 /** What a settings command says as it opens the menu. */
 export const SETTINGS_OPENED_TEXT = "Settings are open in the Isoplan band above the prompt.";
 export const REPOS_LABEL = "Repos";

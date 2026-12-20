@@ -642,6 +642,29 @@ function durationLabel(minutes) {
 	return `${minutes} min`;
 }
 const SETTINGS_TITLE = "Settings";
+/** An office in the menu's list, marked with the person's role there, or why there is none. */
+const officeRow = (office, mark) => `${office} · ${{
+	admin: "admin",
+	member: "member",
+	"not-paired": "not connected",
+	unreachable: "can't reach",
+	"too-old": "needs updating"
+}[mark]}`;
+const ADD_REPO_LABEL = "Add repo";
+const ADD_REPO_TITLE = "Add a repo to which office?";
+const ADD_OFFICE_LABEL = "Add office…";
+const ADD_OFFICE_TITLE = "Add office";
+const ADD_OFFICE_TEXT = "Make a new office here, then connect this computer to it:";
+const SIGN_UP_URL = "https://accounts.isoplan.app/start";
+const addToTitle = (office) => `Add a repo to ${office}`;
+const thisRepoLabel = (repo) => `This repo (${repo})`;
+const TYPE_REPO_LABEL = "Type a repo…";
+const TYPE_REPO_HINT = "Type its git remote URL, or host/owner/repo, then Enter.";
+const repoField = (typed) => `Repo: ${typed}▏`;
+const CHECK_REPO_LABEL = "Check repo";
+const NO_REPO_TEXT = "Type a repo first.";
+const CHECKING_TEXT = "Checking…";
+const CANCEL_LABEL = "Cancel";
 /** What a settings command says as it opens the menu. */
 const SETTINGS_OPENED_TEXT = "Settings are open in the Isoplan band above the prompt.";
 const REPOS_LABEL = "Repos";
@@ -800,7 +823,7 @@ function settingsForgotten() {
 	busy = false;
 }
 const settingsOpen = () => stack !== null;
-/** Opens the menu at home, or at a section of the first office where the person is an admin. */
+/** Opens the menu at its list of offices, or at a section of the first office where the person is an admin. */
 function openSettings($, section = "home") {
 	stack = [{ view: "home" }];
 	cursor = 0;
@@ -809,7 +832,12 @@ function openSettings($, section = "home") {
 	reload($).then(() => {
 		if (section === "home" || stack?.length !== 1) return;
 		const server = look?.offices.find((o) => o.look.state === "ok" && o.look.admin && (section === "repos" || o.look.people));
-		if (server) go($, {
+		if (!server) return;
+		go($, {
+			view: "office",
+			server: server.server
+		});
+		go($, {
 			view: section,
 			server: server.server
 		});
@@ -829,7 +857,8 @@ async function reload($) {
 	look = read ?? {
 		offices: [],
 		projects: [],
-		workspace: false
+		workspace: false,
+		inRepo: false
 	};
 	if (!read) said = { text: "Couldn't read the office's settings: try again in a moment." };
 	redraw$1($);
@@ -941,32 +970,36 @@ function settingsDrawn($) {
 	if (!look) return shown(view.view === "offer" ? offerTitle(view) : SETTINGS_TITLE, [LOADING_TEXT], []);
 	const several = look.offices.length > 1;
 	switch (view.view) {
-		case "home": {
+		case "home":
 			if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], []);
-			const detail = [];
-			const items = [];
-			for (const s of look.offices) {
-				const l = s.look;
-				if (l.state !== "ok") detail.push(l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : several ? `${s.label}: ${TOO_OLD_TEXT}` : TOO_OLD_TEXT);
-				else if (!l.admin) detail.push(needsAdminText(s.label, l.admins, several));
-				else {
-					items.push({
-						label: sectionLabel(REPOS_LABEL, s.label, several),
-						pick: () => go($, {
-							view: "repos",
-							server: s.server
-						})
-					});
-					if (l.people) items.push({
-						label: sectionLabel(PEOPLE_LABEL, s.label, several),
-						pick: () => go($, {
-							view: "people",
-							server: s.server
-						})
-					});
-				}
-			}
-			return shown(SETTINGS_TITLE, detail, items);
+			return shown(SETTINGS_TITLE, [], look.offices.map((s) => ({
+				label: officeRow(s.label, markOf(s.look)),
+				pick: () => go($, {
+					view: "office",
+					server: s.server
+				})
+			})));
+		case "office": {
+			const s = serverOf(view.server);
+			if (!s) return shown(SETTINGS_TITLE, [], []);
+			const l = s.look;
+			if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : TOO_OLD_TEXT], []);
+			if (!l.admin) return shown(s.label, [needsAdminText(s.label, l.admins, false)], []);
+			const items = [{
+				label: REPOS_LABEL,
+				pick: () => go($, {
+					view: "repos",
+					server: s.server
+				})
+			}];
+			if (l.people) items.push({
+				label: PEOPLE_LABEL,
+				pick: () => go($, {
+					view: "people",
+					server: s.server
+				})
+			});
+			return shown(s.label, [], items);
 		}
 		case "repos": {
 			const l = adminLook(view.server);
@@ -982,16 +1015,70 @@ function settingsDrawn($) {
 					project: r
 				})
 			})));
-			const held = new Set(l.offices.flatMap((o) => o.repos.map((r) => r.toLowerCase())));
-			for (const p of look.projects.filter((p) => !held.has(p.id.toLowerCase()))) for (const o of l.offices) items.push({
-				label: addRepoLabel(repoLabel(p.id), o.name, severalOffices),
+			const listed = items.length;
+			items.push({
+				label: ADD_REPO_LABEL,
+				pick: () => go($, { view: "add-repo" })
+			});
+			return shown(sectionLabel(REPOS_LABEL, serverOf(view.server).label, several), listed ? [] : [NO_REPOS_TEXT], items);
+		}
+		case "add-repo": {
+			const items = look.offices.flatMap((s) => {
+				const l = s.look;
+				if (l.state !== "ok" || !l.admin) return [{
+					label: officeRow(s.label, markOf(l)),
+					pick: () => go($, {
+						view: "office",
+						server: s.server
+					})
+				}];
+				return l.offices.map((o) => ({
+					label: officeRow(l.offices.length > 1 ? `${o.name} (${s.label})` : s.label, "admin"),
+					pick: () => go($, {
+						view: "add-to",
+						server: s.server,
+						office: o.id
+					})
+				}));
+			});
+			items.push({
+				label: ADD_OFFICE_LABEL,
+				pick: () => go($, { view: "add-office" })
+			});
+			return shown(ADD_REPO_TITLE, [], items);
+		}
+		case "add-office": return {
+			...shown(ADD_OFFICE_TITLE, [ADD_OFFICE_TEXT], []),
+			link: SIGN_UP_URL
+		};
+		case "add-to": {
+			const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
+			if (!office) return shown(ADD_REPO_TITLE, [], []);
+			const held = new Set(office.repos.map((r) => r.toLowerCase()));
+			const items = (look.inRepo ? look.projects : []).filter((p) => !held.has(p.id.toLowerCase())).map((p) => ({
+				label: thisRepoLabel(repoLabel(p.id)),
 				pick: () => void change($, view.server, {
 					op: "add-repo",
 					project: p.id,
-					office: o.id
+					office: office.id
 				}, () => {})
+			}));
+			items.push({
+				label: TYPE_REPO_LABEL,
+				pick: () => (typed = "", go($, {
+					view: "type-repo",
+					server: view.server,
+					office: office.id
+				}))
 			});
-			return shown(sectionLabel(REPOS_LABEL, serverOf(view.server).label, several), items.length ? [] : [NO_REPOS_TEXT], items);
+			return shown(addToTitle(office.name), [], items);
+		}
+		case "type-repo": {
+			const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
+			return shown(addToTitle(office?.name ?? serverOf(view.server)?.label ?? "the office"), [TYPE_REPO_HINT], [{
+				label: CHECK_REPO_LABEL,
+				pick: () => void checkRepo($, view.server, view.office, office?.name ?? "the office")
+			}], repoField(typed));
 		}
 		case "repo": {
 			const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
@@ -1040,14 +1127,18 @@ function settingsDrawn($) {
 		case "invite": return shown(INVITE_TITLE, [INVITE_HINT], [{
 			label: MAKE_LINK_LABEL,
 			pick: () => invite($, view.server)
-		}], typed);
-		case "confirm": return shown(view.question, [], [{
-			label: view.no,
-			pick: () => back($)
-		}, {
-			label: view.yes,
-			pick: () => void change($, view.server, view.change, (done) => done.failed || upTwo($))
-		}]);
+		}], emailField(typed));
+		case "confirm": {
+			const no = {
+				label: view.no,
+				pick: () => back($)
+			};
+			const yes = {
+				label: view.yes,
+				pick: () => void change($, view.server, view.change, (done) => done.failed || upTwo($))
+			};
+			return shown(view.question, [], view.yesFirst ? [yes, no] : [no, yes]);
+		}
 		case "offer": {
 			const offices = adminLook(view.server)?.offices ?? [];
 			const items = view.projects.flatMap((project) => offices.map((o) => ({
@@ -1129,6 +1220,56 @@ function invite($, server) {
 		if (!done.failed) typed = "";
 	});
 }
+async function checkRepo($, server, office, officeName) {
+	if (busy) return;
+	if (!typed.trim()) {
+		said = { text: NO_REPO_TEXT };
+		return redraw$1($);
+	}
+	busy = true;
+	said = { text: CHECKING_TEXT };
+	redraw$1($);
+	let read;
+	try {
+		const cwd = await $.session.cwd();
+		const r = await $.process.run([
+			"node",
+			settingsScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd
+		], {
+			cwd,
+			stdin: JSON.stringify({ repo: typed }),
+			timeoutMs: 6e4
+		});
+		read = JSON.parse(r.stdout);
+	} catch (err) {
+		read = { error: `The repo couldn't be read (${message$1(err)}).` };
+	}
+	busy = false;
+	if (!read.project) {
+		said = { text: read.error ?? NOT_READ_TEXT };
+		return redraw$1($);
+	}
+	said = null;
+	go($, {
+		view: "confirm",
+		server,
+		change: {
+			op: "add-repo",
+			project: read.project.id,
+			office
+		},
+		question: offerQuestion(read.project.id, officeName),
+		yes: "Add",
+		no: CANCEL_LABEL,
+		yesFirst: true
+	});
+}
+const NOT_READ_TEXT = "The repo couldn't be read: try again.";
+const markOf = (l) => l.state !== "ok" ? l.state : l.admin ? "admin" : "member";
 function offerTitle(view) {
 	const offices = adminLook(view.server)?.offices ?? [];
 	return offerQuestion(view.projects.map(repoLabel).join(", "), offices.length === 1 ? offices[0].name : serverOf(view.server)?.label ?? "the office");
@@ -1143,12 +1284,13 @@ async function rerun($, then) {
 		$.ui.log(`Isoplan: the repo is in the office now; run /${then.command} again (${message$1(err)}).`);
 	}
 }
+const typing = () => stack !== null && (stack.at(-1).view === "invite" || stack.at(-1).view === "type-repo");
 /** A key at the prompt while the menu is open: whether the menu took it. */
 function settingsKey($, k) {
 	const drawn = settingsDrawn($);
 	if (!drawn || !stack) return false;
 	const n = drawn.items.length;
-	const inviting = stack.at(-1).view === "invite";
+	const inviting = typing();
 	if (k === "up" || k === "down") cursor = (drawn.cursor + (k === "up" ? n - 1 : 1)) % n;
 	else if (k === "return") drawn.items[drawn.cursor].pick();
 	else if (k === "escape") stack = null;
@@ -1159,13 +1301,13 @@ function settingsKey($, k) {
 	return true;
 }
 /**
-* An edit of the prompt box while the menu is open: in the invite view, what was typed or pasted goes
-* into the email, and the box stays empty; anywhere else, typing closes the menu and goes in as typed.
+* An edit of the prompt box while the menu is open: in the invite view or Add repo's typed repo, what
+* was typed or pasted goes into the field, and the box stays empty; anywhere else, typing closes the menu and goes in as typed.
 * The box as the hook leaves it, or null to let the edit go on.
 */
 function settingsEdit($, e) {
 	if (!stack || !e.inputText) return null;
-	if (stack.at(-1).view !== "invite") {
+	if (!typing()) {
 		closeSettings($);
 		return null;
 	}
@@ -2201,7 +2343,7 @@ function band($, e, next) {
 		onPress: () => item.pick()
 	})]));
 	if (settings) {
-		const typing = settings.typing === null ? [] : [Text({ children: [emailField(settings.typing)] })];
+		const typing = settings.typing === null ? [] : [Text({ children: [settings.typing] })];
 		const said = settings.said === null ? [] : [Text({ children: [settings.said] })];
 		const link = settings.link === null ? [] : [Text({ children: [settings.link] })];
 		const keys = e.surface === "terminal" ? [Text({

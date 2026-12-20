@@ -213,7 +213,7 @@ import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
-import { ARMED_HINT, BACK_LABEL, BAND_LABEL, emailField, SETTINGS_OPENED_TEXT, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { ARMED_HINT, BACK_LABEL, BAND_LABEL, SETTINGS_OPENED_TEXT, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import { closeSettings, offerBeforeCommand, openSettings, settingsDrawn, settingsEdit, settingsForgotten, settingsKey, settingsKeyCame, settingsOpen } from "./settings-menu.js";
 import { terminalDrawsLinks } from "./terminal-links.js";
 import type { CommandRunInput, CommandRunResult, Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
@@ -1240,7 +1240,7 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
       line(`settings-row-${i}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({ key: `settings-${i}`, label: item.label, plain: true, children: [Text({ bold: i === cursor, children: [item.label] })], onPress: () => item.pick() })]),
     );
   if (settings) {
-    const typing = settings.typing === null ? [] : [Text({ children: [emailField(settings.typing)] })];
+    const typing = settings.typing === null ? [] : [Text({ children: [settings.typing] })];
     const said = settings.said === null ? [] : [Text({ children: [settings.said] })];
     // An invite's link as its address, to copy as the floor's is.
     const link = settings.link === null ? [] : [Text({ children: [settings.link] })];
