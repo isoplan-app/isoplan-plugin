@@ -131,12 +131,16 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
 
 let hooks: Hooks;
 let catches: Hooks;
+// The command.run hooks, by the command each hears.
+let commands: Record<string, Function>;
 beforeEach(async () => {
   vi.resetModules(); // the module keeps the session's state
   const { register } = await import("./register.js");
   hooks = {};
   catches = {};
-  const on = ((event: keyof Hooks, matcher: Function | object, hook?: Function) => {
+  commands = {};
+  const on = ((event: keyof Hooks | "command.run", matcher: Function | object, hook?: Function) => {
+    if (event === "command.run") return (commands[(matcher as { command: string }).command] = hook!), { catch: () => {} };
     // The band's drawing is the one these tests draw; conflict_resolved's row is kit/conflict.test.ts's.
     if ((matcher as { component?: string }).component === "ToolUse") return { catch: () => {} };
     hooks[event] = hook ?? (matcher as Function);
@@ -1842,4 +1846,134 @@ test("hooks: an escalation from a session this lead started wakes it, quoted, wi
   );
   await vi.waitFor(() => expect(h.ran.filter((r) => r.argv.includes("--ack-escalation"))).toHaveLength(1));
   expect(h.ran.find((r) => r.argv.includes("--ack-escalation"))!.argv).toEqual([...SCRIPT, "--server", DEV, "--ack-escalation", "e-1"]);
+});
+
+// The settings menu (isoplan-app#513): what dist/settings.js reads, and its changes, as the runner answers them.
+const SETTINGS_OFFICE = "wss://office.example/data-layer";
+const adminLook = (more: { repos?: string[]; takes?: string | null } = {}) => ({
+  offices: [
+    {
+      server: SETTINGS_OFFICE,
+      label: "office",
+      ...("takes" in more ? { takes: more.takes } : { takes: "github.com/team/app" }),
+      look: { state: "ok", admin: true, admins: ["Adam"], offices: [{ id: "team", name: "Team", repos: more.repos ?? ["github.com/team/app"] }], people: [{ email: "adam@team.com", name: "Adam", role: "admin", state: "joined" }, { email: "sam@team.com", name: "Sam", role: "member", state: "joined" }] },
+    },
+  ],
+  projects: [{ id: "github.com/team/app", name: "app" }],
+  workspace: false,
+});
+const memberLook = { offices: [{ server: SETTINGS_OFFICE, label: "office", takes: null, look: { state: "ok", admin: false, admins: ["Adam"] } }], projects: [{ id: "github.com/team/app", name: "app" }], workspace: false };
+
+/** A host whose settings script reads `look`, and answers each change as `answer` says, recording what came on stdin. */
+async function settingsHost(look: object, answer: (change: { op: string; email?: string; project?: string }) => object = () => ({ text: "Done." }), more: HostOptions = {}) {
+  const changes: { server: string; key: string; change: { op: string; email?: string; project?: string; office?: string } }[] = [];
+  const h = await start([{ type: "settings-key", key: "k3y" }], {
+    stays: true,
+    ...more,
+    run: async (argv, init) => {
+      if (!String(argv[1]).endsWith("/dist/settings.js")) return { exitCode: 0, stdout: "", stderr: "" };
+      if (!init?.stdin) return { exitCode: 0, stdout: JSON.stringify(look), stderr: "" };
+      const request = JSON.parse(init.stdin);
+      changes.push(request);
+      return { exitCode: 0, stdout: JSON.stringify(answer(request.change)), stderr: "" };
+    },
+  });
+  await vi.waitFor(() => expect(h.spawned.length).toBe(1));
+  return { h, changes };
+}
+const command = (h: ReturnType<typeof host>, name: string, args = "") => {
+  const next = vi.fn(async () => ({ text: "ran" }));
+  return { answered: commands[name]!(h.$, { command: name, args }, next) as Promise<unknown>, next };
+};
+const SETTINGS_KEYS = "↑/↓ choose · Enter select · Esc close";
+const SUB_KEYS = "↑/↓ choose · Enter select · ← back · Esc close";
+
+test("hooks: /isoplan:settings opens the settings menu in the band with no turn of the agent's; an admin has Repos and People, the prompt's ↑/↓ and Enter go into a section, ← or Back come out, Esc closes; Repos marks this session's repo (isoplan-app#513, #514)", async () => {
+  const { h } = await settingsHost(adminLook());
+  const { answered, next } = command(h, "isoplan:settings");
+  expect(await answered).toEqual({ text: "Settings are open in the Isoplan band above the prompt.", isTextDisplayOnly: true });
+  expect(next).not.toHaveBeenCalled();
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "❯ [Repos]", "  [People]", "  [Close]", SETTINGS_KEYS]));
+  expect(await key(h, "return")).toEqual({});
+  expect((await band(h)).rows).toEqual(["Repos", "❯ [team/app (this repo)]", "  [Back]", SUB_KEYS]);
+  await key(h, "left");
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["People", "❯ [Invite someone]", "  [Adam · admin · joined]", "  [Sam · member · joined]", "  [Back]", SUB_KEYS]);
+  await key(h, "up");
+  await key(h, "return");
+  expect((await band(h)).rows[0]).toBe("Settings");
+  expect(await key(h, "escape")).toEqual({});
+  expect((await band(h)).rows).toEqual(["starting…"]);
+  // Closed, the keys go on.
+  expect(await key(h, "down")).toBe("went on");
+});
+
+test("hooks: a member's settings menu says changing settings needs an admin, naming them, and offers nothing to change (isoplan-app#513)", async () => {
+  const { h } = await settingsHost(memberLook);
+  await command(h, "isoplan:menu").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "Changing settings needs an admin: ask Adam.", "❯ [Close]", SETTINGS_KEYS]));
+});
+
+test("hooks: a change picked in the band goes through the settings script with the key the runner gave this session; revoking asks again, No first, then goes back to the list (isoplan-app#516)", async () => {
+  const { h, changes } = await settingsHost(adminLook(), (change) => ({ text: `Revoked ${change.email}.` }));
+  await command(h, "isoplan:people").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("People"));
+  await key(h, "down");
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Sam · sam@team.com", "member · joined", "❯ [Revoke]", "  [Remove]", "  [Back]", SUB_KEYS]);
+  await key(h, "return");
+  expect((await band(h)).rows.slice(0, 3)).toEqual(["Revoke Sam? They can't sign in until a new invite link is used.", "❯ [No, keep them]", "  [Yes, revoke]"]);
+  await key(h, "down");
+  await key(h, "return");
+  await vi.waitFor(() => expect(changes).toEqual([{ server: SETTINGS_OFFICE, key: "k3y", change: { op: "revoke", email: "sam@team.com" } }]));
+  await vi.waitFor(async () => expect((await band(h)).rows.slice(0, 2)).toEqual(["People", "Revoked sam@team.com."]));
+});
+
+test("hooks: inviting takes the email typed while the menu is open into its own field, never the prompt box, and shows the link to copy, in the transcript too (isoplan-app#516)", async () => {
+  const link = "https://office.example/#join=abc";
+  const { h, changes } = await settingsHost(adminLook(), (change) => ({ text: `Invite link for ${change.email}. Send it to them:`, link }));
+  await command(h, "isoplan:people").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("People"));
+  await key(h, "return");
+  expect(await edit(h, "", "kim@team.co")).toEqual({ text: "", cursor: 0 });
+  expect(await edit(h, "", "x")).toEqual({ text: "", cursor: 0 });
+  expect(await key(h, "backspace")).toEqual({});
+  await edit(h, "", "m");
+  expect((await band(h)).rows.slice(0, 4)).toEqual(["Invite by email", "Type their email, then Enter.", "Email: kim@team.com▏", "❯ [Make invite link]"]);
+  await key(h, "return");
+  await vi.waitFor(() => expect(changes.map((c) => c.change)).toEqual([{ op: "invite", email: "kim@team.com" }]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toContain(link));
+  expect(h.logged).toContain(`Isoplan: Invite link for kim@team.com. Send it to them: ${link}`);
+});
+
+test("hooks: an Isoplan command in a repo no office takes offers an admin to add it in the band, with no turn of the agent's, and runs the command again once added (isoplan-app#515)", async () => {
+  const rerun = vi.fn(async () => ({}));
+  const { h, changes } = await settingsHost(adminLook({ repos: [], takes: null }), (change) => ({ text: `Added ${change.project}.` }), { commandRun: rerun });
+  const handover = command(h, "isoplan:handover", "Sam");
+  expect(await handover.answered).toEqual({ text: "team/app isn't in Team yet: add it in the Isoplan band above the prompt.", isTextDisplayOnly: true });
+  expect(handover.next).not.toHaveBeenCalled();
+  expect((await band(h)).rows).toEqual(["Add team/app to Team?", "Nothing of this repo reaches the office until it's added.", "❯ [Add]", "  [Not now]", SETTINGS_KEYS]);
+  expect(changes).toEqual([]);
+  await key(h, "return");
+  await vi.waitFor(() => expect(rerun).toHaveBeenCalledWith({ command: "isoplan:handover", args: "Sam" }));
+  expect(changes).toEqual([{ server: SETTINGS_OFFICE, key: "k3y", change: { op: "add-repo", project: "github.com/team/app", office: "team" } }]);
+});
+
+test("hooks: an Isoplan command in a repo no office takes tells a member whom to ask, and shows nothing in the band (isoplan-app#515)", async () => {
+  const { h } = await settingsHost(memberLook);
+  const handover = command(h, "isoplan:handover");
+  expect(await handover.answered).toEqual({ text: "team/app isn't in the office yet: ask Adam to add it.", isTextDisplayOnly: true });
+  expect(handover.next).not.toHaveBeenCalled();
+  expect((await band(h)).rows).toEqual(["starting…"]);
+});
+
+test("hooks: where an office takes the repo, an Isoplan command runs as it did; /isoplan:repos runs its own check, then opens Repos (isoplan-app#514, #515)", async () => {
+  const { h } = await settingsHost(adminLook());
+  expect(await command(h, "isoplan:handover", "Sam").answered).toEqual({ text: "ran" });
+  expect((await band(h)).rows).toEqual(["starting…"]);
+  const repos = command(h, "isoplan:repos");
+  expect(await repos.answered).toEqual({ text: "ran" });
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Repos"));
 });

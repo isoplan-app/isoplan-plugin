@@ -55,12 +55,12 @@ function leadMessageText(m) {
 //#endregion
 //#region src/ask/expert-text.ts
 const machineOf = (host) => host ? `${host}'s machine` : "the host's machine";
-const said = (words) => words.replace(/\.\s*$/, "");
+const said$1 = (words) => words.replace(/\.\s*$/, "");
 /** The text for a situation that has a code, as the design's replies table gives it. */
 function expertText(code, a) {
 	return `${`Expert ${a.expert}, question ${a.id}: `}${(() => {
 		switch (code) {
-			case "EXPERT_RUNNER_UNREACHABLE": return `Isoplan's runner can't be reached on this machine${a.words ? `: ${said(a.words)}` : ""}, so nothing was sent. Explore this yourself`;
+			case "EXPERT_RUNNER_UNREACHABLE": return `Isoplan's runner can't be reached on this machine${a.words ? `: ${said$1(a.words)}` : ""}, so nothing was sent. Explore this yourself`;
 			case "EXPERT_UNKNOWN":
 				if (a.words) return a.words;
 				return a.names?.length ? `no expert named ${a.expert}; ask one of: ${a.names.join(", ")}` : "no expert can be asked from this session right now. Explore this yourself";
@@ -80,7 +80,7 @@ function expertText(code, a) {
 * A question that may have gone before the ask failed, `words` saying how: it may have been asked
 * all the same. Asked again, it would be a new question, and the answer to this one still comes.
 */
-const mayBeAskedText = (a) => `Expert ${a.expert}, question ${a.id}: ${said(a.words)}. It may have been asked all the same, and if so the answer arrives in this session as a note on one of your next tool results. Explore this yourself meanwhile, and don't ask it again as a new question.`;
+const mayBeAskedText = (a) => `Expert ${a.expert}, question ${a.id}: ${said$1(a.words)}. It may have been asked all the same, and if so the answer arrives in this session as a note on one of your next tool results. Explore this yourself meanwhile, and don't ask it again as a new question.`;
 /** What an answer describes: the branch and the commit, cut to seven. */
 const describes = (m) => m.branch && m.commit ? `${m.branch} at ${m.commit.slice(0, 7)}` : m.branch ?? "the repo's default branch";
 /** The note for an end that arrives after the agent carried on. */
@@ -258,8 +258,14 @@ const SUPERSEDED_RECHECK_MS = 6e4;
 const LOCAL_COMMAND = /^\s*<(command-name|command-message|local-command-[a-z]+)>/;
 /** Whether a message, by its role and text, is a turn: an assistant's, or a user's that isn't a local command. */
 const isTurn = (role, text) => role === "assistant" || role === "user" && !LOCAL_COMMAND.test(text);
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
 /** The session's status line, after the `isoplan:` Claude Code puts before every line of the plugin's. */
-const NOT_CONNECTED_STATUS = `not connected · get started: https://accounts.isoplan.app/start?plan=free`;
+const NOT_CONNECTED_STATUS = `not connected · get started: ${START_URL}`;
+/** /isoplan:connect's and /isoplan:repos's answer. */
+const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press Connect Claude Code.`;
 //#endregion
 //#region src/builder-tool/text.ts
 /** No office the session's link is connected to gives it the tools now. */
@@ -635,6 +641,53 @@ function durationLabel(minutes) {
 	if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
 	return `${minutes} min`;
 }
+const SETTINGS_TITLE = "Settings";
+/** What a settings command says as it opens the menu. */
+const SETTINGS_OPENED_TEXT = "Settings are open in the Isoplan band above the prompt.";
+const REPOS_LABEL = "Repos";
+const PEOPLE_LABEL = "People";
+const LOADING_TEXT = "Loading…";
+const SAVING_TEXT = "Saving…";
+/** A section's label, with its office's when the computer has more than one. */
+const sectionLabel = (section, office, several) => several ? `${section} · ${office}` : section;
+/** A member's line: settings are an admin's. */
+const needsAdminText = (office, admins, several) => `${several ? `${office}: c` : "C"}hanging settings needs an admin${admins.length ? `: ask ${admins.join(" or ")}` : ""}.`;
+const notPairedText = (office) => `This computer isn't connected to ${office}: press Connect Claude Code on the floor.`;
+const unreachableText = (office) => `Couldn't reach ${office}: try again in a moment.`;
+/** A repo in the Repos list, with its office, and whether it is this session's. */
+const repoRow = (repo, office, here, severalOffices) => `${repo}${severalOffices ? ` · ${office}` : ""}${here ? " (this repo)" : ""}`;
+const addRepoLabel = (repo, office, severalOffices) => severalOffices ? `Add ${repo} to ${office}` : `Add ${repo}`;
+const NO_REPOS_TEXT = "No repos yet.";
+const removeRepoLabel = (office) => `Remove from ${office}`;
+const removeRepoQuestion = (repo, office) => `Take ${repo} out of ${office}? What the office kept of it goes too.`;
+const KEEP_REPO_LABEL = "No, keep it";
+const CONFIRM_REMOVE_LABEL = "Yes, remove";
+/** A person in the People list. */
+const personRow = (p) => `${p.name ?? p.email} · ${p.role} · ${p.state}`;
+const INVITE_LABEL = "Invite someone";
+const INVITE_TITLE = "Invite by email";
+const INVITE_HINT = "Type their email, then Enter.";
+const emailField = (typed) => `Email: ${typed}▏`;
+const MAKE_LINK_LABEL = "Make invite link";
+const NEW_LINK_LABEL = "New invite link";
+const REVOKE_LABEL = "Revoke";
+const REMOVE_PERSON_LABEL = "Remove";
+const revokeQuestion = (who) => `Revoke ${who}? They can't sign in until a new invite link is used.`;
+const removePersonQuestion = (who) => `Remove ${who} from the office?`;
+const CONFIRM_REVOKE_LABEL = "Yes, revoke";
+const KEEP_PERSON_LABEL = "No, keep them";
+const NO_EMAIL_TEXT = "Type an email first.";
+/** The offer to add a repo the office doesn't take (isoplan-app#515), in the band. */
+const offerQuestion = (repo, office) => `Add ${repo} to ${office}?`;
+const OFFER_DETAIL = "Nothing of this repo reaches the office until it's added.";
+const addToLabel = (office) => `Add to ${office}`;
+const NOT_NOW_LABEL = "Not now";
+/** What the command says when it waits for the band's offer. */
+const offerCommandText = (repo, office) => `${repo} isn't in ${office} yet: add it in the Isoplan band above the prompt.`;
+/** What the command says to a member in a repo the office doesn't take. */
+const askAdminText = (repo, admins) => `${repo} isn't in the office yet: ask ${admins.length ? admins.join(" or ") : "an admin"} to add it.`;
+/** The settings menu's keys, on the terminal. */
+const settingsKeys = (back) => `↑/↓ choose · Enter select${back ? " · ← back" : ""} · Esc close`;
 //#endregion
 //#region src/hooks/conflict-register.ts
 let instructions;
@@ -712,6 +765,446 @@ async function conflictRow($, e, next, theme) {
 		paddingX: 1,
 		children: [...e.surface === "mobile" ? [await next(e)] : [], ...lines]
 	});
+}
+//#endregion
+//#region src/settings/office.ts
+const TOO_OLD_TEXT = "This office is too old to change its settings from here: change them on the floor, or update the office.";
+//#endregion
+//#region src/hooks/settings-menu.ts
+let key = null;
+let stack = null;
+let cursor = 0;
+let look = null;
+let looking = 0;
+let typed = "";
+let said = null;
+let busy = false;
+const settingsScript = ($) => $.plugin.root.replace(/\\/g, "/") + "/dist/settings.js";
+const message$1 = (err) => String(err && err.message || err);
+function redraw$1($) {
+	try {
+		$.ui.invalidate("ui.render");
+	} catch {}
+}
+/** The key from the runner's `settings-key` line, for this session's changes. */
+function settingsKeyCame(k) {
+	key = k;
+}
+/** A new session id, or the runner gone: the menu closes and the key goes with the registration. */
+function settingsForgotten() {
+	key = null;
+	stack = null;
+	look = null;
+	said = null;
+	typed = "";
+	busy = false;
+}
+const settingsOpen = () => stack !== null;
+/** Opens the menu at home, or at a section of the first office where the person is an admin. */
+function openSettings($, section = "home") {
+	stack = [{ view: "home" }];
+	cursor = 0;
+	said = null;
+	typed = "";
+	reload($).then(() => {
+		if (section === "home" || stack?.length !== 1) return;
+		const server = look?.offices.find((o) => o.look.state === "ok" && o.look.admin && (section === "repos" || o.look.people));
+		if (server) go($, {
+			view: section,
+			server: server.server
+		});
+	});
+	redraw$1($);
+}
+function closeSettings($) {
+	stack = null;
+	redraw$1($);
+}
+async function reload($) {
+	const mine = ++looking;
+	look = null;
+	redraw$1($);
+	const read = await readLook($).catch(() => null);
+	if (mine !== looking) return read;
+	look = read ?? {
+		offices: [],
+		projects: [],
+		workspace: false
+	};
+	if (!read) said = { text: "Couldn't read the office's settings: try again in a moment." };
+	redraw$1($);
+	return read;
+}
+async function readLook($) {
+	const cwd = await $.session.cwd();
+	const r = await $.process.run([
+		"node",
+		settingsScript($),
+		"--session",
+		await $.session.id(),
+		"--cwd",
+		cwd
+	], {
+		cwd,
+		stdin: "",
+		timeoutMs: 6e4
+	});
+	if (r.exitCode !== 0) return null;
+	return JSON.parse(r.stdout);
+}
+function go($, view) {
+	if (!stack) return;
+	stack = [...stack, view];
+	cursor = 0;
+	said = view.view === "offer" ? null : said;
+	redraw$1($);
+}
+function back($) {
+	if (!stack) return;
+	if (stack.length <= 1) return closeSettings($);
+	stack = stack.slice(0, -1);
+	cursor = 0;
+	redraw$1($);
+}
+const serverOf = (server) => look?.offices.find((o) => o.server === server);
+const adminLook = (server) => {
+	const s = serverOf(server)?.look;
+	return s?.state === "ok" && s.admin ? s : null;
+};
+const projectIds = () => (look?.projects ?? []).map((p) => p.id.toLowerCase());
+/** A repo's id as the list shows it: its owner and name for one with a remote, else its folder's name. */
+const repoLabel = (id) => id.startsWith("local:") ? id.split("/").at(-1) : id.split("/").slice(-2).join("/");
+async function change($, server, what, after) {
+	if (busy) return;
+	busy = true;
+	said = { text: SAVING_TEXT };
+	redraw$1($);
+	let done;
+	try {
+		const cwd = await $.session.cwd();
+		const r = await $.process.run([
+			"node",
+			settingsScript($),
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd
+		], {
+			cwd,
+			stdin: JSON.stringify({
+				server,
+				key: key ?? "",
+				change: what
+			}),
+			timeoutMs: 6e4
+		});
+		done = JSON.parse(r.stdout);
+	} catch (err) {
+		done = {
+			text: `The change couldn't be made (${message$1(err)}).`,
+			failed: true
+		};
+	}
+	busy = false;
+	said = {
+		text: done.text,
+		...done.link && { link: done.link }
+	};
+	if (done.link) $.ui.log(`Isoplan: ${done.text} ${done.link}`);
+	if (!done.failed) await reload($);
+	after(done);
+	redraw$1($);
+}
+/** What the band draws for the menu as it stands; null when closed. */
+function settingsDrawn($) {
+	if (!stack) return null;
+	const view = stack.at(-1);
+	const shown = (title, detail, items, typing = null) => {
+		const all = [...items, stack.length > 1 ? {
+			label: BACK_LABEL,
+			pick: () => back($)
+		} : {
+			label: CLOSE_LABEL,
+			pick: () => closeSettings($)
+		}];
+		return {
+			title,
+			detail,
+			typing,
+			said: said?.text ?? null,
+			link: said?.link ?? null,
+			items: all,
+			cursor: Math.min(cursor, all.length - 1),
+			keys: settingsKeys(stack.length > 1)
+		};
+	};
+	if (!look) return shown(view.view === "offer" ? offerTitle(view) : SETTINGS_TITLE, [LOADING_TEXT], []);
+	const several = look.offices.length > 1;
+	switch (view.view) {
+		case "home": {
+			if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], []);
+			const detail = [];
+			const items = [];
+			for (const s of look.offices) {
+				const l = s.look;
+				if (l.state !== "ok") detail.push(l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : several ? `${s.label}: ${TOO_OLD_TEXT}` : TOO_OLD_TEXT);
+				else if (!l.admin) detail.push(needsAdminText(s.label, l.admins, several));
+				else {
+					items.push({
+						label: sectionLabel(REPOS_LABEL, s.label, several),
+						pick: () => go($, {
+							view: "repos",
+							server: s.server
+						})
+					});
+					if (l.people) items.push({
+						label: sectionLabel(PEOPLE_LABEL, s.label, several),
+						pick: () => go($, {
+							view: "people",
+							server: s.server
+						})
+					});
+				}
+			}
+			return shown(SETTINGS_TITLE, detail, items);
+		}
+		case "repos": {
+			const l = adminLook(view.server);
+			if (!l) return shown(REPOS_LABEL, [], []);
+			const here = projectIds();
+			const severalOffices = l.offices.length > 1;
+			const items = l.offices.flatMap((o) => o.repos.map((r) => ({
+				label: repoRow(repoLabel(r), o.name, here.includes(r.toLowerCase()), severalOffices),
+				pick: () => go($, {
+					view: "repo",
+					server: view.server,
+					office: o.id,
+					project: r
+				})
+			})));
+			const held = new Set(l.offices.flatMap((o) => o.repos.map((r) => r.toLowerCase())));
+			for (const p of look.projects.filter((p) => !held.has(p.id.toLowerCase()))) for (const o of l.offices) items.push({
+				label: addRepoLabel(repoLabel(p.id), o.name, severalOffices),
+				pick: () => void change($, view.server, {
+					op: "add-repo",
+					project: p.id,
+					office: o.id
+				}, () => {})
+			});
+			return shown(sectionLabel(REPOS_LABEL, serverOf(view.server).label, several), items.length ? [] : [NO_REPOS_TEXT], items);
+		}
+		case "repo": {
+			const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
+			if (!office || !office.repos.includes(view.project)) return shown(REPOS_LABEL, [], []);
+			const name = repoLabel(view.project);
+			const remove = {
+				view: "confirm",
+				server: view.server,
+				change: {
+					op: "remove-repo",
+					project: view.project,
+					office: office.id
+				},
+				question: removeRepoQuestion(name, office.name),
+				yes: CONFIRM_REMOVE_LABEL,
+				no: KEEP_REPO_LABEL
+			};
+			return shown(`${name} · ${office.name}`, [], [{
+				label: removeRepoLabel(office.name),
+				pick: () => go($, remove)
+			}]);
+		}
+		case "people": {
+			const people = adminLook(view.server)?.people ?? [];
+			const items = [{
+				label: INVITE_LABEL,
+				pick: () => (typed = "", go($, {
+					view: "invite",
+					server: view.server
+				}))
+			}, ...people.map((p) => ({
+				label: personRow(p),
+				pick: () => go($, {
+					view: "person",
+					server: view.server,
+					email: p.email
+				})
+			}))];
+			return shown(sectionLabel(PEOPLE_LABEL, serverOf(view.server).label, several), [], items);
+		}
+		case "person": {
+			const p = adminLook(view.server)?.people?.find((x) => x.email === view.email);
+			if (!p) return shown(PEOPLE_LABEL, [], []);
+			return shown(p.name ? `${p.name} · ${p.email}` : p.email, [`${p.role} · ${p.state}`], personItems($, view.server, p));
+		}
+		case "invite": return shown(INVITE_TITLE, [INVITE_HINT], [{
+			label: MAKE_LINK_LABEL,
+			pick: () => invite($, view.server)
+		}], typed);
+		case "confirm": return shown(view.question, [], [{
+			label: view.no,
+			pick: () => back($)
+		}, {
+			label: view.yes,
+			pick: () => void change($, view.server, view.change, (done) => done.failed || upTwo($))
+		}]);
+		case "offer": {
+			const offices = adminLook(view.server)?.offices ?? [];
+			const items = view.projects.flatMap((project) => offices.map((o) => ({
+				label: view.projects.length > 1 ? addRepoLabel(repoLabel(project), o.name, true) : offices.length > 1 ? addToLabel(o.name) : "Add",
+				pick: () => void change($, view.server, {
+					op: "add-repo",
+					project,
+					office: o.id
+				}, (done) => {
+					if (done.failed) return;
+					closeSettings($);
+					if (view.then) rerun($, view.then);
+				})
+			})));
+			return {
+				...shown(offerTitle(view), [OFFER_DETAIL], items),
+				items: [...items, {
+					label: NOT_NOW_LABEL,
+					pick: () => closeSettings($)
+				}]
+			};
+		}
+	}
+}
+function upTwo($) {
+	back($);
+	back($);
+}
+function personItems($, server, p) {
+	const who = p.name ?? p.email;
+	const items = [];
+	if (p.state !== "joined") items.push({
+		label: NEW_LINK_LABEL,
+		pick: () => void change($, server, {
+			op: "invite",
+			email: p.email
+		}, () => {})
+	});
+	if (p.state !== "revoked") items.push({
+		label: REVOKE_LABEL,
+		pick: () => go($, {
+			view: "confirm",
+			server,
+			change: {
+				op: "revoke",
+				email: p.email
+			},
+			question: revokeQuestion(who),
+			yes: CONFIRM_REVOKE_LABEL,
+			no: KEEP_PERSON_LABEL
+		})
+	});
+	items.push({
+		label: REMOVE_PERSON_LABEL,
+		pick: () => go($, {
+			view: "confirm",
+			server,
+			change: {
+				op: "remove-person",
+				email: p.email
+			},
+			question: removePersonQuestion(who),
+			yes: CONFIRM_REMOVE_LABEL,
+			no: KEEP_PERSON_LABEL
+		})
+	});
+	return items;
+}
+function invite($, server) {
+	const email = typed.trim();
+	if (!email) {
+		said = { text: NO_EMAIL_TEXT };
+		return redraw$1($);
+	}
+	change($, server, {
+		op: "invite",
+		email
+	}, (done) => {
+		if (!done.failed) typed = "";
+	});
+}
+function offerTitle(view) {
+	const offices = adminLook(view.server)?.offices ?? [];
+	return offerQuestion(view.projects.map(repoLabel).join(", "), offices.length === 1 ? offices[0].name : serverOf(view.server)?.label ?? "the office");
+}
+async function rerun($, then) {
+	try {
+		await $.command.run({
+			command: then.command,
+			args: then.args
+		});
+	} catch (err) {
+		$.ui.log(`Isoplan: the repo is in the office now; run /${then.command} again (${message$1(err)}).`);
+	}
+}
+/** A key at the prompt while the menu is open: whether the menu took it. */
+function settingsKey($, k) {
+	const drawn = settingsDrawn($);
+	if (!drawn || !stack) return false;
+	const n = drawn.items.length;
+	const inviting = stack.at(-1).view === "invite";
+	if (k === "up" || k === "down") cursor = (drawn.cursor + (k === "up" ? n - 1 : 1)) % n;
+	else if (k === "return") drawn.items[drawn.cursor].pick();
+	else if (k === "escape") stack = null;
+	else if (k === "left") back($);
+	else if (inviting && (k === "backspace" || k === "delete")) typed = typed.slice(0, -1);
+	else return false;
+	redraw$1($);
+	return true;
+}
+/**
+* An edit of the prompt box while the menu is open: in the invite view, what was typed or pasted goes
+* into the email, and the box stays empty; anywhere else, typing closes the menu and goes in as typed.
+* The box as the hook leaves it, or null to let the edit go on.
+*/
+function settingsEdit($, e) {
+	if (!stack || !e.inputText) return null;
+	if (stack.at(-1).view !== "invite") {
+		closeSettings($);
+		return null;
+	}
+	typed = (typed + e.inputText).replace(/\s+/g, "").slice(0, 254);
+	redraw$1($);
+	return {
+		text: "",
+		cursor: 0
+	};
+}
+/**
+* Before an Isoplan command that needs the office to take this repo (#515): when no office on this
+* computer takes it, an admin is offered to add it in the band, and the command runs again once it
+* is; a member is told whom to ask. The command's own answer in either case; null to let it run, as
+* it does when the offices take the repo, or can't say.
+*/
+async function offerBeforeCommand($, command, args) {
+	const read = await readLook($).catch(() => null);
+	if (!read || !read.offices.length || !read.projects.length) return null;
+	const known = read.offices.filter((o) => o.look.state === "ok" && o.takes !== void 0);
+	if (known.length !== read.offices.length || known.some((o) => o.takes)) return null;
+	const project = read.projects[0].id;
+	const admin = known.find((o) => o.look.state === "ok" && o.look.admin && o.look.offices.length);
+	if (!admin) return { text: askAdminText(repoLabel(project), known.flatMap((o) => o.look.state === "ok" ? o.look.admins : [])) };
+	look = read;
+	stack = [{
+		view: "offer",
+		server: admin.server,
+		projects: read.projects.map((p) => p.id),
+		then: {
+			command,
+			args
+		}
+	}];
+	cursor = 0;
+	said = null;
+	redraw$1($);
+	const offices = admin.look.offices;
+	return { text: offerCommandText(repoLabel(project), offices.length === 1 ? offices[0].name : admin.label) };
 }
 //#endregion
 //#region src/hooks/terminal-links.ts
@@ -873,6 +1366,8 @@ function register(on) {
 	} catch {}
 	try {
 		on("prompt.edit", async ($, e, next) => {
+			const kept = settingsEdit($, e);
+			if (kept) return kept;
 			if (menu && e.inputText) {
 				closeMenu($);
 				return next(e);
@@ -890,7 +1385,36 @@ function register(on) {
 			};
 			return next(e);
 		});
-		on("ui.key", ($, e, next) => menu && e.component === "Prompt" && !e.ctrl && !e.meta && menuKey($, e.key) ? {} : next(e));
+		on("ui.key", ($, e, next) => e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : menu && menuKey($, e.key)) ? {} : next(e));
+	} catch {}
+	try {
+		const opens = (section) => ($) => {
+			menu = null;
+			openSettings($, section);
+			return {
+				text: SETTINGS_OPENED_TEXT,
+				isTextDisplayOnly: true
+			};
+		};
+		const offered = async ($, e) => {
+			const said = await offerBeforeCommand($, e.command, e.args);
+			if (!said) return null;
+			menu = null;
+			return {
+				...said,
+				isTextDisplayOnly: true
+			};
+		};
+		on("command.run", { command: "isoplan:settings" }, opens("home")).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:menu" }, opens("home")).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:people" }, opens("people")).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
+			const said = await offered($, e);
+			if (said) return said;
+			opens("repos")($);
+			return next(e);
+		}).catch(($, e, next) => next(e));
+		for (const command of ["isoplan:handover", "isoplan:review-expert-suggestion"]) on("command.run", { command }, async ($, e, next) => await offered($, e) ?? next(e)).catch(($, e, next) => next(e));
 	} catch {}
 	try {
 		on("config.set", async ($, e, next) => {
@@ -1198,6 +1722,7 @@ async function run($) {
 			zeroArmed = null;
 			zeroAt = null;
 			menu = null;
+			settingsForgotten();
 			for (const wait of remindedLater.values()) wait.cancel();
 			remindedLater.clear();
 			shownTake = null;
@@ -1339,6 +1864,9 @@ function handle($, text) {
 			break;
 		case "title-ask":
 			writeTitle($, line);
+			break;
+		case "settings-key":
+			settingsKeyCame(line.key);
 			break;
 		case "log":
 			$.ui.log("isoplan: " + line.text, { to: "debug" });
@@ -1582,7 +2110,8 @@ function band($, e, next) {
 		waiting,
 		rejected: [...rejections.values()]
 	});
-	if (e.props.hasSurvey || !rows.length) return next(e);
+	const settings = settingsDrawn($);
+	if (e.props.hasSurvey || !rows.length && !settings) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
 	const clicks = e.surface !== "terminal" || e.viewport?.isFullscreen === true;
 	const between = () => Text({ children: [" · "] });
@@ -1633,6 +2162,37 @@ function band($, e, next) {
 			onPress: () => dismiss($)
 		})] : []]
 	}));
+	const choiceRows = (items, cursor) => items.map((item, i) => line(`settings-row-${i}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({
+		key: `settings-${i}`,
+		label: item.label,
+		plain: true,
+		children: [Text({
+			bold: i === cursor,
+			children: [item.label]
+		})],
+		onPress: () => item.pick()
+	})]));
+	if (settings) {
+		const typing = settings.typing === null ? [] : [Text({ children: [emailField(settings.typing)] })];
+		const said = settings.said === null ? [] : [Text({ children: [settings.said] })];
+		const link = settings.link === null ? [] : [Text({ children: [settings.link] })];
+		const keys = e.surface === "terminal" ? [Text({
+			dimColor: true,
+			children: [settings.keys]
+		})] : [];
+		return fit([
+			Text({ children: [settings.title] }),
+			...settings.detail.map((d) => Text({
+				dimColor: true,
+				children: [d]
+			})),
+			...typing,
+			...said,
+			...link,
+			...choiceRows(settings.items, settings.cursor),
+			...keys
+		]);
+	}
 	const open = menuNow();
 	if (open) {
 		const { list, w, at, items, cursor } = open;
@@ -1753,6 +2313,7 @@ function menuNow() {
 	};
 }
 function openMenu($) {
+	if (settingsOpen()) closeSettings($);
 	zeroArmed?.cancel();
 	zeroArmed = null;
 	zeroAt = null;

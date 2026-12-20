@@ -167,3 +167,56 @@ function durationLabel(minutes: number): string {
   if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
   return `${minutes} min`;
 }
+
+// The settings menu (isoplan-app#513), opened by /isoplan:settings, /isoplan:menu, /isoplan:people or
+// /isoplan:repos and drawn in the band as the handover menu is, driven by the same keys, with ← or
+// Back between its levels. An admin has Repos and People; a member is told whom to ask.
+export const SETTINGS_TITLE = "Settings";
+/** What a settings command says as it opens the menu. */
+export const SETTINGS_OPENED_TEXT = "Settings are open in the Isoplan band above the prompt.";
+export const REPOS_LABEL = "Repos";
+export const PEOPLE_LABEL = "People";
+export const LOADING_TEXT = "Loading…";
+export const SAVING_TEXT = "Saving…";
+/** A section's label, with its office's when the computer has more than one. */
+export const sectionLabel = (section: string, office: string, several: boolean) => (several ? `${section} · ${office}` : section);
+/** A member's line: settings are an admin's. */
+export const needsAdminText = (office: string, admins: readonly string[], several: boolean) =>
+  `${several ? `${office}: c` : "C"}hanging settings needs an admin${admins.length ? `: ask ${admins.join(" or ")}` : ""}.`;
+export const notPairedText = (office: string) => `This computer isn't connected to ${office}: press Connect Claude Code on the floor.`;
+export const unreachableText = (office: string) => `Couldn't reach ${office}: try again in a moment.`;
+/** A repo in the Repos list, with its office, and whether it is this session's. */
+export const repoRow = (repo: string, office: string, here: boolean, severalOffices: boolean) => `${repo}${severalOffices ? ` · ${office}` : ""}${here ? " (this repo)" : ""}`;
+export const addRepoLabel = (repo: string, office: string, severalOffices: boolean) => (severalOffices ? `Add ${repo} to ${office}` : `Add ${repo}`);
+export const NO_REPOS_TEXT = "No repos yet.";
+export const removeRepoLabel = (office: string) => `Remove from ${office}`;
+export const removeRepoQuestion = (repo: string, office: string) => `Take ${repo} out of ${office}? What the office kept of it goes too.`;
+export const KEEP_REPO_LABEL = "No, keep it";
+export const CONFIRM_REMOVE_LABEL = "Yes, remove";
+/** A person in the People list. */
+export const personRow = (p: { email: string; name: string | null; role: string; state: string }) => `${p.name ?? p.email} · ${p.role} · ${p.state}`;
+export const INVITE_LABEL = "Invite someone";
+export const INVITE_TITLE = "Invite by email";
+export const INVITE_HINT = "Type their email, then Enter.";
+export const emailField = (typed: string) => `Email: ${typed}▏`;
+export const MAKE_LINK_LABEL = "Make invite link";
+export const NEW_LINK_LABEL = "New invite link";
+export const REVOKE_LABEL = "Revoke";
+export const REMOVE_PERSON_LABEL = "Remove";
+export const revokeQuestion = (who: string) => `Revoke ${who}? They can't sign in until a new invite link is used.`;
+export const removePersonQuestion = (who: string) => `Remove ${who} from the office?`;
+export const CONFIRM_REVOKE_LABEL = "Yes, revoke";
+export const KEEP_PERSON_LABEL = "No, keep them";
+export const NO_EMAIL_TEXT = "Type an email first.";
+/** The offer to add a repo the office doesn't take (isoplan-app#515), in the band. */
+export const offerQuestion = (repo: string, office: string) => `Add ${repo} to ${office}?`;
+export const OFFER_DETAIL = "Nothing of this repo reaches the office until it's added.";
+export const ADD_LABEL = "Add";
+export const addToLabel = (office: string) => `Add to ${office}`;
+export const NOT_NOW_LABEL = "Not now";
+/** What the command says when it waits for the band's offer. */
+export const offerCommandText = (repo: string, office: string) => `${repo} isn't in ${office} yet: add it in the Isoplan band above the prompt.`;
+/** What the command says to a member in a repo the office doesn't take. */
+export const askAdminText = (repo: string, admins: readonly string[]) => `${repo} isn't in the office yet: ask ${admins.length ? admins.join(" or ") : "an admin"} to add it.`;
+/** The settings menu's keys, on the terminal. */
+export const settingsKeys = (back: boolean) => `↑/↓ choose · Enter select${back ? " · ← back" : ""} · Esc close`;

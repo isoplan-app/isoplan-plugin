@@ -83,7 +83,9 @@ import { askingRemoteNames } from "../data-layer/remote-names.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { createLink, type RunnerExpertCreationSuggestionMessage, type RunnerExpertRecordMessage } from "../data-layer/link.js";
-import { pairingEntry, pairingPath, readPairing } from "../data-layer/pairing.js";
+import { pairingEntry, pairingPath, pairingWriteLockPath, readPairing } from "../data-layer/pairing.js";
+import { commandPairing } from "../repos/repos.js";
+import { changeAt } from "../settings/office.js";
 import { HOLD_OFF_MS, alive, holdOff, refreshLock, releaseLock, takeLock } from "../wake/lock.js";
 import { askOnOfficeSave } from "./approved-list-cue.js";
 import { openLedger } from "./caps.js";
@@ -382,6 +384,15 @@ async function worker(): Promise<number> {
     reject: (id) => {
       const sent = sharing.reject(id);
       return sent === "sent" ? { text: "Rejecting the handover." } : { text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.", failed: true };
+    },
+    // The band's settings menu (isoplan-app#513): a change its person picked, which the pipe took only with the session's key, to the office it names, as this machine's person.
+    settingsChange: async (request) => {
+      const office = answering.find((o) => o.server === request.server);
+      if (!office) return { text: "That office isn't set up on this computer any more.", failed: true };
+      const pairing = commandPairing({ file: pairingPath(claudeDir), writeLock: pairingWriteLockPath(claudeDir), server: office.server, account: account.id, legacy: !!office.legacy }, log);
+      const done = await changeAt(office.server, pairing, request.change);
+      log(`settings change at ${office.server} (${request.change.op}) from the band of ${request.session}${done.failed ? ` failed: ${done.text}` : ""}`);
+      return done;
     },
     // The band's remind-me-later (isoplan-app#469): hidden in every session on this machine until then.
     remindLater: (ids, until) => (sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : { text: "These handovers aren't waiting for you any more.", failed: true }),

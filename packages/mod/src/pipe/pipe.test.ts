@@ -16,7 +16,9 @@ import { BUILDER_TOOL_NO_ANSWER } from "../builder-tool/text.js";
 import { relay } from "./client.js";
 import { askNotices } from "./notices.js";
 import { closeSession, openPipe, pipeAddress, pipeInfoPath, preparePipe, proofOf, readLines, readPipeInfo, writeLine, writePipeInfo, type Woken } from "./pipe.js";
-import { createPipeServer, keeps, type PipeServer } from "./server.js";
+import { createPipeServer, keeps, KEYS_ONLY_TEXT, type PipeServer } from "./server.js";
+import { runSettings, RUNNER_TOO_OLD_TEXT } from "../settings/main.js";
+import type { SettingsChange } from "../settings/office.js";
 
 vi.setConfig({ testTimeout: 20000 });
 
@@ -45,13 +47,14 @@ async function runnerEnd(claudeDir = path.join(tempRoot(), "claude")) {
 /** A hooks module's end for session `session`, in this process, until `stop`. */
 function hooksEnd(claudeDir: string, more: { session?: string; since?: number; version?: string; started?: () => string; env?: Record<string, string> } = {}) {
   const out: DataLayerLine[] = [];
+  const keys: string[] = []; // the settings menu's keys the runner gave it (isoplan-app#513), kept apart from its other lines
   const said: string[] = [];
   let on = true;
   const started: number[] = [];
   const ended = relay({
     claudeDir,
     hello: { session: more.session ?? "s1", cwd: "C:/w/repo", since: more.since ?? 1, messages: true, root: modDir, version: more.version ?? "0.12.0", ...(more.env && { env: more.env }) },
-    out: (line) => void out.push(line),
+    out: (line) => void (line.type === "settings-key" ? keys.push(line.key) : out.push(line)),
     goOn: () => on,
     startRunner: async () => (started.push(Date.now()), more.started?.() ?? "running"),
     say: (text) => void said.push(text),
@@ -60,7 +63,7 @@ function hooksEnd(claudeDir: string, more: { session?: string; since?: number; v
   closing.push(async () => {
     on = false;
   });
-  return { out, ended, started, said };
+  return { out, keys, ended, started, said };
 }
 
 /** A connection to the pipe at `address` that says `first` and collects what comes back, until it closes. */
@@ -336,6 +339,36 @@ test("pipe: an employee builder's tool is called only for a session whose hooks 
   await until(() => !!older.server.hooked("s1"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", older.claudeDir);
   expect(await runBuilderTool(argv("read_job"), "{}")).toEqual({ text: BUILDER_TOOL_NO_ANSWER, code: 2 });
+});
+
+test("pipe: an office's settings change only with the key the runner gave the session's hooks module, down its own pipe: the settings script run as the agent would run it, with no key or another session's, is refused and changes nothing; a runner from before settings leaves it unanswered (isoplan-app#513)", async () => {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const made: unknown[] = [];
+  const server = await createPipeServer({ claudeDir, log: () => {}, onChange: () => {}, ask: async () => ({ text: "" }), settingsChange: async (request) => (made.push(request.change), { text: "Revoked sam@team.com." }) });
+  closing.push(() => server.close());
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  closing.push(async () => vi.unstubAllEnvs());
+  const mine = hooksEnd(claudeDir);
+  const other = hooksEnd(claudeDir, { session: "s2" });
+  await until(() => mine.keys.length > 0 && other.keys.length > 0);
+  expect(mine.keys[0]).toMatch(/^[0-9a-f]{64}$/);
+  expect(mine.keys[0]).not.toBe(other.keys[0]);
+  expect(mine.out).toEqual([]);
+
+  const revoke: SettingsChange = { op: "revoke", email: "sam@team.com" };
+  const run = (key?: string) => runSettings(["--session", "s1", "--cwd", "C:/w/repo"], JSON.stringify({ server: "wss://office.example/data-layer", change: revoke, ...(key !== undefined && { key }) }));
+  // As the agent would run it: no key, a made-up one, or another session's.
+  for (const key of [undefined, "", "0".repeat(64), other.keys[0]!]) expect(await run(key)).toEqual({ text: JSON.stringify({ text: KEYS_ONLY_TEXT, failed: true }), code: 2 });
+  expect(made).toEqual([]);
+  // The band's own, from its hooks module.
+  expect(await run(mine.keys[0])).toEqual({ text: JSON.stringify({ text: "Revoked sam@team.com." }), code: 0 });
+  expect(made).toEqual([revoke]);
+
+  const older = await runnerEnd();
+  const olderHooks = hooksEnd(older.claudeDir);
+  await until(() => olderHooks.keys.length > 0);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", older.claudeDir);
+  expect(await run(olderHooks.keys[0])).toEqual({ text: JSON.stringify({ text: RUNNER_TOO_OLD_TEXT, failed: true }), code: 2 });
 });
 
 test("pipe: an expert's end is shown as written only once its line reached the script; a script that has gone gets none, so the end isn't acked", async () => {
