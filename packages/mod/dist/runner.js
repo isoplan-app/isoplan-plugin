@@ -24254,6 +24254,7 @@ function createExpertCreationSuggestions(o) {
 	const waiting = [];
 	const checked = [];
 	let checking = false;
+	let on = false;
 	let checkOn = false;
 	let checkTimer = null;
 	let saving = Promise.resolve();
@@ -24261,7 +24262,7 @@ function createExpertCreationSuggestions(o) {
 	const settings = () => {
 		if (!read || now() - read.at > SETTINGS_MS) read = {
 			at: now(),
-			settings: o.settings().then((s) => (checkOn = s.expertCreationSuggestions.correctionCheck === true, s.expertCreationSuggestions))
+			settings: o.settings().then((s) => (on = s.expertCreationSuggestions.enabled === true, checkOn = on && s.expertCreationSuggestions.correctionCheck === true, s.expertCreationSuggestions))
 		};
 		const mine = read;
 		return mine.settings.catch((err) => (read === mine && (read = null), Promise.reject(err)));
@@ -24313,7 +24314,7 @@ function createExpertCreationSuggestions(o) {
 		}
 		let changed = false;
 		for (const r of saved.expertCreationSuggestions) {
-			if (r.offices[office.server] !== "pending") continue;
+			if (!on || r.offices[office.server] !== "pending") continue;
 			if (isDismissed(st.dismissals, r.project.id, r.folder, now())) {
 				r.offices[office.server] = "ended";
 				changed = true;
@@ -24338,7 +24339,7 @@ function createExpertCreationSuggestions(o) {
 			keeping.delete(k);
 			if (closed || r.offices[server] !== "sent") return;
 			r.offices[server] = "open";
-			tell(r, lineOf(r, server));
+			if (on) tell(r, lineOf(r, server));
 			writeSessionFile(r.bare);
 			save();
 		}, keptMs);
@@ -24498,6 +24499,7 @@ function createExpertCreationSuggestions(o) {
 		const window = windowOf(s);
 		const at = now();
 		forget(t, at);
+		if (!t.enabled) return;
 		const best = await readAgain(s, index, window, t, at) ?? await searchedAgain(s, index, window, t, at);
 		if (!best) return;
 		const { project, folder, area, why, repetition, checkout } = best;
@@ -24638,6 +24640,7 @@ function createExpertCreationSuggestions(o) {
 			const project = m.project.id.toLowerCase();
 			let message = null;
 			try {
+				const t = await settings();
 				const s = m.sessions.map((id) => latest.get(id)?.get(server)).find((x) => !!x);
 				const area = s?.areas.find((a) => a.folder === m.folder && (a.project ?? s.project).id.toLowerCase() === project);
 				const own = !!s && s.project.id.toLowerCase() === project && !area?.project;
@@ -24649,8 +24652,7 @@ function createExpertCreationSuggestions(o) {
 					minutes: 0,
 					corrections: 0
 				};
-				const t = await settings();
-				const unfit = checkout ? await whyNotOneExpertsArea(project, m.folder, checkout, t) : null;
+				const unfit = !t.enabled ? "expert creation suggestions are off in runner.json" : checkout ? await whyNotOneExpertsArea(project, m.folder, checkout, t) : null;
 				if (unfit) say(`no office-wide expert is suggested on ${m.folder} of ${m.project.name} (${m.request}): ${unfit}`);
 				else message = await drafted({
 					id: m.request,
@@ -24911,7 +24913,7 @@ function createExpertCreationSuggestions(o) {
 		let again = false;
 		try {
 			const t = await settings();
-			if (!t.correctionCheck) return void (waiting.length = 0);
+			if (!t.enabled || !t.correctionCheck) return void (waiting.length = 0);
 			const at = now();
 			while (checked.length && at - checked[0] >= HOUR_MS) checked.shift();
 			if (checked.length >= t.checksPerHour) {
@@ -25004,7 +25006,7 @@ function createExpertCreationSuggestions(o) {
 			if (latest.size > MAX_SESSIONS) latest.delete(latest.keys().next().value);
 			const may = names(s);
 			let added = false;
-			for (const r of saved.expertCreationSuggestions) {
+			for (const r of on ? saved.expertCreationSuggestions : []) {
 				if (r.session !== s.session || r.scope !== "session" || r.offices[s.server] !== void 0 || !may.has(r.project.id.toLowerCase()) || Object.values(r.offices).includes("ended") || retryable(r, now())) continue;
 				r.offices[s.server] = "pending";
 				added = true;
@@ -25053,7 +25055,9 @@ function createExpertCreationSuggestions(o) {
 			if (!hooks) return;
 			for (const r of saved.expertCreationSuggestions) {
 				if (r.bare !== bare) continue;
-				for (const [server, state] of Object.entries(r.offices)) if (state === "open") hooks.send(lineOf(r, server));
+				if (on) {
+					for (const [server, state] of Object.entries(r.offices)) if (state === "open") hooks.send(lineOf(r, server));
+				}
 				tellReady(r);
 			}
 		},

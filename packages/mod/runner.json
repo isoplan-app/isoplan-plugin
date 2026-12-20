@@ -76,6 +76,7 @@
   },
   "clonesFolder": "",
   "expertCreationSuggestions": {
+    "enabled": false,
     "readAgain": 3,
     "searches": 5,
     "contextShare": 0.15,
