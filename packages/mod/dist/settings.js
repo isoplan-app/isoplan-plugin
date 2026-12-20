@@ -11691,7 +11691,6 @@ async function accountOf(io, claudeJson, cwd) {
 * clone through a `Host` alias is the same project as one through the host it stands for.
 */
 async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false, sshHost = realSshHost } = {}) {
-	let remote = null;
 	if (run && where) {
 		const ran = Promise.resolve(run([
 			"git",
@@ -11701,18 +11700,33 @@ async function projectOf(run, where, cwd, machine, { caseless = process.platform
 		], { cwd: where.toplevel }));
 		const r = strict ? await ran : await ran.catch(() => null);
 		if (strict && r.code !== 0 && r.code !== 2) throw new Error(`git couldn't read the remote of ${where.toplevel} (exit ${r.code})`);
-		if (r && r.code === 0 && r.stdout.trim()) remote = await sshHost(r.stdout.trim());
+		const remote = r && r.code === 0 && r.stdout.trim() ? await remoteProject(r.stdout.trim(), {
+			names,
+			sshHost
+		}) : null;
+		if (remote) return remote;
 	}
-	const root = !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
-	const project = projectId(remote, {
+	const project = projectId(null, {
 		machine,
-		root
+		root: !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel
 	});
-	if (remote !== null && names && !project.id.startsWith("local:")) return names.current(project);
-	return caseless && project.id.startsWith("local:") ? {
+	return caseless ? {
 		...project,
 		id: project.id.toLowerCase()
 	} : project;
+}
+/**
+* The project a git remote URL names, read as a checkout's remote is: its SSH host through ssh's
+* configuration, and with `names` a GitHub repo's current name. Null when it names no repo (a local
+* path, or nothing a remote can be). The settings menu reads a typed repo through it too.
+*/
+async function remoteProject(remote, { names = null, sshHost = realSshHost } = {}) {
+	const project = projectId(await sshHost(remote), {
+		machine: "",
+		root: ""
+	});
+	if (project.id.startsWith("local:")) return null;
+	return names ? names.current(project) : project;
 }
 function parseJson(text) {
 	try {
@@ -12115,6 +12129,21 @@ async function lookAt(server, pairing, fetcher = fetch) {
 	};
 }
 //#endregion
+//#region src/settings/typed-repo.ts
+const NOT_A_REPO_TEXT = "That isn't a repo: type its git remote URL, or host/owner/repo such as github.com/team/app.";
+const BARE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[^/]/i;
+/** The project `typed` names, or why it names none. */
+async function typedRepo(typed, options = {}) {
+	const text = typed.trim();
+	const remote = BARE.test(text) ? `https://${text}` : text;
+	const project = text ? await remoteProject(remote, options) : null;
+	if (!project || project.id.split("/").length < 3) return { error: NOT_A_REPO_TEXT };
+	return { project: {
+		id: project.id,
+		name: project.name
+	} };
+}
+//#endregion
 //#region src/settings/main.ts
 const RUNNER_UNREACHABLE_TEXT = "Couldn't reach Isoplan on this computer: try again in a moment.";
 /** An Isoplan app too old to take a change from the band. */
@@ -12165,7 +12194,8 @@ async function look(claudeDir, claudeJson, cwd, log) {
 	if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") return {
 		offices: [],
 		projects: [],
-		workspace: false
+		workspace: false,
+		inRepo: false
 	};
 	const io = nodeIo();
 	const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
@@ -12173,29 +12203,34 @@ async function look(claudeDir, claudeJson, cwd, log) {
 		readText: (p) => fs.readFile(p, "utf8").catch(() => null),
 		run: io.run
 	}, claudeJson, os.homedir());
-	const [{ projects, workspace }, offices] = await Promise.all([candidatesOf(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir))), Promise.all(officesOf(config).filter((office) => !office.plainRefused).map(async (office) => {
-		const pairing = commandPairing({
-			file: pairingPath(claudeDir),
-			writeLock: pairingWriteLockPath(claudeDir),
-			server: office.server,
-			account: account.id,
-			legacy: !!office.legacy
-		}, log);
-		const [look, listed] = await Promise.all([lookAt(office.server, pairing), checkOffice({
-			server: office.server,
-			file: approvedPath(claudeDir, office.server),
-			pairing,
-			refreshMs: config.approvedRefreshMinutes * 6e4,
-			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
-			log
-		})]);
-		return {
-			server: office.server,
-			label: office.label,
-			look,
-			...listed.kind === "listed" && { listed: listed.repos }
-		};
-	}))]);
+	const home = machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir));
+	const [{ projects, workspace }, where, offices] = await Promise.all([
+		candidatesOf(cwd, home),
+		home.resolve(cwd),
+		Promise.all(officesOf(config).filter((office) => !office.plainRefused).map(async (office) => {
+			const pairing = commandPairing({
+				file: pairingPath(claudeDir),
+				writeLock: pairingWriteLockPath(claudeDir),
+				server: office.server,
+				account: account.id,
+				legacy: !!office.legacy
+			}, log);
+			const [look, listed] = await Promise.all([lookAt(office.server, pairing), checkOffice({
+				server: office.server,
+				file: approvedPath(claudeDir, office.server),
+				pairing,
+				refreshMs: config.approvedRefreshMinutes * 6e4,
+				maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
+				log
+			})]);
+			return {
+				server: office.server,
+				label: office.label,
+				look,
+				...listed.kind === "listed" && { listed: listed.repos }
+			};
+		}))
+	]);
 	return {
 		offices: offices.map(({ listed, ...office }) => ({
 			...office,
@@ -12205,7 +12240,8 @@ async function look(claudeDir, claudeJson, cwd, log) {
 			id,
 			name
 		})),
-		workspace
+		workspace,
+		inRepo: workspace || where !== null
 	};
 }
 /** What the script prints, and its exit code: 2 when a change wasn't made. */
@@ -12230,6 +12266,10 @@ async function runSettings(argv, stdin, claude = claudePaths(process.env, os.hom
 			code: 2
 		};
 	}
+	if (typeof request.repo === "string") return {
+		text: JSON.stringify(await typedRepo(request.repo, { names: cachedRemoteNames(claude.dir) })),
+		code: 0
+	};
 	if (!request.change) return {
 		text: JSON.stringify(await look(claude.dir, claude.json, cwd, log)),
 		code: 0

@@ -1861,12 +1861,14 @@ const adminLook = (more: { repos?: string[]; takes?: string | null } = {}) => ({
   ],
   projects: [{ id: "github.com/team/app", name: "app" }],
   workspace: false,
+  inRepo: true,
 });
-const memberLook = { offices: [{ server: SETTINGS_OFFICE, label: "office", takes: null, look: { state: "ok", admin: false, admins: ["Adam"] } }], projects: [{ id: "github.com/team/app", name: "app" }], workspace: false };
+const memberLook = { offices: [{ server: SETTINGS_OFFICE, label: "office", takes: null, look: { state: "ok", admin: false, admins: ["Adam"] } }], projects: [{ id: "github.com/team/app", name: "app" }], workspace: false, inRepo: true };
 
-/** A host whose settings script reads `look`, and answers each change as `answer` says, recording what came on stdin. */
+/** A host whose settings script reads `look`, reads a typed repo github.com/team/api, and answers each change as `answer` says, recording what came on stdin. */
 async function settingsHost(look: object, answer: (change: { op: string; email?: string; project?: string }) => object = () => ({ text: "Done." }), more: HostOptions = {}) {
   const changes: { server: string; key: string; change: { op: string; email?: string; project?: string; office?: string } }[] = [];
+  const reads: unknown[] = [];
   const h = await start([{ type: "settings-key", key: "k3y" }], {
     stays: true,
     ...more,
@@ -1874,12 +1876,16 @@ async function settingsHost(look: object, answer: (change: { op: string; email?:
       if (!String(argv[1]).endsWith("/dist/settings.js")) return { exitCode: 0, stdout: "", stderr: "" };
       if (!init?.stdin) return { exitCode: 0, stdout: JSON.stringify(look), stderr: "" };
       const request = JSON.parse(init.stdin);
+      if ("repo" in request) {
+        reads.push(request);
+        return { exitCode: 0, stdout: JSON.stringify(request.repo === "github.com/team/api" ? { project: { id: "github.com/team/api", name: "api" } } : { error: "That isn't a repo." }), stderr: "" };
+      }
       changes.push(request);
       return { exitCode: 0, stdout: JSON.stringify(answer(request.change)), stderr: "" };
     },
   });
   await vi.waitFor(() => expect(h.spawned.length).toBe(1));
-  return { h, changes };
+  return { h, changes, reads };
 }
 const command = (h: ReturnType<typeof host>, name: string, args = "") => {
   const next = vi.fn(async () => ({ text: "ran" }));
@@ -1888,20 +1894,24 @@ const command = (h: ReturnType<typeof host>, name: string, args = "") => {
 const SETTINGS_KEYS = "↑/↓ choose · Enter select · Esc close";
 const SUB_KEYS = "↑/↓ choose · Enter select · ← back · Esc close";
 
-test("hooks: /isoplan:settings opens the settings menu in the band with no turn of the agent's; an admin has Repos and People, the prompt's ↑/↓ and Enter go into a section, ← or Back come out, Esc closes; Repos marks this session's repo (isoplan-app#513, #514)", async () => {
+test("hooks: /isoplan:settings opens the settings menu in the band with no turn of the agent's, listing the offices with the person's role; an admin's office has Repos and People, the prompt's ↑/↓ and Enter go in, ← or Back come out, Esc closes; Repos marks this session's repo (isoplan-app#513, #514)", async () => {
   const { h } = await settingsHost(adminLook());
   const { answered, next } = command(h, "isoplan:settings");
   expect(await answered).toEqual({ text: "Settings are open in the Isoplan band above the prompt.", isTextDisplayOnly: true });
   expect(next).not.toHaveBeenCalled();
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "❯ [Repos]", "  [People]", "  [Close]", SETTINGS_KEYS]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "❯ [office · admin]", "  [Close]", SETTINGS_KEYS]));
   expect(await key(h, "return")).toEqual({});
-  expect((await band(h)).rows).toEqual(["Repos", "❯ [team/app (this repo)]", "  [Back]", SUB_KEYS]);
+  expect((await band(h)).rows).toEqual(["office", "❯ [Repos]", "  [People]", "  [Back]", SUB_KEYS]);
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Repos", "❯ [team/app (this repo)]", "  [Add repo]", "  [Back]", SUB_KEYS]);
   await key(h, "left");
   await key(h, "down");
   await key(h, "return");
   expect((await band(h)).rows).toEqual(["People", "❯ [Invite someone]", "  [Adam · admin · joined]", "  [Sam · member · joined]", "  [Back]", SUB_KEYS]);
   await key(h, "up");
   await key(h, "return");
+  expect((await band(h)).rows[0]).toBe("office");
+  await key(h, "left");
   expect((await band(h)).rows[0]).toBe("Settings");
   expect(await key(h, "escape")).toEqual({});
   expect((await band(h)).rows).toEqual(["starting…"]);
@@ -1909,10 +1919,58 @@ test("hooks: /isoplan:settings opens the settings menu in the band with no turn 
   expect(await key(h, "down")).toBe("went on");
 });
 
-test("hooks: a member's settings menu says changing settings needs an admin, naming them, and offers nothing to change (isoplan-app#513)", async () => {
+test("hooks: a member's office is marked member, and says changing settings needs an admin, naming them, and offers nothing to change (isoplan-app#513)", async () => {
   const { h } = await settingsHost(memberLook);
   await command(h, "isoplan:menu").answered;
-  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "Changing settings needs an admin: ask Adam.", "❯ [Close]", SETTINGS_KEYS]));
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", "❯ [office · member]", "  [Close]", SETTINGS_KEYS]));
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["office", "Changing settings needs an admin: ask Adam.", "❯ [Back]", SUB_KEYS]);
+});
+
+test("hooks: Add repo lists every office on this computer, an admin's to add to and a member's marked so, then Add office…, which only shows the sign-up link (isoplan-app#514)", async () => {
+  const look = adminLook();
+  const other = { server: "wss://other.example/data-layer", label: "other", takes: null, look: { state: "ok", admin: false, admins: ["Kim"] } };
+  const { h } = await settingsHost({ ...look, offices: [...look.offices, other] });
+  await command(h, "isoplan:repos").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Repos · office"));
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Add a repo to which office?", "❯ [office · admin]", "  [other · member]", "  [Add office…]", "  [Back]", SUB_KEYS]);
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["other", "Changing settings needs an admin: ask Kim.", "❯ [Back]", SUB_KEYS]);
+  await key(h, "left");
+  await key(h, "down");
+  await key(h, "down");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Add office", "Make a new office here, then connect this computer to it:", "https://accounts.isoplan.app/start", "❯ [Back]", SUB_KEYS]);
+  // Nothing is opened: only the settings script ran.
+  expect(h.ran.every((r) => String(r.argv[1]).endsWith("/dist/settings.js"))).toBe(true);
+});
+
+test("hooks: in an admin's office Add repo offers this repo first, then a typed repo, read as a checkout's remote is, confirmed Add or Cancel, then added with the band's key; one that names no repo is said and the menu stays (isoplan-app#514)", async () => {
+  const { h, changes, reads } = await settingsHost(adminLook({ repos: [] }), (change) => ({ text: `Added ${change.project}.` }));
+  await command(h, "isoplan:repos").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Repos"));
+  await key(h, "return");
+  await key(h, "return");
+  expect((await band(h)).rows).toEqual(["Add a repo to Team", "❯ [This repo (team/app)]", "  [Type a repo…]", "  [Back]", SUB_KEYS]);
+  await key(h, "down");
+  await key(h, "return");
+  expect(await edit(h, "", "nope")).toEqual({ text: "", cursor: 0 });
+  expect((await band(h)).rows.slice(0, 4)).toEqual(["Add a repo to Team", "Type its git remote URL, or host/owner/repo, then Enter.", "Repo: nope▏", "❯ [Check repo]"]);
+  await key(h, "return");
+  await vi.waitFor(async () => expect((await band(h)).rows.slice(0, 5)).toEqual(["Add a repo to Team", "Type its git remote URL, or host/owner/repo, then Enter.", "Repo: nope▏", "That isn't a repo.", "❯ [Check repo]"]));
+  for (let i = 0; i < 4; i++) await key(h, "backspace");
+  await edit(h, "", "github.com/team/api");
+  await key(h, "return");
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Add github.com/team/api to Team?", "❯ [Add]", "  [Cancel]", "  [Back]", SUB_KEYS]));
+  // Reading what was typed sends no key, and changes nothing.
+  expect(reads).toEqual([{ repo: "nope" }, { repo: "github.com/team/api" }]);
+  expect(changes).toEqual([]);
+  await key(h, "return");
+  await vi.waitFor(() => expect(changes).toEqual([{ server: SETTINGS_OFFICE, key: "k3y", change: { op: "add-repo", project: "github.com/team/api", office: "team" } }]));
+  await vi.waitFor(async () => expect((await band(h)).rows.slice(0, 2)).toEqual(["Add a repo to Team", "Added github.com/team/api."]));
 });
 
 test("hooks: a change picked in the band goes through the settings script with the key the runner gave this session; revoking asks again, No first, then goes back to the list (isoplan-app#516)", async () => {

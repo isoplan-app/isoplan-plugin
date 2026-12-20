@@ -2,6 +2,7 @@
 //
 //   node dist/settings.js --session <id> --cwd <folder>        prints the look, as JSON (SettingsLook)
 //   ... with { server, key, change } as JSON on stdin          a change, through the runner: prints { text, failed?, link? }
+//   ... with { repo } as JSON on stdin                         a typed repo as a project: prints { project } or { error }
 //
 // The look asks each office in config.json, as this machine's person, who they are there, and an
 // admin's offices and people (office.ts), and names this folder's repos, worked out as the data
@@ -27,6 +28,7 @@ import { openPipe, readPipeInfo, writeLine, type PipeAnswer, type PipeSettingsCh
 import { approvedPath } from "../data-layer/approved.js";
 import { checkOffice, commandPairing } from "../repos/repos.js";
 import { lookAt, type ChangeDone, type OfficeLook, type SettingsChange } from "./office.js";
+import { typedRepo } from "./typed-repo.js";
 
 /** What the band is given to draw the menu from. */
 export interface SettingsLook {
@@ -39,6 +41,8 @@ export interface SettingsLook {
   /** This folder's repos, by the data layer's reading, and whether it is a folder above several. */
   projects: Pick<Project, "id" | "name">[];
   workspace: boolean;
+  /** Whether the folder is in a git repo, or is a workspace of them: else its project is the folder itself. */
+  inRepo: boolean;
 }
 
 export const RUNNER_UNREACHABLE_TEXT = "Couldn't reach Isoplan on this computer: try again in a moment.";
@@ -73,12 +77,14 @@ async function look(claudeDir: string, claudeJson: string, cwd: string, log: (te
   const userConfigPath = path.join(claudeDir, "isoplan", "config.json");
   // An office comes only from the person's own config.json, as for /isoplan:repos.
   const mine = (await fs.readFile(userConfigPath, "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => null)) ?? {};
-  if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") return { offices: [], projects: [], workspace: false };
+  if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") return { offices: [], projects: [], workspace: false, inRepo: false };
   const io = nodeIo();
   const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
   const account = await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, os.homedir());
-  const [{ projects, workspace }, offices] = await Promise.all([
-    candidatesOf(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir))),
+  const home = machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir));
+  const [{ projects, workspace }, where, offices] = await Promise.all([
+    candidatesOf(cwd, home),
+    home.resolve(cwd),
     Promise.all(
       officesOf(config)
         .filter((office) => !office.plainRefused)
@@ -96,6 +102,7 @@ async function look(claudeDir: string, claudeJson: string, cwd: string, log: (te
     offices: offices.map(({ listed, ...office }) => ({ ...office, ...(listed && { takes: projects.find((p) => listed.has(p.id.toLowerCase()))?.id ?? null }) })),
     projects: projects.map(({ id, name }) => ({ id, name })),
     workspace,
+    inRepo: workspace || where !== null,
   };
 }
 
@@ -106,12 +113,13 @@ export async function runSettings(argv: string[], stdin: string, claude = claude
   if (!session || !cwd) return { text: "usage: settings.js --session <id> --cwd <folder>, with a change as JSON on stdin", code: 2 };
   const logFile = path.join(claude.dir, "isoplan", "logs", "settings.log");
   const log = (text: string) => void fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${new Date().toISOString()} ${text}\n`)).catch(() => {});
-  let request: Partial<{ server: string; key: string; change: SettingsChange }> = {};
+  let request: Partial<{ server: string; key: string; change: SettingsChange; repo: string }> = {};
   try {
     request = stdin.trim() ? JSON.parse(stdin) : {};
   } catch {
     return { text: JSON.stringify({ text: "What came on stdin wasn't JSON.", failed: true }), code: 2 };
   }
+  if (typeof request.repo === "string") return { text: JSON.stringify(await typedRepo(request.repo, { names: cachedRemoteNames(claude.dir) })), code: 0 };
   if (!request.change) return { text: JSON.stringify(await look(claude.dir, claude.json, cwd, log)), code: 0 };
   if (typeof request.server !== "string") return { text: JSON.stringify({ text: "A change names its office's server.", failed: true }), code: 2 };
   const done = await sendChange(claude.dir, session, { server: request.server, key: typeof request.key === "string" ? request.key : "", change: request.change }).catch(

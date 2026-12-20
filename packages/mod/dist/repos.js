@@ -11691,7 +11691,6 @@ async function accountOf(io, claudeJson, cwd) {
 * clone through a `Host` alias is the same project as one through the host it stands for.
 */
 async function projectOf(run, where, cwd, machine, { caseless = process.platform === "win32" || process.platform === "darwin", names = null, strict = false, sshHost = realSshHost } = {}) {
-	let remote = null;
 	if (run && where) {
 		const ran = Promise.resolve(run([
 			"git",
@@ -11701,18 +11700,33 @@ async function projectOf(run, where, cwd, machine, { caseless = process.platform
 		], { cwd: where.toplevel }));
 		const r = strict ? await ran : await ran.catch(() => null);
 		if (strict && r.code !== 0 && r.code !== 2) throw new Error(`git couldn't read the remote of ${where.toplevel} (exit ${r.code})`);
-		if (r && r.code === 0 && r.stdout.trim()) remote = await sshHost(r.stdout.trim());
+		const remote = r && r.code === 0 && r.stdout.trim() ? await remoteProject(r.stdout.trim(), {
+			names,
+			sshHost
+		}) : null;
+		if (remote) return remote;
 	}
-	const root = !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel;
-	const project = projectId(remote, {
+	const project = projectId(null, {
 		machine,
-		root
+		root: !where ? normalize(cwd) : /\/\.git$/.test(where.commonDir) ? dirname(where.commonDir) : where.toplevel
 	});
-	if (remote !== null && names && !project.id.startsWith("local:")) return names.current(project);
-	return caseless && project.id.startsWith("local:") ? {
+	return caseless ? {
 		...project,
 		id: project.id.toLowerCase()
 	} : project;
+}
+/**
+* The project a git remote URL names, read as a checkout's remote is: its SSH host through ssh's
+* configuration, and with `names` a GitHub repo's current name. Null when it names no repo (a local
+* path, or nothing a remote can be). The settings menu reads a typed repo through it too.
+*/
+async function remoteProject(remote, { names = null, sshHost = realSshHost } = {}) {
+	const project = projectId(await sshHost(remote), {
+		machine: "",
+		root: ""
+	});
+	if (project.id.startsWith("local:")) return null;
+	return names ? names.current(project) : project;
 }
 function parseJson(text) {
 	try {

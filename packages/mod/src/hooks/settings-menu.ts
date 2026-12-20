@@ -4,23 +4,46 @@
 // draws what `settingsDrawn` gives in the band as it draws the handover menu, and passes it the
 // prompt's keys while it is open: ↑/↓ choose, Enter picks, ← or Back go up a level, Esc closes.
 //
+// Its top level lists each office this computer is connected to, marked with the person's role
+// there; in an office an admin has Repos and People. Repos' Add repo lists the offices again, then
+// Add office…, which shows the sign-up link to open and nothing more. In an office the person is an
+// admin of, Add repo offers this repo, then a repo typed as the invite's email is: read as a
+// checkout's remote is (settings/typed-repo.ts), then confirmed before it is added.
+//
 // What it shows comes from dist/settings.js (settings/main.ts): each office on this computer, the
 // person's role there, and an admin's repos and people. A change runs dist/settings.js too, with the
 // key the runner gave this session's hooks module (a `settings-key` line), on stdin: the runner makes
 // a change only with that key (pipe/server.ts), so only a pick here, by the person's own keys, ever
 // changes an office's settings; the same script run by the agent can list, never change.
 //
-// Inviting someone takes their email typed while the menu is open: the typing goes into the menu's
-// own field, never the prompt box, and Enter makes the link, shown to copy as the floor shows it,
-// and put in the transcript.
+// Inviting someone takes their email typed while the menu is open, and Add repo a typed repo: the
+// typing goes into the menu's own field, never the prompt box. Enter makes an invite's link, shown to
+// copy as the floor shows it, and put in the transcript.
 
 import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
-import type { ChangeDone, SettingsChange, SettingsPerson } from "../settings/office.js";
+import type { ChangeDone, OfficeLook, SettingsChange, SettingsPerson } from "../settings/office.js";
 import { TOO_OLD_TEXT } from "../settings/office.js";
 import type { SettingsLook } from "../settings/main.js";
 import {
   ADD_LABEL,
+  ADD_OFFICE_LABEL,
+  ADD_OFFICE_TEXT,
+  ADD_OFFICE_TITLE,
+  ADD_REPO_LABEL,
+  ADD_REPO_TITLE,
   addRepoLabel,
+  addToTitle,
+  CANCEL_LABEL,
+  CHECK_REPO_LABEL,
+  CHECKING_TEXT,
+  emailField,
+  NO_REPO_TEXT,
+  officeRow,
+  repoField,
+  SIGN_UP_URL,
+  thisRepoLabel,
+  TYPE_REPO_HINT,
+  TYPE_REPO_LABEL,
   addToLabel,
   askAdminText,
   BACK_LABEL,
@@ -68,12 +91,17 @@ type Waiting = { command: string; args: string };
 
 type View =
   | { view: "home" }
+  | { view: "office"; server: string }
   | { view: "repos"; server: string }
+  | { view: "add-repo" }
+  | { view: "add-to"; server: string; office: string }
+  | { view: "type-repo"; server: string; office: string }
+  | { view: "add-office" }
   | { view: "repo"; server: string; office: string; project: string }
   | { view: "people"; server: string }
   | { view: "person"; server: string; email: string }
   | { view: "invite"; server: string }
-  | { view: "confirm"; server: string; change: SettingsChange; question: string; yes: string; no: string }
+  | { view: "confirm"; server: string; change: SettingsChange; question: string; yes: string; no: string; yesFirst?: true }
   | { view: "offer"; server: string; projects: string[]; then: Waiting | null };
 
 /** One choice of the menu: its label, and what a pick does. */
@@ -87,7 +115,7 @@ export interface SettingsDrawn {
   title: string;
   /** Dim lines under the title. */
   detail: string[];
-  /** The email typed so far, in the invite view. */
+  /** The field being typed into, with what is typed so far: the invite's email, or Add repo's repo. */
   typing: string | null;
   /** What came of the last change, and an invite's link. */
   said: string | null;
@@ -102,7 +130,7 @@ let stack: View[] | null = null; // the levels open, the one shown last; null wh
 let cursor = 0;
 let look: SettingsLook | null = null; // null while loading
 let looking = 0; // which look is the latest: an older one's answer is passed over
-let typed = ""; // the invite view's email
+let typed = ""; // the invite's email, or Add repo's typed repo
 let said: { text: string; link?: string } | null = null;
 let busy = false;
 
@@ -134,7 +162,7 @@ export function settingsForgotten(): void {
 
 export const settingsOpen = () => stack !== null;
 
-/** Opens the menu at home, or at a section of the first office where the person is an admin. */
+/** Opens the menu at its list of offices, or at a section of the first office where the person is an admin. */
 export function openSettings($: Host, section: "home" | "repos" | "people" = "home"): void {
   stack = [{ view: "home" }];
   cursor = 0;
@@ -143,7 +171,9 @@ export function openSettings($: Host, section: "home" | "repos" | "people" = "ho
   void reload($).then(() => {
     if (section === "home" || stack?.length !== 1) return;
     const server = look?.offices.find((o) => o.look.state === "ok" && o.look.admin && (section === "repos" || o.look.people));
-    if (server) go($, { view: section, server: server.server });
+    if (!server) return;
+    go($, { view: "office", server: server.server });
+    go($, { view: section, server: server.server });
   });
   redraw($);
 }
@@ -160,7 +190,7 @@ async function reload($: Host): Promise<SettingsLook | null> {
   redraw($);
   const read = await readLook($).catch(() => null);
   if (mine !== looking) return read;
-  look = read ?? { offices: [], projects: [], workspace: false };
+  look = read ?? { offices: [], projects: [], workspace: false, inRepo: false };
   if (!read) said = { text: "Couldn't read the office's settings: try again in a moment." };
   redraw($);
   return read;
@@ -233,18 +263,17 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
   switch (view.view) {
     case "home": {
       if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], []);
-      const detail: string[] = [];
-      const items: SettingsItem[] = [];
-      for (const s of look.offices) {
-        const l = s.look;
-        if (l.state !== "ok") detail.push(l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : several ? `${s.label}: ${TOO_OLD_TEXT}` : TOO_OLD_TEXT);
-        else if (!l.admin) detail.push(needsAdminText(s.label, l.admins, several));
-        else {
-          items.push({ label: sectionLabel(REPOS_LABEL, s.label, several), pick: () => go($, { view: "repos", server: s.server }) });
-          if (l.people) items.push({ label: sectionLabel(PEOPLE_LABEL, s.label, several), pick: () => go($, { view: "people", server: s.server }) });
-        }
-      }
-      return shown(SETTINGS_TITLE, detail, items);
+      return shown(SETTINGS_TITLE, [], look.offices.map((s) => ({ label: officeRow(s.label, markOf(s.look)), pick: () => go($, { view: "office", server: s.server }) })));
+    }
+    case "office": {
+      const s = serverOf(view.server);
+      if (!s) return shown(SETTINGS_TITLE, [], []);
+      const l = s.look;
+      if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : TOO_OLD_TEXT], []);
+      if (!l.admin) return shown(s.label, [needsAdminText(s.label, l.admins, false)], []);
+      const items: SettingsItem[] = [{ label: REPOS_LABEL, pick: () => go($, { view: "repos", server: s.server }) }];
+      if (l.people) items.push({ label: PEOPLE_LABEL, pick: () => go($, { view: "people", server: s.server }) });
+      return shown(s.label, [], items);
     }
     case "repos": {
       const l = adminLook(view.server);
@@ -254,11 +283,35 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
       const items: SettingsItem[] = l.offices.flatMap((o) =>
         o.repos.map((r) => ({ label: repoRow(repoLabel(r), o.name, here.includes(r.toLowerCase()), severalOffices), pick: () => go($, { view: "repo", server: view.server, office: o.id, project: r }) })),
       );
-      const held = new Set(l.offices.flatMap((o) => o.repos.map((r) => r.toLowerCase())));
-      for (const p of look.projects.filter((p) => !held.has(p.id.toLowerCase()))) {
-        for (const o of l.offices) items.push({ label: addRepoLabel(repoLabel(p.id), o.name, severalOffices), pick: () => void change($, view.server, { op: "add-repo", project: p.id, office: o.id }, () => {}) });
-      }
-      return shown(sectionLabel(REPOS_LABEL, serverOf(view.server)!.label, several), items.length ? [] : [NO_REPOS_TEXT], items);
+      const listed = items.length;
+      items.push({ label: ADD_REPO_LABEL, pick: () => go($, { view: "add-repo" }) });
+      return shown(sectionLabel(REPOS_LABEL, serverOf(view.server)!.label, several), listed ? [] : [NO_REPOS_TEXT], items);
+    }
+    case "add-repo": {
+      // Each office of each server: an admin's to add to, a member's or one out of reach to say why not.
+      const items: SettingsItem[] = look.offices.flatMap((s) => {
+        const l = s.look;
+        if (l.state !== "ok" || !l.admin) return [{ label: officeRow(s.label, markOf(l)), pick: () => go($, { view: "office", server: s.server }) }];
+        return l.offices.map((o) => ({ label: officeRow(l.offices.length > 1 ? `${o.name} (${s.label})` : s.label, "admin"), pick: () => go($, { view: "add-to", server: s.server, office: o.id }) }));
+      });
+      items.push({ label: ADD_OFFICE_LABEL, pick: () => go($, { view: "add-office" }) });
+      return shown(ADD_REPO_TITLE, [], items);
+    }
+    case "add-office":
+      return { ...shown(ADD_OFFICE_TITLE, [ADD_OFFICE_TEXT], []), link: SIGN_UP_URL };
+    case "add-to": {
+      const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
+      if (!office) return shown(ADD_REPO_TITLE, [], []);
+      const held = new Set(office.repos.map((r) => r.toLowerCase()));
+      const items: SettingsItem[] = (look.inRepo ? look.projects : [])
+        .filter((p) => !held.has(p.id.toLowerCase()))
+        .map((p) => ({ label: thisRepoLabel(repoLabel(p.id)), pick: () => void change($, view.server, { op: "add-repo", project: p.id, office: office.id }, () => {}) }));
+      items.push({ label: TYPE_REPO_LABEL, pick: () => ((typed = ""), go($, { view: "type-repo", server: view.server, office: office.id })) });
+      return shown(addToTitle(office.name), [], items);
+    }
+    case "type-repo": {
+      const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
+      return shown(addToTitle(office?.name ?? serverOf(view.server)?.label ?? "the office"), [TYPE_REPO_HINT], [{ label: CHECK_REPO_LABEL, pick: () => void checkRepo($, view.server, view.office, office?.name ?? "the office") }], repoField(typed));
     }
     case "repo": {
       const office = adminLook(view.server)?.offices.find((o) => o.id === view.office);
@@ -282,13 +335,13 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
       return shown(p.name ? `${p.name} · ${p.email}` : p.email, [`${p.role} · ${p.state}`], personItems($, view.server, p));
     }
     case "invite":
-      return shown(INVITE_TITLE, [INVITE_HINT], [{ label: MAKE_LINK_LABEL, pick: () => invite($, view.server) }], typed);
-    case "confirm":
-      // No first, so Enter at once changes nothing.
-      return shown(view.question, [], [
-        { label: view.no, pick: () => back($) },
-        { label: view.yes, pick: () => void change($, view.server, view.change, (done) => done.failed || upTwo($)) },
-      ]);
+      return shown(INVITE_TITLE, [INVITE_HINT], [{ label: MAKE_LINK_LABEL, pick: () => invite($, view.server) }], emailField(typed));
+    case "confirm": {
+      // No first, so Enter at once changes nothing; an add, which takes nothing away, has Add first.
+      const no = { label: view.no, pick: () => back($) };
+      const yes = { label: view.yes, pick: () => void change($, view.server, view.change, (done) => done.failed || upTwo($)) };
+      return shown(view.question, [], view.yesFirst ? [yes, no] : [no, yes]);
+    }
     case "offer": {
       const l = adminLook(view.server);
       const offices = l?.offices ?? [];
@@ -308,7 +361,7 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
   }
 }
 
-// Done, a confirmed change goes back past the repo or person it was about, to its list.
+// Done, a confirmed change goes back past the repo or person it was about, to its list; an added typed repo, to Add repo's choices.
 function upTwo($: Host): void {
   back($);
   back($);
@@ -335,6 +388,38 @@ function invite($: Host, server: string): void {
   });
 }
 
+// A typed repo, read as a checkout's remote is by dist/settings.js, then confirmed before it is added; one that names no repo is said, and the field stays.
+async function checkRepo($: Host, server: string, office: string, officeName: string): Promise<void> {
+  if (busy) return;
+  if (!typed.trim()) {
+    said = { text: NO_REPO_TEXT };
+    return redraw($);
+  }
+  busy = true;
+  said = { text: CHECKING_TEXT };
+  redraw($);
+  let read: { project?: { id: string }; error?: string };
+  try {
+    const cwd = await $.session.cwd();
+    const r = await $.process.run(["node", settingsScript($), "--session", await $.session.id(), "--cwd", cwd], { cwd, stdin: JSON.stringify({ repo: typed }), timeoutMs: 60000 });
+    read = JSON.parse(r.stdout) as typeof read;
+  } catch (err) {
+    read = { error: `The repo couldn't be read (${message(err)}).` };
+  }
+  busy = false;
+  if (!read.project) {
+    said = { text: read.error ?? NOT_READ_TEXT };
+    return redraw($);
+  }
+  said = null;
+  go($, { view: "confirm", server, change: { op: "add-repo", project: read.project.id, office }, question: offerQuestion(read.project.id, officeName), yes: ADD_LABEL, no: CANCEL_LABEL, yesFirst: true });
+}
+
+const NOT_READ_TEXT = "The repo couldn't be read: try again.";
+
+// An office's mark in the lists: the person's role there, or why there is none.
+const markOf = (l: OfficeLook) => (l.state !== "ok" ? l.state : l.admin ? "admin" : "member");
+
 function offerTitle(view: Extract<View, { view: "offer" }>): string {
   const offices = adminLook(view.server)?.offices ?? [];
   return offerQuestion(view.projects.map(repoLabel).join(", "), offices.length === 1 ? offices[0]!.name : (serverOf(view.server)?.label ?? "the office"));
@@ -349,12 +434,15 @@ async function rerun($: Host, then: Waiting): Promise<void> {
   }
 }
 
+// Whether the view shown has a field the prompt's typing goes into.
+const typing = () => stack !== null && (stack.at(-1)!.view === "invite" || stack.at(-1)!.view === "type-repo");
+
 /** A key at the prompt while the menu is open: whether the menu took it. */
 export function settingsKey($: Host, k: string): boolean {
   const drawn = settingsDrawn($);
   if (!drawn || !stack) return false;
   const n = drawn.items.length;
-  const inviting = stack.at(-1)!.view === "invite";
+  const inviting = typing();
   if (k === "up" || k === "down") cursor = (drawn.cursor + (k === "up" ? n - 1 : 1)) % n;
   else if (k === "return") drawn.items[drawn.cursor]!.pick();
   else if (k === "escape") stack = null;
@@ -366,13 +454,13 @@ export function settingsKey($: Host, k: string): boolean {
 }
 
 /**
- * An edit of the prompt box while the menu is open: in the invite view, what was typed or pasted goes
- * into the email, and the box stays empty; anywhere else, typing closes the menu and goes in as typed.
+ * An edit of the prompt box while the menu is open: in the invite view or Add repo's typed repo, what
+ * was typed or pasted goes into the field, and the box stays empty; anywhere else, typing closes the menu and goes in as typed.
  * The box as the hook leaves it, or null to let the edit go on.
  */
 export function settingsEdit($: Host, e: { inputText: string }): { text: string; cursor: number } | null {
   if (!stack || !e.inputText) return null;
-  if (stack.at(-1)!.view !== "invite") {
+  if (!typing()) {
     closeSettings($);
     return null;
   }
