@@ -32,6 +32,12 @@
 // take from the band's Take it, by a runner given `take`, for a session whose hooks module is
 // registered now.
 //
+// A change to an office's settings from the band's settings menu (isoplan-app#513) is taken only
+// with the key the runner gave that session's registered hooks module, in a `settings-key` line
+// down its own connection as it registered, which nothing else reads; a script the agent runs has
+// the worker's token but not that key, so it is refused, and the runner makes the change, by a
+// runner given `settingsChange`. A registration that takes the session over gets a key of its own.
+//
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
 
@@ -42,7 +48,7 @@ import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -88,6 +94,8 @@ export interface PipeServerOptions {
   reject?(id: string): Told;
   /** Hides the waiting handovers `ids` until `until` (ms) in every session, for the band's remind-me-later (isoplan-app#469): what the band says. */
   remindLater?(ids: string[], until: number): Told;
+  /** Makes a change to an office's settings for a session whose hooks module holds its key (isoplan-app#513): what the band says. */
+  settingsChange?(request: PipeSettingsChange): Promise<Told>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -132,6 +140,12 @@ const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject
 
 const isRemindLater = (m: Partial<PipeRemindLater>): m is PipeRemindLater =>
   m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
+
+const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChange =>
+  m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
+
+/** What a change without its session's settings key is told: the band's person makes it there. */
+export const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
@@ -191,7 +205,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
   const address = o.address ?? pipeAddress(o.claudeDir, platform);
   const token = newToken();
   const tokenBytes = Buffer.from(token);
-  const registered = new Map<string, Hooked & { socket: Socket }>();
+  const registered = new Map<string, Hooked & { socket: Socket; settingsKey: string }>();
   const sockets = new Set<Socket>();
   // By bytes: a token of as many characters, some of them not ASCII, is longer in bytes.
   const hasToken = (m: { token?: unknown }) => typeof m.token === "string" && Buffer.byteLength(m.token) === tokenBytes.length && timingSafeEqual(Buffer.from(m.token), tokenBytes);
@@ -199,7 +213,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
   const register = (socket: Socket, hello: PipeHello) => {
     let gone = () => {};
     const closed = new Promise<void>((resolve) => (gone = resolve));
-    const entry: Hooked & { socket: Socket } = {
+    const entry: Hooked & { socket: Socket; settingsKey: string } = {
       session: hello.session,
       cwd: hello.cwd,
       since: hello.since,
@@ -211,6 +225,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       version: hello.version,
       env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
       socket,
+      settingsKey: newToken(),
       closed,
       send: (line) => {
         writeLine(socket, line);
@@ -229,6 +244,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       return;
     }
     registered.set(hello.session, entry);
+    entry.send({ type: "settings-key", key: entry.settingsKey });
     if (current) current.send({ type: "superseded", reason: compareVersions(current.version, entry.version) < 0 ? "newer" : "window" });
     o.onChange(hello.session);
   };
@@ -314,6 +330,18 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
+  // Only with the key the session's registered hooks module was given, compared by bytes in constant time.
+  const settingsChange = async (socket: Socket, request: PipeSettingsChange, run: NonNullable<PipeServerOptions["settingsChange"]>) => {
+    const hooked = registered.get(request.session);
+    const held = hooked ? Buffer.from(hooked.settingsKey) : null;
+    const given = Buffer.from(request.key);
+    const keyed = !!held && held.length === given.length && timingSafeEqual(held, given);
+    o.log(`${request.session} asks to change settings at ${request.server} (${request.change.op})${keyed ? "" : ", without its band's key: refused"}`);
+    const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: KEYS_ONLY_TEXT, failed: true };
+    writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
+    socket.end();
+  };
+
   const close = async (socket: Socket, request: PipeClose) => {
     const closed = o.close ? await o.close(request.close, request.remove === true).catch((err: unknown) => (o.log(`couldn't close ${request.close}: ${String((err as Error)?.message ?? err)}`), false)) : false;
     writeLine(socket, { type: "closed", closed });
@@ -326,7 +354,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     let said = false;
     let greeted = false;
     readLines(socket, (value) => {
-      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake> & Partial<PipeReject> & Partial<PipeRemindLater> & Partial<PipeBuilderTool>;
+      const m = (value ?? {}) as Partial<PipeHello & PipeAsk> & Partial<PipeAskExpert> & Partial<PipeWake> & Partial<PipeStartSession> & Partial<PipeReport> & Partial<PipeNotices> & Partial<PipeTake> & Partial<PipeReject> & Partial<PipeRemindLater> & Partial<PipeBuilderTool> & Partial<PipeSettingsChange>;
       const hi = m as Partial<PipeHi>;
       if (!said && !greeted && hi.type === "hi" && typeof hi.nonce === "string" && hi.nonce.length <= 200) {
         greeted = true;
@@ -345,6 +373,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.take && isTake(m)) return void take(socket, m, o.take);
       if (o.reject && isReject(m)) return reject(socket, m, o.reject);
       if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
+      if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

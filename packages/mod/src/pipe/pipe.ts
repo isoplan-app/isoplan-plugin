@@ -33,6 +33,7 @@ import net, { type Socket } from "node:net";
 import path from "node:path";
 import type { Outcome } from "@isoplan/protocol";
 import type { ExpertTextCode } from "../ask/expert-text.js";
+import type { SettingsChange } from "../settings/office.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
 export interface PipeHello {
@@ -252,10 +253,28 @@ export interface PipeProof {
 export interface PipeAnswer {
   type: "answer";
   text: string;
+  /** A settings change's invite link (isoplan-app#516). */
+  link?: string;
   failed?: true;
   code?: ExpertTextCode;
   /** A wake that failed in a session the runner drives. */
   driven?: true;
+}
+
+/**
+ * A change to an office's settings from the settings menu in a session's band (isoplan-app#513):
+ * taken only with `key`, the one the runner gave that session's registered hooks module in its
+ * `settings-key` line, so only the band's person's own keys make it, never a script the agent runs.
+ */
+export interface PipeSettingsChange {
+  type: "settings-change";
+  v: 1;
+  token: string;
+  session: string;
+  key: string;
+  /** The office server's data-layer address, as config.json names it. */
+  server: string;
+  change: SettingsChange;
 }
 
 /** What the agent is told by an ask, as the runner works it out. */

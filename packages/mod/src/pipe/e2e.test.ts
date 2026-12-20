@@ -220,6 +220,8 @@ function hooksModule(claudeDir: string, repo: string, since = Date.now()) {
     claudeDir,
     hello: { session: "s1", cwd: repo, since, messages: true, experts: true, root: modDir, version: "0.12.0" },
     out: (line) => {
+      // The settings menu's key (isoplan-app#513) comes with every registration; pipe.test.ts checks it.
+      if (line.type === "settings-key") return;
       out.push(line);
       // As the hooks module marks the question it waits on, where the waits line says.
       if (line.type === "waits") fs.writeFileSync(path.join(line.dir, "toolu_q1.json"), JSON.stringify({ question: "toolu_q1", waiting: true }));

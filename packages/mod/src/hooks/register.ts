@@ -194,6 +194,11 @@
 // receiver rejected comes to one session alone, as a `handover-rejected` line
 // (runner/session-sharing.ts): a row in its band until its person dismisses it, and a note on its
 // lead's next tool result.
+//
+// The band also holds the settings menu (settings-menu.ts, isoplan-app#513), which /isoplan:settings,
+// /isoplan:menu, /isoplan:people and /isoplan:repos open from `command.run` hooks here, with no turn
+// of the agent's, drawn and driven as the handover menu is; one open closes the other. Before an
+// Isoplan command that needs the office to take this repo, an admin is offered to add it there (#515).
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
@@ -208,9 +213,10 @@ import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
-import { ARMED_HINT, BACK_LABEL, BAND_LABEL, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { ARMED_HINT, BACK_LABEL, BAND_LABEL, emailField, SETTINGS_OPENED_TEXT, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { closeSettings, offerBeforeCommand, openSettings, settingsDrawn, settingsEdit, settingsForgotten, settingsKey, settingsKeyCame, settingsOpen } from "./settings-menu.js";
 import { terminalDrawsLinks } from "./terminal-links.js";
-import type { Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
+import type { CommandRunInput, CommandRunResult, Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
 const RETRY_CAP_MS = 30000;
 // A run that stayed up this long was healthy: the next failure starts the backoff over.
@@ -422,6 +428,8 @@ export function register(on: On): void {
   // no 0 twice: Options, where a click reaches it.
   try {
     on("prompt.edit", async ($, e, next) => {
+      const kept = settingsEdit($, e);
+      if (kept) return kept;
       if (menu && e.inputText) {
         closeMenu($);
         return next(e);
@@ -434,9 +442,40 @@ export function register(on: On): void {
       return next(e);
     });
     // While the menu is open the prompt's arrows, Enter and Escape are its: the box is empty then.
-    on("ui.key", ($, e, next) => (menu && e.component === "Prompt" && !e.ctrl && !e.meta && menuKey($, e.key) ? {} : next(e)));
+    on("ui.key", ($, e, next) => (e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : menu && menuKey($, e.key)) ? {} : next(e)));
   } catch {
     // Options alone opens the menu.
+  }
+
+  // The settings menu's commands (isoplan-app#513): answered here, with no turn of the agent's, by
+  // opening the menu in the band. commands/*.md holds each, so it is /isoplan:<name> and lists with
+  // the plugin's others; their text runs only in a build without this event. /isoplan:repos runs its
+  // own check, then opens Repos. Before an Isoplan command that needs the office to take this repo,
+  // an admin is offered to add it there, and the command runs again once it is; a member is told whom to ask (#515).
+  try {
+    const opens = (section: "home" | "repos" | "people") => ($: Host): CommandRunResult => {
+      menu = null;
+      openSettings($, section);
+      return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
+    };
+    const offered = async ($: Host, e: CommandRunInput): Promise<CommandRunResult | null> => {
+      const said = await offerBeforeCommand($, e.command, e.args);
+      if (!said) return null;
+      menu = null;
+      return { ...said, isTextDisplayOnly: true };
+    };
+    on("command.run", { command: "isoplan:settings" }, opens("home")).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:menu" }, opens("home")).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:people" }, opens("people")).catch(($, e, next) => next(e));
+    on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
+      const said = await offered($, e);
+      if (said) return said;
+      opens("repos")($);
+      return next(e);
+    }).catch(($, e, next) => next(e));
+    for (const command of ["isoplan:handover", "isoplan:review-expert-suggestion"]) on("command.run", { command }, async ($, e, next) => (await offered($, e)) ?? next(e)).catch(($, e, next) => next(e));
+  } catch {
+    // The commands' own text says to change settings on the floor.
   }
 
   // A change of theme in /config: the band's blue follows it. A build without the event refuses it.
@@ -756,6 +795,7 @@ async function run($: Host): Promise<void> {
       zeroArmed = null;
       zeroAt = null;
       menu = null;
+      settingsForgotten();
       for (const wait of remindedLater.values()) wait.cancel();
       remindedLater.clear();
       shownTake = null;
@@ -898,6 +938,9 @@ function handle($: Host, text: string): void {
       break;
     case "title-ask":
       writeTitle($, line);
+      break;
+    case "settings-key":
+      settingsKeyCame(line.key);
       break;
     case "log":
       $.ui.log("isoplan: " + line.text, { to: "debug" });
@@ -1154,7 +1197,8 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   const waiting = waitingNow();
   if (waiting.some((w) => w.here)) checkFresh($);
   const rows = bandRows({ known: noticesKnown, held: runnerHeld, turned: fresh !== true, waiting, rejected: [...rejections.values()] });
-  if (e.props.hasSurvey || !rows.length) return next(e);
+  const settings = settingsDrawn($);
+  if (e.props.hasSurvey || (!rows.length && !settings)) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const clicks = e.surface !== "terminal" || e.viewport?.isFullscreen === true;
   const between = () => Text({ children: [" · "] });
@@ -1173,6 +1217,19 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
     [...rejections.values()].map((row) =>
       Box({ key: `rejected-${row.id}`, flexDirection: "row", flexWrap: "wrap", children: [Text({ children: [rejectionWords(row)] }), ...(ok && clicks ? [between(), Button({ key: `ok-${row.id}`, label: OK_LABEL, onPress: () => dismiss($) })] : [])] }),
     );
+  // The settings menu (settings-menu.ts), drawn as the handover menu is, in its place while open.
+  const choiceRows = (items: { label: string; pick(): void }[], cursor: number) =>
+    items.map((item, i) =>
+      line(`settings-row-${i}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({ key: `settings-${i}`, label: item.label, plain: true, children: [Text({ bold: i === cursor, children: [item.label] })], onPress: () => item.pick() })]),
+    );
+  if (settings) {
+    const typing = settings.typing === null ? [] : [Text({ children: [emailField(settings.typing)] })];
+    const said = settings.said === null ? [] : [Text({ children: [settings.said] })];
+    // An invite's link as its address, to copy as the floor's is.
+    const link = settings.link === null ? [] : [Text({ children: [settings.link] })];
+    const keys = e.surface === "terminal" ? [Text({ dimColor: true, children: [settings.keys] })] : [];
+    return fit([Text({ children: [settings.title] }), ...settings.detail.map((d) => Text({ dimColor: true, children: [d] })), ...typing, ...said, ...link, ...choiceRows(settings.items, settings.cursor), ...keys]);
+  }
   const open = menuNow();
   if (open) {
     const { list, w, at, items, cursor } = open;
@@ -1257,6 +1314,7 @@ function menuNow() {
 }
 
 function openMenu($: Host): void {
+  if (settingsOpen()) closeSettings($);
   zeroArmed?.cancel();
   zeroArmed = null;
   zeroAt = null;

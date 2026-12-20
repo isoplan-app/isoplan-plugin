@@ -12076,6 +12076,24 @@ function machineIdOf(file, writeLock, pid = process.pid, isAlive = alive) {
 		};
 	});
 }
+/**
+* Keeps an access token renewed with `used` outside createPairing (/isoplan:repos, src/repos), as
+* its renewal does: only while the entry still holds that credential. The server keeps a few live
+* tokens per pairing, the newest, so one renewed and not kept would push out the one sessions use.
+*/
+function keepToken({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, used, token, tokenExpires) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		const entry = pairingEntry(all, server, account);
+		return {
+			write: entry?.credential === used ? withPairingEntry(all, server, account, {
+				...entry,
+				token,
+				tokenExpires
+			}, legacy) : null,
+			result: void 0
+		};
+	});
+}
 const page = (worked, text) => `<!doctype html><meta charset="utf-8"><title>Isoplan: ${worked ? "paired" : "not paired"}</title><p style="font:16px system-ui;margin:3em auto;max-width:30em">${text}</p>`;
 const HTML = {
 	"content-type": "text/html; charset=utf-8",
@@ -13464,6 +13482,112 @@ function pathOf(facts, agent, key) {
 	if (!latest) return null;
 	return latest.project ? `${latest.project.name}/${latest.file}` : latest.file;
 }
+//#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
+const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
+const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
+const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
+//#endregion
+//#region src/repos/repos.ts
+/**
+* This machine's pairing with `place.server`: undefined with none (an office that signs nobody in),
+* null when the office says the pairing has ended; throws when the office can't renew the token.
+*/
+function commandPairing(place, log, post = postJson, now = Date.now) {
+	return {
+		async token() {
+			const entry = pairingEntry(await readPairing(place.file), place.server, place.account);
+			if (!entry?.credential) return void 0;
+			if (entry.token && (entry.tokenExpires ?? 0) - 3e5 > now()) return entry.token;
+			const answer = await post(httpUrl(place.server, "/token"), { credential: entry.credential });
+			if (answer.status === 401) return null;
+			if (answer.status !== 200 || typeof answer.body.token !== "string") throw new Error(`the office answered ${answer.status} when renewing this machine's token`);
+			const expires = Date.parse(String(answer.body.expires));
+			await keepToken(place, entry.credential, answer.body.token, Number.isFinite(expires) ? expires : now()).catch((err) => log(`couldn't keep the renewed token for ${place.server}: ${String(err?.message ?? err)}`));
+			return answer.body.token;
+		},
+		refused: async () => {},
+		close: async () => {}
+	};
+}
+//#endregion
+//#region src/settings/office.ts
+const TOO_OLD_TEXT = "This office is too old to change its settings from here: change them on the floor, or update the office.";
+const NOT_PAIRED_TEXT = "This computer isn't connected to the office: press Connect Claude Code on the floor first.";
+const UNREACHABLE_TEXT = "Couldn't reach the office: try again in a moment.";
+async function call(fetcher, server, pairing, method, path, body) {
+	try {
+		const token = await pairing.token();
+		if (token === null) return "not-paired";
+		const answer = await fetcher(httpUrl(server, path), {
+			method,
+			headers: {
+				...token ? { authorization: `Bearer ${token}` } : {},
+				...body ? { "content-type": "application/json" } : {}
+			},
+			...body ? { body: JSON.stringify(body) } : {}
+		});
+		const parsed = await answer.json().catch(() => ({}));
+		return {
+			status: answer.status,
+			body: parsed && typeof parsed === "object" ? parsed : {}
+		};
+	} catch {
+		return "unreachable";
+	}
+}
+const ROUTES = {
+	"add-repo": "/repos/approve",
+	"remove-repo": "/repos/remove",
+	invite: "/people/invite",
+	revoke: "/people/revoke",
+	"remove-person": "/people/remove"
+};
+/** Makes `change` at `server`, as the person the machine is paired to. The runner's alone to call. */
+async function changeAt(server, pairing, change, fetcher = fetch) {
+	const { op, ...body } = change;
+	const answer = await call(fetcher, server, pairing, "POST", ROUTES[op], body);
+	if (answer === "not-paired") return {
+		text: NOT_PAIRED_TEXT,
+		failed: true
+	};
+	if (answer === "unreachable") return {
+		text: UNREACHABLE_TEXT,
+		failed: true
+	};
+	if (answer.status === 404 && typeof answer.body.message === "string") return {
+		text: TOO_OLD_TEXT,
+		failed: true
+	};
+	if (answer.status !== 200) return {
+		text: typeof answer.body.error === "string" ? sentence(answer.body.error) : `The office answered ${answer.status}.`,
+		failed: true
+	};
+	switch (change.op) {
+		case "add-repo": return { text: `Added ${change.project}.` };
+		case "remove-repo": return { text: `Took ${change.project} out.` };
+		case "invite": return {
+			text: `Invite link for ${change.email}. Send it to them:`,
+			link: String(answer.body.link)
+		};
+		case "revoke": return { text: `Revoked ${change.email}.` };
+		case "remove-person": return { text: `Removed ${change.email}.` };
+	}
+}
+const sentence = (words) => {
+	const s = words.trim();
+	return (s.charAt(0).toUpperCase() + s.slice(1)).replace(/([^.!?])$/, "$1.");
+};
 //#endregion
 //#region src/runner/approved-list-cue.ts
 /** Asks `approved`'s office for its list now when `message` may follow a save of its repos. */
@@ -17450,21 +17574,6 @@ function parse$3(text) {
 	return null;
 }
 const wait$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-//#endregion
-//#region src/lead/text.ts
-/** The office's floor, by its data-layer address: its http address, with `/`. */
-function floorUrl(server) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
-	url.search = "";
-	url.hash = "";
-	return url.toString();
-}
-const startedText = (a) => `Started session ${a.session} for task ${a.task}${a.attempt ? ` (attempt ${a.attempt})` : ""}. It works headless on this computer, in a worktree of its own, and shows on the floor as started by this session. When you have nothing else to do, end your turn: its messages reach you through Isoplan.`;
-const waitingText = (a) => `Task ${a.task} waits: this session has ${a.running} sessions running, as many as its person allows at once (${a.cap}), and Isoplan starts it once one of them settles, then tells you. If you need more running at once, ask your person first with gate, saying how many and why.`;
-const refusedText = (a) => `${a.task ? `Task ${a.task}: ` : ""}no session was started. ${a.instead}`;
-const unreachableText = (words) => `No session was started: Isoplan couldn't reach the office (${words}). Carry on with the work yourself, or try again later.`;
 //#endregion
 //#region src/runner/take-in-session.ts
 /** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
@@ -39722,6 +39831,9 @@ const isNotices = (m) => m.type === "notices" && typeof m.session === "string" &
 const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 const isReject = (m) => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 const isRemindLater = (m) => m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
+const isSettingsChange = (m) => m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
+/** What a change without its session's settings key is told: the band's person makes it there. */
+const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
@@ -39752,6 +39864,7 @@ async function createPipeServer(o) {
 			version: hello.version,
 			env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
 			socket,
+			settingsKey: newToken(),
 			closed,
 			send: (line) => {
 				writeLine(socket, line);
@@ -39773,6 +39886,10 @@ async function createPipeServer(o) {
 			return;
 		}
 		registered.set(hello.session, entry);
+		entry.send({
+			type: "settings-key",
+			key: entry.settingsKey
+		});
 		if (current) current.send({
 			type: "superseded",
 			reason: compareVersions(current.version, entry.version) < 0 ? "newer" : "window"
@@ -39912,6 +40029,25 @@ async function createPipeServer(o) {
 		});
 		socket.end();
 	};
+	const settingsChange = async (socket, request, run) => {
+		const hooked = registered.get(request.session);
+		const held = hooked ? Buffer.from(hooked.settingsKey) : null;
+		const given = Buffer.from(request.key);
+		const keyed = !!held && held.length === given.length && timingSafeEqual(held, given);
+		o.log(`${request.session} asks to change settings at ${request.server} (${request.change.op})${keyed ? "" : ", without its band's key: refused"}`);
+		const told = keyed ? await run(request).catch((err) => ({
+			text: `The change couldn't be made: ${String(err?.message ?? err)}`,
+			failed: true
+		})) : {
+			text: KEYS_ONLY_TEXT,
+			failed: true
+		};
+		writeLine(socket, {
+			type: "answer",
+			...told
+		});
+		socket.end();
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -39947,6 +40083,7 @@ async function createPipeServer(o) {
 			if (o.take && isTake(m)) return void take(socket, m, o.take);
 			if (o.reject && isReject(m)) return reject(socket, m, o.reject);
 			if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
+			if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -40551,6 +40688,23 @@ async function worker() {
 				text: sent === "unreachable" ? "The handover couldn't be rejected: Isoplan can't reach its office right now. Try again in a moment, or reject it on its page." : "This handover isn't waiting for you any more.",
 				failed: true
 			};
+		},
+		settingsChange: async (request) => {
+			const office = answering.find((o) => o.server === request.server);
+			if (!office) return {
+				text: "That office isn't set up on this computer any more.",
+				failed: true
+			};
+			const pairing = commandPairing({
+				file: pairingPath(claudeDir),
+				writeLock: pairingWriteLockPath(claudeDir),
+				server: office.server,
+				account: account.id,
+				legacy: !!office.legacy
+			}, log);
+			const done = await changeAt(office.server, pairing, request.change);
+			log(`settings change at ${office.server} (${request.change.op}) from the band of ${request.session}${done.failed ? ` failed: ${done.text}` : ""}`);
+			return done;
 		},
 		remindLater: (ids, until) => sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : {
 			text: "These handovers aren't waiting for you any more.",

@@ -176,6 +176,18 @@ export interface TurnCompleteInput {
   agentId?: string;
 }
 
+/** A slash command about to run, as the person typed it (`isoplan:settings`, the plugin's name before it). Not in every Claude Code build. */
+export interface CommandRunInput {
+  command: string;
+  args: string;
+}
+
+/** A command's output: a hook that answers without `next` runs no command, and its `text` shows as the output; `isTextDisplayOnly` keeps it from the model. */
+export interface CommandRunResult {
+  text?: string;
+  isTextDisplayOnly?: true;
+}
+
 type Hook<E, R> = ($: Host, e: E, next: (e: E) => Promise<R>) => R | Promise<R>;
 
 interface Registration<E, R> {
@@ -193,5 +205,7 @@ export interface On {
   (event: "prompt.edit", hook: Hook<PromptEditInput, PromptEditResult>): Registration<PromptEditInput, PromptEditResult>;
   /** `{}` takes the key; `next(e)` lets it go on. */
   (event: "ui.key", hook: Hook<UiKeyInput, Record<string, never>>): Registration<UiKeyInput, Record<string, never>>;
+  /** A hook on `{ command }` alone hears that command. */
+  (event: "command.run", matcher: { command: string }, hook: Hook<CommandRunInput, CommandRunResult>): Registration<CommandRunInput, CommandRunResult>;
   (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }
