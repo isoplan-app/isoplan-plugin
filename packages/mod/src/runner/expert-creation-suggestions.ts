@@ -119,6 +119,12 @@
 //   it comes the message counts nothing, and each later pass asks again, so a check that couldn't
 //   run is tried again. Its word is kept in expert-creation-suggestions.json (at most
 //   MAX_VERDICTS), so a runner started again never checks a message twice.
+// - All of it is off unless runner.json's `expertCreationSuggestions.enabled` turns it on (off by
+//   default, isoplan-app#487): off, no session's pass is drafted from, no correction check runs, an
+//   office-wide draft is answered `no-draft` at once, no suggestion waiting to go is sent, and no
+//   session is told of one, so neither its status line nor its transcript says one. A suggestion
+//   already open stays open in its office and in the session's file, for
+//   /isoplan:review-expert-suggestion, and an expert created from one is still made and said ready.
 
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -152,6 +158,8 @@ import type { Draft, DraftInput, ExpertCreationSuggestionModelCallSettings } fro
 
 /** runner.json's `expertCreationSuggestions`. */
 export interface ExpertCreationSuggestionSettings extends ExpertCreationSuggestionModelCallSettings {
+  /** Whether suggestions are made at all: off, nothing is drafted, checked, sent or shown (see the top of this file). */
+  enabled: boolean;
   /** How many times a file must have been read again, each a reading in another turn or another session, for an area of it to pass. */
   readAgain: number;
   /** How many searches in a folder itself, the folders inside it aside, make it pass. */
@@ -493,7 +501,8 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
   const waiting: { bare: string; key: string; text: string; reply: string | null }[] = [];
   const checked: number[] = [];
   let checking = false;
-  // runner.json's correctionCheck, as last read.
+  // runner.json's enabled, and its correctionCheck while enabled, as last read.
+  let on = false;
   let checkOn = false;
   let checkTimer: ReturnType<typeof setTimeout> | null = null;
   let saving: Promise<void> = Promise.resolve();
@@ -501,7 +510,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
   // Read again at most every SETTINGS_MS: every session's pass looks at them.
   let read: { at: number; settings: Promise<ExpertCreationSuggestionSettings> } | null = null;
   const settings = () => {
-    if (!read || now() - read.at > SETTINGS_MS) read = { at: now(), settings: o.settings().then((s) => ((checkOn = s.expertCreationSuggestions.correctionCheck === true), s.expertCreationSuggestions)) };
+    if (!read || now() - read.at > SETTINGS_MS) read = { at: now(), settings: o.settings().then((s) => ((on = s.expertCreationSuggestions.enabled === true), (checkOn = on && s.expertCreationSuggestions.correctionCheck === true), s.expertCreationSuggestions)) };
     const mine = read;
     return mine.settings.catch((err: unknown) => (read === mine && (read = null), Promise.reject(err)));
   };
@@ -554,7 +563,8 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
     }
     let changed = false;
     for (const r of saved.expertCreationSuggestions) {
-      if (r.offices[office.server] !== "pending") continue;
+      // Off, a suggestion waiting to go waits on, until runner.json turns them on or rememberDays forgets it.
+      if (!on || r.offices[office.server] !== "pending") continue;
       if (isDismissed(st.dismissals, r.project.id, r.folder, now())) {
         r.offices[office.server] = "ended";
         changed = true;
@@ -581,7 +591,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       keeping.delete(k);
       if (closed || r.offices[server] !== "sent") return;
       r.offices[server] = "open";
-      tell(r, lineOf(r, server));
+      if (on) tell(r, lineOf(r, server));
       writeSessionFile(r.bare);
       void save();
     }, keptMs);
@@ -731,6 +741,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
     const window = windowOf(s);
     const at = now();
     forget(t, at);
+    if (!t.enabled) return;
     const best = (await readAgain(s, index, window, t, at)) ?? (await searchedAgain(s, index, window, t, at));
     if (!best) return;
     const { project, folder, area, why, repetition, checkout } = best;
@@ -826,14 +837,14 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       // Whatever stops the draft, the office is answered at once rather than left waiting for it.
       let message: ExpertCreationSuggestionMessage | null = null;
       try {
+        const t = await settings();
         const s = m.sessions.map((id) => latest.get(id)?.get(server)).find((x) => !!x);
         const area = s?.areas.find((a) => a.folder === m.folder && (a.project ?? s.project).id.toLowerCase() === project);
         const own = !!s && s.project.id.toLowerCase() === project && !area?.project;
         const checkout = own ? s!.checkout : await o.checkout(index, m.project).catch(() => null);
         const said = s ? await s.said(own ? null : m.project.id, m.folder).catch(() => []) : [];
         const why = area && s ? signalsOf(area, windowOf(s)) : { share: 0, tokens: 0, minutes: 0, corrections: 0 };
-        const t = await settings();
-        const unfit = checkout ? await whyNotOneExpertsArea(project, m.folder, checkout, t) : null;
+        const unfit = !t.enabled ? "expert creation suggestions are off in runner.json" : checkout ? await whyNotOneExpertsArea(project, m.folder, checkout, t) : null;
         if (unfit) say(`no office-wide expert is suggested on ${m.folder} of ${m.project.name} (${m.request}): ${unfit}`);
         else message = await drafted({ id: m.request, scope: "office", session: m.sessions[0]!, project: m.project, folder: m.folder, checkout, said, why }, t);
       } catch (err) {
@@ -1039,7 +1050,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
     try {
       const t = await settings();
       // Off, nothing is checked, and the messages waiting count nothing.
-      if (!t.correctionCheck) return void (waiting.length = 0);
+      if (!t.enabled || !t.correctionCheck) return void (waiting.length = 0);
       const at = now();
       while (checked.length && at - checked[0]! >= HOUR_MS) checked.shift();
       if (checked.length >= t.checksPerHour) {
@@ -1140,7 +1151,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       // refused somewhere still goes.
       const may = names(s);
       let added = false;
-      for (const r of saved.expertCreationSuggestions) {
+      for (const r of on ? saved.expertCreationSuggestions : []) {
         if (r.session !== s.session || r.scope !== "session" || r.offices[s.server] !== undefined || !may.has(r.project.id.toLowerCase()) || Object.values(r.offices).includes("ended") || retryable(r, now())) continue;
         r.offices[s.server] = "pending";
         added = true;
@@ -1194,7 +1205,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       if (!hooks) return;
       for (const r of saved.expertCreationSuggestions) {
         if (r.bare !== bare) continue;
-        for (const [server, state] of Object.entries(r.offices)) if (state === "open") hooks.send(lineOf(r, server));
+        if (on) for (const [server, state] of Object.entries(r.offices)) if (state === "open") hooks.send(lineOf(r, server));
         tellReady(r);
       }
     },

@@ -14,7 +14,9 @@ import type { Draft, DraftInput } from "./expert-creation-suggestion-model-calls
 import { cloneUrls } from "./project-checkout-for-expert.js";
 import { areaTokens, createExpertCreationSuggestions, EXCERPT_CHARS, EXPERT_CREATION_LIMIT_MS, folderExcerpts, folderFiles, ownSearches, passed, repeated, RETRY_MS, reviewUrl, signalsOf, type ExpertCreationSuggestionSettings, type ExpertCreationSuggestionsOptions } from "./expert-creation-suggestions.js";
 
-const SETTINGS: ExpertCreationSuggestionSettings = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")).expertCreationSuggestions;
+const RUNNER_JSON: ExpertCreationSuggestionSettings = JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")).expertCreationSuggestions;
+// Suggestions turned on, as runner.json doesn't by default.
+const SETTINGS: ExpertCreationSuggestionSettings = { ...RUNNER_JSON, enabled: true };
 // The correction check turned on, as runner.json doesn't by default.
 const CHECKING: ExpertCreationSuggestionSettings = { ...SETTINGS, correctionCheck: true };
 const A = "ws://127.0.0.1:4747/data-layer";
@@ -928,6 +930,21 @@ test("corrected: the correction check is off unless runner.json turns it on: no 
   expect(h.expertCreationSuggestions.corrected("s1", "k1", "no, the other file", null)).toBe(null);
   await sleep(30);
   expect(asked).toEqual([]);
+});
+
+test("off, as runner.json has it by default: no session's pass is drafted from or suggested, no correction is checked, nothing reaches the session's hooks, and an office-wide draft is answered no-draft at once", async () => {
+  expect(RUNNER_JSON.enabled).toBe(false);
+  const asked: string[] = [];
+  const h = await harness({ settings: async () => ({ expertCreationSuggestions: { ...CHECKING, enabled: false } }), corrects: async (text) => (asked.push(text), true) });
+  h.expertCreationSuggestions.take(0, dismissals());
+  h.expertCreationSuggestions.seen(h.seen([searched("src/parser", 35000)], { readings: [reading("src/parser/parse.ts", 4, 50000)] }));
+  expect(h.expertCreationSuggestions.corrected("s1", "k1", "no, the other file", null)).toBe(null);
+  h.expertCreationSuggestions.take(0, draftOfficeWideExpertCreationSuggestion("office-1", "src/parser", ["claude-code:s1"]));
+  await until(() => h.sent.some((s) => s.message.type === "expert-creation-suggestion-ended"));
+  expect(h.sent).toEqual([{ server: A, message: { type: "expert-creation-suggestion-ended", v: PROTOCOL_VERSION, id: "office-1", why: "no-draft" } }]);
+  await sleep(50);
+  expect([h.drafts, asked, h.sentExpertCreationSuggestions(), h.lines]).toEqual([[], [], [], []]);
+  expect(h.expertCreationSuggestions.idle()).toBe(true);
 });
 
 test("corrected: with the check on, its word is kept in expert-creation-suggestions.json, so a runner started again never checks that message again", async () => {
