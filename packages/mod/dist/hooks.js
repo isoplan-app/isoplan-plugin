@@ -1388,33 +1388,61 @@ function register(on) {
 		on("ui.key", ($, e, next) => e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : menu && menuKey($, e.key)) ? {} : next(e));
 	} catch {}
 	try {
-		const opens = (section) => ($) => {
+		on("command.run", { command: "isoplan:settings" }, ($) => {
 			menu = null;
-			openSettings($, section);
+			openSettings($, "home");
 			return {
 				text: SETTINGS_OPENED_TEXT,
 				isTextDisplayOnly: true
 			};
-		};
-		const offered = async ($, e) => {
+		}).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:menu" }, ($) => {
+			menu = null;
+			openSettings($, "home");
+			return {
+				text: SETTINGS_OPENED_TEXT,
+				isTextDisplayOnly: true
+			};
+		}).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:people" }, ($) => {
+			menu = null;
+			openSettings($, "people");
+			return {
+				text: SETTINGS_OPENED_TEXT,
+				isTextDisplayOnly: true
+			};
+		}).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
 			const said = await offerBeforeCommand($, e.command, e.args);
-			if (!said) return null;
+			if (said) {
+				menu = null;
+				return {
+					...said,
+					isTextDisplayOnly: true
+				};
+			}
+			menu = null;
+			openSettings($, "repos");
+			return next(e);
+		}).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:handover" }, async ($, e, next) => {
+			const said = await offerBeforeCommand($, e.command, e.args);
+			if (!said) return next(e);
 			menu = null;
 			return {
 				...said,
 				isTextDisplayOnly: true
 			};
-		};
-		on("command.run", { command: "isoplan:settings" }, opens("home")).catch(($, e, next) => next(e));
-		on("command.run", { command: "isoplan:menu" }, opens("home")).catch(($, e, next) => next(e));
-		on("command.run", { command: "isoplan:people" }, opens("people")).catch(($, e, next) => next(e));
-		on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
-			const said = await offered($, e);
-			if (said) return said;
-			opens("repos")($);
-			return next(e);
 		}).catch(($, e, next) => next(e));
-		for (const command of ["isoplan:handover", "isoplan:review-expert-suggestion"]) on("command.run", { command }, async ($, e, next) => await offered($, e) ?? next(e)).catch(($, e, next) => next(e));
+		on("command.run", { command: "isoplan:review-expert-suggestion" }, async ($, e, next) => {
+			const said = await offerBeforeCommand($, e.command, e.args);
+			if (!said) return next(e);
+			menu = null;
+			return {
+				...said,
+				isTextDisplayOnly: true
+			};
+		}).catch(($, e, next) => next(e));
 	} catch {}
 	try {
 		on("config.set", async ($, e, next) => {
