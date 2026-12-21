@@ -24,7 +24,7 @@
 
 import { CONNECT_GUIDE_URL, NOT_CONNECTED_SENTENCE, START_URL } from "../connect/not-connected.js";
 import type { ChangeDone, OfficeLook, SettingsChange, SettingsPerson } from "../settings/office.js";
-import { TOO_OLD_TEXT } from "../settings/office.js";
+import { tooOldText } from "../settings/office.js";
 import type { SettingsLook } from "../settings/main.js";
 import {
   ADD_LABEL,
@@ -279,7 +279,7 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
       const s = serverOf(view.server);
       if (!s) return shown(SETTINGS_TITLE, [], []);
       const l = s.look;
-      if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : TOO_OLD_TEXT], []);
+      if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : tooOldText(s.server)], []);
       if (!l.admin) return shown(s.label, [needsAdminText(s.label, l.admins, false)], []);
       const items: SettingsItem[] = [{ label: REPOS_LABEL, pick: () => go($, { view: "repos", server: s.server }) }];
       if (l.people) items.push({ label: PEOPLE_LABEL, pick: () => go($, { view: "people", server: s.server }) });

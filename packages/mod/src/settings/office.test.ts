@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Pairing } from "../data-layer/pairing.js";
-import { changeAt, lookAt, TOO_OLD_TEXT, type Fetch } from "./office.js";
+import { changeAt, lookAt, tooOldText, type Fetch } from "./office.js";
 
 const OFFICE = "wss://office.example/data-layer";
 const pairing: Pairing = { token: async () => "t0ken", refused: async () => {}, close: async () => {} };
@@ -19,7 +19,12 @@ function office(routes: Record<string, [number, unknown]>) {
 test("settings: an office from before the settings routes reads as too old, and a change there says so plainly (isoplan-app#513)", async () => {
   const old = office({});
   expect(await lookAt(OFFICE, pairing, old.fetcher)).toEqual({ state: "too-old" });
-  expect(await changeAt(OFFICE, pairing, { op: "invite", email: "kim@team.com" }, old.fetcher)).toEqual({ text: TOO_OLD_TEXT, failed: true });
+  expect(await changeAt(OFFICE, pairing, { op: "invite", email: "kim@team.com" }, old.fetcher)).toEqual({ text: tooOldText(OFFICE), failed: true });
+});
+
+test("settings: a self-hosted office too old for the band is to be updated; a hosted one, which its admin can't update, points at its own page (isoplan-app#526)", () => {
+  expect(tooOldText("wss://office.example/data-layer")).toBe("This office is too old to change its settings from here: change them on the floor, or update the office.");
+  expect(tooOldText("wss://acme.isoplan.app/data-layer")).toBe("This office can't change its settings from here yet: change them on its Isoplan page, https://acme.isoplan.app/, for now.");
 });
 
 test("settings: a member is told whom to ask, and asks for nothing more; an admin gets the offices and the people, with the machine's token; no look sends a repo's id (isoplan-app#513, ADR 0004)", async () => {

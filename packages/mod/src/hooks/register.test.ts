@@ -738,8 +738,8 @@ test("hooks: a pairing link is in the status line while it waits, and in the tra
   ]);
   // A new link ten minutes on goes to the status line, not the transcript again; another office's goes there too.
   expect(h.logged).toEqual([
-    "Isoplan: to report to wss://office.team.example/data-layer, pair this machine: click https://office.team.example/#pair=r1 on this computer and approve it in the office.",
-    "Isoplan: to report to ws://127.0.0.1:4747/data-layer, pair this machine: click http://127.0.0.1:4747/#pair=d1 on this computer and approve it in the office.",
+    "To report to wss://office.team.example/data-layer, pair this machine: click https://office.team.example/#pair=r1 on this computer and approve it in the office.",
+    "To report to ws://127.0.0.1:4747/data-layer, pair this machine: click http://127.0.0.1:4747/#pair=d1 on this computer and approve it in the office.",
   ]);
 });
 

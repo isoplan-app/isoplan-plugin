@@ -3,7 +3,7 @@
 // may hold none of the work. The hand-over goes from the checkout of the newest file the session's
 // lead edited (Edit, Write or NotebookEdit, by its transcript) in the folder's own repo, when that is
 // another worktree of it. Edits outside the repo are passed over, since the agent writes the brief
-// itself, under Claude's config folder, between prepare and hand-over. With no such edit, or the
+// itself, in the system's temp folder (out-dir.ts), between prepare and hand-over. With no such edit, or the
 // folder in no repo, it is the session's folder, as before. Subagents' edits don't count: one in a
 // worktree of its own works on that worktree's branch, which isn't the session's work to hand over.
 

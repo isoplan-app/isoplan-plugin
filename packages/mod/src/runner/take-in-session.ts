@@ -13,7 +13,8 @@
 // It refuses a code or session of the wrong shape, a code no office says waits for this person, a
 // session whose Claude Code can't take a turn from a plugin, a session that has had a turn already (its
 // transcript says so, whatever its hooks module remembers: the take would land in other work), and a folder where a repo the handover
-// checks out has uncommitted changes to tracked files, so the page can say why. The take itself
+// checks out has uncommitted changes to tracked files, unless another session works in it and the take
+// goes in a worktree beside it (handoff/in-use.ts), so the page can say why. The take itself
 // checks the rest.
 
 import { createHmac, randomUUID } from "node:crypto";
@@ -48,8 +49,8 @@ export interface TakeInSessionOptions {
   isWaiting(code: string): boolean;
   /** Whether the session's transcript has had a turn (session.ts transcriptHasTurns). */
   hasTurns(session: string, cwd: string): Promise<boolean>;
-  /** Why the handover with take code `code` shouldn't be taken in the folder (handoff/take.ts uncommittedFor), or null. */
-  uncommitted(cwd: string, code: string): Promise<string | null>;
+  /** Why the handover with take code `code` shouldn't be taken in session `session`'s folder (handoff/take.ts uncommittedFor), or null; null too when the take will work beside it (handoff/in-use.ts). */
+  uncommitted(cwd: string, code: string, session: string): Promise<string | null>;
   log(text: string): void;
   /** How long the hooks module has to say, in ms. */
   waitMs?: number;
@@ -75,7 +76,7 @@ export function createTakeInSession(o: TakeInSessionOptions): (session: string, 
     if (!hooked.messages) return { problem: `${NOT_TAKEN["no-submit"]}: type ${command} in it.` };
     if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
     if (await o.hasTurns(session, hooked.cwd)) return { problem: HAD_TURNS };
-    const uncommitted = await o.uncommitted(hooked.cwd, code);
+    const uncommitted = await o.uncommitted(hooked.cwd, code, session);
     if (uncommitted) return { problem: uncommitted };
     const file = path.join(o.dir, `${randomUUID()}.json`);
     await fs.mkdir(o.dir, { recursive: true });

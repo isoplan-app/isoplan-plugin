@@ -11,41 +11,47 @@ import { MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import { approvedPath } from "../data-layer/approved-file.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
-import { remoteAndClone } from "./fixture.js";
+import { git, remoteAndClone } from "./fixture.js";
+import { outRoot } from "./out-dir.js";
 
-function handOver(claudeDir: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [path.join(modDir, "dist", "handoff.js"), "hand-over", ...args], { cwd: tempRoot(), env: { ...process.env, CLAUDE_CONFIG_DIR: claudeDir, CLAUDE_PROJECT_DIR: "" }, encoding: "utf8", windowsHide: true });
+/** The environment the script runs in: a throwaway config folder and temp folder. */
+const envOf = (p: { claudeDir: string; tmp: string }) => ({ ...process.env, CLAUDE_CONFIG_DIR: p.claudeDir, CLAUDE_PROJECT_DIR: "", TEMP: p.tmp, TMP: p.tmp, TMPDIR: p.tmp });
+
+function handOver(p: { claudeDir: string; tmp: string }, ...args: string[]) {
+  const r = spawnSync(process.execPath, [path.join(modDir, "dist", "handoff.js"), "hand-over", ...args], { cwd: tempRoot(), env: envOf(p), encoding: "utf8", windowsHide: true });
   return { code: r.status, out: r.stdout.trim() };
 }
 
-/** A prepare's folder for `id`, with its brief written. */
+/** A prepare's folder for `id`, in the temp folder (out-dir.ts), with its brief written. */
 function prepared(id: string) {
-  const claudeDir = path.join(tempRoot(), "claude");
-  const folder = path.join(claudeDir, "isoplan", "handoffs", "out", id);
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const tmp = path.join(root, "tmp");
+  const folder = path.join(outRoot(tmp), id);
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, "brief.md"), "Title: Docs pages\nSummary: Write the docs pages.\n\nGoal: the docs.\n");
-  return { claudeDir, folder, brief: path.join(folder, "brief.md") };
+  return { claudeDir, tmp, folder, brief: path.join(folder, "brief.md") };
 }
 
 test("hand-over --task with nothing after it stops, rather than handing over without the task", () => {
   const p = prepared("h-trailing");
-  expect(handOver(p.claudeDir, "--id", "h-trailing", "--to", "me", "--brief", p.brief, "--task")).toEqual({ code: 1, out: "hand-over --task needs the task file." });
+  expect(handOver(p, "--id", "h-trailing", "--to", "me", "--brief", p.brief, "--task")).toEqual({ code: 1, out: "hand-over --task needs the task file." });
 });
 
 test("hand-over refuses a brief with no summary for people, so the agent writes one", () => {
   const p = prepared("h-no-summary");
   fs.writeFileSync(p.brief, "Title: Docs pages\nGoal: the docs.\n");
-  const r = handOver(p.claudeDir, "--id", "h-no-summary", "--to", "Sam", "--brief", p.brief);
+  const r = handOver(p, "--id", "h-no-summary", "--to", "Sam", "--brief", p.brief);
   expect(r).toEqual({ code: 1, out: expect.stringContaining(`The brief at ${p.brief} has no summary for people. Start it with a line "Summary: "`) });
 });
 
 test("hand-over refuses a brief with no title, or one longer than MAX_HANDOFF_TITLE_LENGTH, and says how to fix it", () => {
   const p = prepared("h-no-title");
   fs.writeFileSync(p.brief, "Summary: Write the docs pages.\n\nGoal: the docs.\n");
-  expect(handOver(p.claudeDir, "--id", "h-no-title", "--to", "Sam", "--brief", p.brief)).toEqual({ code: 1, out: expect.stringContaining(`The brief at ${p.brief} has no title. Start it with a line "Title: " and one to four plain words`) });
+  expect(handOver(p, "--id", "h-no-title", "--to", "Sam", "--brief", p.brief)).toEqual({ code: 1, out: expect.stringContaining(`The brief at ${p.brief} has no title. Start it with a line "Title: " and one to four plain words`) });
   const long = "x".repeat(MAX_HANDOFF_TITLE_LENGTH + 1);
   fs.writeFileSync(p.brief, `Title: ${long}\nSummary: Write the docs pages.\n\nGoal: the docs.\n`);
-  expect(handOver(p.claudeDir, "--id", "h-no-title", "--to", "Sam", "--brief", p.brief)).toEqual({ code: 1, out: expect.stringContaining(`The title at the top of ${p.brief} is ${MAX_HANDOFF_TITLE_LENGTH + 1} characters long; it can be at most ${MAX_HANDOFF_TITLE_LENGTH}`) });
+  expect(handOver(p, "--id", "h-no-title", "--to", "Sam", "--brief", p.brief)).toEqual({ code: 1, out: expect.stringContaining(`The title at the top of ${p.brief} is ${MAX_HANDOFF_TITLE_LENGTH + 1} characters long; it can be at most ${MAX_HANDOFF_TITLE_LENGTH}`) });
 });
 
 test("a task written at prepare --spin-off goes with the hand-over even when --task is left out", () => {
@@ -53,9 +59,29 @@ test("a task written at prepare --spin-off goes with the hand-over even when --t
   const task = path.join(p.folder, "task.md");
   // Too long, so hand-over stops on it before reaching any office: it read the task.
   fs.writeFileSync(task, "x".repeat(MAX_TASK_LENGTH + 1));
-  const r = handOver(p.claudeDir, "--id", "h-left-out", "--to", "me", "--brief", p.brief);
+  const r = handOver(p, "--id", "h-left-out", "--to", "me", "--brief", p.brief);
   expect(r.code).toBe(1);
   expect(r.out).toContain(`The task at ${task} is ${MAX_TASK_LENGTH + 1} characters long`);
+});
+
+test("prepare names a brief and task file in the temp folder, never under Claude's config folder, where each write asks first (isoplan-app#526)", () => {
+  const root = tempRoot();
+  const p = { claudeDir: path.join(root, "claude"), tmp: path.join(root, "tmp") };
+  const { clone } = remoteAndClone(root);
+  git(clone, "remote", "set-url", "origin", "https://example.com/team/app.git");
+  const server = "ws://127.0.0.1:9/data-layer";
+  fs.mkdirSync(path.join(p.claudeDir, "isoplan"), { recursive: true });
+  fs.writeFileSync(path.join(p.claudeDir, "isoplan", "config.json"), JSON.stringify({ server }));
+  fs.mkdirSync(path.dirname(approvedPath(p.claudeDir, server)), { recursive: true });
+  fs.writeFileSync(approvedPath(p.claudeDir, server), JSON.stringify({ server, version: "v1", repos: ["example.com/team/app"], fetched: Date.now(), checked: Date.now() }));
+  const r = spawnSync(process.execPath, [path.join(modDir, "dist", "handoff.js"), "prepare", "--to", "me", "--spin-off"], { cwd: clone, env: { ...envOf(p), CLAUDE_PROJECT_DIR: clone }, encoding: "utf8", windowsHide: true });
+  expect(r.status, r.stdout).toBe(0);
+  const id = /^Handoff id: (\S+)$/m.exec(r.stdout)![1]!;
+  const folder = path.join(outRoot(p.tmp), id);
+  expect(r.stdout).toContain(`Brief file: ${path.join(folder, "brief.md")}`);
+  expect(r.stdout).toContain(`Task file: ${path.join(folder, "task.md")}`);
+  expect(fs.statSync(folder).isDirectory()).toBe(true);
+  expect(fs.existsSync(path.join(p.claudeDir, "isoplan", "handoffs"))).toBe(false);
 });
 
 test("a take in a folder that isn't a clone of the handover's repo tells the office nothing, so the handover still waits (isoplan-app#466)", async () => {

@@ -11192,6 +11192,14 @@ async function readLock(file) {
 	const r = await readText(file);
 	return r && parseLock(r.text, r.mtimeMs);
 }
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
 //#endregion
 //#region src/data-layer/pairing.ts
 const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
@@ -12935,13 +12943,18 @@ async function takeFolder(run, cwd, subs, timeoutMs, names) {
 * session's repo's top, or the session's folder for a handoff from a plain folder; a session in one
 * of the handoff's repos under the folder works from the folder above it, and a plain folder's
 * handoff isn't taken inside some other repo. No setup script runs: the person, or their harness,
-* set up this folder. Returns the failed steps, each with the end of git's output and the repo it
-* was in when that is one under the folder, and the folder's own repo's remote name.
+* set up this folder. `beside`, when another session works in the folder's repo (in-use.ts), leaves
+* that repo as it is, uncommitted changes and all: the handoff's branch goes in a worktree beside
+* it, made or moved as on the floor, and the repos under the folder are laid out in that worktree
+* (isoplan-app#526). Returns the failed steps, each with the end of git's output and the repo it
+* was in when that is one under the folder, the folder's own repo's remote name, and the folder the
+* work is in now.
 */
-async function checkoutHere(run, cwd, handoff, folder, timeoutMs, { cloneFrom = onTheWire, names = null } = {}) {
+async function checkoutHere(run, cwd, handoff, folder, timeoutMs, { cloneFrom = onTheWire, names = null, beside = false } = {}) {
 	const repo = handoff.repos.find((r) => r.path === ".");
 	const subs = byDepth(handoff.repos.filter((r) => r.path !== "."));
-	const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+	const { at, inside, base: folderBase } = await takeFolder(run, cwd, subs, timeoutMs, names);
+	let base = folderBase;
 	const refused = (output, remote = null) => ({
 		failures: [{
 			step: "checkout",
@@ -12952,12 +12965,13 @@ async function checkoutHere(run, cwd, handoff, folder, timeoutMs, { cloneFrom = 
 	});
 	let remote = null;
 	if (repo) {
-		const own = at ? await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names) : {
+		const own = !at ? {
 			error: `${cwd} isn't in a git repo.`,
 			remote: null
-		};
+		} : beside ? await worktreeBeside(run, base, repo, handoff.id, folder, timeoutMs, names) : await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names);
 		if (own.error) return refused(own.error, own.remote);
 		remote = own.remote;
+		if ("dir" in own && typeof own.dir === "string") base = own.dir;
 	} else if (at && !inside) return refused(`${cwd} is inside the repo at ${at}, which isn't one of this handoff's repos (${subs.map((r) => r.path).join(", ")}), so nothing was cloned into it. Take it from the folder that holds them, or an empty one.`);
 	const failures = [];
 	for (const sub of subs) {
@@ -13045,6 +13059,41 @@ async function checkoutIn(run, cwd, repo, branch, folder, timeoutMs, names) {
 	]);
 	return moved.code === 0 ? ok() : failed(`${branch} couldn't be moved to the handoff as handed over now:\n${moved.stderr}`, name);
 }
+async function worktreeBeside(run, cwd, repo, id, folder, timeoutMs, names) {
+	const remotes = await remotesOf(run, cwd, timeoutMs);
+	if (!remotes) return {
+		error: `${cwd} isn't in a git repo.`,
+		remote: null
+	};
+	const name = (await remoteFor(remotes, repo.remote, names))?.name;
+	if (!name) return {
+		error: `No remote of the repo in ${cwd} is ${repo.remote}, the repo the handoff was pushed to.`,
+		remote: null
+	};
+	const fetched = await run([
+		"fetch",
+		name,
+		`+refs/heads/${repo.branch}:refs/remotes/${name}/${repo.branch}`
+	], {
+		cwd,
+		timeoutMs
+	});
+	if (fetched.code !== 0) return {
+		error: `git fetch ${name} ${repo.branch}: ${fetched.stderr}`,
+		remote: name
+	};
+	const made = await worktreeFor(run, cwd, name, repo.branch, id, await takenBefore(folder), timeoutMs, await worktreeOn(run, cwd, repo.branch, timeoutMs));
+	if (typeof made !== "string") return {
+		error: made.error,
+		remote: name
+	};
+	await recordTaken(folder, await resolved(run, made, "HEAD", timeoutMs) ?? repo.commit);
+	return {
+		error: null,
+		remote: name,
+		dir: path.resolve(made)
+	};
+}
 const byDepth = (repos) => [...repos].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
 const aboveOf = (at, p) => path.resolve(at, ...p.split("/").map(() => ".."));
 /**
@@ -13124,6 +13173,107 @@ async function repoAt(run, base, repo, folder, timeoutMs, cloneFrom, names) {
 	if (top.code !== 0 || pathKey(top.stdout.trim()) !== pathKey(target)) return refused(`${target} is there already and isn't a repo of its own, so ${repo.remote} wasn't cloned into it.`);
 	const { error } = await checkoutIn(run, target, repo, repo.branch, folder, timeoutMs, names);
 	return error ? refused(error) : null;
+}
+async function worktreeFor(run, clone, remote, branch, id, exempt, timeoutMs, existing = null) {
+	const tip = `refs/remotes/${remote}/${branch}`;
+	const hooksOff = await noHooks();
+	const move = async (dir) => {
+		const dirty = (await run([
+			"status",
+			"--porcelain",
+			"--untracked-files=no"
+		], {
+			cwd: dir,
+			timeoutMs
+		})).stdout.trim() !== "";
+		const extra = await ahead(run, dir, tip, exempt, "HEAD", timeoutMs);
+		if (dirty || extra !== 0) return { error: `${dir}, this handoff's worktree from before, has work that isn't in the handoff as handed over now (${dirty ? "uncommitted changes" : `${extra ?? "some"} commit(s)`}), so it was left as it is. Commit and push it, or move it aside, then take the handoff again.` };
+		const moved = await run([
+			...hooksOff,
+			"reset",
+			"-q",
+			"--keep",
+			tip
+		], {
+			cwd: dir,
+			timeoutMs,
+			env: NO_LFS
+		});
+		return moved.code === 0 ? dir : { error: `${dir} couldn't be moved to the handoff as handed over now:\n${moved.stderr}` };
+	};
+	if (existing) return move(existing);
+	const base = path.join(path.dirname(clone), `${path.basename(clone)}-handoff-${id}`);
+	for (let n = 1; n < 10; n++) {
+		const dir = n === 1 ? base : `${base}-${n}`;
+		if (await fs.stat(dir).then(() => true, () => false)) {
+			const head = await run([
+				"rev-parse",
+				"--abbrev-ref",
+				"HEAD"
+			], {
+				cwd: dir,
+				timeoutMs
+			});
+			if (head.code !== 0 || head.stdout.trim() !== branch) continue;
+			return move(dir);
+		}
+		if ((await run([
+			"rev-parse",
+			"--verify",
+			"-q",
+			`refs/heads/${branch}`
+		], {
+			cwd: clone,
+			timeoutMs
+		})).code === 0) {
+			const extra = await ahead(run, clone, tip, exempt, `refs/heads/${branch}`, timeoutMs);
+			if (extra !== 0) return { error: `The local branch ${branch} in ${clone} has ${extra ?? "some"} commit(s) that aren't in the handoff as handed over now, so no worktree was made over it. Push or move them, then take the handoff again.` };
+		}
+		await run(["worktree", "prune"], {
+			cwd: clone,
+			timeoutMs
+		});
+		const r = await run([
+			...hooksOff,
+			"worktree",
+			"add",
+			"--track",
+			"-B",
+			branch,
+			dir,
+			`${remote}/${branch}`
+		], {
+			cwd: clone,
+			timeoutMs,
+			env: NO_LFS
+		});
+		return r.code === 0 ? dir : { error: `git worktree add ${dir} failed${r.timedOut ? " (it took too long)" : ""}:\n${r.stderr}` };
+	}
+	return { error: `${base} and the next eight names beside it are taken by other folders` };
+}
+/**
+* The worktree, other than the main checkout, that has `branch` checked out, or null. One whose
+* folder was deleted by hand is pruned, so git no longer holds the branch for it, and isn't returned.
+*/
+async function worktreeOn(run, clone, branch, timeoutMs) {
+	const listed = await run([
+		"worktree",
+		"list",
+		"--porcelain"
+	], {
+		cwd: clone,
+		timeoutMs
+	});
+	if (listed.code !== 0) return null;
+	const at = listed.stdout.split(/\r?\n\r?\n/).slice(1).map((b) => b.split(/\r?\n/)).find((lines) => lines.includes(`branch refs/heads/${branch}`))?.find((line) => line.startsWith("worktree "));
+	if (!at) return null;
+	const dir = path.resolve(at.slice(9));
+	if (await fs.stat(dir).then((s) => s.isDirectory(), () => false)) return dir;
+	await run(["worktree", "prune"], {
+		cwd: clone,
+		timeoutMs
+	});
+	return null;
 }
 //#endregion
 //#region src/runner/trunk-transcript.ts
@@ -13256,6 +13406,79 @@ async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
 	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
 }
 //#endregion
+//#region src/handoff/out-dir.ts
+/** The folder each prepare's own folder is in. */
+const outRoot = (tmp = os.tmpdir(), uid = process.getuid?.()) => path.join(tmp, uid === void 0 ? "isoplan-handoffs" : `isoplan-handoffs-${uid}`);
+/** Makes `root` when it isn't there, and returns it once it is a folder of this person's, readable by them alone; throws otherwise. */
+async function ownedOutRoot(root = outRoot(), uid = process.getuid?.()) {
+	await fs.mkdir(root, {
+		recursive: true,
+		mode: 448
+	});
+	const st = await fs.lstat(root);
+	if (!st.isDirectory() || uid !== void 0 && st.uid !== uid) throw new Error(`${root} isn't a folder of yours, so nothing is written there: remove it, then run the hand-over again.`);
+	if (uid !== void 0) await fs.chmod(root, 448);
+	return root;
+}
+//#endregion
+//#region src/handoff/in-use.ts
+/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
+async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
+	const dir = path.join(claudeDir, "isoplan", "live");
+	for (const name of await fs.readdir(dir).catch(() => [])) {
+		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
+		if (!id || id === session) continue;
+		const lock = await readLock(path.join(dir, name));
+		const cwd = lock?.extra.cwd;
+		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
+		const there = await run(["rev-parse", "--show-toplevel"], {
+			cwd,
+			timeoutMs
+		});
+		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
+	}
+	return false;
+}
+/**
+* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
+* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
+* session works in it. Null otherwise.
+*/
+async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
+	if (repos && !repos.some((r) => r.path === ".")) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	if (top.code !== 0) return null;
+	const at = top.stdout.trim();
+	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
+}
+[
+	"$ErrorActionPreference = 'Stop'",
+	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
+	"[System.Windows.Forms.Application]::EnableVisualStyles()",
+	"$f = New-Object System.Windows.Forms.Form",
+	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
+	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
+	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
+	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
+	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
+	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
+	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
+	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
+	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
+	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
+	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
+	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
+	"$r = $f.ShowDialog(); $timer.Stop()",
+	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
+].join("\n");
+const LOCK_FRESH_MS = 9e4;
+/** The same for a holder whose passes `streamSeconds` makes slower: a pass may wait that long, and a slow office's list as long again. */
+const lockFreshMs = (config) => Math.max(LOCK_FRESH_MS, 6 * config.streamSeconds * 1e3);
+//#endregion
 //#region src/session-folder.ts
 async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
 	const session = env.CLAUDE_CODE_SESSION_ID;
@@ -13283,11 +13506,10 @@ const theSessionDir = await sessionFolder(claudeDir);
 const sessionDir = () => theSessionDir;
 /** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
 const workDir = (timeoutMs) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
-/** Where a prepare keeps the brief until it is sent. */
-const outDir = (id) => path.join(claudeDir, "isoplan", "handoffs", "out", id);
+/** Where a prepare keeps the brief until it is sent (out-dir.ts). */
+const outDir = (id) => path.join(outRoot(), id);
 async function tidyOut() {
-	const root = path.join(claudeDir, "isoplan", "handoffs", "out");
-	for (const name of await fs.readdir(root).catch(() => [])) {
+	for (const root of [outRoot(), path.join(claudeDir, "isoplan", "handoffs", "out")]) for (const name of await fs.readdir(root).catch(() => [])) {
 		const dir = path.join(root, name);
 		const st = await fs.stat(dir).catch(() => null);
 		if (st?.isDirectory() && Date.now() - st.mtimeMs > ABANDONED_MS) await fs.rm(dir, {
@@ -13480,7 +13702,7 @@ async function prepareCommand(argv) {
 	const work = await workDir(s.gitTimeoutSeconds * 1e3);
 	const prepared = await prepare(run, work, s.gitTimeoutSeconds * 1e3, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
 	const id = newHandoffId();
-	const folder = outDir(id);
+	const folder = path.join(await ownedOutRoot().catch((err) => stop(err.message)), id);
 	await fs.mkdir(folder, { recursive: true });
 	const spinOff = argv.includes("--spin-off");
 	const taskFile = path.join(folder, "task.md");
@@ -13628,6 +13850,7 @@ async function handOverCommand(argv) {
 		});
 		const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
 		if (inviteFile) {
+			await ownedOutRoot();
 			await fs.mkdir(outDir(id), { recursive: true });
 			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
 		}
@@ -13713,7 +13936,9 @@ async function takeCommand(argv) {
 		names: cachedRemoteNames(claudeDir)
 	}) : null;
 	if (elsewhere) stop(elsewhere);
-	const uncommitted = repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
+	const shared = await sharedTree(run, claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", cwd, repos, lockFreshMs(config), timeoutMs);
+	const beside = shared !== null;
+	const uncommitted = beside ? null : repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
 	if (uncommitted) stop(uncommitted);
 	const { link, answer } = await exchange(office.server, cwd, {
 		type: "take",
@@ -13726,7 +13951,10 @@ async function takeCommand(argv) {
 	try {
 		if (answer.type === "error") stop(said(answer));
 		const { handoff } = answer;
-		const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, { names: cachedRemoteNames(claudeDir) });
+		const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, {
+			names: cachedRemoteNames(claudeDir),
+			beside
+		});
 		const sent = failures.map((f) => scan(f.output, patterns) ? {
 			...f,
 			output: "The end of its output is withheld here: it matches a secret pattern."
@@ -13743,7 +13971,7 @@ async function takeCommand(argv) {
 		await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
 		const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
 		const checkout = [
-			handoff.repos.some((r) => r.path === ".") ? `The repo at ${dir} is now on ${branch}.` : "",
+			!handoff.repos.some((r) => r.path === ".") ? "" : beside ? `Another session is working in ${shared}, so the take left that folder as it is. The work is in the worktree ${dir}, on ${branch}. This session's own folder is still ${cwd}: work only in ${dir}, with full paths in it, and start each shell command with cd "${dir}". Tell the person the work is in ${dir}. To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.` : `The repo at ${dir} is now on ${branch}.`,
 			done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
 			...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`)
 		].filter(Boolean).join("\n");
@@ -13751,7 +13979,7 @@ async function takeCommand(argv) {
 			dir,
 			remote
 		}, process.platform, timeoutMs) : null;
-		const setupNote = setup ? [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`] : [];
+		const setupNote = !setup ? [] : beside ? [`The repo's worktree setup script has NOT been run in ${dir}: \`${setup}\` (from isoplan.json). Run it there before working, if the work needs it.`] : [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`];
 		if (handoff.task) return [
 			`You have taken Isoplan spin-off ${handoff.id}: a new task of your own, and this session has it now.`,
 			checkout,

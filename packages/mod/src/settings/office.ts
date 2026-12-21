@@ -18,6 +18,7 @@
 
 import type { Pairing } from "../data-layer/pairing.js";
 import { httpUrl } from "../data-layer/pairing.js";
+import { floorUrl } from "../lead/text.js";
 
 /** A person on the office's allow-list, as the office lists them. */
 export interface SettingsPerson {
@@ -57,7 +58,15 @@ export interface ChangeDone {
 
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
-export const TOO_OLD_TEXT = "This office is too old to change its settings from here: change them on the floor, or update the office.";
+/**
+ * What the band says of an office too old for its settings routes. A hosted office (wss://*.isoplan.app)
+ * is updated by Isoplan, not its admin, so it is pointed at its own page alone (isoplan-app#526).
+ */
+export function tooOldText(server: string): string {
+  const url = new URL(server);
+  if (url.protocol === "wss:" && url.hostname.endsWith(".isoplan.app")) return `This office can't change its settings from here yet: change them on its Isoplan page, ${floorUrl(server)}, for now.`;
+  return "This office is too old to change its settings from here: change them on the floor, or update the office.";
+}
 const NOT_PAIRED_TEXT = "This computer isn't connected to the office: press Connect Claude Code on the floor first.";
 const UNREACHABLE_TEXT = "Couldn't reach the office: try again in a moment.";
 
@@ -112,7 +121,7 @@ export async function changeAt(server: string, pairing: Pairing, change: Setting
   if (answer === "not-paired") return { text: NOT_PAIRED_TEXT, failed: true };
   if (answer === "unreachable") return { text: UNREACHABLE_TEXT, failed: true };
   // An office without the route answers with Fastify's own 404, which carries a `message`; the office's own refusals carry only `error`.
-  if (answer.status === 404 && typeof answer.body.message === "string") return { text: TOO_OLD_TEXT, failed: true };
+  if (answer.status === 404 && typeof answer.body.message === "string") return { text: tooOldText(server), failed: true };
   if (answer.status !== 200) return { text: typeof answer.body.error === "string" ? sentence(answer.body.error) : `The office answered ${answer.status}.`, failed: true };
   switch (change.op) {
     case "add-repo":

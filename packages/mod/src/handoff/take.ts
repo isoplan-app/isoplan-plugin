@@ -1076,19 +1076,25 @@ async function takeFolder<R extends { path: string; remote: string }>(run: RunGi
  * session's repo's top, or the session's folder for a handoff from a plain folder; a session in one
  * of the handoff's repos under the folder works from the folder above it, and a plain folder's
  * handoff isn't taken inside some other repo. No setup script runs: the person, or their harness,
- * set up this folder. Returns the failed steps, each with the end of git's output and the repo it
- * was in when that is one under the folder, and the folder's own repo's remote name.
+ * set up this folder. `beside`, when another session works in the folder's repo (in-use.ts), leaves
+ * that repo as it is, uncommitted changes and all: the handoff's branch goes in a worktree beside
+ * it, made or moved as on the floor, and the repos under the folder are laid out in that worktree
+ * (isoplan-app#526). Returns the failed steps, each with the end of git's output and the repo it
+ * was in when that is one under the folder, the folder's own repo's remote name, and the folder the
+ * work is in now.
  */
-export async function checkoutHere(run: RunGit, cwd: string, handoff: Handoff, folder: string, timeoutMs: number, { cloneFrom = onTheWire, names = null }: { cloneFrom?: (remote: string) => boolean; names?: RemoteNames | null } = {}): Promise<{ failures: Failure[]; remote: string | null; dir: string }> {
+export async function checkoutHere(run: RunGit, cwd: string, handoff: Handoff, folder: string, timeoutMs: number, { cloneFrom = onTheWire, names = null, beside = false }: { cloneFrom?: (remote: string) => boolean; names?: RemoteNames | null; beside?: boolean } = {}): Promise<{ failures: Failure[]; remote: string | null; dir: string }> {
   const repo = handoff.repos.find((r) => r.path === ".");
   const subs = byDepth(handoff.repos.filter((r) => r.path !== "."));
-  const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
+  const { at, inside, base: folderBase } = await takeFolder(run, cwd, subs, timeoutMs, names);
+  let base = folderBase;
   const refused = (output: string, remote: string | null = null) => ({ failures: [{ step: "checkout" as const, output: tail(output) }], remote, dir: at ?? cwd });
   let remote: string | null = null;
   if (repo) {
-    const own = at ? await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names) : { error: `${cwd} isn't in a git repo.`, remote: null };
+    const own = !at ? { error: `${cwd} isn't in a git repo.`, remote: null } : beside ? await worktreeBeside(run, base, repo, handoff.id, folder, timeoutMs, names) : await checkoutIn(run, base, repo, repo.branch, folder, timeoutMs, names);
     if (own.error) return refused(own.error, own.remote);
     remote = own.remote;
+    if ("dir" in own && typeof own.dir === "string") base = own.dir;
   } else if (at && !inside) {
     return refused(`${cwd} is inside the repo at ${at}, which isn't one of this handoff's repos (${subs.map((r) => r.path).join(", ")}), so nothing was cloned into it. Take it from the folder that holds them, or an empty one.`);
   }
@@ -1132,6 +1138,21 @@ async function checkoutIn(run: RunGit, cwd: string, repo: HandoffRepo, branch: s
   if (switched.code !== 0) return failed(`git switch ${branch}: ${switched.stderr}`, name);
   const moved = await checkout([...hooksOff, "reset", "-q", "--keep", tip]);
   return moved.code === 0 ? ok() : failed(`${branch} couldn't be moved to the handoff as handed over now:\n${moved.stderr}`, name);
+}
+
+// The handoff's branch in a worktree beside the repo at `cwd`, made or moved by worktreeFor's rules,
+// leaving that repo's own checkout as it is; the error, else null, and the worktree.
+async function worktreeBeside(run: RunGit, cwd: string, repo: HandoffRepo, id: string, folder: string, timeoutMs: number, names: RemoteNames | null): Promise<{ error: string | null; remote: string | null; dir?: string }> {
+  const remotes = await remotesOf(run, cwd, timeoutMs);
+  if (!remotes) return { error: `${cwd} isn't in a git repo.`, remote: null };
+  const name = (await remoteFor(remotes, repo.remote, names))?.name;
+  if (!name) return { error: `No remote of the repo in ${cwd} is ${repo.remote}, the repo the handoff was pushed to.`, remote: null };
+  const fetched = await run(["fetch", name, `+refs/heads/${repo.branch}:refs/remotes/${name}/${repo.branch}`], { cwd, timeoutMs });
+  if (fetched.code !== 0) return { error: `git fetch ${name} ${repo.branch}: ${fetched.stderr}`, remote: name };
+  const made = await worktreeFor(run, cwd, name, repo.branch, id, await takenBefore(folder), timeoutMs, await worktreeOn(run, cwd, repo.branch, timeoutMs));
+  if (typeof made !== "string") return { error: made.error, remote: name };
+  await recordTaken(folder, (await resolved(run, made, "HEAD", timeoutMs)) ?? repo.commit);
+  return { error: null, remote: name, dir: path.resolve(made) };
 }
 
 // Repos parents first, so one under another is checked out after it.
