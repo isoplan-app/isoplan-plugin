@@ -8,7 +8,9 @@
 // there; in an office an admin has Repos and People. Repos' Add repo lists the offices again, then
 // Add office…, which shows the sign-up link to open and nothing more. In an office the person is an
 // admin of, Add repo offers this repo, then a repo typed as the invite's email is: read as a
-// checkout's remote is (settings/typed-repo.ts), then confirmed before it is added.
+// checkout's remote is (settings/typed-repo.ts), then confirmed before it is added. With no office on
+// this computer it says how to get one, and Start an office and Connect from my office each open their
+// page in the browser on a pick (isoplan-app#526).
 //
 // What it shows comes from dist/settings.js (settings/main.ts): each office on this computer, the
 // person's role there, and an admin's repos and people. A change runs dist/settings.js too, with the
@@ -20,7 +22,7 @@
 // typing goes into the menu's own field, never the prompt box. Enter makes an invite's link, shown to
 // copy as the floor shows it, and put in the transcript.
 
-import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
+import { CONNECT_GUIDE_URL, NOT_CONNECTED_SENTENCE, START_URL } from "../connect/not-connected.js";
 import type { ChangeDone, OfficeLook, SettingsChange, SettingsPerson } from "../settings/office.js";
 import { TOO_OLD_TEXT } from "../settings/office.js";
 import type { SettingsLook } from "../settings/main.js";
@@ -48,6 +50,7 @@ import {
   askAdminText,
   BACK_LABEL,
   CLOSE_LABEL,
+  CONNECT_FROM_OFFICE_LABEL,
   CONFIRM_REMOVE_LABEL,
   CONFIRM_REVOKE_LABEL,
   INVITE_HINT,
@@ -62,7 +65,9 @@ import {
   NO_EMAIL_TEXT,
   NO_REPOS_TEXT,
   NOT_NOW_LABEL,
+  notOpenedText,
   notPairedText,
+  OPENED_TEXT,
   OFFER_DETAIL,
   offerCommandText,
   offerQuestion,
@@ -80,6 +85,7 @@ import {
   sectionLabel,
   SETTINGS_TITLE,
   settingsKeys,
+  START_OFFICE_LABEL,
   unreachableText,
 } from "./band.js";
 import type { Host } from "./host.js";
@@ -262,7 +268,11 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
   const several = look.offices.length > 1;
   switch (view.view) {
     case "home": {
-      if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], []);
+      if (!look.offices.length)
+        return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], [
+          { label: START_OFFICE_LABEL, pick: () => void openInBrowser($, START_URL) },
+          { label: CONNECT_FROM_OFFICE_LABEL, pick: () => void openInBrowser($, CONNECT_GUIDE_URL) },
+        ]);
       return shown(SETTINGS_TITLE, [], look.offices.map((s) => ({ label: officeRow(s.label, markOf(s.look)), pick: () => go($, { view: "office", server: s.server }) })));
     }
     case "office": {
@@ -359,6 +369,20 @@ export function settingsDrawn($: Host): SettingsDrawn | null {
       return { ...shown(offerTitle(view), [OFFER_DETAIL], items), items: [...items, { label: NOT_NOW_LABEL, pick: () => closeSettings($) }] };
     }
   }
+}
+
+// A page opened in the browser on the person's pick, through dist/open-url.js as the handover menu's
+// Open summary is; one that couldn't open is shown to copy instead.
+async function openInBrowser($: Host, url: string): Promise<void> {
+  let why: string | null;
+  try {
+    const r = await $.process.run(["node", $.plugin.root.replace(/\\/g, "/") + "/dist/open-url.js", url], { timeoutMs: 30000 });
+    why = r.exitCode === 0 ? null : r.stdout.trim() || `exit code ${r.exitCode}`;
+  } catch (err) {
+    why = message(err);
+  }
+  said = why === null ? { text: OPENED_TEXT } : { text: notOpenedText(why), link: url };
+  redraw($);
 }
 
 // Done, a confirmed change goes back past the repo or person it was about, to its list; an added typed repo, to Add repo's choices.

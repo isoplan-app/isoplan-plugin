@@ -182,6 +182,11 @@ export const ADD_OFFICE_LABEL = "Add office…";
 export const ADD_OFFICE_TITLE = "Add office";
 export const ADD_OFFICE_TEXT = "Make a new office here, then connect this computer to it:";
 export const SIGN_UP_URL = "https://accounts.isoplan.app/start";
+/** With no office on this computer (isoplan-app#526): each opens its page in the browser, only on a pick. */
+export const START_OFFICE_LABEL = "Start an office";
+export const CONNECT_FROM_OFFICE_LABEL = "Connect from my office";
+export const OPENED_TEXT = "Opened in your browser.";
+export const notOpenedText = (why: string) => `Couldn't open your browser (${why}). Open this link instead:`;
 export const addToTitle = (office: string) => `Add a repo to ${office}`;
 export const thisRepoLabel = (repo: string) => `This repo (${repo})`;
 export const TYPE_REPO_LABEL = "Type a repo…";

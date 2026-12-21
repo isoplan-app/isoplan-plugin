@@ -274,11 +274,12 @@ async function finishOptOut({ claudeDir, settings }: Paths): Promise<string[]> {
 // check's record and lock (src/update), the locks of a link handler's or login item's registration
 // that was killed part way (link-handler.lock, login-item.lock), the launchers and tasks of starts
 // outside the floor (starts/), owner messages waiting for their session (messages/), GitHub repos'
-// current names (remote-names.json), and the empty folder git runs with as its hooks (no-hooks/).
+// current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/), and
+// the mark that the headless commands were introduced (introduced.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "starts", "messages", "remote-names.json", "no-hooks"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
-const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages"];
+const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json"];
 
 export interface UninstallOptions {
   /** Leave wake.json as `{ "disabled": true }`, so a plugin still installed doesn't put the hook back. */
