@@ -1,6 +1,6 @@
 {
   "name": "isoplan",
-  "version": "0.28.1",
+  "version": "0.28.2",
   "description": "Isoplan for your agent sessions: see them on your team's office floor and hand work over. Connect it from your Isoplan office. No office yet? Start one at https://accounts.isoplan.app/start?plan=free",
   "author": { "name": "Isoplan" }
 }
