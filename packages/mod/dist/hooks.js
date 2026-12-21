@@ -263,9 +263,11 @@ const isTurn = (role, text) => role === "assistant" || role === "user" && !LOCAL
 /** Where a new office is made: isoplan.app's Get started. */
 const START_URL = "https://accounts.isoplan.app/start?plan=free";
 /** The session's status line, after the `isoplan:` Claude Code puts before every line of the plugin's. */
-const NOT_CONNECTED_STATUS = `not connected · get started: ${START_URL}`;
+const NOT_CONNECTED_STATUS = `not connected · start an office at ${START_URL}, or open your team's office and press Connect Claude Code`;
 /** /isoplan:connect's and /isoplan:repos's answer. */
 const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press Connect Claude Code.`;
+/** The docs' guide to connecting from an office, which the settings band opens on a pick. */
+const CONNECT_GUIDE_URL = "https://docs.isoplan.app/guides/connect-claude-code";
 //#endregion
 //#region src/builder-tool/text.ts
 /** No office the session's link is connected to gives it the tools now. */
@@ -656,6 +658,11 @@ const ADD_OFFICE_LABEL = "Add office…";
 const ADD_OFFICE_TITLE = "Add office";
 const ADD_OFFICE_TEXT = "Make a new office here, then connect this computer to it:";
 const SIGN_UP_URL = "https://accounts.isoplan.app/start";
+/** With no office on this computer (isoplan-app#526): each opens its page in the browser, only on a pick. */
+const START_OFFICE_LABEL = "Start an office";
+const CONNECT_FROM_OFFICE_LABEL = "Connect from my office";
+const OPENED_TEXT = "Opened in your browser.";
+const notOpenedText = (why) => `Couldn't open your browser (${why}). Open this link instead:`;
 const addToTitle = (office) => `Add a repo to ${office}`;
 const thisRepoLabel = (repo) => `This repo (${repo})`;
 const TYPE_REPO_LABEL = "Type a repo…";
@@ -971,7 +978,13 @@ function settingsDrawn($) {
 	const several = look.offices.length > 1;
 	switch (view.view) {
 		case "home":
-			if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], []);
+			if (!look.offices.length) return shown(SETTINGS_TITLE, [NOT_CONNECTED_SENTENCE], [{
+				label: START_OFFICE_LABEL,
+				pick: () => void openInBrowser($, START_URL)
+			}, {
+				label: CONNECT_FROM_OFFICE_LABEL,
+				pick: () => void openInBrowser($, CONNECT_GUIDE_URL)
+			}]);
 			return shown(SETTINGS_TITLE, [], look.offices.map((s) => ({
 				label: officeRow(s.label, markOf(s.look)),
 				pick: () => go($, {
@@ -1162,6 +1175,24 @@ function settingsDrawn($) {
 			};
 		}
 	}
+}
+async function openInBrowser($, url) {
+	let why;
+	try {
+		const r = await $.process.run([
+			"node",
+			$.plugin.root.replace(/\\/g, "/") + "/dist/open-url.js",
+			url
+		], { timeoutMs: 3e4 });
+		why = r.exitCode === 0 ? null : r.stdout.trim() || `exit code ${r.exitCode}`;
+	} catch (err) {
+		why = message$1(err);
+	}
+	said = why === null ? { text: OPENED_TEXT } : {
+		text: notOpenedText(why),
+		link: url
+	};
+	redraw$1($);
 }
 function upTwo($) {
 	back($);
@@ -1464,6 +1495,7 @@ const questionCalls = /* @__PURE__ */ new Set();
 let waitsDir = null;
 let shownStatus;
 let updated = false;
+let introducing = false;
 let superseded = null;
 let marking = Promise.resolve();
 let windowFile = null;
@@ -1531,6 +1563,7 @@ function register(on) {
 	} catch {}
 	try {
 		on("command.run", { command: "isoplan:settings" }, ($) => {
+			introduced($);
 			menu = null;
 			openSettings($, "home");
 			return {
@@ -1539,6 +1572,7 @@ function register(on) {
 			};
 		}).catch(($, e, next) => next(e));
 		on("command.run", { command: "isoplan:menu" }, ($) => {
+			introduced($);
 			menu = null;
 			openSettings($, "home");
 			return {
@@ -1547,6 +1581,7 @@ function register(on) {
 			};
 		}).catch(($, e, next) => next(e));
 		on("command.run", { command: "isoplan:people" }, ($) => {
+			introduced($);
 			menu = null;
 			openSettings($, "people");
 			return {
@@ -1555,6 +1590,7 @@ function register(on) {
 			};
 		}).catch(($, e, next) => next(e));
 		on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
+			introduced($);
 			const said = await offerBeforeCommand($, e.command, e.args);
 			if (said) {
 				menu = null;
@@ -1568,6 +1604,7 @@ function register(on) {
 			return next(e);
 		}).catch(($, e, next) => next(e));
 		on("command.run", { command: "isoplan:handover" }, async ($, e, next) => {
+			introduced($);
 			const said = await offerBeforeCommand($, e.command, e.args);
 			if (!said) return next(e);
 			menu = null;
@@ -1893,6 +1930,7 @@ async function run($) {
 			zeroAt = null;
 			menu = null;
 			settingsForgotten();
+			introducing = false;
 			for (const wait of remindedLater.values()) wait.cancel();
 			remindedLater.clear();
 			shownTake = null;
@@ -2031,6 +2069,10 @@ function handle($, text) {
 			break;
 		case "connection":
 			show($, line.connected ? statusText() : NOT_CONNECTED_STATUS);
+			break;
+		case "introduce":
+			introducing = true;
+			show($, statusText());
 			break;
 		case "title-ask":
 			writeTitle($, line);
@@ -2188,6 +2230,13 @@ const RUNNER_DOWN_TEXT = {
 };
 const EARLIER_TEXT = "an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
 const OTHER_WINDOW_TEXT = "this session is reported from its other window";
+const INTRODUCE_TEXT = "hand work over with /isoplan:handover, and change repos and people with /isoplan:settings";
+function introduced($) {
+	if (!introducing) return;
+	const was = statusText();
+	introducing = false;
+	if (shownStatus === was) show($, statusText());
+}
 function statusText() {
 	const parts = [];
 	const linked = /* @__PURE__ */ new Set();
@@ -2206,6 +2255,7 @@ function statusText() {
 		linked.add(suggestion.id);
 		parts.push(expertCreationSuggestionStatusLineText(suggestion));
 	}
+	if (parts.length && introducing) parts.push(INTRODUCE_TEXT);
 	return parts.length ? parts.join(" · ") : void 0;
 }
 function hadTurn($) {
@@ -3810,4 +3860,4 @@ async function isThere($, file) {
 }
 const message = (err) => String(err && err.message || err);
 //#endregion
-export { employeeCreationSuggestionText, expertToolDescription, register };
+export { INTRODUCE_TEXT, employeeCreationSuggestionText, expertToolDescription, register };

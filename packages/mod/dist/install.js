@@ -1798,7 +1798,8 @@ const WRITTEN = [
 	"starts",
 	"messages",
 	"remote-names.json",
-	"no-hooks"
+	"no-hooks",
+	"introduced.json"
 ];
 const SESSION_TRACES = [
 	"live",
@@ -1811,7 +1812,8 @@ const SESSION_TRACES = [
 	"approved.json",
 	"update.json",
 	"update.lock",
-	"messages"
+	"messages",
+	"introduced.json"
 ];
 /**
 * Takes out everything install and the plugin put in place, in this order: the running runner;

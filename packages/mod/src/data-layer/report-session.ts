@@ -114,6 +114,7 @@ import { createLink, type Link, type ServerAsk } from "./link.js";
 import { lateTake, prepareQuestions, relayOwnerAnswer } from "./owner-answers.js";
 import { relayOwnerMessage } from "./owner-messages.js";
 import { createPairing, pairingLockPath, pairingPath, pairingWriteLockPath, type Pairing } from "./pairing.js";
+import { introducedPath, introduceOnce } from "./introduced.js";
 import { askingRemoteNames } from "./remote-names.js";
 import { openReportHold, releasedPath, type ReportHold } from "./reports.js";
 import { cleanTitle, nextTitle, prepareTitle, TITLE_SYSTEM, type TitleCache } from "./titles.js";
@@ -392,6 +393,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   void closed.then((reason) => ((closedFor = reason || null), stop()));
   void c.failed.then(stop);
   const emit = o.emit;
+  let introduceAsked = false; // the one-time introduction was asked for, by this run
   // An office's list of another version than the pass's gating went by ends the wait at once, so a
   // session waiting out DORMANT_MS in a repo an admin has just added connects in seconds (approved.ts onChange).
   let lists = () => "";
@@ -609,6 +611,11 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       run.emit = c.guard((line: DataLayerLine) => {
         if (line.type === "status") {
           run.connected = line.state === "connected";
+          // The first session ever connected on this computer introduces the headless commands, once (introduced.ts).
+          if (run.connected && hooked && !introduceAsked) {
+            introduceAsked = true;
+            c.watch(introduceOnce(introducedPath(claudeDir)).then((first) => first && emit({ type: "introduce" })));
+          }
           downSince = runs.some((r) => r.connected) ? null : (downSince ?? Date.now());
           // A link that drops has the list of repos the office takes read again, in case that is why.
           if (line.state === "disconnected") c.watch(run.approved.refresh(true));

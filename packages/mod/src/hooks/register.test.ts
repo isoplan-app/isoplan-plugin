@@ -5,6 +5,7 @@ import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { DataLayerLine, HandoversWaitingLine } from "../lines.js";
 import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 import { BAND_LABEL, ISOPLAN_BLUE } from "./band.js";
+import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 
 type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "prompt.edit"?: Function; "ui.key"?: Function; "ui.render"?: Function };
 
@@ -306,13 +307,25 @@ test("hooks: 0 typed twice into the empty prompt within two seconds opens the ba
   expect((await band(h)).rows[0]).toBe("Refund button — from Ada · shop   1/1");
 });
 
+const NOT_CONNECTED = "not connected · start an office at https://accounts.isoplan.app/start?plan=free, or open your team's office and press Connect Claude Code";
+
 test("hooks: with no office on this computer the status line says so, with where to start one, and the band says nothing; once an office is set up the line goes (isoplan-app#466)", async () => {
   const lines = feed();
   const h = await start([{ type: "connection", connected: false }, { type: "notices", notices: [] }], { feed: lines });
-  await vi.waitFor(() => expect(h.status).toEqual(["not connected · get started: https://accounts.isoplan.app/start?plan=free"]));
+  await vi.waitFor(() => expect(h.status).toEqual([NOT_CONNECTED]));
   expect(await hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 10 } }, async () => null)).toBeNull();
   lines.push([{ type: "connection", connected: true }, connected]);
-  await vi.waitFor(() => expect(h.status).toEqual(["not connected · get started: https://accounts.isoplan.app/start?plan=free", undefined, "dev ✓"]));
+  await vi.waitFor(() => expect(h.status).toEqual([NOT_CONNECTED, undefined, "dev ✓"]));
+});
+
+test("hooks: the first session connected on this computer ends its status line with how to hand over and change settings from a session, until one of those commands runs or the session changes (isoplan-app#526)", async () => {
+  const lines = feed();
+  const h = await start([connected], { feed: lines, stays: true });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("dev ✓"));
+  lines.push([{ type: "introduce" }]);
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("dev ✓ · hand work over with /isoplan:handover, and change repos and people with /isoplan:settings"));
+  await commands["isoplan:settings"]!(h.$, { command: "isoplan:settings", args: "" }, async () => ({}));
+  expect(h.status.at(-1)).toBe("dev ✓");
 });
 
 test("hooks: on a terminal that doesn't take links the band shows no summary link, never its address; the menu's Open summary opens it in the browser, and says so in the transcript, without the address, when it couldn't (isoplan-app#466)", async () => {
@@ -1946,6 +1959,19 @@ test("hooks: Add repo lists every office on this computer, an admin's to add to 
   expect((await band(h)).rows).toEqual(["Add office", "Make a new office here, then connect this computer to it:", "https://accounts.isoplan.app/start", "❯ [Back]", SUB_KEYS]);
   // Nothing is opened: only the settings script ran.
   expect(h.ran.every((r) => String(r.argv[1]).endsWith("/dist/settings.js"))).toBe(true);
+});
+
+test("hooks: with no office on this computer the settings menu offers Start an office and Connect from my office, each opening its page in the browser only on a pick (isoplan-app#526)", async () => {
+  const { h } = await settingsHost({ offices: [], projects: [], workspace: false, inRepo: true });
+  await command(h, "isoplan:settings").answered;
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual(["Settings", NOT_CONNECTED_SENTENCE, "❯ [Start an office]", "  [Connect from my office]", "  [Close]", SETTINGS_KEYS]));
+  expect(h.ran.every((r) => String(r.argv[1]).endsWith("/dist/settings.js"))).toBe(true);
+  await key(h, "return");
+  await vi.waitFor(() => expect(h.ran.at(-1)!.argv).toEqual(["node", "C:/plugins/isoplan/dist/open-url.js", "https://accounts.isoplan.app/start?plan=free"]));
+  await vi.waitFor(async () => expect((await band(h)).rows[2]).toBe("Opened in your browser."));
+  await key(h, "down");
+  await key(h, "return");
+  await vi.waitFor(() => expect(h.ran.at(-1)!.argv).toEqual(["node", "C:/plugins/isoplan/dist/open-url.js", "https://docs.isoplan.app/guides/connect-claude-code"]));
 });
 
 test("hooks: in an admin's office Add repo offers this repo first, then a typed repo, read as a checkout's remote is, confirmed Add or Cancel, then added with the band's key; one that names no repo is said and the menu stays (isoplan-app#514)", async () => {

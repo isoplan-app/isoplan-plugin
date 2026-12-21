@@ -373,6 +373,9 @@ const questionCalls = new Set<string>();
 let waitsDir: string | null = null; // where the waits are marked, as the data layer said
 let shownStatus: string | undefined; // the status line, without the update note
 let updated = false; // a newer version of the plugin is on disk, loaded at /reload-plugins
+// The status line ends with the one-time introduction of the headless commands (an `introduce` line),
+// until the session's id changes or one of those commands runs.
+let introducing = false;
 let superseded: "newer" | "window" | "earlier" | null = null; // the data layer said another reports this session now, and why
 let marking: Promise<unknown> = Promise.resolve(); // the marks, written in order
 let windowFile: string | null = null; // where the context window goes, as the data layer said
@@ -455,21 +458,25 @@ export function register(on: On): void {
   try {
     // The engine reads each hook where it is registered: a function literal, with $ handed only to named functions.
     on("command.run", { command: "isoplan:settings" }, ($) => {
+      introduced($);
       menu = null;
       openSettings($, "home");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:menu" }, ($) => {
+      introduced($);
       menu = null;
       openSettings($, "home");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:people" }, ($) => {
+      introduced($);
       menu = null;
       openSettings($, "people");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:repos" }, async ($, e, next) => {
+      introduced($);
       const said = await offerBeforeCommand($, e.command, e.args);
       if (said) {
         menu = null;
@@ -480,6 +487,7 @@ export function register(on: On): void {
       return next(e);
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:handover" }, async ($, e, next) => {
+      introduced($);
       const said = await offerBeforeCommand($, e.command, e.args);
       if (!said) return next(e);
       menu = null;
@@ -813,6 +821,7 @@ async function run($: Host): Promise<void> {
       zeroAt = null;
       menu = null;
       settingsForgotten();
+      introducing = false;
       for (const wait of remindedLater.values()) wait.cancel();
       remindedLater.clear();
       shownTake = null;
@@ -952,6 +961,10 @@ function handle($: Host, text: string): void {
     case "connection":
       // No office on this computer: the one line says how to get one, until Connect Claude Code adds it.
       show($, line.connected ? statusText() : NOT_CONNECTED_STATUS);
+      break;
+    case "introduce":
+      introducing = true;
+      show($, statusText());
       break;
     case "title-ask":
       writeTitle($, line);
@@ -1108,6 +1121,16 @@ const RUNNER_DOWN_TEXT = {
 };
 const EARLIER_TEXT = "an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
 const OTHER_WINDOW_TEXT = "this session is reported from its other window";
+// Once on this computer, beside the first office a session connects to (isoplan-app#526).
+export const INTRODUCE_TEXT = "hand work over with /isoplan:handover, and change repos and people with /isoplan:settings";
+
+// One of the commands the introduction names ran: the status line drops it.
+function introduced($: Host): void {
+  if (!introducing) return;
+  const was = statusText();
+  introducing = false;
+  if (shownStatus === was) show($, statusText());
+}
 
 // The status line: each office's part that shows anything, each followed by its newest open expert creation suggestion
 // not already shown after an office before it, and its open set-up offers; or nothing at all.
@@ -1126,6 +1149,7 @@ function statusText(): string | undefined {
     linked.add(suggestion.id);
     parts.push(expertCreationSuggestionStatusLineText(suggestion));
   }
+  if (parts.length && introducing) parts.push(INTRODUCE_TEXT);
   return parts.length ? parts.join(" · ") : undefined;
 }
 

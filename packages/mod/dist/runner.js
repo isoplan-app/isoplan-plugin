@@ -26067,6 +26067,19 @@ async function takenFrom(take, file, question) {
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 //#endregion
+//#region src/data-layer/introduced.ts
+const introducedPath = (claudeDir) => path.join(claudeDir, "isoplan", "introduced.json");
+/** True only for the first call ever made with `file`, which it then marks; false once marked, or when it can't be. */
+async function introduceOnce(file, now = Date.now()) {
+	try {
+		await fs$1.mkdir(path.dirname(file), { recursive: true });
+		await fs$1.writeFile(file, JSON.stringify({ at: new Date(now).toISOString() }), { flag: "wx" });
+		return true;
+	} catch {
+		return false;
+	}
+}
+//#endregion
 //#region src/data-layer/report-session.ts
 const LOG_CAP_BYTES$2 = 65536;
 const DORMANT_MS = 3e4;
@@ -26194,6 +26207,7 @@ async function reporting(o, c) {
 	closed.then((reason) => (closedFor = reason || null, stop()));
 	c.failed.then(stop);
 	const emit = o.emit;
+	let introduceAsked = false;
 	let lists = () => "";
 	let gatedOn = "";
 	let passNow = () => {};
@@ -26474,6 +26488,10 @@ async function reporting(o, c) {
 		run.emit = c.guard((line) => {
 			if (line.type === "status") {
 				run.connected = line.state === "connected";
+				if (run.connected && hooked && !introduceAsked) {
+					introduceAsked = true;
+					c.watch(introduceOnce(introducedPath(claudeDir)).then((first) => first && emit({ type: "introduce" })));
+				}
 				downSince = runs.some((r) => r.connected) ? null : downSince ?? Date.now();
 				if (line.state === "disconnected") c.watch(run.approved.refresh(true));
 			}
