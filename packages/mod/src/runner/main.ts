@@ -96,6 +96,7 @@ import { createClaudeSetup } from "./claude-setup.js";
 import { openSessionSharing } from "./session-sharing.js";
 import { createTakeInSession } from "./take-in-session.js";
 import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
+import { sharedTree } from "../handoff/in-use.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
 import { fill, loadPrompts } from "./prompts.js";
 import { builderMcpFor, createBuilderSessions } from "./builder-session.js";
@@ -118,7 +119,7 @@ import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type 
 import { watchSessions } from "./reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
-import { reportSession, sessionLog } from "../data-layer/report-session.js";
+import { lockFreshMs, reportSession, sessionLog } from "../data-layer/report-session.js";
 import { askFromMachine } from "../ask/machine.js";
 import { leadFromMachine } from "../ask/lead.js";
 import { startSessionFromMachine } from "../lead/machine.js";
@@ -338,9 +339,11 @@ async function worker(): Promise<number> {
       const file = await transcriptOf(claudeDir, cwd, session);
       return file !== null && (await transcriptHasTurns(file));
     },
-    uncommitted: async (cwd, code) => {
+    uncommitted: async (cwd, code, session) => {
       // An office that doesn't say which repos it checks out: the folder's own repo.
       const repos = sharing.reposOf(code);
+      // Another session works in the folder's repo: the take works in a worktree beside it, so nothing here changes (isoplan-app#526).
+      if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
       return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
     },
     log,

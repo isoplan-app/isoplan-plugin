@@ -3,7 +3,7 @@
 //
 //   node dist/handoff.js prepare --to <name> [--spin-off] [--office <label>]     a new handoff id, where to write the brief (and the task) and what to write
 //   node dist/handoff.js hand-over --id <id> --to <name> --brief <file> [--task <file>] [--office <label>] [--push-anyway [<repo>=]<commit>]...   commits, pushes and hands the room over
-//   node dist/handoff.js take <code> [--office <label>]                          checks out the handoff here and prints its brief
+//   node dist/handoff.js take <code> [--office <label>]                          checks out the handoff here, or beside here when another session works here, and prints its brief
 //
 // With several office servers in config.json (#105), a hand-over goes to the one office whose list
 // takes the session's repo; when more than one does, prepare and hand-over name them and stop until
@@ -26,8 +26,9 @@
 // --push-anyway with that commit, on the person's say, pushes it, exactly as it was. With several
 // repos in the session's folder (#56) the file is named by its path there, and the flag is
 // `--push-anyway <repo>=<commit>` for a repo under the folder, one per held repo. The brief's
-// folder (isoplan/handoffs/out/<id>) goes once it is sent, and any left by a prepare that wasn't
-// followed up goes after a day.
+// folder (out-dir.ts, in the system's temp folder, so writing it raises no prompt) goes once it is
+// sent, and any left by a prepare that wasn't followed up goes after a day, as do those earlier
+// versions left under isoplan/handoffs/out.
 //
 // A spin-off (#91) is a hand-over with a task of its own: prepare `--spin-off` names a task file,
 // which the agent writes the task to as the person gave it, and asks for the brief written for that
@@ -75,6 +76,9 @@ import { NEEDS_PAIRING, openPairedLink, PairingRefused, type CommandPairing } fr
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, newHandoffId, prepare, pushHandoff, repoBranch, untrackedLine, type Takes } from "./git.js";
 import { checkoutHere, handoffDir, notItsFolder, setupCommand, uncommittedFor, uncommittedHere, type TakeSettings } from "./take.js";
 import { workFolder } from "./worked-in.js";
+import { outRoot, ownedOutRoot } from "./out-dir.js";
+import { sharedTree } from "./in-use.js";
+import { lockFreshMs } from "../data-layer/report-session.js";
 import { sessionFolder } from "../session-folder.js";
 import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 
@@ -99,16 +103,17 @@ const theSessionDir = await sessionFolder(claudeDir);
 const sessionDir = () => theSessionDir;
 /** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
 const workDir = (timeoutMs: number) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
-/** Where a prepare keeps the brief until it is sent. */
-const outDir = (id: string) => path.join(claudeDir, "isoplan", "handoffs", "out", id);
+/** Where a prepare keeps the brief until it is sent (out-dir.ts). */
+const outDir = (id: string) => path.join(outRoot(), id);
 
-// Removes the folders of prepares that were never handed over.
+// Removes the folders of prepares that were never handed over, here and where earlier versions kept them.
 async function tidyOut(): Promise<void> {
-  const root = path.join(claudeDir, "isoplan", "handoffs", "out");
-  for (const name of await fs.readdir(root).catch(() => [] as string[])) {
-    const dir = path.join(root, name);
-    const st = await fs.stat(dir).catch(() => null);
-    if (st?.isDirectory() && Date.now() - st.mtimeMs > ABANDONED_MS) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  for (const root of [outRoot(), path.join(claudeDir, "isoplan", "handoffs", "out")]) {
+    for (const name of await fs.readdir(root).catch(() => [] as string[])) {
+      const dir = path.join(root, name);
+      const st = await fs.stat(dir).catch(() => null);
+      if (st?.isDirectory() && Date.now() - st.mtimeMs > ABANDONED_MS) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
 
@@ -298,7 +303,7 @@ async function prepareCommand(argv: string[]): Promise<string> {
   const work = await workDir(s.gitTimeoutSeconds * 1000);
   const prepared = await prepare(run, work, s.gitTimeoutSeconds * 1000, s.repoSearchDepth, undefined, await takesHere(office.server)).catch((err: unknown) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
   const id = newHandoffId();
-  const folder = outDir(id);
+  const folder = path.join(await ownedOutRoot().catch((err: Error) => stop(err.message)), id);
   await fs.mkdir(folder, { recursive: true });
   const spinOff = argv.includes("--spin-off");
   const taskFile = path.join(folder, "task.md");
@@ -404,6 +409,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
     if (toSelf(to)) return handedOverText({ ...text, name: null });
     const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
     if (inviteFile) {
+      await ownedOutRoot();
       await fs.mkdir(outDir(id), { recursive: true });
       await fs.writeFile(inviteFile, `${invite}\n`, { mode: 0o600 });
     }
@@ -472,15 +478,20 @@ async function takeCommand(argv: string[]): Promise<string> {
   // checks out can't be checked against.
   const elsewhere = repos ? await notItsFolder(run, cwd, repos, timeoutMs, { repo: name, code, names: cachedRemoteNames(claudeDir) }) : null;
   if (elsewhere) stop(elsewhere);
+  // Another session works in this folder's repo, such as the one that handed this over to you and
+  // carries on: the take leaves that repo as it is and works in a worktree beside it (isoplan-app#526).
+  const shared = await sharedTree(run, claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", cwd, repos, lockFreshMs(config), timeoutMs);
+  const beside = shared !== null;
   // Uncommitted changes in a repo it checks out stop it here, before the office marks the code used
-  // and anything changes (isoplan-app#466); an office that doesn't say which, for the folder's own repo.
-  const uncommitted = repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
+  // and anything changes (isoplan-app#466); an office that doesn't say which, for the folder's own
+  // repo. A worktree beside it changes nothing in this folder, so they don't count then.
+  const uncommitted = beside ? null : repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
   if (uncommitted) stop(uncommitted);
   const { link, answer } = await exchange(office.server, cwd, { type: "take", v: PROTOCOL_VERSION, code }, (m): m is HandoffMessage => m.type === "handoff", "", { id: project, name });
   try {
     if (answer.type === "error") stop(said(answer));
     const { handoff } = answer as HandoffMessage;
-    const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, { names: cachedRemoteNames(claudeDir) });
+    const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, { names: cachedRemoteNames(claudeDir), beside });
     // Git's output leaves this machine only after the scan.
     const sent = failures.map((f) => (scan(f.output, patterns) ? { ...f, output: "The end of its output is withheld here: it matches a secret pattern." } : f));
     link.send({ type: "taken", v: PROTOCOL_VERSION, handoff: handoff.id, failures: sent });
@@ -493,7 +504,11 @@ async function takeCommand(argv: string[]): Promise<string> {
     await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
     const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
     const checkout = [
-      handoff.repos.some((r) => r.path === ".") ? `The repo at ${dir} is now on ${branch}.` : "",
+      !handoff.repos.some((r) => r.path === ".")
+        ? ""
+        : beside
+          ? `Another session is working in ${shared}, so the take left that folder as it is. The work is in the worktree ${dir}, on ${branch}. This session's own folder is still ${cwd}: work only in ${dir}, with full paths in it, and start each shell command with cd "${dir}". Tell the person the work is in ${dir}. To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+          : `The repo at ${dir} is now on ${branch}.`,
       done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
       ...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`),
     ]
@@ -501,7 +516,7 @@ async function takeCommand(argv: string[]): Promise<string> {
       .join("\n");
     // No setup runs on this path; the agent is told when the repo has one, in case it matters here.
     const setup = remote ? await setupCommand(run, { dir, remote }, process.platform, timeoutMs) : null;
-    const setupNote = setup ? [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`] : [];
+    const setupNote = !setup ? [] : beside ? [`The repo's worktree setup script has NOT been run in ${dir}: \`${setup}\` (from isoplan.json). Run it there before working, if the work needs it.`] : [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`];
     if (handoff.task) {
       return [`You have taken Isoplan spin-off ${handoff.id}: a new task of your own, and this session has it now.`, checkout, ...setupNote, "Read your task and its brief below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything; that session carries on with its own work.", "", "Your task:", "", handoff.task, "", "The brief, written for that task:", "", handoff.brief].join("\n");
     }

@@ -12,6 +12,7 @@ import { remoteNames, remoteNamesPath } from "../data-layer/remote-names.js";
 import { checkoutHere, findClone, findWorkspace, launch, noHooks, notItsFolder, onTheWire, parseSetup, removeOldNoHooks, sessionArgv, sessionFolders, takeHandoff, takePrompt, trustFolder, trustKey, uncommittedFor, uncommittedHere, type Background, type Launch, type TakeOptions } from "./take.js";
 
 import { clonesFoldersPath } from "../runner/repo-folders.js";
+import { inUseByAnother } from "./in-use.js";
 
 // The empty folder git runs with as its hooks (handoff/take.ts noHooks) is made in the Claude folder: a temp one, never this machine's.
 vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempRoot(), "claude"));
@@ -564,6 +565,44 @@ test("the shortcut checks the branch out here, moves a local branch to the new t
   const elsewhere = path.join(t.root, "plain");
   fs.mkdirSync(elsewhere);
   expect((await checkoutHere(run, elsewhere, t.handoff, folder, 30000)).failures).toEqual([{ step: "checkout", output: expect.stringContaining("isn't in a git repo") }]);
+});
+
+test("a take in a clone another session works in leaves that folder on its branch, and checks the handoff out in a worktree beside it (isoplan-app#526)", async () => {
+  const t = await handedOver("h526");
+  const folder = path.join(t.claudeDir, "isoplan", "handoffs", "h526");
+  // The other session's uncommitted work stays where it is, untouched.
+  fs.writeFileSync(path.join(t.receiver.clone, "app.js"), "the other session's work\n");
+  const taken = await checkoutHere(run, t.receiver.clone, t.handoff, folder, 30000, { beside: true });
+  const dir = `${t.receiver.clone}-handoff-h526`;
+  expect(taken).toEqual({ failures: [], remote: "origin", dir: path.resolve(dir) });
+  expect(git(t.receiver.clone, "branch", "--show-current")).toBe("main");
+  expect(fs.readFileSync(path.join(t.receiver.clone, "app.js"), "utf8")).toBe("the other session's work\n");
+  expect(git(dir, "branch", "--show-current")).toBe("isoplan/handoff/h526");
+  expect(git(dir, "rev-parse", "HEAD")).toBe(t.handoff.repos[0]!.commit);
+  // Taken again, it is the same worktree, moved to the handoff as handed over now.
+  fs.writeFileSync(path.join(t.sender.clone, "app.js"), "console.log('again');\n");
+  const repo = await pushed(t.sender.clone, "h526");
+  expect((await checkoutHere(run, t.receiver.clone, { ...t.handoff, repos: [repo] }, folder, 30000, { beside: true })).dir).toBe(path.resolve(dir));
+  expect(git(dir, "rev-parse", "HEAD")).toBe(repo.commit);
+  expect(git(t.receiver.clone, "branch", "--show-current")).toBe("main");
+});
+
+test("a working tree counts as in use when another session's live lock names a folder in it, and not for the session itself, a stale lock or another tree (isoplan-app#526)", async () => {
+  const t = await handedOver("h527");
+  const live = path.join(t.claudeDir, "isoplan", "live");
+  fs.mkdirSync(path.join(t.receiver.clone, "src"), { recursive: true });
+  fs.mkdirSync(live, { recursive: true });
+  const lock = (session: string, cwd: string, pid = process.pid) => fs.writeFileSync(path.join(live, `${session}.json`), JSON.stringify({ pid, runner: true, cwd }));
+  const inUse = (session = SESSION) => inUseByAnother(run, t.claudeDir, session, t.receiver.clone, 90000, 30000);
+  lock(SESSION, t.receiver.clone);
+  expect(await inUse()).toBe(false);
+  lock("other-in-sender", t.sender.clone);
+  expect(await inUse()).toBe(false);
+  lock("other-gone", t.receiver.clone, 2 ** 30);
+  expect(await inUse()).toBe(false);
+  lock("other", path.join(t.receiver.clone, "src"));
+  expect(await inUse()).toBe(true);
+  expect(await inUseByAnother(run, t.claudeDir, SESSION, t.receiver.clone, 90000, 30000, Date.now() + 120000)).toBe(false);
 });
 
 test("isoplan.json: a command, or one per platform, with an optional timeout; anything else is an error", () => {

@@ -13536,7 +13536,15 @@ function commandPairing(place, log, post = postJson, now = Date.now) {
 }
 //#endregion
 //#region src/settings/office.ts
-const TOO_OLD_TEXT = "This office is too old to change its settings from here: change them on the floor, or update the office.";
+/**
+* What the band says of an office too old for its settings routes. A hosted office (wss://*.isoplan.app)
+* is updated by Isoplan, not its admin, so it is pointed at its own page alone (isoplan-app#526).
+*/
+function tooOldText(server) {
+	const url = new URL(server);
+	if (url.protocol === "wss:" && url.hostname.endsWith(".isoplan.app")) return `This office can't change its settings from here yet: change them on its Isoplan page, ${floorUrl(server)}, for now.`;
+	return "This office is too old to change its settings from here: change them on the floor, or update the office.";
+}
 const NOT_PAIRED_TEXT = "This computer isn't connected to the office: press Connect Claude Code on the floor first.";
 const UNREACHABLE_TEXT = "Couldn't reach the office: try again in a moment.";
 async function call(fetcher, server, pairing, method, path, body) {
@@ -13580,7 +13588,7 @@ async function changeAt(server, pairing, change, fetcher = fetch) {
 		failed: true
 	};
 	if (answer.status === 404 && typeof answer.body.message === "string") return {
-		text: TOO_OLD_TEXT,
+		text: tooOldText(server),
 		failed: true
 	};
 	if (answer.status !== 200) return {
@@ -17621,7 +17629,7 @@ function createTakeInSession(o) {
 		if (!hooked.messages) return { problem: `${NOT_TAKEN$1["no-submit"]}: type ${command} in it.` };
 		if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
 		if (await o.hasTurns(session, hooked.cwd)) return { problem: HAD_TURNS };
-		const uncommitted = await o.uncommitted(hooked.cwd, code);
+		const uncommitted = await o.uncommitted(hooked.cwd, code, session);
 		if (uncommitted) return { problem: uncommitted };
 		const file = path.join(o.dir, `${randomUUID()}.json`);
 		await fs$1.mkdir(o.dir, { recursive: true });
@@ -20016,6 +20024,40 @@ async function orcaWorktree(orca, run, clone, branch, made, otherwise, timeoutMs
 		`path:${dir}`
 	]);
 	return seen.ok ? dir : { error: `Orca doesn't see ${dir} as a worktree of ${clone.dir}: ${seen.error}` };
+}
+//#endregion
+//#region src/handoff/in-use.ts
+/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
+async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
+	const dir = path.join(claudeDir, "isoplan", "live");
+	for (const name of await fs$1.readdir(dir).catch(() => [])) {
+		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
+		if (!id || id === session) continue;
+		const lock = await readLock(path.join(dir, name));
+		const cwd = lock?.extra.cwd;
+		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
+		const there = await run(["rev-parse", "--show-toplevel"], {
+			cwd,
+			timeoutMs
+		});
+		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
+	}
+	return false;
+}
+/**
+* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
+* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
+* session works in it. Null otherwise.
+*/
+async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
+	if (repos && !repos.some((r) => r.path === ".")) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	if (top.code !== 0) return null;
+	const at = top.stdout.trim();
+	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
 }
 //#endregion
 //#region src/runner/lifecycle.ts
@@ -40644,8 +40686,9 @@ async function worker() {
 			const file = await transcriptOf(claudeDir, cwd, session);
 			return file !== null && await transcriptHasTurns(file);
 		},
-		uncommitted: async (cwd, code) => {
+		uncommitted: async (cwd, code, session) => {
 			const repos = sharing.reposOf(code);
+			if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
 			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
 		},
 		log

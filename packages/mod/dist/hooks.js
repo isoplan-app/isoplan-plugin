@@ -798,7 +798,15 @@ async function conflictRow($, e, next, theme) {
 }
 //#endregion
 //#region src/settings/office.ts
-const TOO_OLD_TEXT = "This office is too old to change its settings from here: change them on the floor, or update the office.";
+/**
+* What the band says of an office too old for its settings routes. A hosted office (wss://*.isoplan.app)
+* is updated by Isoplan, not its admin, so it is pointed at its own page alone (isoplan-app#526).
+*/
+function tooOldText(server) {
+	const url = new URL(server);
+	if (url.protocol === "wss:" && url.hostname.endsWith(".isoplan.app")) return `This office can't change its settings from here yet: change them on its Isoplan page, ${floorUrl(server)}, for now.`;
+	return "This office is too old to change its settings from here: change them on the floor, or update the office.";
+}
 //#endregion
 //#region src/hooks/settings-menu.ts
 let key = null;
@@ -996,7 +1004,7 @@ function settingsDrawn($) {
 			const s = serverOf(view.server);
 			if (!s) return shown(SETTINGS_TITLE, [], []);
 			const l = s.look;
-			if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : TOO_OLD_TEXT], []);
+			if (l.state !== "ok") return shown(s.label, [l.state === "not-paired" ? notPairedText(s.label) : l.state === "unreachable" ? unreachableText(s.label) : tooOldText(s.server)], []);
 			if (!l.admin) return shown(s.label, [needsAdminText(s.label, l.admins, false)], []);
 			const items = [{
 				label: REPOS_LABEL,
@@ -2084,7 +2092,7 @@ function handle($, text) {
 			$.ui.log("isoplan: " + line.text, { to: "debug" });
 			break;
 		case "pair":
-			if (!pairSaid.has(line.server)) $.ui.log(`Isoplan: to report to ${line.server}, pair this machine: click ${line.url} on this computer and approve it in the office.`);
+			if (!pairSaid.has(line.server)) $.ui.log(`To report to ${line.server}, pair this machine: click ${line.url} on this computer and approve it in the office.`);
 			pairSaid.add(line.server);
 			pairings.set(line.server, line);
 			offices.set(line.server, pairText(line));

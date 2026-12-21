@@ -977,7 +977,7 @@ function handle($: Host, text: string): void {
       break;
     case "pair":
       // In the transcript once per office per session start; the status line keeps the newest while it waits.
-      if (!pairSaid.has(line.server)) $.ui.log(`Isoplan: to report to ${line.server}, pair this machine: click ${line.url} on this computer and approve it in the office.`);
+      if (!pairSaid.has(line.server)) $.ui.log(`To report to ${line.server}, pair this machine: click ${line.url} on this computer and approve it in the office.`);
       pairSaid.add(line.server);
       pairings.set(line.server, line);
       offices.set(line.server, pairText(line));
