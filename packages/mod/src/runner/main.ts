@@ -76,6 +76,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, type DrivenMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
+import { bareId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -89,11 +90,13 @@ import { changeAt } from "../settings/office.js";
 import { HOLD_OFF_MS, alive, holdOff, refreshLock, releaseLock, takeLock } from "../wake/lock.js";
 import { askOnOfficeSave } from "./approved-list-cue.js";
 import { openLedger } from "./caps.js";
-import { createClaudeAnswerer, forkableId, forkEnv, killPid } from "./claude.js";
+import { createClaudeAnswerer, forkEnv, killPid } from "./claude.js";
 import { endStrays } from "./strays.js";
 import { claudeBinary } from "./claude-binary.js";
 import { createClaudeSetup } from "./claude-setup.js";
+import { isReportedSession } from "./reported-session.js";
 import { openSessionSharing } from "./session-sharing.js";
+import { createSourcesOfficesTake } from "./sources-offices-take.js";
 import { createTakeInSession } from "./take-in-session.js";
 import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
 import { sharedTree } from "../handoff/in-use.js";
@@ -316,6 +319,8 @@ async function worker(): Promise<number> {
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  // Which coding agents' sessions each office takes (isoplan-app#489): nothing of another agent's than Claude Code goes to one that doesn't.
+  const sourcesOfficesTake = createSourcesOfficesTake({ log });
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
@@ -658,16 +663,17 @@ async function worker(): Promise<number> {
       // the runner holds a session off when the server doesn't want its project (or git can't place
       // its folder) (reporting.ts). And only in a repo the office takes (#91), as the data layer
       // would report it. Never an expert's trunk, which isn't reported at all.
-      isReported: async (session, lead) => {
-        const id = forkableId(session);
-        if (!id || reporting.heldOff(id) || hosted.isExpertSession(id) || employees?.isEmployeeSession(id)) return false;
-        const now = await config().catch(() => first);
-        // A session that handed work over stays askable while its handover is open, and handoverAskableDays after it is taken (isoplan-app#466).
-        const handedOver = sharing.askableUntil(id, now.handoverAskableDays);
-        if (Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
-        await approved.refresh();
-        return (await approvedHome(lead.cwd, homeIo, approved.repos())) !== null;
-      },
+      isReported: (session, lead) =>
+        isReportedSession(session, lead, {
+          heldOff: (id) => reporting.heldOff(id),
+          isIsoplans: (id) => hosted.isExpertSession(id) || !!employees?.isEmployeeSession(id),
+          askableUntil: (id, days) => sharing.askableUntil(id, days),
+          config: () => config().catch(() => first),
+          isTaken: async (cwd) => {
+            await approved.refresh();
+            return (await approvedHome(cwd, homeIo, approved.repos())) !== null;
+          },
+        }),
       // The handoff (#48): the brief names the untracked files, then the branch is pushed, both from
       // the lead's folder, in the background, with no prompts and under gitTimeoutSeconds.
       prepareBrief: async (lead, handoff) => {
@@ -1064,7 +1070,7 @@ async function worker(): Promise<number> {
     namer,
     // Kept on disk, so it isn't reported again after a runner restart either; it is once its
     // transcript is written again (resumed in a terminal, say), or its hooks module connects.
-    removed: (session) => reporting.end(session.slice(session.indexOf(":") + 1), REMOVED, true),
+    removed: (session) => reporting.end(bareId(session), REMOVED, true),
     endStrays: (session, folder) => endStrays(session, folder, { log }),
     projectOf: async (folder) => (await homeIo.projectOf(await homeIo.resolve(folder), folder)).id,
     isoplanClone,
@@ -1093,7 +1099,7 @@ async function worker(): Promise<number> {
     },
   });
   driver = drive;
-  wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
+  wakeFor = (session, text, gone) => drive.wake(idOf("claude-code", session), text, gone);
 
   // The desktop app's Close of a headless session (status.ts sessionsSeen names it): a driven one by
   // its session, a fork or a take's first turn by its process, only while the registry records it.
@@ -1104,7 +1110,7 @@ async function worker(): Promise<number> {
       const record = await closeProcess(close, registry.list(), { kill: killPid, alive, waitMs: (await settings()).drivenCloseSeconds * 1000, closing: closedFromMenu });
       if (!record) return false;
       log(`closed the ${record.kind} process ${record.pid} of ${record.session} from the desktop app's menu`);
-      if (record.kind === "desktop-read") await reporting.end(record.session.slice(record.session.indexOf(":") + 1), CLOSED_FROM_MENU);
+      if (record.kind === "desktop-read") await reporting.end(bareId(record.session), CLOSED_FROM_MENU);
       return true;
     }
     return drive.end(close, remove);
@@ -1162,12 +1168,13 @@ async function worker(): Promise<number> {
         url: office.server,
         emit: emitFor(office),
         pairing,
-        onMessage: (message) => runner.take(message),
+        onMessage: (message) => (sourcesOfficesTake.heard(office.server, message), runner.take(message)),
         // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
-        onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
-        onSharing: (message) => sharing.take(office.server, message),
-        onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
+        onDrive: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+        onSharing: (message) => (sourcesOfficesTake.heard(office.server, message), sharing.take(office.server, message)),
+        onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
+          sourcesOfficesTake.heard(office.server, message);
           // A first dismissals with no directory before it: a server from before 0.17.0 (expert-record-link.ts).
           if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();
           expertCreationSuggestions.take(answering.indexOf(office), message);
@@ -1185,7 +1192,7 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
