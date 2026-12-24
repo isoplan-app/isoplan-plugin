@@ -1,0 +1,41 @@
+// The gate of a session whose coding agent isn't Claude Code (isoplan-app#489), for one office, around
+// the one that asks whether the office takes the session's repo. An office from before that agent can't
+// read a message naming it: it refuses the hello, and the link would try again without end. So nothing
+// goes to an office, not even a connection, until it has said on the runner's own link that it takes
+// that agent's sessions (runner/sources-offices-take.ts), and nothing goes on after it says otherwise.
+//
+// The repo is asked about first: an office that doesn't take it isn't one to tell the person about.
+
+import type { SessionGate } from "./approved.js";
+
+export interface SourceGateOptions {
+  /** Whether the office takes the agent's sessions; null while it hasn't said, on the runner's link as it is now. */
+  takes: () => boolean | null;
+  /** The session's link is connected. */
+  connected: () => boolean;
+}
+
+export function createSourceSessionGate(gate: SessionGate, { takes, connected }: SourceGateOptions): SessionGate {
+  let isOpen = false;
+  return {
+    async home(candidates) {
+      const answer = await gate.home(candidates);
+      if (!answer.home) {
+        isOpen = false;
+        return answer;
+      }
+      const said = takes();
+      // The runner's link drops for reasons of its own. The server at the other end of a link that is
+      // still connected is the one that took the session's hello.
+      isOpen = said === true || (said === null && connected());
+      if (isOpen) return answer;
+      gate.drop();
+      return { home: null, dormancy: said === null ? "source-not-said" : "source-not-taken" };
+    },
+    link: () => (isOpen ? gate.link() : null),
+    current: () => gate.current(),
+    drop: () => gate.drop(),
+    notWanted: () => gate.notWanted(),
+    mayConnect: async () => (await gate.mayConnect()) && takes() === true,
+  };
+}

@@ -56,6 +56,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
       lastActive: iso(state.lastAt),
       status: quiet <= config.activeMinutes * 60000 ? "active" : "idle",
       lights: lit ? "on" : "off",
+      ...(state.contextWindow && { contextWindow: state.contextWindow }),
     },
     agents: [],
     edits: [],

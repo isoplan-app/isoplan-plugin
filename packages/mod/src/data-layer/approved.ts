@@ -261,8 +261,11 @@ export function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log
   };
 }
 
-/** Why a session sends nothing: no repo of it is on the list, there is no list (or it is past its maximum age), or the machine waits to be paired to read it. */
-export type Dormancy = "not-approved" | "no-list" | "pairing";
+/**
+ * Why a session sends nothing: no repo of it is on the list, there is no list (or it is past its maximum age), or the machine waits to be paired to read it;
+ * or for another coding agent's, the office doesn't take that agent's sessions, or hasn't said yet (source-session-gate.ts).
+ */
+export type Dormancy = "not-approved" | "no-list" | "pairing" | "source-not-taken" | "source-not-said";
 
 /** A session's link as the office's list allows it (SessionGate). */
 export interface SessionGate {

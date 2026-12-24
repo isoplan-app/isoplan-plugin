@@ -14,12 +14,14 @@ import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMess
  * machine's link to pair it (the last `pair` line) waits to be clicked. `taken`: the session belongs to
  * someone else on the office, so it isn't reported. `insecure`: the server is plain ws:// to another
  * machine, so nothing is sent to it. `not-shared`: session sharing is off for this office
- * (isoplan-app#466), so nothing is sent to it.
+ * (isoplan-app#466), so nothing is sent to it. `source-not-taken`: the office is from before sessions of
+ * this one's coding agent, and needs updating to take them, so nothing is sent to it (isoplan-app#489);
+ * never said of a Claude Code session.
  */
 export interface StatusLine {
   type: "status";
   server: string;
-  state: "waiting" | "connecting" | "connected" | "disconnected" | "not-wanted" | "not-approved" | "no-list" | "pairing" | "taken" | "insecure" | "not-shared";
+  state: "waiting" | "connecting" | "connected" | "disconnected" | "not-wanted" | "not-approved" | "no-list" | "pairing" | "taken" | "insecure" | "not-shared" | "source-not-taken";
   /** The office's short name from config.json (#105), for the status line. */
   label?: string;
   /** With `insecure`: there is no list of this office's to tell whether it takes the session's repo. */
