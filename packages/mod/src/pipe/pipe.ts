@@ -239,6 +239,39 @@ export interface PipeRemindLater {
  */
 export type PipeAgentEvent = { type: "agent-event"; v: 1; token: string } & AgentEvent;
 
+/**
+ * What a coding agent shows at a session's footer, which its Isoplan MCP server is asked to draw about
+ * once a second while the session is open on a screen: sent as an `agent-event` is, when it says
+ * something new, and otherwise every few seconds, which says the session is still there
+ * (runner/hook-fed-reporting.ts).
+ */
+export interface PipeAgentFooter {
+  type: "agent-footer";
+  v: 1;
+  token: string;
+  source: Source;
+  /** The session's bare id. */
+  session: string;
+  /** The name the agent gives the session; null while it has none. */
+  name: string | null;
+  /** Its model's context window in tokens; null when the agent doesn't say. */
+  contextWindow: number | null;
+  /** It shows tokens used, which it does from the session's first answer on. */
+  used: boolean;
+  /** When it was read, in ms. */
+  at: number;
+}
+
+/** What Isoplan's tool that shows an agent its notes sends, as an `agent-event` is: the answer's `context` is the notes that wait for the agent `thread`, which it then has. */
+export interface PipeAgentNotes {
+  type: "agent-notes";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+  thread: string;
+}
+
 /** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
 export interface AgentAnswer {
   /** Text for the agent alone, added to what it reads next. */
@@ -249,7 +282,7 @@ export interface AgentAnswer {
   hold?: string;
 }
 
-/** The runner's one answer to an `agent-event`. */
+/** The runner's one answer to an `agent-event`, an `agent-footer` or an `agent-notes`. */
 export interface PipeAgentAnswer extends AgentAnswer {
   type: "agent-answer";
   /** The session isn't registered as that source's now, so the event was dropped: say hello for it and send the event again. */

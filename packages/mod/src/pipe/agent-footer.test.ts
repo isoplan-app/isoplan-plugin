@@ -1,0 +1,63 @@
+// What a coding agent shows at a session's footer, and its asking for its notes, on the runner's pipe:
+// taken as its hooks' events are (agent-event.test.ts).
+
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { tempRoot } from "../data-layer/fixture.js";
+import { openPipe, readPipeInfo, writeLine } from "./pipe.js";
+import { createPipeServer, type PipeServerOptions } from "./server.js";
+
+const closing: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const close of closing.splice(0).reverse()) await close();
+});
+
+const footer = { type: "agent-footer", source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, at: 1766570400000 };
+const notes = { type: "agent-notes", source: "codex", session: "t1", thread: "t2" };
+
+async function runner(options: Partial<PipeServerOptions>) {
+  const claudeDir = path.join(tempRoot(), "claude");
+  const server = await createPipeServer({ claudeDir, onChange: () => {}, ask: async () => ({ text: "" }), log: () => {}, ...options });
+  closing.push(() => server.close());
+  const info = (await readPipeInfo(claudeDir))!;
+  const send = async (message: object) => {
+    const got: unknown[] = [];
+    const socket = (await openPipe(info, (line) => void got.push(line)))!;
+    const closed = new Promise<unknown[]>((resolve) => socket.on("close", () => resolve(got)));
+    writeLine(socket, { v: 1, token: info.token, ...message });
+    return { closed };
+  };
+  return {
+    said: async (message: object) => (await send(message)).closed,
+    async hello(source: string) {
+      await send({ type: "hello", session: "t1", source, cwd: "C:/w/shop", since: 1, messages: false, root: "C:/p", version: "1.0.0" });
+      await expect.poll(() => server.hooked("t1")).not.toBeNull();
+    },
+  };
+}
+
+test("both are taken for a session registered as that agent's, and their sender is told when it isn't", async () => {
+  const taken: unknown[] = [];
+  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentNotes: async (asked) => (taken.push(asked), { context: "A note" }) });
+  expect(await r.said(footer)).toEqual([{ type: "agent-answer", unregistered: true }]);
+  expect(await r.said(notes)).toEqual([{ type: "agent-answer", unregistered: true }]);
+  await r.hello("codex");
+  expect(await r.said({ ...footer, name: null, contextWindow: null })).toEqual([{ type: "agent-answer" }]);
+  expect(await r.said(notes)).toEqual([{ type: "agent-answer", context: "A note" }]);
+  expect(taken).toEqual([
+    { source: "codex", session: "t1", name: null, contextWindow: null, used: true, at: footer.at },
+    { source: "codex", session: "t1", thread: "t2" },
+  ]);
+});
+
+test("one without the token, malformed, or to a runner that takes none closes the connection with no answer", async () => {
+  const taken: unknown[] = [];
+  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentNotes: async (asked) => (taken.push(asked), {}) });
+  await r.hello("codex");
+  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", name: 3, contextWindow: "big", used: "yes", at: "now" })) expect([field, await r.said({ ...footer, [field]: value })]).toEqual([field, []]);
+  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "x", session: "", thread: "../t2" })) expect([field, await r.said({ ...notes, [field]: value })]).toEqual([field, []]);
+  expect(taken).toEqual([]);
+  const older = await runner({});
+  await older.hello("codex");
+  expect(await older.said(footer)).toEqual([]);
+});
