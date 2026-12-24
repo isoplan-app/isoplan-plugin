@@ -20,6 +20,8 @@
   "desktopReadMaxTurns": 10,
   "desktopTakeBudgetMinutes": 15,
   "takeCapMinutes": 45,
+  "takeByKeySeconds": 110,
+  "takenTextMaxBytes": 36000,
   "cloneSearchDays": 30,
   "repoSearchDepth": 3,
   "askPolls": 6,
