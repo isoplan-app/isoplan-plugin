@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SOURCES } from "./session-id.js";
 
 // One session's facts, as its data layer reports them: v1's office model minus everything derived
 // (rooms, roles, meaning) and minus what the hello already says (the owner, the project).
@@ -9,7 +10,12 @@ const Time = z.iso.datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = z.record(z.string(), z.unknown()).optional();
 
-export const SourceSchema = z.enum(["claude-code"]);
+/**
+ * The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+ * doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+ * it (the `sources` of `session-sharing`).
+ */
+export const SourceSchema = z.enum(SOURCES);
 
 /** A project: one code repository, by its id (see projectId) and a short name. */
 export const ProjectSchema = z.object({
@@ -418,7 +424,6 @@ export const FactRemoveSchema = z.object({
   workflows: z.array(z.string().min(1)).optional(),
 });
 
-export type Source = z.infer<typeof SourceSchema>;
 export type Project = z.infer<typeof ProjectSchema>;
 export type SessionFact = z.infer<typeof SessionFactSchema>;
 export type AgentFact = z.infer<typeof AgentFactSchema>;

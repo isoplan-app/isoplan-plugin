@@ -1252,7 +1252,7 @@ export const ExpertInstanceStatesMessageSchema = z
 /**
  * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
  * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
- * session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+ * session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
  * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
  * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
  * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -2805,6 +2805,12 @@ export const HandoversMessageSchema = z.object({
  * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
  * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
  * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+ * `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+ * Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+ * message that names one. So a session of another source, its hello and whatever it asks, hands over
+ * or takes included, goes only to a server that lists that source on the runner's connection that is
+ * up now: a server put back to an earlier version lists none on the next one. Strings, not
+ * SourceSchema, so a source newer than the runner doesn't cost it the message.
  */
 export const SessionSharingMessageSchema = z.object({
   type: z.literal("session-sharing"),
@@ -2813,6 +2819,7 @@ export const SessionSharingMessageSchema = z.object({
   required: z.boolean(),
   requiredRepos: z.array(z.string().min(1).max(500)).max(5000).optional(),
   set: z.boolean().optional(),
+  sources: z.array(z.string().min(1).max(50)).max(20).optional(),
 });
 
 
