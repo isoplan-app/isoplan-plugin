@@ -4,6 +4,8 @@
 // only when someone has to pass it on. Its page ends it, by its id alone (isoplan-app#469): it opens
 // for its receiver alone, signed in, so it is safe in the session's transcript.
 
+import { CLAUDE_CODE_WORDS, type AgentWords } from "../agent-words.js";
+
 export interface HandedOver {
   /** "Handed over", or "Spun off, with its new task,". */
   what: string;
@@ -24,16 +26,20 @@ export interface HandedOver {
   carryOn?: string;
 }
 
-export function handedOverText({ what, name, on, repo, page, code, notice, passOn, carryOn }: HandedOver): string {
-  const take = code && `/isoplan:take ${code}`;
-  const offered = "a new Claude Code session there also offers it above the prompt";
+/**
+ * In the words of the coding agent it is said in. The receiver may use another one, which the sender
+ * can't know, so Codex's words give the take command for both.
+ */
+export function handedOverText({ what, name, on, repo, page, code, notice, passOn, carryOn }: HandedOver, words: AgentWords = CLAUDE_CODE_WORDS): string {
+  const take = code && words.receiversTakeCommand(code);
+  const offered = words.receiverIsOffered;
   const said = (...sentences: (string | undefined | false)[]) => sentences.filter(Boolean).join(" ");
   if (name === null) {
     const how = take ? `You take it with ${take} in your clone of ${repo}; ${offered}. You can also open ${page}.` : `Take it from a new session in ${repo}, or open ${page}.`;
     return said(`${what} to a new session of yours, on ${on}.`, carryOn, how);
   }
-  if (!take) return said(`${what} to ${name}, on ${on}.`, notice ?? `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`, passOn, carryOn, `${name} can take it from a new session in ${repo}, or open ${page}.`);
+  if (!take) return said(`${what} to ${name}, on ${on}.`, notice ?? words.receiverWillSee(repo), passOn, carryOn, `${name} can take it from a new session in ${repo}, or open ${page}.`);
   // The notice already says where they see it, and names the code when it is theirs to pass on.
-  const how = !notice?.includes(take) && `${name} takes it with ${take} in their clone of ${repo}${notice ? "" : `; ${offered}, and the floor shows it`}.`;
+  const how = !notice?.includes(words.takeCommand(code!)) && `${name} takes it with ${take} in their clone of ${repo}${notice ? "" : `; ${offered}, and the floor shows it`}.`;
   return said(`${what} to ${name}, on ${on}.`, notice, passOn, how, carryOn, `${name} can also open ${page}.`);
 }

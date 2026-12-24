@@ -13,6 +13,7 @@
 // lost reply never asks twice.
 
 import { PROTOCOL_VERSION, type AskedMessage, type OfficeServerMessage } from "@isoplan/protocol";
+import { CLAUDE_CODE_WORDS, type AgentWords } from "../agent-words.js";
 import type { SideLink } from "../handoff/connection.js";
 import type { Told } from "../pipe/pipe.js";
 import { endText, MAX_WAIT_MS, waitText } from "./text.js";
@@ -33,12 +34,13 @@ const isAsked = (id: string | null) => (m: OfficeServerMessage): m is AskedMessa
 /** The server refused the hello as `token-expired`: the caller renews the token and asks again, under the same key. */
 export class TokenExpired extends Error {}
 
-/** What the agent is told when the office server won't let this session in (pairing, #23). */
-export const REFUSED: Record<string, string> = {
-  "not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
-  "pairing-ended": "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+/** What the agent is told when the office server won't let this session in (pairing, #23), in its own words for where the link to pair is. */
+const refusedIn = (words: AgentWords): Record<string, string> => ({
+  "not-paired": words.askNotPaired,
+  "pairing-ended": words.askPairingEnded,
   "forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here.",
-};
+});
+export const REFUSED = refusedIn(CLAUDE_CODE_WORDS);
 
 /** What the agent is told when the server didn't confirm the ask: it may have been logged. */
 export const UNCONFIRMED =
@@ -49,14 +51,14 @@ export const UNCONFIRMED =
  * `failed` when the question was refused or dropped; a question still queued, or one the server
  * didn't confirm, isn't a failure, as its answer may still come.
  */
-export async function askRoom(link: SideLink, question: string, s: AskSettings, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me }: { key?: string; deadline?: number; now?: () => number; me?: string } = {}): Promise<Told> {
+export async function askRoom(link: SideLink, question: string, s: AskSettings, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me, words = CLAUDE_CODE_WORDS }: { key?: string; deadline?: number; now?: () => number; me?: string; words?: AgentWords } = {}): Promise<Told> {
   const left = () => deadline - now();
   link.send({ type: "ask-room", v: PROTOCOL_VERSION, question, ...(key ? { key } : {}) });
   const first = left() > 0 ? await link.next(isAsked(null), Math.min(ANSWER_MS, left())).catch(() => null) : null;
   if (!first) return { text: UNCONFIRMED };
   if (first.type === "error") {
     if (first.code === "token-expired") throw new TokenExpired(first.message);
-    const refused = REFUSED[first.code];
+    const refused = refusedIn(words)[first.code];
     return { text: refused ? `${refused} Carry on without the answer.` : `The earlier session can't be asked: ${first.message}`, failed: true };
   }
   let latest: AskedMessage = first;

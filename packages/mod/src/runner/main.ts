@@ -392,12 +392,14 @@ async function worker(): Promise<number> {
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
-    ask: (request) =>
-      request.ack && expertQuestionsOnceStarted?.holds(request.ack)
+    ask: (request) => {
+      const source = pipe?.hooked(request.session)?.source ?? "claude-code";
+      return request.ack && expertQuestionsOnceStarted?.holds(request.ack)
         ? expertQuestionsOnceStarted.ack(request.session, request.ack)
         : request.lead || request.reply !== undefined || request.message
           ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({ ...request, appDir, scan: scanText }))
-          : askFromMachine({ ...request, appDir, scan: scanText }),
+          : askFromMachine({ ...request, source, appDir, scan: scanText, officeTakes: (server) => sourcesOfficesTake.takes(server, source) });
+    },
     askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? { text: expertText("EXPERT_RUNNER_UNREACHABLE", { expert: request.expert, id: request.key, words: "Isoplan's runner is still starting; try again in a minute" }), failed: true, code: "EXPERT_RUNNER_UNREACHABLE" },
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),

@@ -74,12 +74,16 @@ export async function openSideLink(url: string, hello: HelloMessage, timeoutMs: 
 export const NEEDS_PAIRING =
   "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
 
-/** What a command is told when the office server refuses its hello for this machine's pairing. */
-export const PAIRING_REFUSED: Record<"not-paired" | "pairing-ended" | "forged-hello", string> = {
-  "not-paired": NEEDS_PAIRING,
-  "pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${NEEDS_PAIRING}`,
+/**
+ * What a command is told when the office server refuses its hello for this machine's pairing.
+ * `needsPairing` says where the link to pair it is in the coding agent the command runs in (agent-words.ts).
+ */
+export const pairingRefused = (needsPairing: string): Record<"not-paired" | "pairing-ended" | "forged-hello", string> => ({
+  "not-paired": needsPairing,
+  "pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${needsPairing}`,
   "forged-hello": "The office server says another paired machine reports this session, so it won't take this from here.",
-};
+});
+export const PAIRING_REFUSED = pairingRefused(NEEDS_PAIRING);
 
 /** The office server refused the command's hello for this machine's pairing; the message says what to do. */
 export class PairingRefused extends Error {}
@@ -98,7 +102,8 @@ export interface CommandPairing {
  * Opens a side link as this machine's pairing and sends `first`, returning the link and the first
  * answer `wanted` accepts (or the server's error). A hello refused as token-expired is tried once
  * more with a renewed token: the server reads nothing after a hello it refuses, so `first` hadn't
- * been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do.
+ * been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do, with
+ * `needsPairing` for where the link to pair is.
  */
 export async function openPairedLink<T extends OfficeServerMessage>(
   url: string,
@@ -107,6 +112,7 @@ export async function openPairedLink<T extends OfficeServerMessage>(
   first: DataLayerMessage,
   wanted: (m: OfficeServerMessage) => m is T,
   timeoutMs: number,
+  needsPairing = NEEDS_PAIRING,
 ): Promise<{ link: SideLink; answer: T | Extract<OfficeServerMessage, { type: "error" }> }> {
   for (let renewed = false; ; renewed = true) {
     const token = await pairing.token(renewed);
@@ -125,10 +131,10 @@ export async function openPairedLink<T extends OfficeServerMessage>(
     if (code === "token-expired" && token && !renewed) continue;
     throw new PairingRefused(
       code !== "token-expired"
-        ? PAIRING_REFUSED[code]
+        ? pairingRefused(needsPairing)[code]
         : token
-          ? `The office server refused this machine's token, even renewed. ${NEEDS_PAIRING}`
-          : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${NEEDS_PAIRING}`,
+          ? `The office server refused this machine's token, even renewed. ${needsPairing}`
+          : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${needsPairing}`,
     );
   }
 }
