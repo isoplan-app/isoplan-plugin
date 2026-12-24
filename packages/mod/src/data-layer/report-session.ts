@@ -86,7 +86,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROTOCOL_VERSION, type AreaFact, type Facts, type Project } from "@isoplan/protocol";
-import type { Source } from "@isoplan/protocol/session-id";
 import { installApp, type InstallApp } from "../install/app.js";
 import { installWake, type LinkHandlerPlace } from "../install/install.js";
 import type { LoginItemPlace } from "../install/login-item.js";
@@ -119,6 +118,7 @@ import { introducedPath, introduceOnce } from "./introduced.js";
 import { askingRemoteNames } from "./remote-names.js";
 import { openReportHold, releasedPath, type ReportHold } from "./reports.js";
 import { cleanTitle, nextTitle, prepareTitle, TITLE_SYSTEM, type TitleCache } from "./titles.js";
+import type { HookFedSource } from "./hook-fed-source.js";
 import { createSourceSessionGate } from "./source-session-gate.js";
 import { prepareWorkflows } from "./workflows.js";
 
@@ -210,20 +210,6 @@ export function hookedEnv(env: Record<string, string> = {}): Record<string, stri
 export const outdatedCopy = async (claudeDir: string, env: Record<string, string | undefined>, self: string, project: string) =>
   (await newestDataLayer(pluginsDir(claudeDir, env), self, project).catch(() => self)) !== self;
 
-/**
- * A session of another coding agent, whose hooks tell the runner of it (agent-events, isoplan-app#489).
- * It is reported as one with a hooks module is, without what only Claude Code's has: its plugin's state
- * and updates, answers and messages from the floor, titles written by its model, and what is read off
- * its transcript.
- */
-export interface HookFedSource {
-  source: Exclude<Source, "claude-code">;
-  /** The session's facts, in place of createClaudeCode's. */
-  read(input: ReadInput): Promise<SourceRead>;
-  /** Whether the office at `server` takes this agent's sessions; null while it hasn't said (runner/sources-offices-take.ts). Until it has, nothing at all is sent to it. */
-  officeTakes(server: string): boolean | null;
-}
-
 export interface ReportSessionOptions {
   sessionId: string;
   /** The session's folder. */
@@ -252,7 +238,7 @@ export interface ReportSessionOptions {
   asksExperts?: boolean;
   /** Whether Claude Code lists the plugin as uninstalled or disabled for the session; by default, for the hooks module's copy (or this one's). */
   isOff?: () => Promise<boolean>;
-  /** For a session of a coding agent other than Claude Code, connected through its Isoplan MCP server (HookFedSource). */
+  /** For a session of a coding agent other than Claude Code, connected through its Isoplan MCP server (hook-fed-source.ts). `isOff` is then the caller's to say, as the default asks Claude Code. */
   source?: HookFedSource;
   /** Without a hooks module: the offices that didn't want the session, each until when, from an earlier run. */
   notWanted?: Record<string, number>;
@@ -444,7 +430,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   const project = o.project ?? cwd;
   // The copy of the plugin, by its dist/data-layer.js as Claude Code's records know it: the hooks module's, or the runner's own.
   const self = path.join(hooked && o.root ? path.join(o.root, "dist") : here, "data-layer.js");
-  const isOff = o.isOff ?? (o.source ? async () => false : async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled");
+  const isOff = o.isOff ?? (async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled");
   if (await isOff()) return end("Claude Code lists the Isoplan plugin as uninstalled or disabled here, so this session isn't reported");
   // The session's folder too, so /isoplan:repos (src/repos) looks at the folder this reports as.
   // For a hooks module, in the shape an earlier version's data layer gives the session up to (see above).

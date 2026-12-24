@@ -2,18 +2,15 @@
 // hooks, against a stand-in office server: nothing at all goes to an office that didn't say it takes
 // that agent's sessions, and to one that does it goes as that agent's, with none of what is Claude Code's.
 
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { FactsSchema } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import type { DataLayerLine } from "../lines.js";
 import { createAgentSessions } from "./agent-events/sessions.js";
 import { by } from "./agent-events/sessions-fixture.js";
-import { defaults, modDir, tempRoot } from "./fixture.js";
+import { defaults, modDir } from "./fixture.js";
+import { computerWithRepo, standInOffice } from "./hook-fed-fixture.js";
 import { nodeIo } from "./io.js";
 import { reportSession } from "./report-session.js";
 
@@ -25,43 +22,15 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-type Message = { type: string; [key: string]: unknown };
-
-/** A stand-in office that takes github.com/team/app: every socket opened to it and all it was sent. */
 async function office() {
-  const connections: Message[][] = [];
-  const server = http.createServer((_request, response) => void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "v1", repos: ["github.com/team/app"] })));
-  const wss = new WebSocketServer({ server });
-  let drop = () => {};
-  wss.on("connection", (ws) => {
-    const messages: Message[] = [];
-    connections.push(messages);
-    drop = () => ws.terminate();
-    ws.on("message", (data) => {
-      const message = JSON.parse(String(data)) as Message;
-      messages.push(message);
-      if (message.type === "hello") ws.send(JSON.stringify({ type: "welcome", v: 1, projects: ["github.com/team/app"], fileKeys: true }));
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  closing.push(() => new Promise((resolve) => (wss.close(), server.closeAllConnections(), server.close(resolve))));
-  return { url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/data-layer`, connections, drop: () => drop() };
+  const o = await standInOffice();
+  closing.push(o.close);
+  return o;
 }
 
 /** Codex session s1 in a repo of the office's, one edit in, reported as the runner reports it. */
 async function codexSession(url: string, takes: () => boolean | null) {
-  const root = tempRoot();
-  const claudeDir = path.join(root, "claude");
-  const repo = path.join(root, "app");
-  fs.mkdirSync(path.join(claudeDir, "isoplan"), { recursive: true });
-  fs.mkdirSync(repo);
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Repo Name", "-c", "user.email=a@example.com", ...args], { cwd: repo, windowsHide: true });
-  git("init", "-q", "-b", "voucher-fix");
-  git("remote", "add", "origin", "https://github.com/team/app.git");
-  git("commit", "-q", "--allow-empty", "-m", "first");
-  git("config", "user.name", "Repo Name");
-  fs.writeFileSync(path.join(claudeDir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "acc-1", displayName: "Sam" } }));
-  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ server: url }));
+  const { claudeDir, repo } = computerWithRepo(url);
   vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
 
   const sessions = createAgentSessions("codex", { ...nodeIo(), claudeDir, windows: process.platform === "win32", log: () => {} }, () => defaults);
@@ -72,7 +41,7 @@ async function codexSession(url: string, takes: () => boolean | null) {
   const lines: DataLayerLine[] = [];
   let stop = () => {};
   const closed = new Promise<void>((resolve) => (stop = resolve));
-  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, source: { source: "codex", read: sessions.read, officeTakes: takes } });
+  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, isOff: async () => false, source: { source: "codex", read: sessions.read, officeTakes: takes } });
   closing.push(async () => (stop(), await ended));
   const states = () => lines.flatMap((l) => (l.type === "status" ? [l.state] : [])).filter((state, i, all) => state !== all[i - 1]);
   return { claudeDir, repo, sessions, s, lines, states, logged: () => lines.flatMap((l) => (l.type === "log" ? [l.text] : [])).join("\n") };
