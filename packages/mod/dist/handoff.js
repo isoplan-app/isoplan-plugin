@@ -1,11 +1,302 @@
-import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import fs from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
+import os from "node:os";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { realpath, statSync } from "node:fs";
 import { promisify } from "node:util";
+//#region src/data-layer/approved-file.ts
+/** The folder of what is kept for one office server alone: its list, and its pairing's lock. Named by a hash of its address. */
+const officeDir = (claudeDir, server) => path.join(claudeDir, "isoplan", "offices", createHash("sha256").update(server).digest("hex").slice(0, 12));
+const approvedPath = (claudeDir, server) => path.join(officeDir(claudeDir, server), "approved.json");
+const isFile = (v) => !!v && typeof v.server === "string" && typeof v.version === "string" && typeof v.fetched === "number" && typeof v.checked === "number" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
+/** approved.json, for `server` when given; null when there is none, or it is another server's. */
+async function readApproved(file, server) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return isFile(value) && (server === void 0 || value.server === server) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** The approved repos' ids, lower case, while the copy is younger than `maxAgeMs`; null after, or with none. */
+function freshRepos(copy, maxAgeMs, now) {
+	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
+}
+//#endregion
+//#region src/wake/lock.ts
+const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
+async function readText$1(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText$1(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
+//#endregion
+//#region src/data-layer/pairing.ts
+const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
+/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
+function entryUnder(all, server, key) {
+	const first = all.accounts[key];
+	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
+}
+/**
+* The key the machine's pairing with `server` is kept under, looked up for the Claude login
+* `account`: the login's own while its entry holds a credential, else that of another login's entry
+* that does (with several, the one renewed most recently), else the login's own, where a new
+* pairing goes.
+*/
+function pairingKey(all, server, account) {
+	if (entryUnder(all, server, account)?.credential) return account;
+	let best;
+	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
+		const entry = entryUnder(all, server, key);
+		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
+			key,
+			renewed: entry.tokenExpires ?? 0
+		};
+	}
+	return best?.key ?? account;
+}
+/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
+function pairingEntry(all, server, account) {
+	return entryUnder(all, server, pairingKey(all, server, account));
+}
+const postJson = async (url, body) => {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(15e3)
+	});
+	const value = await response.json().catch(() => ({}));
+	return {
+		status: response.status,
+		body: value && typeof value === "object" ? value : {}
+	};
+};
+/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
+function httpUrl(server, sub) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/$/, "") + sub;
+	url.search = "";
+	return url.toString();
+}
+const LOOPBACK$1 = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+/** Whether `server` is plain ws:// to another machine, where a credential would cross the network unencrypted. */
+const isPlainRemote = (server) => {
+	const url = new URL(server);
+	return url.protocol === "ws:" && !LOOPBACK$1.has(url.hostname);
+};
+async function readPairing(file) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
+	} catch {
+		return { accounts: {} };
+	}
+}
+//#endregion
+//#region src/data-layer/approved.ts
+/**
+* The approved repos as approved.json has them from `server`, for a command that only reads (the
+* handoff and ask-the-room commands); null with no copy, or one past `maxAgeMs`.
+*/
+async function cachedRepos(file, server, maxAgeMs, now = Date.now()) {
+	return freshRepos(await readApproved(file, server), maxAgeMs, now);
+}
+//#endregion
+//#region src/data-layer/git.ts
+/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
+function isWindowsPath(p) {
+	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
+}
+function isAbsolute(p) {
+	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
+}
+/**
+* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
+* The root keeps its slash ("C:/", "/").
+*/
+function normalize(p) {
+	let s = p.replace(/\\/g, "/");
+	let prefix = "";
+	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
+	if (drive) {
+		prefix = drive[1].toUpperCase() + ":/";
+		s = s.slice(drive[0].length);
+	} else if (s.startsWith("//")) {
+		prefix = "//";
+		s = s.slice(2);
+	} else if (s.startsWith("/")) {
+		prefix = "/";
+		s = s.slice(1);
+	}
+	const out = [];
+	for (const part of s.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
+		else if (part !== ".." || !prefix) out.push(part);
+	}
+	return prefix + out.join("/") || ".";
+}
+/** A comparison key: normalised, and case-folded for Windows paths (case-insensitive there). */
+function pathKey(p) {
+	const n = normalize(p);
+	return isWindowsPath(p) || /^[A-Z]:\//.test(n) ? n.toLowerCase() : n;
+}
+function join(base, rel) {
+	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
+}
+function dirname(p) {
+	const n = normalize(p);
+	const i = n.lastIndexOf("/");
+	if (i < 0) return ".";
+	if (i === 0) return "/";
+	if (/^[A-Z]:$/.test(n.slice(0, i))) return n.slice(0, i + 1);
+	return n.slice(0, i);
+}
+/**
+* `p` relative to `root` with forward slashes, or null when `p` is not inside `root`. Windows
+* paths compare case-insensitively; the relative part keeps `p`'s own spelling, so whoever
+* matches files by name compares them case-insensitively too.
+*/
+function relativeTo(root, p) {
+	const win = isWindowsPath(root) || isWindowsPath(p);
+	const r = normalize(root);
+	const n = normalize(p);
+	const rk = win ? r.toLowerCase() : r;
+	const nk = win ? n.toLowerCase() : n;
+	const base = rk.endsWith("/") ? rk : rk + "/";
+	if (!nk.startsWith(base)) return null;
+	return n.slice(base.length);
+}
+/**
+* Answers are cached per folder and looked up again once older than `maxAgeMs` at `now`, so
+* worktrees added or removed and branches switched show up. Calls that pass the same `now` share
+* one answer per folder. Without options an answer is kept for the life of the returned object. A
+* folder git can't place resolves to null.
+*/
+function createGit(io) {
+	const cache = /* @__PURE__ */ new Map();
+	return { resolve(dir, { now = 0, maxAgeMs = Infinity } = {}) {
+		const key = pathKey(dir);
+		const hit = cache.get(key);
+		if (hit && now - hit.at <= maxAgeMs) return hit.result;
+		const result = resolveUncached(io, dir).catch(() => null);
+		cache.set(key, {
+			at: now,
+			result
+		});
+		return result;
+	} };
+}
+async function resolveUncached(io, dir) {
+	if (io.run) {
+		const viaCommand = await fromCommand(io.run, dir).catch(() => null);
+		if (viaCommand) return viaCommand;
+	}
+	return fromFiles(io, dir);
+}
+async function fromCommand(run, dir) {
+	const where = await run([
+		"git",
+		"rev-parse",
+		"--path-format=absolute",
+		"--show-toplevel",
+		"--git-common-dir"
+	], { cwd: dir });
+	if (!where || where.code !== 0) return null;
+	const [toplevel, commonDir] = where.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+	if (!toplevel || !commonDir) return null;
+	const head = await Promise.resolve().then(() => run([
+		"git",
+		"rev-parse",
+		"--abbrev-ref",
+		"HEAD"
+	], { cwd: dir })).catch(() => null);
+	const name = head && head.code === 0 ? head.stdout.trim() : "";
+	return {
+		toplevel: normalize(toplevel),
+		commonDir: normalize(commonDir),
+		branch: name && name !== "HEAD" ? name : null
+	};
+}
+async function fromFiles(io, dir) {
+	const self = await io.stat(dir);
+	if (!self || !self.isDir) return null;
+	let at = normalize(dir);
+	for (;;) {
+		const dotGit = join(at, ".git");
+		const s = await io.stat(dotGit);
+		if (s) {
+			let gitDir = dotGit;
+			let commonDir = dotGit;
+			if (!s.isDir) {
+				const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await io.read(dotGit));
+				if (!pointer) return null;
+				gitDir = join(at, pointer[1]);
+				const common = await readOptional(io, join(gitDir, "commondir"));
+				commonDir = common ? join(gitDir, common.trim()) : gitDir;
+			}
+			const head = await readOptional(io, join(gitDir, "HEAD")) || "";
+			const ref = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(head);
+			return {
+				toplevel: at,
+				commonDir,
+				branch: ref ? ref[1] : null
+			};
+		}
+		const up = dirname(at);
+		if (up === at) return null;
+		at = up;
+	}
+}
+async function readOptional(io, p) {
+	try {
+		return await io.stat(p) ? await io.read(p) : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region ../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
 	const numericValues = Object.values(entries).filter((v) => typeof v === "number");
@@ -6486,7 +6777,7 @@ const FlowchartSectionSchema = object({
 	id: FlowchartIdSchema,
 	title: string().trim().min(1).max(60)
 });
-const settings$1 = {
+const settings = {
 	name: string().trim().min(1).max(60),
 	whatItDoes: string().trim().max(MAX_WHAT_IT_DOES_LENGTH),
 	schedule: FlowchartScheduleSchema,
@@ -6497,7 +6788,7 @@ const settings$1 = {
 	limits: FlowchartLimitsSchema.optional()
 };
 /** A job's own settings: its name, what it does, its schedule, the rules and examples every AI step knows, and its limits. */
-const FlowchartJobSettingsSchema = object(settings$1);
+const FlowchartJobSettingsSchema = object(settings);
 /** Adds an issue at `[list, i, "id"]` for each item whose id an earlier one used. */
 const eachIdOnce = (list, items, context) => {
 	const seen = /* @__PURE__ */ new Set();
@@ -6587,7 +6878,7 @@ function structure(job, context) {
 * person wrote is cleared without their seeing it.
 */
 const FlowchartJobSchema = object({
-	...settings$1,
+	...settings,
 	variables: array(FlowchartVariableSchema).max(300),
 	sections: array(FlowchartSectionSchema).max(30),
 	steps: array(FlowchartStepSchema).min(1).max(200)
@@ -10960,508 +11251,6 @@ function splitRemote(remote) {
 }
 new Set(JOB_BUILT_IN_TOOLS);
 //#endregion
-//#region src/data-layer/config.ts
-async function loadConfig(io, defaultsPath, userPath) {
-	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
-		if (config.allowPlainWs) config.server = asked;
-		else config.plainRefused = asked;
-	}
-	return config;
-}
-/**
-* The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
-* to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
-* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
-*/
-function officesOf(config) {
-	const offices = [];
-	const add = (server, label, refused) => {
-		let unique = label;
-		for (let n = 2; offices.some((o) => o.label.toLowerCase() === unique.toLowerCase()); n++) unique = `${label}-${n}`;
-		offices.push({
-			label: unique,
-			server,
-			...refused && { plainRefused: true },
-			...server === config.server && { legacy: true }
-		});
-	};
-	for (const entry of config.servers) {
-		const { label, server } = entry ?? {};
-		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
-		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
-	}
-	const single = config.plainRefused ?? config.server;
-	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
-	return offices;
-}
-/** The office `--office` names: by its label (in any case), its address, or its address's host. */
-function officeNamed(offices, name) {
-	const n = name.trim();
-	return offices.find((o) => o.label.toLowerCase() === n.toLowerCase()) ?? offices.find((o) => o.server === n || new URL(o.server).host === n.toLowerCase());
-}
-/**
-* The same per-key override for any settings file of the mod's, such as the runner's runner.json. A
-* block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
-*/
-async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson(io, defaultsPath), await readJson(io, userPath, true));
-}
-const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-function overridden(defaults, user) {
-	const config = {};
-	for (const [key, fallback] of Object.entries(defaults)) if (isBlock(fallback)) config[key] = overridden(fallback, isBlock(user[key]) ? user[key] : {});
-	else config[key] = fits(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
-	return config;
-}
-const BYTE_KEYS = /* @__PURE__ */ new Set(["tailBytes"]);
-const FLOORS = /* @__PURE__ */ new Map([
-	["streamSeconds", .25],
-	["processRefreshSeconds", 1],
-	["trayRefreshSeconds", 1],
-	["namingMaxWords", 3]
-]);
-const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
-function fits(key, value, fallback) {
-	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
-	if (typeof fallback === "number") {
-		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
-		if (ZERO_OFF.has(key) && value === 0) return true;
-		return typeof value === "number" && Number.isFinite(value) && value > 0 && value >= (FLOORS.get(key) ?? 0);
-	}
-	if (Array.isArray(fallback)) return Array.isArray(value);
-	return value != null && typeof value === typeof fallback;
-}
-const LONGEST_WAIT_MS = (2 ** 31 - 1) / 2;
-const UNIT_MS = {
-	Seconds: 1e3,
-	Minutes: 6e4
-};
-function atMostLongestWait(key, value) {
-	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
-	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
-}
-const LOOPBACK$1 = /* @__PURE__ */ new Set([
-	"127.0.0.1",
-	"[::1]",
-	"localhost"
-]);
-function isWebSocketUrl(value) {
-	if (!URL.canParse(value)) return false;
-	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
-}
-async function readJson(io, p, optional = false) {
-	if (optional && !await io.stat(p)) return {};
-	try {
-		const text = await io.read(p);
-		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
-		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-	} catch (err) {
-		if (optional) return {};
-		throw err;
-	}
-}
-//#endregion
-//#region src/handoff/offices.ts
-async function findRoom(offices, hint, code, io) {
-	const decide = async (office, project) => await io.takes(office, project) ? {
-		office,
-		project
-	} : { refused: `The handoff's repo, ${project}, isn't on this machine's copy of ${offices.length > 1 ? `the ${io.label(office)} office's` : "the office's"} list, so nothing is sent. A Claude Code session with the Isoplan plugin reads it again within a few minutes; take it then.` };
-	if (hint) {
-		const answer = await io.ask(hint, code);
-		return "unknown" in answer ? { refused: offices.length > 1 ? `The ${io.label(hint)} office couldn't give that take code: ${answer.unknown}` : answer.unknown } : decide(hint, answer.project);
-	}
-	const said = [];
-	for (const office of offices) {
-		const answer = await io.ask(office, code);
-		if ("project" in answer) return decide(office, answer.project);
-		said.push(offices.length > 1 ? `${io.label(office)}: ${answer.unknown}` : answer.unknown);
-	}
-	return { refused: offices.length > 1 ? `No office here knows that take code.\n${said.join("\n")}` : said[0] };
-}
-/**
-* The office a hand-over goes to, of those whose list takes the session's repo (`taking`, in
-* config.json's order): the one `--office` names (`picked`), else the only one; with none, or several
-* and none named, why not. `refused` is what the first office not taking it said.
-*/
-function handOverOffice(taking, picked, refused, label) {
-	const several = taking.length > 1;
-	if (picked) {
-		const chosen = taking.find((t) => t.office === picked);
-		return chosen ? {
-			...chosen,
-			several
-		} : { refused: `The ${label(picked)} office doesn't take this repo${taking.length ? `; ${taking.map((t) => label(t.office)).join(", ")} does` : ""}. ${refused}`.trim() };
-	}
-	if (several) return { refused: `More than one office takes this repo: ${taking.map((t) => label(t.office)).join(", ")}. Ask which one to hand over in, then run this again with --office "<label>".` };
-	return taking[0] ? {
-		...taking[0],
-		several
-	} : { refused };
-}
-//#endregion
-//#region src/lead/text.ts
-/** The office's floor, by its data-layer address: its http address, with `/`. */
-function floorUrl(server) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
-	url.search = "";
-	url.hash = "";
-	return url.toString();
-}
-//#endregion
-//#region src/handoff/taken-office.ts
-const SAFE = /^[\w-]{1,200}$/;
-/** Where the session's record is, or null for an id that isn't a plain name. */
-const recordPath = (claudeDir, session) => {
-	const id = bareId(session);
-	return SAFE.test(id) ? path.join(claudeDir, "isoplan", "handoffs", "sessions", `${id}.json`) : null;
-};
-async function recordTakenOffice(claudeDir, session, server) {
-	const file = recordPath(claudeDir, session);
-	if (!file) return;
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, JSON.stringify({ server }) + "\n");
-}
-//#endregion
-//#region src/handoff/handed-over-text.ts
-function handedOverText({ what, name, on, repo, page, code, notice, passOn, carryOn }) {
-	const take = code && `/isoplan:take ${code}`;
-	const offered = "a new Claude Code session there also offers it above the prompt";
-	const said = (...sentences) => sentences.filter(Boolean).join(" ");
-	if (name === null) {
-		const how = take ? `You take it with ${take} in your clone of ${repo}; ${offered}. You can also open ${page}.` : `Take it from a new session in ${repo}, or open ${page}.`;
-		return said(`${what} to a new session of yours, on ${on}.`, carryOn, how);
-	}
-	if (!take) return said(`${what} to ${name}, on ${on}.`, notice ?? `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`, passOn, carryOn, `${name} can take it from a new session in ${repo}, or open ${page}.`);
-	const how = !notice?.includes(take) && `${name} takes it with ${take} in their clone of ${repo}${notice ? "" : `; ${offered}, and the floor shows it`}.`;
-	return said(`${what} to ${name}, on ${on}.`, notice, passOn, how, carryOn, `${name} can also open ${page}.`);
-}
-//#endregion
-//#region src/handoff/summary.ts
-/** The summary the text opens with, its lines joined, and the brief after it; null when it opens with none. */
-function splitSummary(text) {
-	const match = /^\s*(?:\*\*)?summary(?::\*\*|\*\*:|:)[ \t]*([^]*?)(?:\r?\n[ \t]*\r?\n|$)/i.exec(text);
-	if (!match) return {
-		summary: null,
-		brief: text.trim()
-	};
-	return {
-		summary: match[1].replace(/\s+/g, " ").trim() || null,
-		brief: text.slice(match[0].length).trim()
-	};
-}
-//#endregion
-//#region src/handoff/title.ts
-/** The title the text opens with, and the text after its line; null when it opens with none. */
-function splitTitle(text) {
-	const match = /^\s*(?:\*\*)?title(?::\*\*|\*\*:|:)[ \t]*([^\r\n]*)(?:\r?\n|$)/i.exec(text);
-	if (!match) return {
-		title: null,
-		rest: text
-	};
-	return {
-		title: match[1].replace(/\s+/g, " ").trim() || null,
-		rest: text.slice(match[0].length)
-	};
-}
-//#endregion
-//#region src/data-layer/approved-file.ts
-/** The folder of what is kept for one office server alone: its list, and its pairing's lock. Named by a hash of its address. */
-const officeDir = (claudeDir, server) => path.join(claudeDir, "isoplan", "offices", createHash("sha256").update(server).digest("hex").slice(0, 12));
-const approvedPath = (claudeDir, server) => path.join(officeDir(claudeDir, server), "approved.json");
-const isFile = (v) => !!v && typeof v.server === "string" && typeof v.version === "string" && typeof v.fetched === "number" && typeof v.checked === "number" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
-/** approved.json, for `server` when given; null when there is none, or it is another server's. */
-async function readApproved(file, server) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return isFile(value) && (server === void 0 || value.server === server) ? value : null;
-	} catch {
-		return null;
-	}
-}
-/** The approved repos' ids, lower case, while the copy is younger than `maxAgeMs`; null after, or with none. */
-function freshRepos(copy, maxAgeMs, now) {
-	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
-}
-//#endregion
-//#region src/wake/lock.ts
-const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
-async function readText(file) {
-	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
-		return {
-			text,
-			mtimeMs: st.mtimeMs
-		};
-	} catch {
-		return null;
-	}
-}
-function parseLock(text, mtimeMs) {
-	try {
-		const { pid, until, ...extra } = JSON.parse(text);
-		return {
-			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
-			until: typeof until === "number" ? until : null,
-			mtimeMs,
-			extra
-		};
-	} catch {
-		return null;
-	}
-}
-async function readLock(file) {
-	const r = await readText(file);
-	return r && parseLock(r.text, r.mtimeMs);
-}
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err.code === "EPERM";
-	}
-}
-//#endregion
-//#region src/data-layer/pairing.ts
-const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
-/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
-function entryUnder(all, server, key) {
-	const first = all.accounts[key];
-	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
-}
-/**
-* The key the machine's pairing with `server` is kept under, looked up for the Claude login
-* `account`: the login's own while its entry holds a credential, else that of another login's entry
-* that does (with several, the one renewed most recently), else the login's own, where a new
-* pairing goes.
-*/
-function pairingKey(all, server, account) {
-	if (entryUnder(all, server, account)?.credential) return account;
-	let best;
-	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
-		const entry = entryUnder(all, server, key);
-		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
-			key,
-			renewed: entry.tokenExpires ?? 0
-		};
-	}
-	return best?.key ?? account;
-}
-/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
-function pairingEntry(all, server, account) {
-	return entryUnder(all, server, pairingKey(all, server, account));
-}
-const postJson = async (url, body) => {
-	const response = await fetch(url, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-		redirect: "error",
-		signal: AbortSignal.timeout(15e3)
-	});
-	const value = await response.json().catch(() => ({}));
-	return {
-		status: response.status,
-		body: value && typeof value === "object" ? value : {}
-	};
-};
-/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
-function httpUrl(server, sub) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/$/, "") + sub;
-	url.search = "";
-	return url.toString();
-}
-const LOOPBACK = /* @__PURE__ */ new Set([
-	"127.0.0.1",
-	"[::1]",
-	"localhost"
-]);
-/** Whether `server` is plain ws:// to another machine, where a credential would cross the network unencrypted. */
-const isPlainRemote = (server) => {
-	const url = new URL(server);
-	return url.protocol === "ws:" && !LOOPBACK.has(url.hostname);
-};
-async function readPairing(file) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
-	} catch {
-		return { accounts: {} };
-	}
-}
-//#endregion
-//#region src/data-layer/approved.ts
-/**
-* The approved repos as approved.json has them from `server`, for a command that only reads (the
-* handoff and ask-the-room commands); null with no copy, or one past `maxAgeMs`.
-*/
-async function cachedRepos(file, server, maxAgeMs, now = Date.now()) {
-	return freshRepos(await readApproved(file, server), maxAgeMs, now);
-}
-//#endregion
-//#region src/data-layer/git.ts
-/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
-function isWindowsPath(p) {
-	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
-}
-function isAbsolute(p) {
-	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
-}
-/**
-* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
-* The root keeps its slash ("C:/", "/").
-*/
-function normalize(p) {
-	let s = p.replace(/\\/g, "/");
-	let prefix = "";
-	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
-	if (drive) {
-		prefix = drive[1].toUpperCase() + ":/";
-		s = s.slice(drive[0].length);
-	} else if (s.startsWith("//")) {
-		prefix = "//";
-		s = s.slice(2);
-	} else if (s.startsWith("/")) {
-		prefix = "/";
-		s = s.slice(1);
-	}
-	const out = [];
-	for (const part of s.split("/")) {
-		if (part === "" || part === ".") continue;
-		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
-		else if (part !== ".." || !prefix) out.push(part);
-	}
-	return prefix + out.join("/") || ".";
-}
-/** A comparison key: normalised, and case-folded for Windows paths (case-insensitive there). */
-function pathKey(p) {
-	const n = normalize(p);
-	return isWindowsPath(p) || /^[A-Z]:\//.test(n) ? n.toLowerCase() : n;
-}
-function join(base, rel) {
-	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
-}
-function dirname(p) {
-	const n = normalize(p);
-	const i = n.lastIndexOf("/");
-	if (i < 0) return ".";
-	if (i === 0) return "/";
-	if (/^[A-Z]:$/.test(n.slice(0, i))) return n.slice(0, i + 1);
-	return n.slice(0, i);
-}
-/**
-* `p` relative to `root` with forward slashes, or null when `p` is not inside `root`. Windows
-* paths compare case-insensitively; the relative part keeps `p`'s own spelling, so whoever
-* matches files by name compares them case-insensitively too.
-*/
-function relativeTo(root, p) {
-	const win = isWindowsPath(root) || isWindowsPath(p);
-	const r = normalize(root);
-	const n = normalize(p);
-	const rk = win ? r.toLowerCase() : r;
-	const nk = win ? n.toLowerCase() : n;
-	const base = rk.endsWith("/") ? rk : rk + "/";
-	if (!nk.startsWith(base)) return null;
-	return n.slice(base.length);
-}
-/**
-* Answers are cached per folder and looked up again once older than `maxAgeMs` at `now`, so
-* worktrees added or removed and branches switched show up. Calls that pass the same `now` share
-* one answer per folder. Without options an answer is kept for the life of the returned object. A
-* folder git can't place resolves to null.
-*/
-function createGit(io) {
-	const cache = /* @__PURE__ */ new Map();
-	return { resolve(dir, { now = 0, maxAgeMs = Infinity } = {}) {
-		const key = pathKey(dir);
-		const hit = cache.get(key);
-		if (hit && now - hit.at <= maxAgeMs) return hit.result;
-		const result = resolveUncached(io, dir).catch(() => null);
-		cache.set(key, {
-			at: now,
-			result
-		});
-		return result;
-	} };
-}
-async function resolveUncached(io, dir) {
-	if (io.run) {
-		const viaCommand = await fromCommand(io.run, dir).catch(() => null);
-		if (viaCommand) return viaCommand;
-	}
-	return fromFiles(io, dir);
-}
-async function fromCommand(run, dir) {
-	const where = await run([
-		"git",
-		"rev-parse",
-		"--path-format=absolute",
-		"--show-toplevel",
-		"--git-common-dir"
-	], { cwd: dir });
-	if (!where || where.code !== 0) return null;
-	const [toplevel, commonDir] = where.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-	if (!toplevel || !commonDir) return null;
-	const head = await Promise.resolve().then(() => run([
-		"git",
-		"rev-parse",
-		"--abbrev-ref",
-		"HEAD"
-	], { cwd: dir })).catch(() => null);
-	const name = head && head.code === 0 ? head.stdout.trim() : "";
-	return {
-		toplevel: normalize(toplevel),
-		commonDir: normalize(commonDir),
-		branch: name && name !== "HEAD" ? name : null
-	};
-}
-async function fromFiles(io, dir) {
-	const self = await io.stat(dir);
-	if (!self || !self.isDir) return null;
-	let at = normalize(dir);
-	for (;;) {
-		const dotGit = join(at, ".git");
-		const s = await io.stat(dotGit);
-		if (s) {
-			let gitDir = dotGit;
-			let commonDir = dotGit;
-			if (!s.isDir) {
-				const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await io.read(dotGit));
-				if (!pointer) return null;
-				gitDir = join(at, pointer[1]);
-				const common = await readOptional(io, join(gitDir, "commondir"));
-				commonDir = common ? join(gitDir, common.trim()) : gitDir;
-			}
-			const head = await readOptional(io, join(gitDir, "HEAD")) || "";
-			const ref = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(head);
-			return {
-				toplevel: at,
-				commonDir,
-				branch: ref ? ref[1] : null
-			};
-		}
-		const up = dirname(at);
-		if (up === at) return null;
-		at = up;
-	}
-}
-async function readOptional(io, p) {
-	try {
-		return await io.stat(p) ? await io.read(p) : null;
-	} catch {
-		return null;
-	}
-}
-//#endregion
 //#region src/data-layer/ssh-host-alias.ts
 const LOOKUP_MS = 3e3;
 const OVER_443 = {
@@ -11679,6 +11468,9 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
+//#region src/data-layer/list-read-again.ts
+const listReadAgain = (source) => source === "claude-code" ? "A Claude Code session with the Isoplan plugin reads it again within a few minutes" : "Isoplan reads it again within a few minutes";
+//#endregion
 //#region src/data-layer/home.ts
 /** The projects `folder` may report as, and whether it is a workspace. */
 async function candidatesOf(folder, io) {
@@ -11741,10 +11533,11 @@ function machineHomeIo(workspaceRepos, names = null, machine = os.hostname(), st
 * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
 * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
 * no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
+* `source` is the coding agent the command runs in, Claude Code unless it says.
 */
 async function commandHome(folder, io, list) {
 	const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
-	if (!repos) return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. A Claude Code session with the Isoplan plugin reads it again within a few minutes.` };
+	if (!repos) return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. ${listReadAgain(list.source ?? "claude-code")}.` };
 	const { projects, workspace } = await candidatesOf(folder, io);
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
@@ -11858,70 +11651,6 @@ async function writeEntry(file, id, entry) {
 /** The resolver a one-shot command uses: it only reads the cache. */
 const cachedRemoteNames = (claudeDir) => remoteNames({ file: remoteNamesPath(claudeDir) });
 //#endregion
-//#region src/runner/prompts.ts
-async function loadPrompts(dir) {
-	const read = async (name) => (await fs.readFile(path.join(dir, name), "utf8")).trim();
-	return {
-		instructions: await read("instructions.md"),
-		question: await read("question.md"),
-		brief: await read("brief.md"),
-		spinOff: await read("spin-off.md")
-	};
-}
-/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
-function fill(template, values) {
-	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
-}
-//#endregion
-//#region src/runner/scan.ts
-/** What `scan` names as the match when the patterns couldn't be read. */
-const UNREADABLE = "unreadable patterns: everything is held";
-/** The patterns in `file`: [] when the owner's is missing, and null, logged, when it can't be used. */
-async function readPatterns(file, optional, log) {
-	const unusable = (why) => {
-		if (!optional) throw new Error(`${file}: ${why}`);
-		log(`${file} can't be used, so every answer, brief and report is held: ${why}`);
-		return null;
-	};
-	let value;
-	try {
-		value = JSON.parse(await fs.readFile(file, "utf8"));
-	} catch (err) {
-		if (optional && err.code === "ENOENT") return [];
-		if (!optional) throw err;
-		return unusable(err.message);
-	}
-	const list = value?.patterns;
-	if (!Array.isArray(list)) return unusable("it has no \"patterns\" list");
-	const out = [];
-	for (const p of list) {
-		const name = typeof p?.name === "string" && p.name ? p.name : String(p?.regex);
-		try {
-			if (typeof p?.regex !== "string" || !p.regex) throw new Error("no regex");
-			const flags = typeof p.flags === "string" ? p.flags : "";
-			if (!/^[imsu]*$/.test(flags)) throw new Error(`flags "${flags}" aren't any of i, m, s and u`);
-			out.push({
-				name,
-				regex: new RegExp(p.regex, flags)
-			});
-		} catch (err) {
-			return unusable(`the secret pattern "${name}" doesn't compile: ${err.message}`);
-		}
-	}
-	return out;
-}
-/** The mod's patterns and the owner's, or null when the owner's can't be used. */
-async function loadPatterns(modFile, ownerFile, log) {
-	const mod = await readPatterns(modFile, false, log);
-	const owner = await readPatterns(ownerFile, true, log);
-	return owner && [...mod, ...owner];
-}
-/** The name of the first pattern `text` matches, or null when it matches none; UNREADABLE when `patterns` is null. */
-function scan(text, patterns) {
-	if (!patterns) return UNREADABLE;
-	return patterns.find((p) => p.regex.test(text))?.name ?? null;
-}
-//#endregion
 //#region src/handoff/connection.ts
 async function openSideLink(url, hello, timeoutMs) {
 	const ws = new WebSocket(url);
@@ -11978,21 +11707,26 @@ async function openSideLink(url, hello, timeoutMs) {
 }
 /** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
 const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
-/** What a command is told when the office server refuses its hello for this machine's pairing. */
-const PAIRING_REFUSED = {
-	"not-paired": NEEDS_PAIRING,
-	"pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${NEEDS_PAIRING}`,
+/**
+* What a command is told when the office server refuses its hello for this machine's pairing.
+* `needsPairing` says where the link to pair it is in the coding agent the command runs in (agent-words.ts).
+*/
+const pairingRefused = (needsPairing) => ({
+	"not-paired": needsPairing,
+	"pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${needsPairing}`,
 	"forged-hello": "The office server says another paired machine reports this session, so it won't take this from here."
-};
+});
+pairingRefused(NEEDS_PAIRING);
 /** The office server refused the command's hello for this machine's pairing; the message says what to do. */
 var PairingRefused = class extends Error {};
 /**
 * Opens a side link as this machine's pairing and sends `first`, returning the link and the first
 * answer `wanted` accepts (or the server's error). A hello refused as token-expired is tried once
 * more with a renewed token: the server reads nothing after a hello it refuses, so `first` hadn't
-* been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do.
+* been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do, with
+* `needsPairing` for where the link to pair is.
 */
-async function openPairedLink(url, hello, pairing, first, wanted, timeoutMs) {
+async function openPairedLink(url, hello, pairing, first, wanted, timeoutMs, needsPairing = NEEDS_PAIRING) {
 	for (let renewed = false;; renewed = true) {
 		const token = await pairing.token(renewed);
 		const link = await openSideLink(url, token ? {
@@ -12014,8 +11748,511 @@ async function openPairedLink(url, hello, pairing, first, wanted, timeoutMs) {
 		};
 		await link.close();
 		if (code === "token-expired" && token && !renewed) continue;
-		throw new PairingRefused(code !== "token-expired" ? PAIRING_REFUSED[code] : token ? `The office server refused this machine's token, even renewed. ${NEEDS_PAIRING}` : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${NEEDS_PAIRING}`);
+		throw new PairingRefused(code !== "token-expired" ? pairingRefused(needsPairing)[code] : token ? `The office server refused this machine's token, even renewed. ${needsPairing}` : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${needsPairing}`);
 	}
+}
+//#endregion
+//#region src/data-layer/config.ts
+async function loadConfig(io, defaultsPath, userPath) {
+	const config = await loadSettings(io, defaultsPath, userPath);
+	const asked = (await readJson(io, userPath, true)).server;
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK.has(new URL(asked).hostname)) {
+		if (config.allowPlainWs) config.server = asked;
+		else config.plainRefused = asked;
+	}
+	return config;
+}
+/**
+* The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
+* to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
+*/
+function officesOf(config) {
+	const offices = [];
+	const add = (server, label, refused) => {
+		let unique = label;
+		for (let n = 2; offices.some((o) => o.label.toLowerCase() === unique.toLowerCase()); n++) unique = `${label}-${n}`;
+		offices.push({
+			label: unique,
+			server,
+			...refused && { plainRefused: true },
+			...server === config.server && { legacy: true }
+		});
+	};
+	for (const entry of config.servers) {
+		const { label, server } = entry ?? {};
+		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
+		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
+	}
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
+	return offices;
+}
+/** The office `--office` names: by its label (in any case), its address, or its address's host. */
+function officeNamed(offices, name) {
+	const n = name.trim();
+	return offices.find((o) => o.label.toLowerCase() === n.toLowerCase()) ?? offices.find((o) => o.server === n || new URL(o.server).host === n.toLowerCase());
+}
+/**
+* The same per-key override for any settings file of the mod's, such as the runner's runner.json. A
+* block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
+*/
+async function loadSettings(io, defaultsPath, userPath) {
+	return overridden(await readJson(io, defaultsPath), await readJson(io, userPath, true));
+}
+const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function overridden(defaults, user) {
+	const config = {};
+	for (const [key, fallback] of Object.entries(defaults)) if (isBlock(fallback)) config[key] = overridden(fallback, isBlock(user[key]) ? user[key] : {});
+	else config[key] = fits(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
+	return config;
+}
+const BYTE_KEYS = /* @__PURE__ */ new Set(["tailBytes"]);
+const FLOORS = /* @__PURE__ */ new Map([
+	["streamSeconds", .25],
+	["processRefreshSeconds", 1],
+	["trayRefreshSeconds", 1],
+	["namingMaxWords", 3]
+]);
+const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
+function fits(key, value, fallback) {
+	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (typeof fallback === "number") {
+		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
+		if (ZERO_OFF.has(key) && value === 0) return true;
+		return typeof value === "number" && Number.isFinite(value) && value > 0 && value >= (FLOORS.get(key) ?? 0);
+	}
+	if (Array.isArray(fallback)) return Array.isArray(value);
+	return value != null && typeof value === typeof fallback;
+}
+const LONGEST_WAIT_MS = (2 ** 31 - 1) / 2;
+const UNIT_MS = {
+	Seconds: 1e3,
+	Minutes: 6e4
+};
+function atMostLongestWait(key, value) {
+	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
+	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
+}
+const LOOPBACK = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+function isWebSocketUrl(value) {
+	if (!URL.canParse(value)) return false;
+	const url = new URL(value);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK.has(url.hostname);
+}
+async function readJson(io, p, optional = false) {
+	if (optional && !await io.stat(p)) return {};
+	try {
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+	} catch (err) {
+		if (optional) return {};
+		throw err;
+	}
+}
+//#endregion
+//#region src/runner/scan.ts
+/** What `scan` names as the match when the patterns couldn't be read. */
+const UNREADABLE = "unreadable patterns: everything is held";
+/** The patterns in `file`: [] when the owner's is missing, and null, logged, when it can't be used. */
+async function readPatterns(file, optional, log) {
+	const unusable = (why) => {
+		if (!optional) throw new Error(`${file}: ${why}`);
+		log(`${file} can't be used, so every answer, brief and report is held: ${why}`);
+		return null;
+	};
+	let value;
+	try {
+		value = JSON.parse(await fs.readFile(file, "utf8"));
+	} catch (err) {
+		if (optional && err.code === "ENOENT") return [];
+		if (!optional) throw err;
+		return unusable(err.message);
+	}
+	const list = value?.patterns;
+	if (!Array.isArray(list)) return unusable("it has no \"patterns\" list");
+	const out = [];
+	for (const p of list) {
+		const name = typeof p?.name === "string" && p.name ? p.name : String(p?.regex);
+		try {
+			if (typeof p?.regex !== "string" || !p.regex) throw new Error("no regex");
+			const flags = typeof p.flags === "string" ? p.flags : "";
+			if (!/^[imsu]*$/.test(flags)) throw new Error(`flags "${flags}" aren't any of i, m, s and u`);
+			out.push({
+				name,
+				regex: new RegExp(p.regex, flags)
+			});
+		} catch (err) {
+			return unusable(`the secret pattern "${name}" doesn't compile: ${err.message}`);
+		}
+	}
+	return out;
+}
+/** The mod's patterns and the owner's, or null when the owner's can't be used. */
+async function loadPatterns(modFile, ownerFile, log) {
+	const mod = await readPatterns(modFile, false, log);
+	const owner = await readPatterns(ownerFile, true, log);
+	return owner && [...mod, ...owner];
+}
+/** The name of the first pattern `text` matches, or null when it matches none; UNREADABLE when `patterns` is null. */
+function scan(text, patterns) {
+	if (!patterns) return UNREADABLE;
+	return patterns.find((p) => p.regex.test(text))?.name ?? null;
+}
+//#endregion
+//#region src/handoff/handover-call.ts
+const io = nodeIo();
+const isoplanDir = (call) => path.join(call.claudeDir, "isoplan");
+/** runner.json, the defaults with this computer's own over them. */
+const settingsOf = (call) => loadSettings(io, path.join(call.modDir, "runner.json"), path.join(isoplanDir(call), "runner.json"));
+/** config.json, the same way. */
+const configOf = (call) => loadConfig(io, path.join(call.modDir, "config.json"), path.join(isoplanDir(call), "config.json"));
+/** The secret patterns nothing that matches leaves this computer past (runner/scan.ts). */
+const patternsOf = (call) => loadPatterns(path.join(call.modDir, "secret-patterns.json"), path.join(isoplanDir(call), "secret-patterns.json"), () => {});
+//#endregion
+//#region src/handoff/session-hello.ts
+const sessionHello = ({ source, session, account, project, token }) => ({
+	type: "hello",
+	v: 1,
+	source,
+	account,
+	machine: { name: os.hostname() },
+	session: sessionId(source, session),
+	project,
+	...token ? { token } : {}
+});
+//#endregion
+//#region src/handoff/stop.ts
+/** A command stopped for a reason it says in full. Anything else thrown is a failure it didn't expect. */
+var Stop = class extends Error {};
+const stop = (text) => {
+	throw new Stop(text);
+};
+/** What is said of an error a command threw: a stop's own words, or that the handoff failed and why. */
+const stoppedText = (err) => err instanceof Stop ? err.message : `The handoff failed: ${err?.message ?? String(err)}`;
+//#endregion
+//#region src/handoff/office-exchange.ts
+/** How long an office has to answer. */
+const ANSWER_MS = 2e4;
+const TOKEN_LEFT_MS = 3e5;
+/**
+* This machine's pairing with `server` (#23), as a command uses it: only read. The
+* kept token goes in the hello while it is current; otherwise the credential is swapped for one for
+* this command alone (POST <server>/token), which isn't written back. Nothing here takes the
+* pairing's locks, writes pairing.json or starts a pairing: the session's data layer does those,
+* with its link in the status line. When a token can't be had, the command says the machine needs
+* pairing.
+*/
+async function pairingWith(call, server) {
+	const config = await configOf(call);
+	const file = pairingPath(call.claudeDir);
+	const account = await call.machineAccount();
+	return { async token(renew) {
+		const entry = pairingEntry(await readPairing(file), server, account.id);
+		if (!entry?.credential) return void 0;
+		if (!config.allowPlainWs && isPlainRemote(server)) throw new PairingRefused(`${server} is plain ws:// to another machine, so this machine's pairing isn't sent over it: use wss://, or set "allowPlainWs": true in config.json.`);
+		if (!renew && entry.token && (entry.tokenExpires ?? 0) - TOKEN_LEFT_MS > Date.now()) return entry.token;
+		const answer = await postJson(httpUrl(server, "/token"), { credential: entry.credential }).catch(() => null);
+		if (answer?.status === 200 && typeof answer.body.token === "string") return answer.body.token;
+		throw new PairingRefused(call.words.handoverNotPaired);
+	} };
+}
+/**
+* The link to `server` and its first answer, as this session, reporting as `project`. A refusal for
+* the pairing stops the command, with `before` in front of what to do. Nothing of a repo the office
+* doesn't take is sent, its id included (#91), so `project` is one it takes.
+*/
+async function exchange(call, server, first, wanted, before, project) {
+	const pairing = await pairingWith(call, server);
+	const session = call.session ?? stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
+	try {
+		return await openPairedLink(server, sessionHello({
+			source: call.source,
+			session,
+			account: await call.account(),
+			project
+		}), pairing, first, wanted, ANSWER_MS, call.words.handoverNotPaired);
+	} catch (err) {
+		if (err instanceof PairingRefused) stop(`${before}${err.message}`);
+		throw err;
+	}
+}
+/** The office's own words for refusing. */
+const said = (m) => `The office server says: ${m.message}`;
+/** An answer to a plain request, its status with the JSON it held; null when the office couldn't be reached. */
+async function postAs(server, at, token, body) {
+	const answer = await fetch(httpUrl(server, at), {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			...token ? { authorization: `Bearer ${token}` } : {}
+		},
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(ANSWER_MS)
+	}).catch(() => null);
+	return answer && {
+		status: answer.status,
+		body: await answer.json().catch(() => ({}))
+	};
+}
+/** What a request that wasn't answered as expected is told: the office's own words, or its status. */
+const refusedText = (answer) => `The office server says: ${typeof answer.body.error === "string" ? answer.body.error : `it answered ${answer.status}`}`;
+//#endregion
+//#region src/agent-words.ts
+const CLAUDE_CODE_WORDS = {
+	name: "Claude Code",
+	connectButton: "Connect Claude Code",
+	connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+	approveHooks: null,
+	connectCommand: "/isoplan:connect",
+	handoverCommand: "/isoplan:handover",
+	settingsCommand: "/isoplan:settings",
+	peopleCommand: "/isoplan:people",
+	reposCommand: "/isoplan:repos",
+	takeCommand: (code) => `/isoplan:take ${code}`,
+	menuPlace: "in the Isoplan band above the prompt",
+	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+	reload: "type /reload-plugins",
+	runner: "Isoplan's runner",
+	installRunner: "run the plugin's install script",
+	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+	handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+	receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+	receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+	receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+	ownNewSession: "a new Claude Code session of this same person's",
+	askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+	editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+};
+const WORDS = {
+	"claude-code": CLAUDE_CODE_WORDS,
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. */
+function connectWords(agents) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const names = words.map((w) => w.name);
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		report: `${all} ${isOne ? "reports" : "report"}`,
+		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
+}
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
+notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
+//#endregion
+//#region src/handoff/how-it-is-called.ts
+const AS_A_SCRIPT = {
+	handOverAgain: "run hand-over again",
+	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
+	missingId: "Missing --id: run prepare first.",
+	withTheOffice: "run this again with --office \"<label>\"",
+	passOffice: (label) => `pass --office "${label}" to hand-over`,
+	pushAnyway: "--push-anyway",
+	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
+	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
+};
+/** The same words at the start of a sentence. */
+const starting = (words) => words[0].toUpperCase() + words.slice(1);
+//#endregion
+//#region src/handoff/offices.ts
+async function findRoom(offices, hint, code, io, readAgain = listReadAgain("claude-code")) {
+	const decide = async (office, project) => await io.takes(office, project) ? {
+		office,
+		project
+	} : { refused: `The handoff's repo, ${project}, isn't on this machine's copy of ${offices.length > 1 ? `the ${io.label(office)} office's` : "the office's"} list, so nothing is sent. ${readAgain}; take it then.` };
+	if (hint) {
+		const answer = await io.ask(hint, code);
+		return "unknown" in answer ? { refused: offices.length > 1 ? `The ${io.label(hint)} office couldn't give that take code: ${answer.unknown}` : answer.unknown } : decide(hint, answer.project);
+	}
+	const said = [];
+	for (const office of offices) {
+		const answer = await io.ask(office, code);
+		if ("project" in answer) return decide(office, answer.project);
+		said.push(offices.length > 1 ? `${io.label(office)}: ${answer.unknown}` : answer.unknown);
+	}
+	return { refused: offices.length > 1 ? `No office here knows that take code.\n${said.join("\n")}` : said[0] };
+}
+/**
+* The office a hand-over goes to, of those whose list takes the session's repo (`taking`, in
+* config.json's order): the one `--office` names (`picked`), else the only one; with none, or several
+* and none named, why not. `refused` is what the first office not taking it said, and
+* `withTheOffice` how the command is called again with one (how-it-is-called.ts).
+*/
+function handOverOffice(taking, picked, refused, label, withTheOffice = AS_A_SCRIPT.withTheOffice) {
+	const several = taking.length > 1;
+	if (picked) {
+		const chosen = taking.find((t) => t.office === picked);
+		return chosen ? {
+			...chosen,
+			several
+		} : { refused: `The ${label(picked)} office doesn't take this repo${taking.length ? `; ${taking.map((t) => label(t.office)).join(", ")} does` : ""}. ${refused}`.trim() };
+	}
+	if (several) return { refused: `More than one office takes this repo: ${taking.map((t) => label(t.office)).join(", ")}. Ask which one to hand over in, then ${withTheOffice}.` };
+	return taking[0] ? {
+		...taking[0],
+		several
+	} : { refused };
+}
+//#endregion
+//#region src/handoff/offices-here.ts
+/** The offices config.json names that may be used, and the one `name` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
+async function officesNamed(call, name) {
+	const all = officesOf(await configOf(call));
+	if (!all.length) stop(notConnectedSentence(call.words));
+	const offices = all.filter((o) => !o.plainRefused);
+	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);
+	if (picked?.plainRefused) stop(`${picked.server} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`);
+	if (!offices.length) stop(`${all.map((o) => o.server).join(", ")} ${all.length > 1 ? "are" : "is"} plain ws:// to another machine, so nothing is sent: use wss://, or set "allowPlainWs": true in config.json.`);
+	return {
+		offices,
+		picked
+	};
+}
+/**
+* The office a hand-over from the session's folder goes to, what the session reports as there, by
+* this computer's fresh copy of each office's list, and whether more than one office takes it; stops
+* when no office takes it, when more than one does and `name` doesn't say which, or when the one it
+* would go to doesn't take this coding agent's sessions.
+*/
+async function officeHere(call, name) {
+	const config = await configOf(call);
+	const { offices, picked } = await officesNamed(call, name);
+	const taking = [];
+	let refused = "";
+	let unlisted = true;
+	for (const office of offices) {
+		const here = await commandHome(call.folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), {
+			file: approvedPath(call.claudeDir, office.server),
+			server: office.server,
+			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
+			source: call.source
+		});
+		if ("home" in here) taking.push({
+			office,
+			home: here.home
+		});
+		else {
+			refused ||= here.refused;
+			unlisted &&= here.unlisted === true;
+		}
+	}
+	const chosen = handOverOffice(taking, picked, refused, (o) => o.label, call.called.withTheOffice);
+	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
+	const without = await notTaken(call, chosen.office);
+	if (without) stop(without);
+	return chosen;
+}
+/**
+* Why nothing of this session may go to `office` yet, or null when it may: the office doesn't take
+* this coding agent's sessions, or that isn't known now, which is never read as a yes (HandoverCall.officeTakes).
+*/
+async function notTaken(call, office) {
+	const takes = await call.officeTakes(office.server);
+	if (takes) return null;
+	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
+}
+/** Which repos under the session's folder a handoff may take: the office's alone, by this computer's fresh copy of its list. */
+async function takesHere(call, server) {
+	const config = await configOf(call);
+	return takesFrom(machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), await cachedRepos(approvedPath(call.claudeDir, server), server, config.approvedMaxAgeMinutes * 6e4));
+}
+//#endregion
+//#region src/handoff/approve-repo.ts
+async function approveRepo(call, { office: name, repo: named, addTo }) {
+	const config = await configOf(call);
+	const { offices, picked } = await officesNamed(call, name);
+	const office = picked ?? (offices.length === 1 ? offices[0] : stop(`More than one office is set up: run approve-repo again with --office "<label>", one of ${offices.map((o) => o.label).join(", ")}.`));
+	const { projects, workspace } = await candidatesOf(call.folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)));
+	const project = !workspace ? projects[0] ?? stop("This folder isn't in a git repo, so there is no repo to add to the office.") : named === null ? stop(`This folder has several repos: ${projects.map((p) => p.name).join(", ")}. Ask which one to add, then run approve-repo again with --repo "<name>".`) : projects.find((p) => p.name.toLowerCase() === named.toLowerCase() || p.id.toLowerCase() === named.toLowerCase()) ?? stop(`"${named}" isn't one of the repos in this folder: ${projects.map((p) => p.name).join(", ")}.`);
+	let token;
+	try {
+		token = await (await pairingWith(call, office.server)).token(false);
+	} catch (err) {
+		stop(err instanceof PairingRefused ? err.message : String(err));
+	}
+	const answer = await postAs(office.server, "/repos/approve", token, {
+		project: project.id,
+		...addTo ? { office: addTo } : {}
+	}) ?? stop(`The office server at ${office.server} couldn't be reached.`);
+	const { version, repos, offices: there } = answer.body;
+	if (answer.status === 401) stop(call.words.handoverNotPaired);
+	if (answer.status === 400 && Array.isArray(there)) stop(`${addTo ? `"${addTo}" isn't one of the offices` : "There are several offices"} at ${office.server}: ${there.join(", ")}. Ask which one to add ${project.id} to, then run approve-repo again with --add-to "<office>".`);
+	if (answer.status !== 200 || typeof version !== "string" || !Array.isArray(repos)) stop(refusedText(answer));
+	const now = Date.now();
+	const file = approvedPath(call.claudeDir, office.server);
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs.writeFile(file, `${JSON.stringify({
+		server: office.server,
+		version,
+		repos,
+		fetched: now,
+		checked: now
+	}, null, 2)}\n`, { mode: 384 });
+	return `${project.id} is in the ${addTo ? `${addTo} office at ${office.label}` : `${office.label} office`} now. Run the hand-over again.`;
+}
+//#endregion
+//#region src/session-folder.ts
+async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
+	const session = env.CLAUDE_CODE_SESSION_ID;
+	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
+	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
 }
 new TextEncoder();
 new TextEncoder();
@@ -12727,6 +12964,566 @@ async function commitIn(run, repo, id, index, timeoutMs, pushAnyway, scan) {
 	return ready(commit, held, binary.map(inFolder));
 }
 //#endregion
+//#region src/runner/trunk-transcript.ts
+function createTrunkTranscripts(projectsDir) {
+	const transcripts = /* @__PURE__ */ new Map();
+	async function transcriptOf(trunk) {
+		const there = (file) => fs.stat(file).then(() => true, () => false);
+		const known = transcripts.get(trunk);
+		if (known && await there(known)) return known;
+		const dirs = await fs.readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+		for (const d of dirs) {
+			const file = path.join(projectsDir, d.name, `${trunk}.jsonl`);
+			if (d.isDirectory() && await there(file)) return transcripts.set(trunk, file), file;
+		}
+		return null;
+	}
+	async function lastTurn(trunk) {
+		const file = await transcriptOf(trunk);
+		const lines = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) try {
+			const e = JSON.parse(lines[i]);
+			if ((e.type === "user" || e.type === "assistant") && typeof e.uuid === "string") return e.uuid;
+		} catch {}
+		return null;
+	}
+	async function onlyOurs(trunk, after, ours) {
+		const file = await transcriptOf(trunk);
+		const entries = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n").flatMap((l) => {
+			try {
+				return [JSON.parse(l)];
+			} catch {
+				return [];
+			}
+		});
+		const from = after === null ? 0 : entries.findIndex((e) => e.uuid === after) + 1;
+		if (from === 0 && after !== null) return false;
+		const wanted = new Set(ours.map((t) => t.trim()));
+		return entries.slice(from).every((e) => {
+			if (e.type !== "user" || e.isMeta === true || e.isSidechain === true) return true;
+			const content = e.message?.content;
+			const blocks = typeof content === "string" ? [{
+				type: "text",
+				text: content
+			}] : Array.isArray(content) ? content : [];
+			if (blocks.some((b) => b?.type === "tool_result")) return true;
+			return wanted.has(blocks.map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "").join("").trim());
+		});
+	}
+	return {
+		transcriptOf,
+		lastTurn,
+		onlyOurs,
+		forget: (trunk) => void transcripts.delete(trunk)
+	};
+}
+//#endregion
+//#region src/handoff/worked-in.ts
+const EDIT_TOOLS = /* @__PURE__ */ new Set([
+	"Edit",
+	"Write",
+	"NotebookEdit"
+]);
+const MAX_FOLDERS = 20;
+/** The absolute paths of the files a transcript's lead edited, newest first. */
+function editedFiles(transcript) {
+	const files = [];
+	const lines = transcript.split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i];
+		if (!line.includes("\"tool_use\"")) continue;
+		let ev;
+		try {
+			ev = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (ev?.type !== "assistant" || ev.isSidechain === true || !Array.isArray(ev.message?.content)) continue;
+		for (const c of [...ev.message.content].reverse()) {
+			if (c?.type !== "tool_use" || typeof c.name !== "string" || !EDIT_TOOLS.has(c.name)) continue;
+			const file = c.input?.file_path ?? c.input?.notebook_path;
+			if (typeof file === "string" && path.isAbsolute(file)) files.push(file);
+		}
+	}
+	return files;
+}
+/** The top of `dir`'s checkout and its repo's common dir, both absolute; null outside a repo. */
+async function placeOf(run, dir, timeoutMs) {
+	const r = await run([
+		"rev-parse",
+		"--show-toplevel",
+		"--git-common-dir"
+	], {
+		cwd: dir,
+		timeoutMs
+	});
+	const [top, common] = r.code === 0 && !r.timedOut ? r.stdout.trim().split(/\r?\n/) : [];
+	return top && common ? {
+		top,
+		common: path.resolve(dir, common)
+	} : null;
+}
+async function nearestFolder(p) {
+	let dir = p;
+	while (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) {
+		const up = path.dirname(dir);
+		if (up === dir) return null;
+		dir = up;
+	}
+	return dir;
+}
+/** `cwd`, or the top of another worktree of its repo that the newest of `files` in that repo is in. */
+async function workedIn(run, cwd, files, timeoutMs) {
+	const here = files.length ? await placeOf(run, cwd, timeoutMs) : null;
+	if (!here) return cwd;
+	const looked = /* @__PURE__ */ new Set();
+	for (const file of files) {
+		const dir = await nearestFolder(path.dirname(file));
+		if (!dir || looked.has(pathKey(dir))) continue;
+		if (looked.size >= MAX_FOLDERS) break;
+		looked.add(pathKey(dir));
+		const there = await placeOf(run, dir, timeoutMs);
+		if (!there || pathKey(there.common) !== pathKey(here.common)) continue;
+		return pathKey(there.top) === pathKey(here.top) ? cwd : there.top;
+	}
+	return cwd;
+}
+/** The files Claude Code session `sessionId`'s lead edited, newest first, by its transcript; none without one. */
+async function editedInTranscript(projectsDir, sessionId) {
+	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
+	return editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : "");
+}
+//#endregion
+//#region src/handoff/claude-code-call.ts
+const readText = (p) => fs.readFile(p, "utf8").catch(() => null);
+async function claudeCodeCall(modDir, env = process.env) {
+	const { dir: claudeDir, json: claudeJson } = claudePaths(env, os.homedir());
+	const session = env.CLAUDE_CODE_SESSION_ID || null;
+	const folder = await sessionFolder(claudeDir, env);
+	const accountIn = (cwd) => accountOf({
+		readText,
+		run: nodeIo().run
+	}, claudeJson, cwd);
+	return {
+		source: "claude-code",
+		session,
+		folder,
+		editedFiles: () => editedInTranscript(path.join(claudeDir, "projects"), session),
+		account: () => accountIn(folder),
+		machineAccount: () => accountIn(os.homedir()),
+		claudeDir,
+		modDir,
+		words: CLAUDE_CODE_WORDS,
+		called: AS_A_SCRIPT,
+		run: createRunGit(),
+		officeTakes: async () => true
+	};
+}
+//#endregion
+//#region src/lead/text.ts
+/** The office's floor, by its data-layer address: its http address, with `/`. */
+function floorUrl(server) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/data-layer\/?$/, "") + "/";
+	url.search = "";
+	url.hash = "";
+	return url.toString();
+}
+//#endregion
+//#region src/handoff/accepted-input.ts
+/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
+const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,79}$/u;
+const HANDOFF_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** The name to hand over to; stops on one that isn't. */
+function receiverName(given) {
+	const to = (given ?? "").trim();
+	if (!NAME.test(to)) stop(`"${to}" isn't a name to hand over to: use their name or account id, in letters, digits, spaces and . _ @ - only, or "me" for a new session of yours.`);
+	return to;
+}
+/** Whether the name is "me": a new session of the person's own. */
+const toSelf = (to) => /^(me|myself)$/i.test(to);
+/** The id prepare gave the handoff; stops on one of another shape, and with `missing` when there is none. */
+function handoffId(given, missing) {
+	const id = given || stop(missing);
+	if (!HANDOFF_ID.test(id)) stop(`"${id}" isn't a handoff id.`);
+	return id;
+}
+//#endregion
+//#region src/handoff/handed-over-text.ts
+/**
+* In the words of the coding agent it is said in. The receiver may use another one, which the sender
+* can't know, so Codex's words give the take command for both.
+*/
+function handedOverText({ what, name, on, repo, page, code, notice, passOn, carryOn }, words = CLAUDE_CODE_WORDS) {
+	const take = code && words.receiversTakeCommand(code);
+	const offered = words.receiverIsOffered;
+	const said = (...sentences) => sentences.filter(Boolean).join(" ");
+	if (name === null) {
+		const how = take ? `You take it with ${take} in your clone of ${repo}; ${offered}. You can also open ${page}.` : `Take it from a new session in ${repo}, or open ${page}.`;
+		return said(`${what} to a new session of yours, on ${on}.`, carryOn, how);
+	}
+	if (!take) return said(`${what} to ${name}, on ${on}.`, notice ?? words.receiverWillSee(repo), passOn, carryOn, `${name} can take it from a new session in ${repo}, or open ${page}.`);
+	const how = !notice?.includes(words.takeCommand(code)) && `${name} takes it with ${take} in their clone of ${repo}${notice ? "" : `; ${offered}, and the floor shows it`}.`;
+	return said(`${what} to ${name}, on ${on}.`, notice, passOn, how, carryOn, `${name} can also open ${page}.`);
+}
+//#endregion
+//#region src/handoff/out-dir.ts
+/** The folder each prepare's own folder is in. */
+const outRoot = (tmp = os.tmpdir(), uid = process.getuid?.()) => path.join(tmp, uid === void 0 ? "isoplan-handoffs" : `isoplan-handoffs-${uid}`);
+/** Makes `root` when it isn't there, and returns it once it is a folder of this person's, readable by them alone; throws otherwise. */
+async function ownedOutRoot(root = outRoot(), uid = process.getuid?.()) {
+	await fs.mkdir(root, {
+		recursive: true,
+		mode: 448
+	});
+	const st = await fs.lstat(root);
+	if (!st.isDirectory() || uid !== void 0 && st.uid !== uid) throw new Error(`${root} isn't a folder of yours, so nothing is written there: remove it, then run the hand-over again.`);
+	if (uid !== void 0) await fs.chmod(root, 448);
+	return root;
+}
+//#endregion
+//#region src/handoff/prepare-folder.ts
+const ABANDONED_MS = 864e5;
+/** Where handoff `id`'s folder is, whether or not it has been made. */
+const prepareFolder = (id) => path.join(outRoot(), id);
+/** Where its task is kept. */
+const taskFileOf = (id) => path.join(prepareFolder(id), "task.md");
+/** Makes handoff `id`'s folder; stops when the folder it would be in isn't this person's own. */
+async function makePrepareFolder(id) {
+	const folder = path.join(await ownedOutRoot().catch((err) => stop(err.message)), id);
+	await fs.mkdir(folder, { recursive: true });
+	return folder;
+}
+const removePrepareFolder = (id) => fs.rm(prepareFolder(id), {
+	recursive: true,
+	force: true
+}).catch(() => {});
+/** Removes the folders of prepares that were never handed over, here and where earlier versions kept them. */
+async function tidyPrepareFolders(claudeDir) {
+	for (const root of [outRoot(), path.join(claudeDir, "isoplan", "handoffs", "out")]) for (const name of await fs.readdir(root).catch(() => [])) {
+		const dir = path.join(root, name);
+		const st = await fs.stat(dir).catch(() => null);
+		if (st?.isDirectory() && Date.now() - st.mtimeMs > ABANDONED_MS) await fs.rm(dir, {
+			recursive: true,
+			force: true
+		}).catch(() => {});
+	}
+}
+/** Leaves the link that invites the receiver to the office in handoff `id`'s folder, readable by this person alone, and says where. */
+async function keepInviteLink(id, invite) {
+	const file = path.join(prepareFolder(id), "invite-link.txt");
+	await ownedOutRoot();
+	await fs.mkdir(prepareFolder(id), { recursive: true });
+	await fs.writeFile(file, `${invite}\n`, { mode: 384 });
+	return file;
+}
+//#endregion
+//#region src/runner/prompts.ts
+async function loadPrompts(dir) {
+	const read = async (name) => (await fs.readFile(path.join(dir, name), "utf8")).trim();
+	return {
+		instructions: await read("instructions.md"),
+		question: await read("question.md"),
+		brief: await read("brief.md"),
+		spinOff: await read("spin-off.md")
+	};
+}
+/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
+function fill(template, values) {
+	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
+}
+//#endregion
+//#region src/handoff/prepare-handover.ts
+/** What a hand-over from the session would take, prepared by git (git.ts): the checkout, and its repos. */
+async function whatGoes(call, server) {
+	const s = await settingsOf(call);
+	const timeoutMs = s.gitTimeoutSeconds * 1e3;
+	const work = await workedIn(call.run, call.folder, await call.editedFiles(), timeoutMs);
+	return {
+		work,
+		prepared: await prepare(call.run, work, timeoutMs, s.repoSearchDepth, void 0, await takesHere(call, server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)))
+	};
+}
+async function prepareHandover(call, asked) {
+	const to = receiverName(asked.to);
+	await tidyPrepareFolders(call.claudeDir);
+	const { office, several } = await officeHere(call, asked.office);
+	const { work, prepared } = await whatGoes(call, office.server);
+	const id = newHandoffId();
+	const folder = await makePrepareFolder(id);
+	const prompts = await loadPrompts(path.join(call.modDir, "prompts"));
+	const values = {
+		to: toSelf(to) ? call.words.ownNewSession : to,
+		untracked: untrackedLine(prepared.files)
+	};
+	const taskFile = taskFileOf(id);
+	if (asked.spinOff && asked.task) await fs.writeFile(taskFile, asked.task, { mode: 384 });
+	const request = asked.spinOff ? fill(prompts.spinOff, {
+		...values,
+		task: asked.task || `The task as written in ${taskFile}.`
+	}) : fill(prompts.brief, values);
+	return {
+		id,
+		to,
+		office,
+		several,
+		folder,
+		prepared,
+		elsewhere: work !== call.folder,
+		request
+	};
+}
+//#endregion
+//#region src/handoff/push-anyway.ts
+function pushAnywayOf(given, called) {
+	const out = {};
+	for (const value of given) {
+		const at = value.lastIndexOf("=");
+		const [repo, commit] = at >= 0 ? [value.slice(0, at), value.slice(at + 1)] : [".", value];
+		if (!repo || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) stop(called.pushAnywayTakes);
+		out[repo] = commit;
+	}
+	return out;
+}
+//#endregion
+//#region src/handoff/hand-over.ts
+async function handOver(call, asked) {
+	const { called } = call;
+	const id = handoffId(asked.id, called.missingId);
+	const to = receiverName(asked.to);
+	const pushAnyway = pushAnywayOf(asked.pushAnyway, called);
+	const { title, summary, brief: written, at: briefAt } = await asked.written.brief(to);
+	const spunOff = await asked.written.task(id);
+	const task = spunOff?.task;
+	const timeoutMs = (await settingsOf(call)).gitTimeoutSeconds * 1e3;
+	const { office, home } = await officeHere(call, asked.office);
+	const { work, prepared } = await whatGoes(call, office.server);
+	const { from, files, repos, left } = prepared;
+	const unknown = Object.keys(pushAnyway).filter((repo) => !repos.some((r) => r.path === repo));
+	if (unknown.length) stop(`${called.pushAnyway} names ${unknown.map((r) => r === "." ? "this folder's own repo" : r).join(", ")}, which this doesn't hand over (it hands over ${repos.map((r) => r.path).join(", ")}). Nothing was pushed.`);
+	const branch = handoffBranch(id);
+	const brief = `${written}\n\n${handoffNote({
+		branch,
+		from,
+		files,
+		at: /* @__PURE__ */ new Date(),
+		repos,
+		left
+	})}`;
+	const patterns = await patternsOf(call);
+	const secretIn = (what, text, at) => {
+		const matched = scan(text, patterns);
+		if (matched) stop(`The ${what} wasn't sent: it matches the secret pattern "${matched}". Take that out of ${at} and ${called.handOverAgain}.`);
+	};
+	secretIn("brief", `${title}\n${summary}\n\n${brief}`, briefAt);
+	if (spunOff) secretIn("task", spunOff.task, spunOff.at);
+	const { link, answer: ready } = await exchange(call, office.server, {
+		type: "hand-over-check",
+		v: 1,
+		to,
+		handoff: id,
+		...task ? { task } : {}
+	}, (m) => m.type === "hand-over-ready" && m.handoff === id, "Nothing was pushed. ", home);
+	try {
+		if (ready.type === "error") stop(`Nothing was pushed. ${said(ready)}`);
+		const pushed = await pushHandoff(call.run, work, id, timeoutMs, {
+			scan: async (text) => scan(text, patterns),
+			pushAnyway,
+			prepared,
+			names: cachedRemoteNames(call.claudeDir)
+		}).catch((err) => stop(err instanceof HandoffGitError ? `The handoff wasn't sent: ${gitFailed(err)}.${err.pushed.length ? ` ${starting(called.handOverAgainWithId(id))} once that is fixed: it pushes the rest.` : ""}\n${err.detail}` : String(err)));
+		if ("held" in pushed) {
+			const unchecked = pushed.unchecked.length ? ` These files couldn't be checked (binary): ${pushed.unchecked.join(", ")}.` : "";
+			const commits = Object.entries(pushed.commits).map(([repo, commit]) => repo === "." ? commit : `${repo}=${commit}`);
+			stop(`Nothing was pushed: the lines the push would send to ${pushed.held.join(", ")} match a secret pattern.${unchecked} Take the secrets out, or, if they aren't any, ${called.pushTheseAnyway(commits, Object.keys(pushAnyway).length > 0)}.`);
+		}
+		const { repos: sent } = pushed;
+		link.send({
+			type: "hand-over",
+			v: 1,
+			to,
+			handoff: {
+				id,
+				brief,
+				title,
+				summary,
+				repos: sent,
+				...task ? { task } : {}
+			}
+		});
+		const answer = await link.next((m) => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
+		const pushedBranches = sent.map((r) => r.path === "." ? r.branch : `${r.branch} in ${r.path}`).join(", ");
+		if (answer.type === "error") return stop(`${said(answer)}\nPushed: ${pushedBranches}. ${starting(called.handOverAgain)} with the same id once that is fixed.`);
+		await asked.written.sent(id);
+		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
+		const { notice, invite } = answer;
+		const name = toSelf(to) ? null : answer.to.name || answer.to.id;
+		const code = answer.code && TAKE_CODE.test(answer.code) ? answer.code : null;
+		const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
+		const passOn = name !== null && invite ? `The link to join the office is in ${await keepInviteLink(id, invite)}: open that file and send it to ${name} yourself.` : void 0;
+		const what = task ? "Spun off, with its new task," : "Handed over";
+		const carryOn = task ? "This session carries on with its own work." : void 0;
+		return {
+			id,
+			name,
+			code,
+			page,
+			text: handedOverText({
+				what,
+				name,
+				on: `${branch}${inRepos}`,
+				repo: home.name,
+				page,
+				code,
+				notice,
+				passOn,
+				carryOn
+			}, call.words)
+		};
+	} finally {
+		await link.close();
+	}
+}
+//#endregion
+//#region src/handoff/prepared-text.ts
+/** Its branch and repos, and what is left out. */
+function whatGoesLines({ id, prepared, elsewhere }) {
+	const repos = prepared.repos.filter((r) => r.path !== ".").length ? [`Repos, by path in this folder: ${prepared.repos.map((r) => `${r.path} (${repoBranch(id, r)}${r.from ? `, from ${r.from}` : ""})`).join(", ")}`] : [];
+	const left = prepared.left.length ? [`Left out: ${prepared.left.map((l) => `${l.path} (${l.why})`).join("; ")}`] : [];
+	if (prepared.notInOffice.length) left.push(`Left out, not in the office (named here only, never sent): ${prepared.notInOffice.join(", ")}`);
+	return [
+		`Branch: ${handoffBranch(id)}, ${prepared.from ? `made from ${prepared.from} in` : "made in"} ${prepared.toplevel}${elsewhere ? ", where this session last edited a file" : ""}`,
+		...repos,
+		...left
+	];
+}
+const officeLine = ({ office, several }, called) => several ? [`Office: ${office.label} (${called.passOffice(office.label)})`] : [];
+/** For the script: with the brief's file, and a spin-off's task file. */
+function preparedForFiles(p, spinOff, called) {
+	const task = spinOff ? [`Task file: ${path.join(p.folder, "task.md")} (write the new task there first, as it was given)`] : [];
+	return [
+		`Handoff id: ${p.id}`,
+		`Brief file: ${path.join(p.folder, "brief.md")}`,
+		...task,
+		...officeLine(p, called),
+		...whatGoesLines(p),
+		"",
+		p.request
+	].join("\n");
+}
+[
+	"$ErrorActionPreference = 'Stop'",
+	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
+	"[System.Windows.Forms.Application]::EnableVisualStyles()",
+	"$f = New-Object System.Windows.Forms.Form",
+	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
+	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
+	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
+	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
+	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
+	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
+	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
+	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
+	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
+	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
+	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
+	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
+	"$r = $f.ShowDialog(); $timer.Stop()",
+	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
+].join("\n");
+const LOCK_FRESH_MS = 9e4;
+/** The same for a holder whose passes `streamSeconds` makes slower: a pass may wait that long, and a slow office's list as long again. */
+const lockFreshMs = (config) => Math.max(LOCK_FRESH_MS, 6 * config.streamSeconds * 1e3);
+//#endregion
+//#region src/handoff/in-use.ts
+/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
+async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
+	const dir = path.join(claudeDir, "isoplan", "live");
+	for (const name of await fs.readdir(dir).catch(() => [])) {
+		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
+		if (!id || id === session) continue;
+		const lock = await readLock(path.join(dir, name));
+		const cwd = lock?.extra.cwd;
+		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
+		const there = await run(["rev-parse", "--show-toplevel"], {
+			cwd,
+			timeoutMs
+		});
+		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
+	}
+	return false;
+}
+/**
+* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
+* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
+* session works in it. Null otherwise.
+*/
+async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
+	if (repos && !repos.some((r) => r.path === ".")) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	if (top.code !== 0) return null;
+	const at = top.stdout.trim();
+	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
+}
+//#endregion
+//#region src/handoff/room-of-code.ts
+/**
+* The project of the room `code` takes into (POST <server>/handoff-room), which the take says hello
+* from: whatever folder the session is in, its own id isn't sent, and the session joins that room
+* (#91); and the repos the handover checks out, when the office says (isoplan-app#466); or what the
+* office said when it doesn't know the code.
+*/
+async function roomOf(call, office, code) {
+	const without = await notTaken(call, office);
+	if (without) return { unknown: without };
+	const { server } = office;
+	let token;
+	try {
+		token = await (await pairingWith(call, server)).token(false);
+	} catch (err) {
+		return { unknown: err instanceof PairingRefused ? err.message : String(err) };
+	}
+	const answer = await postAs(server, "/handoff-room", token, {
+		code,
+		account: (await call.account()).id
+	});
+	if (!answer) return { unknown: `The office server at ${server} couldn't be reached.` };
+	if (answer.status === 401) return { unknown: call.words.handoverNotPaired };
+	if (answer.status !== 200 || typeof answer.body.project !== "string") return { unknown: refusedText(answer) };
+	const repos = HandoffRepoSchema.pick({
+		path: true,
+		remote: true
+	}).array().safeParse(answer.body.repos);
+	return {
+		project: answer.body.project,
+		...repos.success && { repos: repos.data }
+	};
+}
+/** The office and room `code` takes into, of the offices config.json names or the one picked; stops when none knows it, or the one that does doesn't take its repo here. */
+async function roomOfCode(call, code, { offices, picked }) {
+	const config = await configOf(call);
+	const looked = /* @__PURE__ */ new Map();
+	const room = await findRoom(offices, picked, code, {
+		ask: async (o, c) => {
+			const answer = await roomOf(call, o, c);
+			if ("project" in answer) looked.set(o, answer.repos);
+			return answer;
+		},
+		takes: async (o, project) => !!(await cachedRepos(approvedPath(call.claudeDir, o.server), o.server, config.approvedMaxAgeMinutes * 6e4))?.has(project.toLowerCase()),
+		label: (o) => o.label
+	}, listReadAgain(call.source));
+	return "refused" in room ? stop(room.refused) : {
+		...room,
+		repos: looked.get(room.office)
+	};
+}
+//#endregion
 //#region src/handoff/take.ts
 /** The repo's own labelled settings file, at its top. */
 const REPO_CONFIG = "isoplan.json";
@@ -12910,19 +13707,20 @@ async function uncommittedFor(run, cwd, repos, timeoutMs, names = null) {
 * them, in the folder that holds them, or in a folder that is in no repo, where the missing ones are
 * cloned. Asked once the code is looked up, before the office is told anything, so a take in the wrong
 * folder doesn't use the handover up: it still waits, under the same code. `repo` is the handover's
-* repo by its short name, and `code` the take code, for the person to run it again in the right place.
+* repo by its short name, and `code` the take code, for the person to run it again in the right place,
+* in the coding agent `words` are for.
 */
-async function notItsFolder(run, cwd, repos, timeoutMs, { repo, code, names = null }) {
+async function notItsFolder(run, cwd, repos, timeoutMs, { repo, code, names = null, words = CLAUDE_CODE_WORDS }) {
 	const own = repos.find((r) => r.path === ".");
 	const subs = repos.filter((r) => r.path !== ".");
 	const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
-	const again = `run /isoplan:take ${code} there`;
+	const again = `run ${words.takeCommand(code)} there`;
 	if (own) {
 		if (at && await remoteFor(await remotesOf(run, base, timeoutMs), own.remote, names)) return null;
-		return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open Claude Code in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
+		return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open ${words.name} in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
 	}
 	if (!at || inside) return null;
-	return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open Claude Code in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
+	return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open ${words.name} in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
 }
 async function uncommittedIn(run, dir, timeoutMs, own) {
 	if (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) return null;
@@ -13304,670 +14102,44 @@ async function worktreeOn(run, clone, branch, timeoutMs) {
 	return null;
 }
 //#endregion
-//#region src/runner/trunk-transcript.ts
-function createTrunkTranscripts(projectsDir) {
-	const transcripts = /* @__PURE__ */ new Map();
-	async function transcriptOf(trunk) {
-		const there = (file) => fs.stat(file).then(() => true, () => false);
-		const known = transcripts.get(trunk);
-		if (known && await there(known)) return known;
-		const dirs = await fs.readdir(projectsDir, { withFileTypes: true }).catch(() => []);
-		for (const d of dirs) {
-			const file = path.join(projectsDir, d.name, `${trunk}.jsonl`);
-			if (d.isDirectory() && await there(file)) return transcripts.set(trunk, file), file;
-		}
-		return null;
-	}
-	async function lastTurn(trunk) {
-		const file = await transcriptOf(trunk);
-		const lines = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n");
-		for (let i = lines.length - 1; i >= 0; i--) try {
-			const e = JSON.parse(lines[i]);
-			if ((e.type === "user" || e.type === "assistant") && typeof e.uuid === "string") return e.uuid;
-		} catch {}
-		return null;
-	}
-	async function onlyOurs(trunk, after, ours) {
-		const file = await transcriptOf(trunk);
-		const entries = (file ? await fs.readFile(file, "utf8").catch(() => "") : "").split("\n").flatMap((l) => {
-			try {
-				return [JSON.parse(l)];
-			} catch {
-				return [];
-			}
-		});
-		const from = after === null ? 0 : entries.findIndex((e) => e.uuid === after) + 1;
-		if (from === 0 && after !== null) return false;
-		const wanted = new Set(ours.map((t) => t.trim()));
-		return entries.slice(from).every((e) => {
-			if (e.type !== "user" || e.isMeta === true || e.isSidechain === true) return true;
-			const content = e.message?.content;
-			const blocks = typeof content === "string" ? [{
-				type: "text",
-				text: content
-			}] : Array.isArray(content) ? content : [];
-			if (blocks.some((b) => b?.type === "tool_result")) return true;
-			return wanted.has(blocks.map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "").join("").trim());
-		});
-	}
-	return {
-		transcriptOf,
-		lastTurn,
-		onlyOurs,
-		forget: (trunk) => void transcripts.delete(trunk)
-	};
-}
-//#endregion
-//#region src/handoff/worked-in.ts
-const EDIT_TOOLS = /* @__PURE__ */ new Set([
-	"Edit",
-	"Write",
-	"NotebookEdit"
-]);
-const MAX_FOLDERS = 20;
-/** The absolute paths of the files a transcript's lead edited, newest first. */
-function editedFiles(transcript) {
-	const files = [];
-	const lines = transcript.split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i];
-		if (!line.includes("\"tool_use\"")) continue;
-		let ev;
-		try {
-			ev = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (ev?.type !== "assistant" || ev.isSidechain === true || !Array.isArray(ev.message?.content)) continue;
-		for (const c of [...ev.message.content].reverse()) {
-			if (c?.type !== "tool_use" || typeof c.name !== "string" || !EDIT_TOOLS.has(c.name)) continue;
-			const file = c.input?.file_path ?? c.input?.notebook_path;
-			if (typeof file === "string" && path.isAbsolute(file)) files.push(file);
-		}
-	}
-	return files;
-}
-/** The top of `dir`'s checkout and its repo's common dir, both absolute; null outside a repo. */
-async function placeOf(run, dir, timeoutMs) {
-	const r = await run([
-		"rev-parse",
-		"--show-toplevel",
-		"--git-common-dir"
-	], {
-		cwd: dir,
-		timeoutMs
-	});
-	const [top, common] = r.code === 0 && !r.timedOut ? r.stdout.trim().split(/\r?\n/) : [];
-	return top && common ? {
-		top,
-		common: path.resolve(dir, common)
-	} : null;
-}
-async function nearestFolder(p) {
-	let dir = p;
-	while (!await fs.stat(dir).then((s) => s.isDirectory(), () => false)) {
-		const up = path.dirname(dir);
-		if (up === dir) return null;
-		dir = up;
-	}
-	return dir;
-}
-/** `cwd`, or the top of another worktree of its repo that the newest of `files` in that repo is in. */
-async function workedIn(run, cwd, files, timeoutMs) {
-	const here = files.length ? await placeOf(run, cwd, timeoutMs) : null;
-	if (!here) return cwd;
-	const looked = /* @__PURE__ */ new Set();
-	for (const file of files) {
-		const dir = await nearestFolder(path.dirname(file));
-		if (!dir || looked.has(pathKey(dir))) continue;
-		if (looked.size >= MAX_FOLDERS) break;
-		looked.add(pathKey(dir));
-		const there = await placeOf(run, dir, timeoutMs);
-		if (!there || pathKey(there.common) !== pathKey(here.common)) continue;
-		return pathKey(there.top) === pathKey(here.top) ? cwd : there.top;
-	}
-	return cwd;
-}
-/** The folder session `sessionId`'s hand-over is made from: see the top of this file. */
-async function workFolder(run, cwd, projectsDir, sessionId, timeoutMs) {
-	const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
-	return workedIn(run, cwd, editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : ""), timeoutMs);
-}
-//#endregion
-//#region src/handoff/out-dir.ts
-/** The folder each prepare's own folder is in. */
-const outRoot = (tmp = os.tmpdir(), uid = process.getuid?.()) => path.join(tmp, uid === void 0 ? "isoplan-handoffs" : `isoplan-handoffs-${uid}`);
-/** Makes `root` when it isn't there, and returns it once it is a folder of this person's, readable by them alone; throws otherwise. */
-async function ownedOutRoot(root = outRoot(), uid = process.getuid?.()) {
-	await fs.mkdir(root, {
-		recursive: true,
-		mode: 448
-	});
-	const st = await fs.lstat(root);
-	if (!st.isDirectory() || uid !== void 0 && st.uid !== uid) throw new Error(`${root} isn't a folder of yours, so nothing is written there: remove it, then run the hand-over again.`);
-	if (uid !== void 0) await fs.chmod(root, 448);
-	return root;
-}
-//#endregion
-//#region src/handoff/in-use.ts
-/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
-async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
-	const dir = path.join(claudeDir, "isoplan", "live");
-	for (const name of await fs.readdir(dir).catch(() => [])) {
-		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
-		if (!id || id === session) continue;
-		const lock = await readLock(path.join(dir, name));
-		const cwd = lock?.extra.cwd;
-		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
-		const there = await run(["rev-parse", "--show-toplevel"], {
-			cwd,
-			timeoutMs
-		});
-		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
-	}
-	return false;
-}
-/**
-* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
-* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
-* session works in it. Null otherwise.
-*/
-async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
-	if (repos && !repos.some((r) => r.path === ".")) return null;
-	const top = await run(["rev-parse", "--show-toplevel"], {
-		cwd,
-		timeoutMs
-	});
-	if (top.code !== 0) return null;
-	const at = top.stdout.trim();
-	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
-}
-[
-	"$ErrorActionPreference = 'Stop'",
-	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
-	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
-	"[System.Windows.Forms.Application]::EnableVisualStyles()",
-	"$f = New-Object System.Windows.Forms.Form",
-	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
-	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
-	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
-	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
-	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
-	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
-	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
-	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
-	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
-	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
-	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
-	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
-	"$r = $f.ShowDialog(); $timer.Stop()",
-	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
-].join("\n");
-const LOCK_FRESH_MS = 9e4;
-/** The same for a holder whose passes `streamSeconds` makes slower: a pass may wait that long, and a slow office's list as long again. */
-const lockFreshMs = (config) => Math.max(LOCK_FRESH_MS, 6 * config.streamSeconds * 1e3);
-//#endregion
-//#region src/session-folder.ts
-async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
-	const session = env.CLAUDE_CODE_SESSION_ID;
-	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
-	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
-}
-/** /isoplan:connect's and /isoplan:repos's answer. */
-const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
-//#endregion
-//#region src/handoff/main.ts
-const ANSWER_MS = 2e4;
-const ABANDONED_MS = 864e5;
-const here = path.dirname(fileURLToPath(import.meta.url));
-const modDir = path.join(here, "..");
-const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
-const isoplanDir = path.join(claudeDir, "isoplan");
-const io = nodeIo();
-const run = createRunGit();
-const flag = (argv, name) => {
-	const i = argv.indexOf(name);
-	return i >= 0 && argv[i + 1] !== void 0 ? argv[i + 1] : null;
+//#region src/handoff/taken-office.ts
+const SAFE = /^[\w-]{1,200}$/;
+/** Where the session's record is, or null for an id that isn't a plain name. */
+const recordPath = (claudeDir, session) => {
+	const id = bareId(session);
+	return SAFE.test(id) ? path.join(claudeDir, "isoplan", "handoffs", "sessions", `${id}.json`) : null;
 };
-/** The session's own folder (session-folder.ts), not the shell's: the agent may have cd-ed into the hand-over's own folder to write the brief. */
-const theSessionDir = await sessionFolder(claudeDir);
-const sessionDir = () => theSessionDir;
-/** The checkout the session's work is in, which a hand-over is made from (worked-in.ts): the session's folder unless the lead last edited in another worktree of its repo. */
-const workDir = (timeoutMs) => workFolder(run, sessionDir(), path.join(claudeDir, "projects"), process.env.CLAUDE_CODE_SESSION_ID, timeoutMs);
-/** Where a prepare keeps the brief until it is sent (out-dir.ts). */
-const outDir = (id) => path.join(outRoot(), id);
-async function tidyOut() {
-	for (const root of [outRoot(), path.join(claudeDir, "isoplan", "handoffs", "out")]) for (const name of await fs.readdir(root).catch(() => [])) {
-		const dir = path.join(root, name);
-		const st = await fs.stat(dir).catch(() => null);
-		if (st?.isDirectory() && Date.now() - st.mtimeMs > ABANDONED_MS) await fs.rm(dir, {
-			recursive: true,
-			force: true
-		}).catch(() => {});
-	}
-}
-var Stop = class extends Error {};
-const stop = (text) => {
-	throw new Stop(text);
-};
-async function settings() {
-	return loadSettings(io, path.join(modDir, "runner.json"), path.join(isoplanDir, "runner.json"));
-}
-/**
-* The session's hello, as `project`: what the session reports as (data-layer/home.ts), or for a take,
-* the project of the handoff's room. Nothing of a repo the office doesn't take is sent, its id
-* included (#91).
-*/
-async function hello(cwd, project) {
-	const id = process.env.CLAUDE_CODE_SESSION_ID || stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
-	return {
-		type: "hello",
-		v: 1,
-		source: "claude-code",
-		account: await accountOf({
-			readText: (p) => fs.readFile(p, "utf8").catch(() => null),
-			run: io.run
-		}, claudeJson, cwd),
-		machine: { name: os.hostname() },
-		session: sessionId("claude-code", id),
-		project
-	};
-}
-const loadOwnConfig = () => loadConfig(io, path.join(modDir, "config.json"), path.join(isoplanDir, "config.json"));
-/** The offices config.json names that may be used, and the one `--office` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
-async function officesNamed(argv) {
-	const all = officesOf(await loadOwnConfig());
-	if (!all.length) stop(NOT_CONNECTED_SENTENCE);
-	const offices = all.filter((o) => !o.plainRefused);
-	const name = flag(argv, "--office");
-	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);
-	if (picked?.plainRefused) stop(`${picked.server} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`);
-	if (!offices.length) stop(`${all.map((o) => o.server).join(", ")} ${all.length > 1 ? "are" : "is"} plain ws:// to another machine, so nothing is sent: use wss://, or set "allowPlainWs": true in config.json.`);
-	return {
-		offices,
-		picked
-	};
-}
-/**
-* The office a hand-over from `cwd` goes to, what the session reports as there, by this machine's
-* fresh copy of each office's list, and whether more than one office takes it; stops the command
-* when no office takes it, or when more than one does and `--office` doesn't say which.
-*/
-async function officeHere(cwd, argv) {
-	const config = await loadOwnConfig();
-	const { offices, picked } = await officesNamed(argv);
-	const taking = [];
-	let refused = "";
-	let unlisted = true;
-	for (const office of offices) {
-		const here = await commandHome(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)), {
-			file: approvedPath(claudeDir, office.server),
-			server: office.server,
-			maxAgeMs: config.approvedMaxAgeMinutes * 6e4
-		});
-		if ("home" in here) taking.push({
-			office,
-			home: here.home
-		});
-		else {
-			refused ||= here.refused;
-			unlisted &&= here.unlisted === true;
-		}
-	}
-	const chosen = handOverOffice(taking, picked, refused, (o) => o.label);
-	if ("refused" in chosen) stop(!taking.length && unlisted ? `${chosen.refused} ${APPROVE_HINT}` : chosen.refused);
-	return chosen;
-}
-const APPROVE_HINT = "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.";
-/**
-* approve-repo [--office <label>] [--repo <name>] [--add-to <office>]: adds the repo this session
-* hands over from to the office, as the Repos panel would, so a hand-over from it can go
-* (isoplan-app#466): the repo the session is in, or in a folder of several repos, the one `--repo`
-* names. A server with several offices asks which one with `--add-to`. The office allows it for an
-* admin alone, and tells anyone else which admins to ask. The office's list it answers with is kept
-* as this machine's copy.
-*/
-async function approveRepoCommand(argv) {
-	const config = await loadOwnConfig();
-	const { offices, picked } = await officesNamed(argv);
-	const office = picked ?? (offices.length === 1 ? offices[0] : stop(`More than one office is set up: run approve-repo again with --office "<label>", one of ${offices.map((o) => o.label).join(", ")}.`));
-	const { projects, workspace } = await candidatesOf(sessionDir(), machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
-	const named = flag(argv, "--repo");
-	const project = !workspace ? projects[0] ?? stop("This folder isn't in a git repo, so there is no repo to add to the office.") : named === null ? stop(`This folder has several repos: ${projects.map((p) => p.name).join(", ")}. Ask which one to add, then run approve-repo again with --repo "<name>".`) : projects.find((p) => p.name.toLowerCase() === named.toLowerCase() || p.id.toLowerCase() === named.toLowerCase()) ?? stop(`"${named}" isn't one of the repos in this folder: ${projects.map((p) => p.name).join(", ")}.`);
-	const addTo = flag(argv, "--add-to");
-	let token;
-	try {
-		token = await (await pairingWith(office.server)).token(false);
-	} catch (err) {
-		stop(err instanceof PairingRefused ? err.message : String(err));
-	}
-	const answer = await fetch(httpUrl(office.server, "/repos/approve"), {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			...token ? { authorization: `Bearer ${token}` } : {}
-		},
-		body: JSON.stringify({
-			project: project.id,
-			...addTo ? { office: addTo } : {}
-		}),
-		signal: AbortSignal.timeout(ANSWER_MS)
-	}).catch(() => null);
-	if (!answer) return stop(`The office server at ${office.server} couldn't be reached.`);
-	const body = await answer.json().catch(() => ({}));
-	if (answer.status === 401) stop(NEEDS_PAIRING);
-	if (answer.status === 400 && Array.isArray(body.offices)) stop(`${addTo ? `"${addTo}" isn't one of the offices` : "There are several offices"} at ${office.server}: ${body.offices.join(", ")}. Ask which one to add ${project.id} to, then run approve-repo again with --add-to "<office>".`);
-	if (answer.status !== 200 || typeof body.version !== "string" || !Array.isArray(body.repos)) stop(`The office server says: ${typeof body.error === "string" ? body.error : `it answered ${answer.status}`}`);
-	const now = Date.now();
-	const file = approvedPath(claudeDir, office.server);
+async function recordTakenOffice(claudeDir, session, server) {
+	const file = recordPath(claudeDir, session);
+	if (!file) return;
 	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, `${JSON.stringify({
-		server: office.server,
-		version: body.version,
-		repos: body.repos,
-		fetched: now,
-		checked: now
-	}, null, 2)}
-`, { mode: 384 });
-	return `${project.id} is in the ${addTo ? `${addTo} office at ${office.label}` : `${office.label} office`} now. Run the hand-over again.`;
+	await fs.writeFile(file, JSON.stringify({ server }) + "\n");
 }
-/** Which repos under `cwd` a handoff may take: the office's alone, by this machine's fresh copy of its list. */
-async function takesHere(server) {
-	const config = await loadOwnConfig();
-	return takesFrom(machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)), await cachedRepos(approvedPath(claudeDir, server), server, config.approvedMaxAgeMinutes * 6e4));
-}
-const TOKEN_LEFT_MS = 3e5;
-/**
-* This machine's pairing with `server` (#23), as a command uses it: only read. The
-* kept token goes in the hello while it is current; otherwise the credential is swapped for one for
-* this command alone (POST <server>/token), which isn't written back. Nothing here takes the
-* pairing's locks, writes pairing.json or starts a pairing: the session's data layer does those,
-* with its link in the status line. When a token can't be had, the command says the machine needs
-* pairing.
-*/
-async function pairingWith(server) {
-	const config = await loadOwnConfig();
-	const file = pairingPath(claudeDir);
-	const account = await accountOf({
-		readText: (p) => fs.readFile(p, "utf8").catch(() => null),
-		run: io.run
-	}, claudeJson, os.homedir());
-	return { async token(renew) {
-		const entry = pairingEntry(await readPairing(file), server, account.id);
-		if (!entry?.credential) return void 0;
-		if (!config.allowPlainWs && isPlainRemote(server)) throw new PairingRefused(`${server} is plain ws:// to another machine, so this machine's pairing isn't sent over it: use wss://, or set "allowPlainWs": true in config.json.`);
-		if (!renew && entry.token && (entry.tokenExpires ?? 0) - TOKEN_LEFT_MS > Date.now()) return entry.token;
-		const answer = await postJson(httpUrl(server, "/token"), { credential: entry.credential }).catch(() => null);
-		if (answer?.status === 200 && typeof answer.body.token === "string") return answer.body.token;
-		throw new PairingRefused(NEEDS_PAIRING);
-	} };
-}
-async function exchange(server, cwd, first, wanted, before, project) {
-	const pairing = await pairingWith(server);
-	try {
-		return await openPairedLink(server, await hello(cwd, project), pairing, first, wanted, ANSWER_MS);
-	} catch (err) {
-		if (err instanceof PairingRefused) stop(`${before}${err.message}`);
-		throw err;
-	}
-}
-const said = (m) => `The office server says: ${m.message}`;
-const CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
-const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,79}$/u;
-const nameOf = (argv) => {
-	const to = (flag(argv, "--to") ?? "").trim();
-	if (!NAME.test(to)) stop(`"${to}" isn't a name to hand over to: use their name or account id, in letters, digits, spaces and . _ @ - only, or "me" for a new session of yours.`);
-	return to;
-};
-/** Whether the name is "me": a new session of the person's own. */
-const toSelf = (to) => /^(me|myself)$/i.test(to);
-async function prepareCommand(argv) {
-	const to = nameOf(argv);
-	const s = await settings();
-	await tidyOut();
-	const { office, several } = await officeHere(sessionDir(), argv);
-	const work = await workDir(s.gitTimeoutSeconds * 1e3);
-	const prepared = await prepare(run, work, s.gitTimeoutSeconds * 1e3, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
-	const id = newHandoffId();
-	const folder = path.join(await ownedOutRoot().catch((err) => stop(err.message)), id);
-	await fs.mkdir(folder, { recursive: true });
-	const spinOff = argv.includes("--spin-off");
-	const taskFile = path.join(folder, "task.md");
-	const prompts = await loadPrompts(path.join(modDir, "prompts"));
-	const values = {
-		to: toSelf(to) ? "a new Claude Code session of this same person's" : to,
-		untracked: untrackedLine(prepared.files)
-	};
-	const brief = spinOff ? fill(prompts.spinOff, {
-		...values,
-		task: `The task as written in ${taskFile}.`
-	}) : fill(prompts.brief, values);
-	const repos = prepared.repos.filter((r) => r.path !== ".").length ? [`Repos, by path in this folder: ${prepared.repos.map((r) => `${r.path} (${repoBranch(id, r)}${r.from ? `, from ${r.from}` : ""})`).join(", ")}`] : [];
-	const left = prepared.left.length ? [`Left out: ${prepared.left.map((l) => `${l.path} (${l.why})`).join("; ")}`] : [];
-	if (prepared.notInOffice.length) left.push(`Left out, not in the office (named here only, never sent): ${prepared.notInOffice.join(", ")}`);
-	const offices = several ? [`Office: ${office.label} (pass --office "${office.label}" to hand-over)`] : [];
-	const task = spinOff ? [`Task file: ${taskFile} (write the new task there first, as it was given)`] : [];
-	return [
-		`Handoff id: ${id}`,
-		`Brief file: ${path.join(folder, "brief.md")}`,
-		...task,
-		...offices,
-		`Branch: ${handoffBranch(id)}, ${prepared.from ? `made from ${prepared.from} in` : "made in"} ${prepared.toplevel}${work === sessionDir() ? "" : ", where this session last edited a file"}`,
-		...repos,
-		...left,
-		"",
-		brief
-	].join("\n");
-}
-function pushAnywayOf(argv) {
-	const out = {};
-	argv.forEach((arg, i) => {
-		if (arg !== "--push-anyway") return;
-		const value = argv[i + 1] ?? "";
-		const at = value.lastIndexOf("=");
-		const [repo, commit] = at >= 0 ? [value.slice(0, at), value.slice(at + 1)] : [".", value];
-		if (!repo || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) stop("--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.");
-		out[repo] = commit;
-	});
-	return out;
-}
-async function handOverCommand(argv) {
-	const id = flag(argv, "--id") || stop("Missing --id: run prepare first.");
-	if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) stop(`"${id}" isn't a handoff id.`);
-	const to = nameOf(argv);
-	const pushAnyway = pushAnywayOf(argv);
-	const file = flag(argv, "--brief") || stop("Missing --brief <file>.");
-	const written = (await fs.readFile(file, "utf8").catch(() => stop(`There is no brief at ${file}: write it there first.`))).trim();
-	if (!written) stop(`The brief at ${file} is empty.`);
-	const { title: named, rest } = splitTitle(written);
-	const title = named ?? stop(`The brief at ${file} has no title. Start it with a line "Title: " and one to four plain words naming the work, such as "Title: Refund button", then the "Summary: " line, and run hand-over again.`);
-	if (title.length > 40) stop(`The title at the top of ${file} is ${title.length} characters long; it can be at most 40, one to four plain words. Shorten it and run hand-over again.`);
-	const { summary: opening, brief: briefOnly } = splitSummary(rest);
-	const summary = opening ?? stop(`The brief at ${file} has no summary for people. Start it with a line "Summary: " and one or two plain sentences, with no file paths or jargon, saying what ${toSelf(to) ? "the new session" : to} will be doing, then a blank line, then the brief, and run hand-over again.`);
-	if (summary.length > 300) stop(`The summary at the top of ${file} is ${summary.length} characters long; it can be at most 300, one or two short sentences. Shorten it and run hand-over again.`);
-	if (!briefOnly) stop(`The brief at ${file} has its summary and nothing else: write the brief under it.`);
-	if (argv.includes("--task") && flag(argv, "--task") === null) stop("hand-over --task needs the task file.");
-	const preparedTask = path.join(outDir(id), "task.md");
-	const taskPath = flag(argv, "--task") ?? await fs.access(preparedTask).then(() => preparedTask, () => null);
-	const task = taskPath === null ? null : (await fs.readFile(taskPath, "utf8").catch(() => stop(`There is no task at ${taskPath}: write it there first.`))).trim();
-	if (task === "") stop(`The task at ${taskPath} is empty.`);
-	if (task && task.length > 4e3) stop(`The task at ${taskPath} is ${task.length} characters long; a task can be at most ${MAX_TASK_LENGTH}. Shorten it and run hand-over again.`);
-	const cwd = sessionDir();
-	const s = await settings();
-	const timeoutMs = s.gitTimeoutSeconds * 1e3;
-	const { office, home } = await officeHere(cwd, argv);
-	const work = await workDir(timeoutMs);
-	const prepared = await prepare(run, work, timeoutMs, s.repoSearchDepth, void 0, await takesHere(office.server)).catch((err) => stop(err instanceof HandoffGitError ? `Can't hand over from here: ${gitFailed(err)}.` : String(err)));
-	const { from, files, repos, left } = prepared;
-	const unknown = Object.keys(pushAnyway).filter((repo) => !repos.some((r) => r.path === repo));
-	if (unknown.length) stop(`--push-anyway names ${unknown.map((r) => r === "." ? "this folder's own repo" : r).join(", ")}, which this doesn't hand over (it hands over ${repos.map((r) => r.path).join(", ")}). Nothing was pushed.`);
-	const brief = `${briefOnly}\n\n${handoffNote({
-		branch: handoffBranch(id),
-		from,
-		files,
-		at: /* @__PURE__ */ new Date(),
-		repos,
-		left
-	})}`;
-	const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
-	const matched = scan(`${title}\n${summary}\n\n${brief}`, patterns);
-	if (matched) stop(`The brief wasn't sent: it matches the secret pattern "${matched}". Take that out of ${file} and run hand-over again.`);
-	const taskMatched = task ? scan(task, patterns) : null;
-	if (taskMatched) stop(`The task wasn't sent: it matches the secret pattern "${taskMatched}". Take that out of ${taskPath} and run hand-over again.`);
-	const { link, answer: ready } = await exchange(office.server, cwd, {
-		type: "hand-over-check",
-		v: 1,
-		to,
-		handoff: id,
-		...task ? { task } : {}
-	}, (m) => m.type === "hand-over-ready" && m.handoff === id, "Nothing was pushed. ", home);
-	try {
-		if (ready.type === "error") stop(`Nothing was pushed. ${said(ready)}`);
-		const pushed = await pushHandoff(run, work, id, timeoutMs, {
-			scan: async (text) => scan(text, patterns),
-			pushAnyway,
-			prepared,
-			names: cachedRemoteNames(claudeDir)
-		}).catch((err) => stop(err instanceof HandoffGitError ? `The handoff wasn't sent: ${gitFailed(err)}.${err.pushed.length ? ` Run hand-over again with --id ${id} once that is fixed: it pushes the rest.` : ""}\n${err.detail}` : String(err)));
-		if ("held" in pushed) {
-			const unchecked = pushed.unchecked.length ? ` These files couldn't be checked (binary): ${pushed.unchecked.join(", ")}.` : "";
-			const again = Object.entries(pushed.commits).map(([repo, commit]) => `--push-anyway ${repo === "." ? commit : `${repo}=${commit}`}`);
-			const kept = Object.keys(pushAnyway).length ? ", keeping the --push-anyway you gave already" : "";
-			stop(`Nothing was pushed: the lines the push would send to ${pushed.held.join(", ")} match a secret pattern.${unchecked} Take the secrets out, or, if they aren't any, run hand-over again with ${again.join(" ")}${kept}, to push those exact commits.`);
-		}
-		const { repos: sent } = pushed;
-		const branch = handoffBranch(id);
-		link.send({
-			type: "hand-over",
-			v: 1,
-			to,
-			handoff: {
-				id,
-				brief,
-				title,
-				summary,
-				repos: sent,
-				...task ? { task } : {}
-			}
-		});
-		const answer = await link.next((m) => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
-		const pushedBranches = sent.map((r) => r.path === "." ? r.branch : `${r.branch} in ${r.path}`).join(", ");
-		if (answer.type === "error") stop(`${said(answer)}\nPushed: ${pushedBranches}. Run hand-over again with the same id once that is fixed.`);
-		const name = answer.to.name || answer.to.id;
-		if (path.resolve(path.dirname(file)) === path.resolve(outDir(id))) await fs.rm(outDir(id), {
-			recursive: true,
-			force: true
-		}).catch(() => {});
-		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
-		const what = task ? "Spun off, with its new task," : "Handed over";
-		const carryOn = task ? "This session carries on with its own work." : void 0;
-		const page = `${floorUrl(office.server)}handover?${new URLSearchParams({ id })}`;
-		const { notice, invite, code } = answer;
-		const text = {
-			what,
-			on: `${branch}${inRepos}`,
-			repo: home.name,
-			page,
-			code: code && CODE.test(code) ? code : null,
-			carryOn
-		};
-		if (toSelf(to)) return handedOverText({
-			...text,
-			name: null
-		});
-		const inviteFile = invite ? path.join(outDir(id), "invite-link.txt") : null;
-		if (inviteFile) {
-			await ownedOutRoot();
-			await fs.mkdir(outDir(id), { recursive: true });
-			await fs.writeFile(inviteFile, `${invite}\n`, { mode: 384 });
-		}
-		const passOn = inviteFile ? `The link to join the office is in ${inviteFile}: open that file and send it to ${name} yourself.` : void 0;
-		return handedOverText({
-			...text,
-			name,
-			notice,
-			passOn
-		});
-	} finally {
-		await link.close();
-	}
-}
-/**
-* The project of the room `code` takes into (POST <server>/handoff-room), which the take says hello
-* from: whatever folder the session is in, its own id isn't sent, and the session joins that room
-* (#91); and the repos the handover checks out, when the office says (isoplan-app#466); or what the
-* office said when it doesn't know the code.
-*/
-async function roomOf(server, code, cwd) {
-	const pairing = await pairingWith(server);
-	let token;
-	try {
-		token = await pairing.token(false);
-	} catch (err) {
-		return { unknown: err instanceof PairingRefused ? err.message : String(err) };
-	}
-	const account = await accountOf({
-		readText: (p) => fs.readFile(p, "utf8").catch(() => null),
-		run: io.run
-	}, claudeJson, cwd);
-	const answer = await fetch(httpUrl(server, "/handoff-room"), {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			...token ? { authorization: `Bearer ${token}` } : {}
-		},
-		body: JSON.stringify({
-			code,
-			account: account.id
-		}),
-		signal: AbortSignal.timeout(ANSWER_MS)
-	}).catch(() => null);
-	if (!answer) return { unknown: `The office server at ${server} couldn't be reached.` };
-	const body = await answer.json().catch(() => ({}));
-	if (answer.status === 401) return { unknown: NEEDS_PAIRING };
-	if (answer.status !== 200 || typeof body.project !== "string") return { unknown: `The office server says: ${typeof body.error === "string" ? body.error : `it answered ${answer.status}`}` };
-	const repos = HandoffRepoSchema.pick({
-		path: true,
-		remote: true
-	}).array().safeParse(body.repos);
-	return {
-		project: body.project,
-		...repos.success && { repos: repos.data }
-	};
-}
-async function takeCommand(argv) {
-	const code = (argv[0] ?? "").trim();
-	const { offices, picked } = await officesNamed(argv.slice(1));
-	if (!CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits in the handover's email, on its page, or on the floor, like ABCD-EFGH.");
-	const cwd = sessionDir();
-	const timeoutMs = (await settings()).gitTimeoutSeconds * 1e3;
-	const patterns = await loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), () => {});
-	const config = await loadOwnConfig();
-	const looked = /* @__PURE__ */ new Map();
-	const room = await findRoom(offices, picked, code, {
-		ask: async (o, c) => {
-			const answer = await roomOf(o.server, c, cwd);
-			if ("project" in answer) looked.set(o, answer.repos);
-			return answer;
-		},
-		takes: async (o, project) => !!(await cachedRepos(approvedPath(claudeDir, o.server), o.server, config.approvedMaxAgeMinutes * 6e4))?.has(project.toLowerCase()),
-		label: (o) => o.label
-	});
-	if ("refused" in room) stop(room.refused);
-	const { office, project } = room;
-	const repos = looked.get(office);
+//#endregion
+//#region src/handoff/take-here.ts
+async function takeHere(call, asked) {
+	const { run, folder: cwd, claudeDir } = call;
+	const code = asked.code.trim();
+	const named = await officesNamed(call, asked.office);
+	if (!TAKE_CODE.test(code)) stop("That isn't a take code: it is the eight letters and digits in the handover's email, on its page, or on the floor, like ABCD-EFGH.");
+	const timeoutMs = (await settingsOf(call)).gitTimeoutSeconds * 1e3;
+	const patterns = await patternsOf(call);
+	const config = await configOf(call);
+	const names = cachedRemoteNames(claudeDir);
+	const { office, project, repos } = await roomOfCode(call, code, named);
 	const name = project.split("/").pop() || project;
 	const elsewhere = repos ? await notItsFolder(run, cwd, repos, timeoutMs, {
 		repo: name,
 		code,
-		names: cachedRemoteNames(claudeDir)
+		names,
+		words: call.words
 	}) : null;
 	if (elsewhere) stop(elsewhere);
-	const shared = await sharedTree(run, claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", cwd, repos, lockFreshMs(config), timeoutMs);
-	const beside = shared !== null;
-	const uncommitted = beside ? null : repos ? await uncommittedFor(run, cwd, repos, timeoutMs, cachedRemoteNames(claudeDir)) : await uncommittedHere(run, cwd, timeoutMs);
+	const shared = await sharedTree(run, claudeDir, call.session ?? "", cwd, repos, lockFreshMs(config), timeoutMs);
+	const uncommitted = shared !== null ? null : repos ? await uncommittedFor(run, cwd, repos, timeoutMs, names) : await uncommittedHere(run, cwd, timeoutMs);
 	if (uncommitted) stop(uncommitted);
-	const { link, answer } = await exchange(office.server, cwd, {
+	asked.beforeCodeIsUsed?.();
+	const { link, answer } = await exchange(call, office.server, {
 		type: "take",
 		v: 1,
 		code
@@ -13976,11 +14148,11 @@ async function takeCommand(argv) {
 		name
 	});
 	try {
-		if (answer.type === "error") stop(said(answer));
+		if (answer.type === "error") return stop(said(answer));
 		const { handoff } = answer;
 		const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, {
-			names: cachedRemoteNames(claudeDir),
-			beside
+			names,
+			beside: shared !== null
 		});
 		const sent = failures.map((f) => scan(f.output, patterns) ? {
 			...f,
@@ -13992,57 +14164,220 @@ async function takeCommand(argv) {
 			handoff: handoff.id,
 			failures: sent
 		});
-		const branch = handoffBranch(handoff.id);
 		const own = failures.find((f) => !f.repo);
-		if (own) stop(`The checkout of ${branch} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
-		await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
-		const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
-		const checkout = [
-			!handoff.repos.some((r) => r.path === ".") ? "" : beside ? `Another session is working in ${shared}, so the take left that folder as it is. The work is in the worktree ${dir}, on ${branch}. This session's own folder is still ${cwd}: work only in ${dir}, with full paths in it, and start each shell command with cd "${dir}". Tell the person the work is in ${dir}. To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.` : `The repo at ${dir} is now on ${branch}.`,
-			done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
-			...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`)
-		].filter(Boolean).join("\n");
+		if (own) stop(`The checkout of ${handoffBranch(handoff.id)} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
+		await recordTakenOffice(claudeDir, call.session ?? "", office.server).catch(() => {});
 		const setup = remote ? await setupCommand(run, {
 			dir,
 			remote
 		}, process.platform, timeoutMs) : null;
-		const setupNote = !setup ? [] : beside ? [`The repo's worktree setup script has NOT been run in ${dir}: \`${setup}\` (from isoplan.json). Run it there before working, if the work needs it.`] : [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`];
-		if (handoff.task) return [
-			`You have taken Isoplan spin-off ${handoff.id}: a new task of your own, and this session has it now.`,
-			checkout,
-			...setupNote,
-			"Read your task and its brief below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything; that session carries on with its own work.",
-			"",
-			"Your task:",
-			"",
-			handoff.task,
-			"",
-			"The brief, written for that task:",
-			"",
-			handoff.brief
-		].join("\n");
-		return [
-			`You have taken Isoplan handoff ${handoff.id}, and this session has the work now.`,
-			checkout,
-			...setupNote,
-			"Read the brief below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins), before changing anything.",
-			"",
-			"The brief:",
-			"",
-			handoff.brief
-		].join("\n");
+		return {
+			handoff,
+			office,
+			dir,
+			shared,
+			failures: failures.map((f) => ({
+				repo: f.repo,
+				output: f.output
+			})),
+			setup
+		};
 	} finally {
 		await link.close();
 	}
 }
-async function main(argv) {
-	const [command, ...rest] = argv;
+//#endregion
+//#region src/handoff/taken-text.ts
+/** Where the work is now, in each of its repos, and what wasn't checked out. */
+function whereItIs(call, { handoff, dir, shared, failures }) {
+	const branch = handoffBranch(handoff.id);
+	const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
+	return [
+		!handoff.repos.some((r) => r.path === ".") ? "" : shared !== null ? `Another session is working in ${shared}, so the take left that folder as it is. The work is in the worktree ${dir}, on ${branch}. This session's own folder is still ${call.folder}: work only in ${dir}, with full paths in it, and start each shell command with cd "${dir}". Tell the person the work is in ${dir}. ${call.words.editingBeside(dir)}` : `The repo at ${dir} is now on ${branch}.`,
+		done.length ? `These repos in ${dir} are now on their handoff branches: ${done.map((r) => `${r.path} (${r.branch})`).join(", ")}.` : "",
+		...failures.map((f) => `The checkout of ${f.repo} failed, so that repo is as it was:\n${f.output}`)
+	].filter(Boolean).join("\n");
+}
+const setupNote = ({ setup, shared, dir }) => !setup ? [] : shared !== null ? [`The repo's worktree setup script has NOT been run in ${dir}: \`${setup}\` (from isoplan.json). Run it there before working, if the work needs it.`] : [`The repo's worktree setup script has NOT been run here: \`${setup}\` (from isoplan.json). Run it only if this folder isn't set up yet.`];
+/** The whole of what the agent is told, the brief last. `opening` goes first, when the take has more to say of itself (take-by-key.ts). */
+async function takenText(call, taken, opening) {
+	const { handoff } = taken;
+	const first = (what) => `Read ${what} below, then investigate the code yourself, then confirm or correct what you find with the session it came from, through ${call.words.askTool}, before changing anything`;
+	const above = handoff.task ? [
+		`You have taken Isoplan spin-off ${handoff.id}: a new task of your own, and this session has it now.`,
+		whereItIs(call, taken),
+		...setupNote(taken),
+		`${first("your task and its brief")}; that session carries on with its own work.`,
+		"",
+		"Your task:",
+		"",
+		handoff.task,
+		"",
+		"The brief, written for that task:",
+		""
+	] : [
+		`You have taken Isoplan handoff ${handoff.id}, and this session has the work now.`,
+		whereItIs(call, taken),
+		...setupNote(taken),
+		`${first("the brief")}.`,
+		"",
+		"The brief:",
+		""
+	];
+	const head = [...opening ? [opening, ""] : [], ...above].join("\n");
+	const whole = `${head}\n${handoff.brief}`;
+	if (!call.longestText || Buffer.byteLength(whole) <= call.longestText) return whole;
+	const file = path.join(handoffDir(call.claudeDir, handoff.id), "brief.md");
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs.writeFile(file, handoff.brief, { mode: 384 });
+	const rest = `\n\nThat is only the start of the brief, which is long. Read the whole of it in ${file} before you go on.`;
+	return `${head}\n${startOf(handoff.brief, call.longestText - Buffer.byteLength(`${head}\n${rest}`))}${rest}`;
+}
+/** The start of `text`, at most `bytes` long, with no character cut in two. */
+const startOf = (text, bytes) => Buffer.from(text).subarray(0, Math.max(0, bytes)).toString("utf8").replace(/\uFFFD+$/, "");
+//#endregion
+//#region src/handoff/summary.ts
+/** The summary the text opens with, its lines joined, and the brief after it; null when it opens with none. */
+function splitSummary(text) {
+	const match = /^\s*(?:\*\*)?summary(?::\*\*|\*\*:|:)[ \t]*([^]*?)(?:\r?\n[ \t]*\r?\n|$)/i.exec(text);
+	if (!match) return {
+		summary: null,
+		brief: text.trim()
+	};
+	return {
+		summary: match[1].replace(/\s+/g, " ").trim() || null,
+		brief: text.slice(match[0].length).trim()
+	};
+}
+//#endregion
+//#region src/handoff/title.ts
+/** The title the text opens with, and the text after its line; null when it opens with none. */
+function splitTitle(text) {
+	const match = /^\s*(?:\*\*)?title(?::\*\*|\*\*:|:)[ \t]*([^\r\n]*)(?:\r?\n|$)/i.exec(text);
+	if (!match) return {
+		title: null,
+		rest: text
+	};
+	return {
+		title: match[1].replace(/\s+/g, " ").trim() || null,
+		rest: text.slice(match[0].length)
+	};
+}
+//#endregion
+//#region src/handoff/written-handover.ts
+const TITLE = {
+	max: 40,
+	rather: "one to four plain words"
+};
+const SUMMARY = {
+	max: 300,
+	rather: "one or two short sentences"
+};
+const checked = (text, name, { max, rather }, called) => {
+	if (text.length > max) stop(`${name} is ${text.length} characters long; it can be at most ${max}, ${rather}. Shorten it and ${called.handOverAgain}.`);
+	return text;
+};
+/** `title` once it is short enough; `name` is how it is spoken of: "The title at the top of <file>". */
+const checkedTitle = (title, name, called) => checked(title, name, TITLE, called);
+const checkedSummary = (summary, name, called) => checked(summary, name, SUMMARY, called);
+/** The task once it is something, and short enough; `name` is how it is spoken of: "The task at <file>". */
+function checkedTask(written, name, called) {
+	const task = written.trim();
+	if (!task) stop(`${name} is empty.`);
+	if (task.length > 4e3) stop(`${name} is ${task.length} characters long; a task can be at most ${MAX_TASK_LENGTH}. Shorten it and ${called.handOverAgain}.`);
+	return task;
+}
+//#endregion
+//#region src/handoff/written-in-files.ts
+function writtenInFiles(files) {
+	const again = AS_A_SCRIPT.handOverAgain;
+	return {
+		async brief(to) {
+			const file = files.brief || stop("Missing --brief <file>.");
+			const written = (await fs.readFile(file, "utf8").catch(() => stop(`There is no brief at ${file}: write it there first.`))).trim();
+			if (!written) stop(`The brief at ${file} is empty.`);
+			const { title, rest } = splitTitle(written);
+			if (title === null) return stop(`The brief at ${file} has no title. Start it with a line "Title: " and one to four plain words naming the work, such as "Title: Refund button", then the "Summary: " line, and ${again}.`);
+			checkedTitle(title, `The title at the top of ${file}`, AS_A_SCRIPT);
+			const { summary, brief } = splitSummary(rest);
+			if (summary === null) return stop(`The brief at ${file} has no summary for people. Start it with a line "Summary: " and one or two plain sentences, with no file paths or jargon, saying what ${toSelf(to) ? "the new session" : to} will be doing, then a blank line, then the brief, and ${again}.`);
+			checkedSummary(summary, `The summary at the top of ${file}`, AS_A_SCRIPT);
+			if (!brief) stop(`The brief at ${file} has its summary and nothing else: write the brief under it.`);
+			return {
+				title,
+				summary,
+				brief,
+				at: file
+			};
+		},
+		async task(id) {
+			if (files.taskWithoutFile) stop("hand-over --task needs the task file.");
+			const kept = taskFileOf(id);
+			const file = files.task ?? await fs.access(kept).then(() => kept, () => null);
+			if (file === null) return null;
+			return {
+				task: checkedTask(await fs.readFile(file, "utf8").catch(() => stop(`There is no task at ${file}: write it there first.`)), `The task at ${file}`, AS_A_SCRIPT),
+				at: file
+			};
+		},
+		async sent(id) {
+			if (files.brief && path.resolve(path.dirname(files.brief)) === path.resolve(prepareFolder(id))) await removePrepareFolder(id);
+		}
+	};
+}
+//#endregion
+//#region src/handoff/main.ts
+const flag = (argv, name) => {
+	const i = argv.indexOf(name);
+	return i >= 0 && argv[i + 1] !== void 0 ? argv[i + 1] : null;
+};
+async function prepareCommand(call, argv) {
+	const spinOff = argv.includes("--spin-off");
+	return preparedForFiles(await prepareHandover(call, {
+		to: flag(argv, "--to"),
+		office: flag(argv, "--office"),
+		spinOff
+	}), spinOff, call.called);
+}
+async function handOverCommand(call, argv) {
+	const task = flag(argv, "--task");
+	const written = writtenInFiles({
+		brief: flag(argv, "--brief"),
+		task,
+		taskWithoutFile: argv.includes("--task") && task === null
+	});
+	const pushAnyway = argv.flatMap((arg, i) => arg === "--push-anyway" ? [argv[i + 1] ?? ""] : []);
+	return (await handOver(call, {
+		id: flag(argv, "--id"),
+		to: flag(argv, "--to"),
+		office: flag(argv, "--office"),
+		pushAnyway,
+		written
+	})).text;
+}
+const takeCommand = async (call, argv) => takenText(call, await takeHere(call, {
+	code: argv[0] ?? "",
+	office: flag(argv.slice(1), "--office")
+}));
+const approveRepoCommand = (call, argv) => approveRepo(call, {
+	office: flag(argv, "--office"),
+	repo: flag(argv, "--repo"),
+	addTo: flag(argv, "--add-to")
+});
+const COMMANDS = {
+	prepare: prepareCommand,
+	"hand-over": handOverCommand,
+	take: takeCommand,
+	"approve-repo": approveRepoCommand
+};
+async function main([name, ...argv]) {
 	try {
-		const out = command === "prepare" ? await prepareCommand(rest) : command === "hand-over" ? await handOverCommand(rest) : command === "take" ? await takeCommand(rest) : command === "approve-repo" ? await approveRepoCommand(rest) : stop("usage: handoff.js prepare | hand-over | take | approve-repo");
-		process.stdout.write(out + "\n");
+		const command = name !== void 0 && Object.hasOwn(COMMANDS, name) && COMMANDS[name] || stop("usage: handoff.js prepare | hand-over | take | approve-repo");
+		const call = await claudeCodeCall(path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
+		process.stdout.write(await command(call, argv) + "\n");
 		return 0;
 	} catch (err) {
-		process.stdout.write(`${err instanceof Stop ? err.message : `The handoff failed: ${err?.message ?? String(err)}`}\n`);
+		process.stdout.write(`${stoppedText(err)}\n`);
 		return 1;
 	}
 }

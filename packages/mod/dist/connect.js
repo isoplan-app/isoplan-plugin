@@ -11392,6 +11392,27 @@ function keepCredential({ file, writeLock, server, account, legacy = false, pid 
 	});
 }
 //#endregion
+//#region src/wake/wake.ts
+const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+async function readWakeRecord(claudeDir) {
+	try {
+		const record = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8"));
+		const text = (value) => typeof value === "string" ? value : null;
+		return {
+			dataLayer: text(record.dataLayer),
+			runner: text(record.runner),
+			disabled: record.disabled === true
+		};
+	} catch {
+		return {
+			dataLayer: null,
+			runner: null,
+			disabled: false
+		};
+	}
+}
+//#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
 const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
@@ -11511,8 +11532,46 @@ async function readJson(file) {
 	}
 }
 //#endregion
-//#region src/wake/wake.ts
-const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+//#region src/install/agents-set-up.ts
+const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+async function readEntries(claudeDir) {
+	try {
+		const record = JSON.parse(await fs.readFile(agentsSetUpPath(claudeDir), "utf8"));
+		return record && typeof record === "object" && !Array.isArray(record) ? record : {};
+	} catch {
+		return {};
+	}
+}
+/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
+async function otherAgents(claudeDir) {
+	const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
+		const entry = value;
+		return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, {
+			home: entry.home,
+			plugin: entry.plugin
+		}]] : [];
+	});
+	return Object.fromEntries(whole);
+}
+const isThere = (dir) => fs.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether an agent other than Claude Code still has the plugin. */
+async function setUpState({ home, plugin }) {
+	if (await isThere(plugin) !== false) return "enabled";
+	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+}
+/** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
+async function agentStates(place, project) {
+	const states = {};
+	const { dataLayer } = await readWakeRecord(place.claudeDir);
+	if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
+	for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent] = await setUpState(setUp);
+	return states;
+}
+/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
+async function agentsWithPluginOn(place) {
+	const states = await agentStates(place);
+	return SOURCES.filter((agent) => states[agent] === "enabled");
+}
 //#endregion
 //#region src/runner/environment.ts
 const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
@@ -11713,6 +11772,132 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/runner/start-outside-caller.ts
+const DETACHED_PROCESS = 8;
+const WMI_MS = 2e4;
+const WMI_START = `$want = $input | ConvertFrom-Json
+$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = [string[]]$want.env }
+$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $want.command; CurrentDirectory = $want.cwd; ProcessStartupInformation = $startup }
+"started $($made.ReturnValue)"`;
+/** One argument of a Windows command line, quoted as Windows programs read it (CommandLineToArgvW): backslashes before a quote are doubled. */
+const windowsArgument = (arg) => arg && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
+const asciiJson = (value) => JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** Has Windows start `file args`; false when it wouldn't, or didn't say in time. */
+function startThroughWindows(file, args, cwd, env, powershell, waitMs) {
+	const want = {
+		command: [file, ...args].map(windowsArgument).join(" "),
+		cwd,
+		env: Object.entries(env).flatMap(([name, value]) => value === void 0 || name.startsWith("=") ? [] : [`${name}=${value}`])
+	};
+	return new Promise((resolve) => {
+		let said = "";
+		const shell = spawn(powershell, [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			WMI_START
+		], {
+			windowsHide: true,
+			stdio: [
+				"pipe",
+				"pipe",
+				"ignore"
+			],
+			timeout: waitMs
+		});
+		shell.on("error", () => resolve(false)).on("close", () => resolve(said.trim() === "started 0"));
+		shell.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
+		shell.stdin.on("error", () => {}).end(asciiJson(want) + "\n");
+	});
+}
+const startAsChild = (file, args, cwd, env) => spawn(file, args, {
+	cwd,
+	env,
+	detached: true,
+	stdio: "ignore",
+	windowsHide: true
+}).on("error", () => {}).unref();
+/** Starts `file args` in `cwd`, hidden, where the caller's end doesn't end it; settles once it has been started. */
+async function startProgramOutsideCaller(file, args, cwd, env, { platform = process.platform, powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), waitMs = WMI_MS } = {}) {
+	if (platform === "win32" && await startThroughWindows(file, args, cwd, env, powershell, waitMs)) return "outside";
+	startAsChild(file, args, cwd, env);
+	return "child";
+}
+/**
+* Starts `node <args>` in `cwd` with `env` (else this process's) where the caller's end doesn't end
+* it: `StartOptions.spawn` for what runs inside Codex. A caller that is about to exit waits for it.
+*/
+const startOutsideCaller = (args, cwd, env, options) => startProgramOutsideCaller(process.execPath, args, cwd, env ?? process.env, options);
+/** Opens the desktop app the same way (`StartOptions.open`), since it is the runner where it is installed. */
+function openAppOutsideCaller(app, claudeDir, options) {
+	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
+	return startProgramOutsideCaller(file, args, claudeDir, env, options);
+}
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Whether a background uninstall is running, or holding off after one failed. */
+const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
+//#endregion
 //#region src/connect/dialog.ts
 const exec = (file, args, env) => new Promise((resolve) => {
 	let stdout = "";
@@ -11897,30 +12082,18 @@ async function unregisterLoginItem(h) {
 	return [];
 }
 //#endregion
-//#region src/install/install.ts
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+//#region src/install/runner-copy.ts
 /** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
 const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
 const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
-/** The uninstall's lock, which also holds off a retry once one has failed. */
-const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
-/** The data layer wake.json records; null when there is none. */
-async function recordedDataLayer(claudeDir) {
-	try {
-		const { dataLayer } = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8"));
-		return typeof dataLayer === "string" ? dataLayer : null;
-	} catch {
-		return null;
-	}
-}
-/** What Claude Code says of the plugin whose data layer wake.json records (state.ts); enabled when none is recorded. */
-async function recordedState(paths, cwd) {
-	const dataLayer = await recordedDataLayer(paths.claudeDir);
-	return dataLayer ? pluginState(paths, dataLayer, cwd) : "enabled";
-}
-/** Whether a background uninstall is running, or holding off after one failed. */
-const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
+/** The runner's copy, which wake.json names. */
+const runnerScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js"));
+//#endregion
+//#region src/install/machine-part.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+//#endregion
+//#region src/install/stop-runner.ts
 /**
 * Ends the runner its lock names, and waits up to `waitMs` for it to exit; its worker and forks
 * follow its supervisor. One whose lock is stale (not kept fresh, after a sleep, say) is ended only
@@ -11935,7 +12108,7 @@ async function stopOurRunner(claudeDir, { isAlive = alive, kill = killTree, now 
 	if (!lock || !pid || !isAlive(pid)) return false;
 	if (now() - lock.mtimeMs >= 9e4) {
 		const command = commandOf ? await commandOf(pid) : null;
-		const ours = [path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js")), (await recordedApp(claudeDir))?.dir].filter((p) => !!p).map((p) => normalPath(p).toLowerCase());
+		const ours = [runnerScriptPath(claudeDir), (await recordedApp(claudeDir))?.dir].filter((p) => !!p).map((p) => normalPath(p).toLowerCase());
 		if (!command || !ours.some((p) => command.replace(/\\/g, "/").toLowerCase().includes(p))) return false;
 	}
 	try {
@@ -11988,14 +12161,14 @@ async function processCommand(pid, platform = process.platform) {
 }
 //#endregion
 //#region src/wake/outside.ts
-async function startFromOutside({ paths, spawn, login, isAlive }) {
+async function startFromOutside({ paths, spawn, login, open, isAlive }) {
 	const { claudeDir } = paths;
-	const state = await recordedState(paths).catch(() => "enabled");
-	if (state === "uninstalled") {
+	const states = Object.values(await agentStates(paths).catch(() => ({})));
+	if (states.includes("uninstalled")) {
 		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-		return "uninstalling";
+		if (states.every((state) => state === "uninstalled")) return "uninstalling";
 	}
-	if (state === "disabled") return "disabled";
+	if (states.length && !states.includes("enabled")) return "disabled";
 	if (login && !await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"))) {
 		await unregisterLoginItem({
 			...login,
@@ -12007,6 +12180,7 @@ async function startFromOutside({ paths, spawn, login, isAlive }) {
 	return startRunner({
 		claudeDir,
 		spawn,
+		open,
 		...isAlive && { isAlive }
 	});
 }
@@ -12099,8 +12273,29 @@ function withOffice(user, config, link) {
 	};
 }
 //#endregion
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. */
+function connectWords(agents) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const names = words.map((w) => w.name);
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		report: `${all} ${isOne ? "reports" : "report"}`,
+		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
+}
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
 //#region src/connect/connect.ts
-const TITLE = "Connect Claude Code to Isoplan";
 /** How much of an office's own message is shown. */
 const MAX_SAID = 200;
 /** config.write.lock: free once this old, and waited for at most this long. */
@@ -12122,11 +12317,11 @@ async function connect(text, o) {
 		await releaseLock(lock, process.pid).catch(() => {});
 	}
 }
-async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, post = postJson }) {
+async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, words = CLAUDE_CODE_CONNECT_WORDS, post = postJson }) {
 	const link = parseLink(text);
 	const fail = async (why, host) => {
 		log(`not connected: ${why}`);
-		await tell(TITLE, `Claude Code wasn't connected${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
+		await tell(words.title, `${words.wasnt}${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
 		return false;
 	};
 	if (typeof link === "string") return fail(link);
@@ -12147,13 +12342,13 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	} catch (err) {
 		return fail(`the office couldn't be reached (${String(err?.message ?? err)})`, link.host);
 	}
-	const who = await account();
+	const who = await account(whose.person);
 	const file = pairingPath(claudeDir);
 	const writeLock = pairingWriteLockPath(claudeDir);
 	const replaces = !!pairingEntry(await readPairing(file), link.server, who.id)?.credential;
 	let yes;
 	try {
-		yes = await ask(TITLE, dialogText(link.host, whose, replaces));
+		yes = await ask(words.title, dialogText(link.host, whose, replaces, words));
 	} catch (err) {
 		return fail(`the confirmation couldn't be shown (${String(err?.message ?? err)})`, link.host);
 	}
@@ -12188,7 +12383,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	} catch (err) {
 		const why = String(err?.message ?? err);
 		log(`paired by ${link.server}, but its credential couldn't be saved: ${why}`);
-		await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on ${link.host} in the browser again.`, true);
+		await tell(words.title, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so ${words.agents} can't report to it. Press ${words.connectButton} on ${link.host} in the browser again.`, true);
 		return false;
 	}
 	let added;
@@ -12201,24 +12396,24 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 			server: link.server
 		});
 		log(`paired with ${link.server}, but couldn't add it to config.json: ${why}`);
-		await tell(TITLE, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
+		await tell(words.title, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
 		return false;
 	}
 	log(`connected to ${link.server} as ${whose.email}${added ? ", added to config.json" : ""}`);
 	for (const change of await restart().catch((err) => [`couldn't stop the running data layers: ${String(err?.message ?? err)}`])) log(change);
-	await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. Claude Code reports to it from your next prompt.`);
+	await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. ${words.report} to it from your next prompt.${words.stillToDo}`);
 	return true;
 }
 /**
 * What the person is asked. A link can come from someone else, so the host and the person this
 * computer will report as come first, and the last line says when to connect.
 */
-function dialogText(host, whose, replaces) {
+function dialogText(host, whose, replaces, words = CLAUDE_CODE_CONNECT_WORDS) {
 	return [
 		`Connect this computer to ${host} as ${whose.person} (${whose.email})?`,
 		...replaces ? [`This replaces its current pairing with ${host}.`] : [],
 		"",
-		"Only connect if you just pressed Connect Claude Code there."
+		`Only connect if you just pressed ${words.connectButton} there.`
 	].join("\n");
 }
 /** The person's config.json, or {} when there is none; rejects with why when it isn't a JSON object. */
@@ -12302,8 +12497,16 @@ function floorUrl(server) {
 	url.hash = "";
 	return url.toString();
 }
-/** /isoplan:connect's and /isoplan:repos's answer. */
-const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
+notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
 //#region src/connect/status.ts
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
@@ -12354,15 +12557,16 @@ async function waitForResult(read, run, { waitMs = WAIT_MS, everyMs = 1e3, now =
 	}
 	return null;
 }
-const again = (host) => `press Connect Claude Code on ${host} in the browser to try again`;
+const againOn = (host, words) => `press ${words.connectButton} on ${host} in the browser to try again`;
 /** The sentence for `result` (null: no answer yet) of connecting to the office at `host`. */
-function resultSentence(result, host) {
-	if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type /isoplan:connect to check.`;
-	const not = (why) => `Not connected to ${host}, because ${why}; ${again(host)}.`;
+function resultSentence(result, host, words = CLAUDE_CODE_CONNECT_WORDS) {
+	const again = againOn(host, words);
+	if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type ${words.connectCommand} to check.`;
+	const not = (why) => `Not connected to ${host}, because ${why}; ${again}.`;
 	switch (result.kind) {
-		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New Claude Code sessions on this computer in its repos report to it from now on.`;
+		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New ${words.agents} sessions on this computer in its repos report to it from now on.${words.stillToDo}`;
 		case "cancelled": return not("the window was cancelled or ran out of time");
-		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on ${host} in the browser for a new one.`;
+		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press ${words.connectButton} on ${host} in the browser for a new one.`;
 		case "busy": return `Not connected to ${host}, because another window asking to connect is already open on this computer; answer that one first.`;
 		case "unfinished": return `${host} paired this computer, but it couldn't finish setting up here; the window that opened says what to do.`;
 		case "unreachable": return not("the office couldn't be reached");
@@ -12370,7 +12574,7 @@ function resultSentence(result, host) {
 		case "settings": return not("Isoplan's settings on this computer couldn't be read");
 		case "refused": return not("the office refused the link");
 		case "failed": return not("something went wrong on this computer");
-		case "died": return `Not connected to ${host}, because the window didn't open; ${again(host)}.`;
+		case "died": return `Not connected to ${host}, because the window didn't open; ${again}.`;
 	}
 }
 const named = (o) => {
@@ -12379,11 +12583,11 @@ const named = (o) => {
 };
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 /** Whether this computer is connected, and to which offices; any it lists but isn't connected to after. */
-function statusSentence(offices) {
+function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
 	const yes = offices.filter((o) => o.connected).map(named);
 	const no = offices.filter((o) => !o.connected).map(named);
-	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
-	if (!offices.length) return NOT_CONNECTED_SENTENCE;
+	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} ${words.connectButton}.`;
+	if (!offices.length) return notConnectedSentence(words);
 	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
 	const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
@@ -12403,6 +12607,15 @@ const account = () => accountOf({
 	readText: (p) => fs.readFile(p, "utf8").catch(() => null),
 	run: nodeIo().run
 }, claudeJson, os.homedir());
+const paths = {
+	claudeDir,
+	settings: path.join(claudeDir, "settings.json"),
+	plugins: pluginsDir(claudeDir, process.env),
+	managed: managedDir(process.platform),
+	pluginDirs: pluginDirsOf(process.env)
+};
+const agents = await agentsWithPluginOn(paths).catch(() => []);
+const words = connectWords(agents);
 const startDetached = (link, run) => {
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
 		detached: true,
@@ -12419,6 +12632,11 @@ const startDetached = (link, run) => {
 	child.on("exit", () => running = false).on("error", () => running = false);
 	return () => running;
 };
+const startAgain = async () => agents.some((agent) => agent !== "claude-code") ? [STARTED[await startFromOutside({
+	paths,
+	spawn: startOutsideCaller,
+	open: openAppOutsideCaller
+})]] : [];
 const log = (text) => {
 	fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${run ? `${runTag(run)} ` : ""}${text}\n`)).catch(() => {});
 };
@@ -12426,7 +12644,7 @@ const STARTED = {
 	started: "Started Isoplan on this computer.",
 	running: "Isoplan was already running on this computer.",
 	"held-off": "Isoplan is holding off on this computer for up to an hour (the office didn't want it, or it kept stopping); see runner.log beside this log.",
-	"not-installed": "Isoplan isn't set up on this computer yet: start Claude Code once, so the plugin sets itself up.",
+	"not-installed": `Isoplan isn't set up on this computer yet: start ${words.anyAgent} once, so the plugin sets itself up.`,
 	disabled: "Isoplan's plugin is turned off on this computer, so nothing was started.",
 	uninstalling: "Isoplan's plugin was uninstalled, so it is being taken off this computer.",
 	off: "Isoplan no longer starts when you log in on this computer."
@@ -12440,13 +12658,7 @@ if (link && !mode && isStartRunnerLink(link)) {
 		windowsHide: true
 	}).on("error", () => {}).unref();
 	const said = STARTED[await startFromOutside({
-		paths: {
-			claudeDir,
-			settings: path.join(claudeDir, "settings.json"),
-			plugins: pluginsDir(claudeDir, process.env),
-			managed: managedDir(process.platform),
-			pluginDirs: pluginDirsOf(process.env)
-		},
+		paths,
 		spawn: hidden
 	})];
 	log(`isoplan://start-runner: ${said}`);
@@ -12458,21 +12670,21 @@ if (link && !mode && isStartRunnerLink(link)) {
 		label: o.label,
 		server: o.server,
 		connected: !!pairingEntry(pairing, o.server, who.id)?.credential
-	}))) + "\n");
+	})), words) + "\n");
 } else if (mode === "--wait" && link) {
 	const parsed = parseLink(link);
 	if (typeof parsed === "string") {
-		process.stdout.write(`Not connected, because ${parsed}; press Connect Claude Code on the Isoplan page to try again.\n`);
+		process.stdout.write(`Not connected, because ${parsed}; press ${words.connectButton} on the Isoplan page to try again.\n`);
 		process.exitCode = 1;
 	} else {
 		const id = randomBytes(8).toString("hex");
 		const result = await waitForResult(() => fs.readFile(logFile, "utf8").catch(() => ""), id, { alive: startDetached(link, id) });
-		process.stdout.write(resultSentence(result, parsed.host) + "\n");
+		process.stdout.write(resultSentence(result, parsed.host, words) + "\n");
 		if (result?.kind !== "connected") process.exitCode = 1;
 	}
 } else if (!process.env[ENV] && link) {
 	startDetached(link);
-	process.stdout.write(`A window is opening on this computer to connect Claude Code to Isoplan: answer it there. Run this only once. What happens is written to ${logFile}.\n`);
+	process.stdout.write(`A window is opening on this computer to connect ${words.agents} to Isoplan: answer it there. Run this only once. What happens is written to ${logFile}.\n`);
 } else if (!link) {
 	process.stderr.write("usage: node connect.js [--wait] <isoplan://connect?...>, node connect.js isoplan://start-runner, or node connect.js --status\n");
 	process.exitCode = 2;
@@ -12480,16 +12692,23 @@ if (link && !mode && isStartRunnerLink(link)) {
 	await connect(link, {
 		claudeDir,
 		defaultsPath,
-		account,
+		account: async (person) => {
+			const who = await account();
+			return who.name || !agents.length || agents.includes("claude-code") ? who : {
+				...who,
+				name: person
+			};
+		},
 		machine: os.hostname(),
 		ask: (title, text) => ask(process.platform, title, text),
 		tell: (title, text, problem) => tell(process.platform, title, text, problem),
-		restart: () => stopReporting(claudeDir),
-		log
+		restart: async () => [...await stopReporting(claudeDir), ...await startAgain()],
+		log,
+		words
 	});
 } catch (err) {
 	log(`couldn't connect: ${String(err?.stack ?? err)}`);
-	await tell(process.platform, "Connect Claude Code to Isoplan", `Claude Code wasn't connected: ${String(err?.message ?? err)}`, true).catch(() => {});
+	await tell(process.platform, words.title, `${words.wasnt}: ${String(err?.message ?? err)}`, true).catch(() => {});
 	process.exitCode = 1;
 }
 //#endregion

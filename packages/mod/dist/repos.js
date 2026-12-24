@@ -11983,8 +11983,97 @@ async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) 
 	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
 	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
 }
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. */
+function connectWords(agents) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const names = words.map((w) => w.name);
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		report: `${all} ${isOne ? "reports" : "report"}`,
+		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
+}
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 /** /isoplan:connect's and /isoplan:repos's answer. */
-const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
+const NOT_CONNECTED_SENTENCE = notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */

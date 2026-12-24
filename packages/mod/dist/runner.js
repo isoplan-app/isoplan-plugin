@@ -11836,6 +11836,13 @@ async function lockHolder(file) {
 	return (await readLock(file))?.pid ?? null;
 }
 const held$1 = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
+async function isHeld(file, now = Date.now(), isAlive = alive, rule = {}) {
+	return held$1(await readLock(file), now, {
+		...rule,
+		isAlive
+	});
+}
 /**
 * Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
 * layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
@@ -12841,6 +12848,9 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
+//#region src/data-layer/list-read-again.ts
+const listReadAgain = (source) => source === "claude-code" ? "A Claude Code session with the Isoplan plugin reads it again within a few minutes" : "Isoplan reads it again within a few minutes";
+//#endregion
 //#region src/data-layer/home.ts
 /** The projects `folder` may report as, and whether it is a workspace. */
 async function candidatesOf(folder, io) {
@@ -12930,10 +12940,11 @@ function machineHomeIo(workspaceRepos, names = null, machine = os.hostname(), st
 * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
 * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
 * no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
+* `source` is the coding agent the command runs in, Claude Code unless it says.
 */
 async function commandHome(folder, io, list) {
 	const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
-	if (!repos) return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. A Claude Code session with the Isoplan plugin reads it again within a few minutes.` };
+	if (!repos) return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. ${listReadAgain(list.source ?? "claude-code")}.` };
 	const { projects, workspace } = await candidatesOf(folder, io);
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
@@ -12956,13 +12967,13 @@ const ASK_TIMEOUT_MS = 1e4;
 function remoteNames({ file, ask = null, now = Date.now }) {
 	let entries = null;
 	const asking = /* @__PURE__ */ new Map();
-	const load = () => entries ??= readEntries(file);
+	const load = () => entries ??= readEntries$1(file);
 	const stale = (e) => now() - e.at >= (e.failures ? Math.min(ANSWER_MS$3, RETRY_MS$2 * 2 ** (e.failures - 1)) : ANSWER_MS$3);
 	const refresh = (id, owner, repo) => {
 		const running = asking.get(id);
 		if (running) return running;
 		const done = (async () => {
-			const onDisk = (await readEntries(file))[id];
+			const onDisk = (await readEntries$1(file))[id];
 			const known = await load();
 			if (onDisk && !stale(onDisk)) return known[id] = onDisk;
 			const before = onDisk ?? known[id];
@@ -13018,7 +13029,7 @@ function renamedUrl(remote, name) {
 	}
 	return remote.replace(/:([^:]*)$/, (_, p) => `:${name}${git(p)}`);
 }
-async function readEntries(file) {
+async function readEntries$1(file) {
 	const parsed = await fs$1.readFile(file, "utf8").then((text) => JSON.parse(text), () => null);
 	const out = {};
 	if (!parsed || typeof parsed !== "object") return out;
@@ -13034,7 +13045,7 @@ async function readEntries(file) {
 }
 async function writeEntry(file, id, entry) {
 	const all = {
-		...await readEntries(file),
+		...await readEntries$1(file),
 		[id]: entry
 	};
 	await fs$1.mkdir(path.dirname(file), { recursive: true });
@@ -13537,6 +13548,99 @@ function pathOf(facts, agent, key) {
 	return latest.project ? `${latest.project.name}/${latest.file}` : latest.file;
 }
 //#endregion
+//#region src/agent-words.ts
+const CLAUDE_CODE_WORDS = {
+	name: "Claude Code",
+	connectButton: "Connect Claude Code",
+	connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+	approveHooks: null,
+	connectCommand: "/isoplan:connect",
+	handoverCommand: "/isoplan:handover",
+	settingsCommand: "/isoplan:settings",
+	peopleCommand: "/isoplan:people",
+	reposCommand: "/isoplan:repos",
+	takeCommand: (code) => `/isoplan:take ${code}`,
+	menuPlace: "in the Isoplan band above the prompt",
+	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+	reload: "type /reload-plugins",
+	runner: "Isoplan's runner",
+	installRunner: "run the plugin's install script",
+	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+	handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+	receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+	receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+	receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+	ownNewSession: "a new Claude Code session of this same person's",
+	askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+	editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+};
+const WORDS = {
+	"claude-code": CLAUDE_CODE_WORDS,
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. */
+function connectWords(agents) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const names = words.map((w) => w.name);
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		report: `${all} ${isOne ? "reports" : "report"}`,
+		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
+}
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
+notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
+//#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */
 function floorUrl(server) {
@@ -13585,7 +13689,7 @@ function tooOldText(server) {
 	if (url.protocol === "wss:" && url.hostname.endsWith(".isoplan.app")) return `This office can't change its settings from here yet: change them on its Isoplan page, ${floorUrl(server)}, for now.`;
 	return "This office is too old to change its settings from here: change them on the floor, or update the office.";
 }
-const NOT_PAIRED_TEXT = "This computer isn't connected to the office: press Connect Claude Code on the floor first.";
+const notPairedText = (words) => `This computer isn't connected to the office: press ${words.connectButton} on the floor first.`;
 const UNREACHABLE_TEXT = "Couldn't reach the office: try again in a moment.";
 async function call(fetcher, server, pairing, method, path, body) {
 	try {
@@ -13615,12 +13719,12 @@ const ROUTES = {
 	revoke: "/people/revoke",
 	"remove-person": "/people/remove"
 };
-/** Makes `change` at `server`, as the person the machine is paired to. The runner's alone to call. */
-async function changeAt(server, pairing, change, fetcher = fetch) {
+/** Makes `change` at `server`, as the person the machine is paired to, and says how it went in `words`, the session's coding agent's. The runner's alone to call. */
+async function changeAt(server, pairing, change, fetcher = fetch, words = CLAUDE_CODE_WORDS) {
 	const { op, ...body } = change;
 	const answer = await call(fetcher, server, pairing, "POST", ROUTES[op], body);
 	if (answer === "not-paired") return {
-		text: NOT_PAIRED_TEXT,
+		text: notPairedText(words),
 		failed: true
 	};
 	if (answer === "unreachable") return {
@@ -13887,6 +13991,50 @@ function homeAsTilde(path, home) {
 	if (pathKey(slashed) === pathKey(home)) return "~";
 	const rest = relativeTo(home, slashed);
 	return rest === null ? slashed : `~/${rest}`;
+}
+//#endregion
+//#region src/data-layer/iso-time.ts
+/** An ISO time from milliseconds, or from `fallback` when the source gave no usable time. */
+function iso$6(ms, fallback) {
+	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
+}
+//#endregion
+//#region src/data-layer/placed-files.ts
+async function addFiles(list, agent, touches, tools, now, config, place, withBranch = false) {
+	const since = now - config.touchedWindowMinutes * 6e4;
+	const kept = touches.filter((t) => t.at >= since);
+	const newest = /* @__PURE__ */ new Map();
+	for (const t of kept) {
+		if (!tools.includes(t.name) || !t.cwd) continue;
+		const placed = await place.file(t.path);
+		if (!placed) continue;
+		const key = `${placed.project?.id ?? ""}\n${placed.file}`;
+		if (!((newest.get(key)?.at ?? -Infinity) >= t.at)) newest.set(key, {
+			placed,
+			at: t.at
+		});
+	}
+	for (const { placed: { branch, ...placed }, at } of newest.values()) list.push({
+		agent,
+		...placed,
+		...withBranch && branch && { branch },
+		at: iso$6(at)
+	});
+	return kept;
+}
+/**
+* What an agent's last call has it doing: `kind`, the file relative to the worktree it is in, with its
+* own name and its repo when that isn't the session's, as for edits (its key isn't kept: the server
+* matches edits, not what an agent is doing); in no repo the file is dropped. A shell command with no
+* file names the repo its programs ran in (`dir`).
+*/
+async function doingAt(kind, call, place, fallbackMs) {
+	const { key: _key, branch: _branch, ...shown } = (call.file && call.cwd ? await place.file(call.file) : call.dir ? await place.dir(call.dir) : null) ?? {};
+	return {
+		kind,
+		...shown,
+		since: iso$6(call.at, fallbackMs)
+	};
 }
 //#endregion
 //#region src/runner/scan.ts
@@ -14637,8 +14785,8 @@ function workflowLaunch(toolUseResult) {
 	const base = typeof r.scriptPath === "string" ? r.scriptPath.split(/[\\/]/).pop() : "";
 	return {
 		runId: r.runId,
-		name: text(r.workflowName),
-		description: text(r.summary),
+		name: text$1(r.workflowName),
+		description: text$1(r.summary),
 		script: SCRIPT_NAME.test(base) ? base : null
 	};
 }
@@ -14721,8 +14869,8 @@ function createWorkflowReader(io) {
 			}
 			if (!ev || typeof ev !== "object" || typeof ev.agentId !== "string" || !ev.agentId) continue;
 			if (ev.type === "started") st.started.set(ev.agentId, {
-				label: text(ev.label) ?? "",
-				phase: text(ev.phase) ?? ""
+				label: text$1(ev.label) ?? "",
+				phase: text$1(ev.phase) ?? ""
 			});
 			if (ev.type === "result") st.results.set(ev.agentId, resultText$2(ev.result));
 		}
@@ -14799,8 +14947,8 @@ function viewWorkflow(input) {
 	const agents = /* @__PURE__ */ new Map();
 	for (const a of input.agents) {
 		const started = run.started.get(a.file.id);
-		const label = cut$3(started?.label || text(a.meta.description) || "", 200);
-		const phase = cut$3(started?.phase || text(a.meta.workflowPhase) || "", 100);
+		const label = cut$3(started?.label || text$1(a.meta.description) || "", 200);
+		const phase = cut$3(started?.phase || text$1(a.meta.workflowPhase) || "", 100);
 		const workflow = {
 			id: files.id,
 			phase,
@@ -14857,8 +15005,8 @@ function viewWorkflow(input) {
 				...p.detail ? { detail: cut$3(p.detail, 500) } : {}
 			})),
 			status,
-			startedAt: iso$6(startedAt, files.lastActive),
-			...record ? { endedAt: iso$6(record.endedAt, files.record.mtimeMs) } : {},
+			startedAt: iso$5(startedAt, files.lastActive),
+			...record ? { endedAt: iso$5(record.endedAt, files.record.mtimeMs) } : {},
 			...tokens > 0 ? { usage: { tokens } } : {},
 			...input.more ? { moreAgents: input.more } : {}
 		},
@@ -14942,12 +15090,12 @@ function parseRecord(textIn) {
 	const endedAt = start !== null && duration !== null ? start + duration : stamp;
 	const tokens = num(r.totalTokens);
 	return {
-		status: text(r.status) ?? "failed",
+		status: text$1(r.status) ?? "failed",
 		startedAt: start,
 		endedAt,
 		tokens: tokens !== null && tokens >= 0 ? Math.round(tokens) : null,
-		name: text(r.workflowName),
-		description: text(r.summary),
+		name: text$1(r.workflowName),
+		description: text$1(r.summary),
 		phases: phasesOf(r.phases)
 	};
 }
@@ -14959,8 +15107,8 @@ function parseScriptMeta(src) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const o = value;
 	return {
-		name: text(o.name),
-		description: text(o.description),
+		name: text$1(o.name),
+		description: text$1(o.description),
 		phases: phasesOf(o.phases)
 	};
 }
@@ -14968,9 +15116,9 @@ function phasesOf(v) {
 	if (!Array.isArray(v)) return null;
 	const out = [];
 	for (const p of v) {
-		const title = p && typeof p === "object" ? text(p.title) : null;
+		const title = p && typeof p === "object" ? text$1(p.title) : null;
 		if (!title) continue;
-		const detail = text(p.detail);
+		const detail = text$1(p.detail);
 		out.push({
 			title,
 			...detail ? { detail } : {}
@@ -15103,7 +15251,7 @@ function resultText$2(v) {
 		return null;
 	}
 }
-const text = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
+const text$1 = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
 function cut$3(s, max) {
 	if (s.length <= max) return s;
 	let end = max;
@@ -15111,8 +15259,31 @@ function cut$3(s, max) {
 	if (code >= 55296 && code <= 56319) end--;
 	return s.slice(0, end);
 }
-function iso$6(ms, fallback) {
+function iso$5(ms, fallback) {
 	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
+}
+//#endregion
+//#region src/data-layer/workspace-folder.ts
+/** Answers for a folder, looked up again once gitCacheSeconds have passed. Keep one for the life of a source. */
+function createWorkspaceCheck(io) {
+	const answers = /* @__PURE__ */ new Map();
+	return async (dir, now, config) => {
+		if (io.home && (pathKey(dir) === pathKey(io.home) || relativeTo(dir, io.home) !== null)) return false;
+		const key = pathKey(dir);
+		const hit = answers.get(key);
+		if (hit && now - hit.at <= config.gitCacheSeconds * 1e3) return hit.is;
+		const st = await io.stat(dir);
+		let repos = 0;
+		if (st && st.isDir) {
+			for (const e of await io.listDir(dir)) if (e.isDir && await io.stat(join(dir, `${e.name}/.git`))) repos++;
+		}
+		const is = repos >= 1 && repos <= config.workspaceRepos;
+		answers.set(key, {
+			at: now,
+			is
+		});
+		return is;
+	};
 }
 //#endregion
 //#region src/data-layer/claude-code.ts
@@ -15146,7 +15317,7 @@ function createClaudeCode(io) {
 	const transcripts = /* @__PURE__ */ new Map();
 	const metas = /* @__PURE__ */ new Map();
 	const found = /* @__PURE__ */ new Map();
-	const workspaces = /* @__PURE__ */ new Map();
+	const isWorkspace = createWorkspaceCheck(io);
 	const places = attributionCache();
 	const searched = /* @__PURE__ */ new Map();
 	const runs = createWorkflowReader(io);
@@ -15305,23 +15476,6 @@ function createClaudeCode(io) {
 			subagents
 		};
 	}
-	async function isWorkspace(dir, now, config) {
-		if (io.home && (pathKey(dir) === pathKey(io.home) || relativeTo(dir, io.home) !== null)) return false;
-		const key = pathKey(dir);
-		const hit = workspaces.get(key);
-		if (hit && now - hit.at <= config.gitCacheSeconds * 1e3) return hit.is;
-		const st = await io.stat(dir);
-		let repos = 0;
-		if (st && st.isDir) {
-			for (const e of await io.listDir(dir)) if (e.isDir && await io.stat(join(dir, `${e.name}/.git`))) repos++;
-		}
-		const is = repos >= 1 && repos <= config.workspaceRepos;
-		workspaces.set(key, {
-			at: now,
-			is
-		});
-		return is;
-	}
 	async function sessionFacts(c, main, where, workspace, now, config, resolve, place, fail, checkouts, corrected) {
 		const session = sessionId(SOURCE, c.id);
 		const lead = leadId(SOURCE, c.id);
@@ -15373,7 +15527,7 @@ function createClaudeCode(io) {
 				const item = {
 					with: agentId(to),
 					kind: c.kind,
-					since: iso$5(c.at, fallbackMs)
+					since: iso$6(c.at, fallbackMs)
 				};
 				if (!list.some((x) => x.with === item.with && x.kind === item.kind && x.since === item.since)) list.push(item);
 			}
@@ -15445,7 +15599,7 @@ function createClaudeCode(io) {
 				titleFrom: main.title ? "source" : "branch",
 				branch,
 				checkout: where.toplevel,
-				lastActive: iso$5(c.lastActive),
+				lastActive: iso$6(c.lastActive),
 				status: now - c.lastActive <= config.activeMinutes * 6e4 ? "active" : "idle",
 				lights: c.lights,
 				...main.todos ? { openTodos: main.todos } : {}
@@ -15467,15 +15621,15 @@ function createClaudeCode(io) {
 			agentType: null,
 			task: null,
 			status: leadWorking ? "working" : "idle",
-			statusSince: iso$5(leadWorking ? main.turnAt : main.lastMessageAt, c.ownMtime),
-			lastActive: iso$5(c.ownMtime),
+			statusSince: iso$6(leadWorking ? main.turnAt : main.lastMessageAt, c.ownMtime),
+			lastActive: iso$6(c.ownMtime),
 			doing: leadWorking ? await doingOf(main, place, c.ownMtime, config) : null,
 			...checkInsOf(lead, main, c.ownMtime),
-			usage: usageOf$1(main, c.ownMtime)
+			usage: usageOf$2(main, c.ownMtime)
 		});
 		if (main.answer) facts.reports.push({
 			agent: lead,
-			at: iso$5(main.answer.at, c.ownMtime),
+			at: iso$6(main.answer.at, c.ownMtime),
 			text: main.answer.text
 		});
 		main.touches = await addFiles(facts.edits, lead, main.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
@@ -15508,11 +15662,11 @@ function createClaudeCode(io) {
 				agentType: type,
 				task: typeof a.meta.description === "string" && a.meta.description ? a.meta.description : null,
 				status: s.status,
-				statusSince: iso$5(s.since, a.mtimeMs),
-				lastActive: iso$5(a.mtimeMs),
+				statusSince: iso$6(s.since, a.mtimeMs),
+				lastActive: iso$6(a.mtimeMs),
 				doing: live ? await doingOf(a.t, place, a.mtimeMs, config) : null,
 				...checkInsOf(id, a.t, a.mtimeMs),
-				usage: usageOf$1(a.t, a.mtimeMs),
+				usage: usageOf$2(a.t, a.mtimeMs),
 				...worktree ? {
 					checkout: worktree,
 					branch: agentBranch
@@ -15526,18 +15680,18 @@ function createClaudeCode(io) {
 			if (live && !wf) facts.waits.push({
 				waiter: startedBy,
 				on: id,
-				since: iso$5(spawn ? spawn.at : a.t.firstAt, a.mtimeMs)
+				since: iso$6(spawn ? spawn.at : a.t.firstAt, a.mtimeMs)
 			});
 			if (live) addQuestions(facts.questions, id, a.t, results, a.mtimeMs);
 			if (wf) {
 				if (wf.status === "done" && wf.report !== null) facts.reports.push({
 					agent: id,
-					at: iso$5(wf.since, a.mtimeMs),
+					at: iso$6(wf.since, a.mtimeMs),
 					text: wf.report
 				});
 			} else if ((s.status === "done" || s.status === "failed") && a.t.lastText !== null) facts.reports.push({
 				agent: id,
-				at: iso$5(a.t.lastTextAt, a.mtimeMs),
+				at: iso$6(a.t.lastTextAt, a.mtimeMs),
 				text: a.t.lastText
 			});
 			a.t.touches = await addFiles(facts.edits, id, a.t.touches, [...config.touchedTools, ...config.shellTools], now, config, place, true);
@@ -15656,39 +15810,14 @@ function addQuestions(list, agent, t, results, mtimeMs) {
 		if (questions.length) list.push({
 			id,
 			agent,
-			at: iso$5(ask.at, mtimeMs),
+			at: iso$6(ask.at, mtimeMs),
 			questions,
 			...incomplete ? { extra: { incomplete: true } } : {}
 		});
 	}
 }
 const message = (err) => String(err && err.message || err);
-function iso$5(ms, fallback) {
-	return new Date(Number.isFinite(ms) ? ms : fallback).toISOString();
-}
-async function addFiles(list, agent, touches, tools, now, config, place, withBranch = false) {
-	const since = now - config.touchedWindowMinutes * 6e4;
-	const kept = touches.filter((t) => t.at >= since);
-	const newest = /* @__PURE__ */ new Map();
-	for (const t of kept) {
-		if (!tools.includes(t.name) || !t.cwd) continue;
-		const placed = await place.file(t.path);
-		if (!placed) continue;
-		const key = `${placed.project?.id ?? ""}\n${placed.file}`;
-		if (!((newest.get(key)?.at ?? -Infinity) >= t.at)) newest.set(key, {
-			placed,
-			at: t.at
-		});
-	}
-	for (const { placed: { branch, ...placed }, at } of newest.values()) list.push({
-		agent,
-		...placed,
-		...withBranch && branch && { branch },
-		at: iso$5(at)
-	});
-	return kept;
-}
-const tally = () => ({
+const tally$1 = () => ({
 	input: 0,
 	cacheWrite: 0,
 	cacheWrite1h: 0,
@@ -15724,8 +15853,8 @@ function newTranscriptState() {
 		touches: [],
 		reads: [],
 		usage: null,
-		totals: tally(),
-		over100k: tally(),
+		totals: tally$1(),
+		over100k: tally$1(),
 		reply: null,
 		fromStart: true,
 		prompts: 0,
@@ -15906,7 +16035,7 @@ function foldLine(st, line, home, isDir) {
 		}
 	}
 }
-const OVER = 1e5;
+const OVER$1 = 1e5;
 function readUsage(st, message, at) {
 	const u = message.usage;
 	if (!u || typeof u !== "object" || typeof message.model !== "string" || !message.model || message.model.startsWith("<")) return;
@@ -15924,11 +16053,11 @@ function readUsage(st, message, at) {
 	for (const key of Object.keys(counts)) {
 		st.totals[key] += counts[key] - (before ? before.counts[key] : 0);
 		if (before && before.over100k) st.over100k[key] -= before.counts[key];
-		if (prompt > OVER) st.over100k[key] += counts[key];
+		if (prompt > OVER$1) st.over100k[key] += counts[key];
 	}
 	st.reply = {
 		id,
-		over100k: prompt > OVER,
+		over100k: prompt > OVER$1,
 		counts
 	};
 	st.usage = {
@@ -15950,13 +16079,13 @@ function foldUsage(st, line) {
 }
 const isCompaction = (ev) => !!ev && typeof ev === "object" && (ev.type === "system" && ev.subtype === "compact_boundary" || ev.isCompactSummary === true);
 const tokensOf$1 = (st) => (st.usage?.context ?? 0) + (st.reply?.counts.output ?? 0);
-function usageOf$1(st, fallbackMs) {
+function usageOf$2(st, fallbackMs) {
 	return st.usage && {
 		model: st.usage.model,
 		context: st.usage.context,
 		...st.totals,
 		over100k: { ...st.over100k },
-		at: iso$5(st.usage.at, fallbackMs)
+		at: iso$6(st.usage.at, fallbackMs)
 	};
 }
 function setTurn(st, open, at) {
@@ -16024,9 +16153,9 @@ function readNotifications(st, text, at) {
 */
 function agentStatus(a, results, notes, spawn, now, starterMtimeMs, config) {
 	const r = typeof a.meta.toolUseId === "string" ? results.get(a.meta.toolUseId) : void 0;
-	if (r && !r.launched) return ended(r.status, r.at);
+	if (r && !r.launched) return ended$1(r.status, r.at);
 	const n = notes.get(a.id);
-	if (n && !(a.t.lastAt > n.at)) return ended(n.status, n.at);
+	if (n && !(a.t.lastAt > n.at)) return ended$1(n.status, n.at);
 	if (spawn) {
 		const stalledMs = config.stalledMinutes * 6e4;
 		const quietSince = Math.max(a.mtimeMs, starterMtimeMs);
@@ -16039,13 +16168,13 @@ function agentStatus(a, results, notes, spawn, now, starterMtimeMs, config) {
 			since: spawn.at
 		};
 	}
-	if (now - a.mtimeMs >= config.quietSeconds * 1e3 && a.t.lastRole === "assistant" && !a.t.waiting) return ended("completed", a.t.lastAt);
+	if (now - a.mtimeMs >= config.quietSeconds * 1e3 && a.t.lastRole === "assistant" && !a.t.waiting) return ended$1("completed", a.t.lastAt);
 	return {
 		status: "working",
 		since: a.t.firstAt
 	};
 }
-function ended(state, at) {
+function ended$1(state, at) {
 	return {
 		status: endStatus(state),
 		since: at,
@@ -16087,12 +16216,7 @@ async function doingOf(st, place, fallbackMs, config) {
 	const t = st.lastTool;
 	const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : void 0);
 	if (!t || !kind) return null;
-	const { key: _key, branch: _branch, ...shown } = (t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null) ?? {};
-	return {
-		kind,
-		...shown,
-		since: iso$5(t.at, fallbackMs)
-	};
+	return doingAt(kind, t, place, fallbackMs);
 }
 const AREA_TOOLS = {
 	Read: "read",
@@ -17281,7 +17405,7 @@ function commandPaths(command, platform = process.platform) {
 //#endregion
 //#region src/runner/strays.ts
 /** Whether `p` is `folder` or in it. */
-function inFolder(p, folder) {
+function inFolder$1(p, folder) {
 	const key = pathKey(p);
 	const root = pathKey(folder).replace(/\/+$/, "");
 	return key === root || key.startsWith(root + "/");
@@ -17296,7 +17420,7 @@ function chooseStrays(procs, { session, folder, self, platform = process.platfor
 		kept.add(parent.pid);
 		p = parent;
 	}
-	const here = (p) => p.cwd !== void 0 && inFolder(p.cwd, folder) || commandPaths(p.command, platform).some((c) => inFolder(c, folder));
+	const here = (p) => p.cwd !== void 0 && inFolder$1(p.cwd, folder) || commandPaths(p.command, platform).some((c) => inFolder$1(c, folder));
 	const choice = {
 		end: [],
 		left: []
@@ -17641,6 +17765,10 @@ function createClaudeSetup(o) {
 	};
 }
 //#endregion
+//#region src/handoff/accepted-input.ts
+/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
+const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
+//#endregion
 //#region src/data-layer/owner-messages.ts
 const TAKEN_WAIT_MS$1 = 1e4;
 const POLL_MS$1 = 100;
@@ -17713,10 +17841,39 @@ function parse$3(text) {
 }
 const wait$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 //#endregion
+//#region src/runner/take-delivery.ts
+/** Claude Code's: an owner-message line to the session's hooks module, as a message its owner sends from the floor goes. */
+const byOwnerMessage = ({ dir, waitMs, sleep }) => ({
+	can: (hooked) => hooked.messages,
+	async give(hooked, { command }) {
+		const file = path.join(dir, `${randomUUID()}.json`);
+		await fs$1.mkdir(dir, { recursive: true });
+		try {
+			hooked.send({
+				type: "owner-message",
+				session: hooked.session,
+				text: command,
+				file
+			});
+			return await takenFrom$1(file, readOnce, sleep, waitMs);
+		} finally {
+			await fs$1.rm(file, { force: true }).catch(() => {});
+		}
+	}
+});
+async function readOnce(file) {
+	const text = await fs$1.readFile(file, "utf8").catch(() => null);
+	try {
+		JSON.parse(text ?? "");
+	} catch {
+		return null;
+	}
+	await fs$1.rm(file, { force: true }).catch(() => {});
+	return text;
+}
+//#endregion
 //#region src/runner/take-in-session.ts
-/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
-const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
-/** A Claude Code session id. */
+/** A session's bare id: Claude Code's, or Codex's thread id, are both of this shape. */
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The link to the office's page for the handover `id`, for `session` (a bare id), or null when the session id isn't one. */
 function handoverPageLink(server, id, session, linkSecret) {
@@ -17728,59 +17885,48 @@ function handoverPageLink(server, id, session, linkSecret) {
 		key
 	})}`;
 }
-const NOT_TAKEN$1 = {
-	"no-submit": "This session's Claude Code can't take a turn from Isoplan",
+const notTaken$1 = (words) => ({
+	"no-submit": `This session's ${words.name} can't take a turn from Isoplan`,
 	ended: "That session has ended, or carried on as a new one",
-	dropped: "Claude Code didn't let the take into the session"
-};
+	dropped: `${words.name} didn't let the take into the session`
+});
 /** Why a session that has had a turn doesn't take a handover from its page or its band. */
 const HAD_TURNS = "This session has other work in it: start a new session in the handover's repo to take it there.";
-/** Submits `/isoplan:take <code>` as the next turn of `session`, when it is open on this machine. */
+/** Submits `/isoplan:take <code>`, or the same in the session's own coding agent, as the next turn of `session`, when it is open on this machine. */
 function createTakeInSession(o) {
+	const deliveries = {
+		...o.deliveries,
+		"claude-code": byOwnerMessage(o)
+	};
 	return async (session, code) => {
 		if (!SESSION_ID.test(session) || !TAKE_CODE.test(code)) return { problem: "The link's session or code isn't one Isoplan makes." };
 		const hooked = o.hooked(session);
 		if (!hooked) return { notHere: true };
-		const command = `/isoplan:take ${code}`;
-		if (!hooked.messages) return { problem: `${NOT_TAKEN$1["no-submit"]}: type ${command} in it.` };
+		const source = hooked.source ?? "claude-code";
+		const words = agentWords(source);
+		const why = notTaken$1(words);
+		const command = words.takeCommand(code);
+		const delivery = deliveries[source];
+		if (!delivery?.can(hooked)) return { problem: `${why["no-submit"]}: type ${command} in it.` };
 		if (!o.isWaiting(code)) return { problem: "This handover isn't waiting for you any more." };
 		if (await o.hasTurns(session, hooked.cwd)) return { problem: HAD_TURNS };
 		const uncommitted = await o.uncommitted(hooked.cwd, code, session);
 		if (uncommitted) return { problem: uncommitted };
-		const file = path.join(o.dir, `${randomUUID()}.json`);
-		await fs$1.mkdir(o.dir, { recursive: true });
-		try {
-			hooked.send({
-				type: "owner-message",
-				session,
-				text: command,
-				file
-			});
-			const taken = await takenFrom$1(file, readOnce, o.sleep, o.waitMs);
-			if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
-			if (!taken.taken) {
-				o.log(`handover ${code} wasn't taken in session ${session}: ${taken.reason}${taken.why ? ` (Claude Code said: ${taken.why})` : ""}`);
-				return { problem: `${NOT_TAKEN$1[taken.reason]}: type ${command} in it.` };
-			}
-			o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
-			return taken.queued ? {
-				taken: true,
-				queued: true
-			} : { taken: true };
-		} finally {
-			await fs$1.rm(file, { force: true }).catch(() => {});
+		const taken = await delivery.give(hooked, {
+			code,
+			command
+		});
+		if (!taken) return { problem: "The session didn't say whether it took the handover: check it before trying again." };
+		if (!taken.taken) {
+			o.log(`handover ${code} wasn't taken in session ${session}: ${taken.reason}${taken.why ? ` (${words.name} said: ${taken.why})` : ""}`);
+			return { problem: `${why[taken.reason]}: type ${command} in it.` };
 		}
+		o.log(`sent handover ${code} to session ${session} from its page${taken.queued ? ", after its running turn" : ""}`);
+		return taken.queued ? {
+			taken: true,
+			queued: true
+		} : { taken: true };
 	};
-}
-async function readOnce(file) {
-	const text = await fs$1.readFile(file, "utf8").catch(() => null);
-	try {
-		JSON.parse(text ?? "");
-	} catch {
-		return null;
-	}
-	await fs$1.rm(file, { force: true }).catch(() => {});
-	return text;
 }
 //#endregion
 //#region src/runner/session-sharing.ts
@@ -20454,7 +20600,7 @@ const add$1 = (a, b) => ({
 	cacheRead: a.cacheRead + b.cacheRead,
 	cacheWrite: a.cacheWrite + b.cacheWrite
 });
-const usageOf = (u) => {
+const usageOf$1 = (u) => {
 	const o = u && typeof u === "object" ? u : {};
 	const n = (key) => Number.isFinite(o[key]) ? o[key] : 0;
 	return {
@@ -20524,7 +20670,7 @@ function converse(child, first, next, timeoutMs, o = {}) {
 		const onAssistant = (e) => {
 			const message = e.message && typeof e.message === "object" ? e.message : {};
 			const top = !e.parent_tool_use_id;
-			const u = usageOf(message.usage);
+			const u = usageOf$1(message.usage);
 			if (typeof message.id === "string") messages.set(message.id, {
 				usage: u,
 				top
@@ -20555,7 +20701,7 @@ function converse(child, first, next, timeoutMs, o = {}) {
 			const subagents = [...messages.values()].filter((m) => !m.top).reduce((sum, m) => add$1(sum, m.usage), zero$1());
 			const turn = {
 				text: typeof e.result === "string" ? e.result.trim() : "",
-				usage: add$1(usageOf(e.usage), subagents),
+				usage: add$1(usageOf$1(e.usage), subagents),
 				context
 			};
 			messages = /* @__PURE__ */ new Map();
@@ -23777,7 +23923,7 @@ ${fetched.stderr}` };
 const ASK_EVERY_MS = 6e5;
 const MAX_FILES$1 = 15;
 const MAX_TASKS = 10;
-const MAX_TITLE = 60;
+const MAX_TITLE$1 = 60;
 const TITLE_SYSTEM = "You name coding sessions for a floor plan of a team's work. From the facts given, write a title of 3 to 6 words saying what the session is working on. Reply with the title alone: no quotes and no full stop.";
 /** What the session's title is written from, each list sorted. */
 function titleInputs(facts) {
@@ -23814,7 +23960,7 @@ function titlePrompt({ branch, files, types, tasks }) {
 function cleanTitle(reply) {
 	const title = (reply.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || "").replace(/^["'`*]+|["'`*.]+$/g, "").trim();
 	if (!title) return null;
-	return title.length <= MAX_TITLE ? title : title.slice(0, 59).trimEnd() + "…";
+	return title.length <= MAX_TITLE$1 ? title : title.slice(0, 59).trimEnd() + "…";
 }
 /**
 * The title call due now, or null: when the session is titled by its branch, its inputs changed
@@ -24416,7 +24562,7 @@ async function areaTokens(checkout, paths, max) {
 }
 const within = (folder, other) => other === "." || folder === other || folder.startsWith(other + "/");
 const near = (a, b) => within(a, b) || within(b, a);
-const parentOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".";
+const parentOf$1 = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".";
 /** The files under `folder` of `checkout`, relative to it, by name, at most `max`; dot entries and node_modules left out. */
 async function folderFiles(checkout, folder, max = 200) {
 	const out = [];
@@ -24752,7 +24898,7 @@ function createExpertCreationSuggestions(o) {
 		const { project, folder, area, why, repetition, checkout } = best;
 		const id = project.id.toLowerCase();
 		const own = project === s.project;
-		const said = await s.said(own ? null : project.id, area ? parentOf(folder) : folder).catch(() => []);
+		const said = await s.said(own ? null : project.id, area ? parentOf$1(folder) : folder).catch(() => []);
 		const message = await drafted({
 			id: randomBytes(12).toString("base64url"),
 			scope: "session",
@@ -25318,30 +25464,27 @@ function createExpertCreationSuggestions(o) {
 		}
 	};
 }
-[
-	"$ErrorActionPreference = 'Stop'",
-	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
-	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
-	"[System.Windows.Forms.Application]::EnableVisualStyles()",
-	"$f = New-Object System.Windows.Forms.Form",
-	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
-	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
-	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
-	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
-	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
-	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
-	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
-	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
-	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
-	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
-	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
-	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
-	"$r = $f.ShowDialog(); $timer.Stop()",
-	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
-].join("\n");
 //#endregion
 //#region src/wake/wake.ts
 const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+async function readWakeRecord(claudeDir) {
+	try {
+		const record = JSON.parse(await fs$1.readFile(wakeRecordPath(claudeDir), "utf8"));
+		const text = (value) => typeof value === "string" ? value : null;
+		return {
+			dataLayer: text(record.dataLayer),
+			runner: text(record.runner),
+			disabled: record.disabled === true
+		};
+	} catch {
+		return {
+			dataLayer: null,
+			runner: null,
+			disabled: false
+		};
+	}
+}
 //#endregion
 //#region src/runner/environment.ts
 const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
@@ -25561,22 +25704,8 @@ async function readJson$1(file) {
 	}
 }
 //#endregion
-//#region src/install/install.ts
-/** The data layer wake.json records; null when there is none. */
-async function recordedDataLayer(claudeDir) {
-	try {
-		const { dataLayer } = JSON.parse(await fs$1.readFile(wakeRecordPath(claudeDir), "utf8"));
-		return typeof dataLayer === "string" ? dataLayer : null;
-	} catch {
-		return null;
-	}
-}
-/** What Claude Code says of the plugin whose data layer wake.json records (state.ts); enabled when none is recorded. */
-async function recordedState(paths, cwd) {
-	const dataLayer = await recordedDataLayer(paths.claudeDir);
-	return dataLayer ? pluginState(paths, dataLayer, cwd) : "enabled";
-}
-/** The settings as an object; {} when there is no file yet. A leading byte order mark is skipped. Throws when it isn't a JSON object. */
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
 async function readSettings(file) {
 	let text;
 	try {
@@ -25587,15 +25716,19 @@ async function readSettings(file) {
 	}
 	let value;
 	try {
-		value = JSON.parse(text.replace(/^﻿/, ""));
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
 	} catch {
 		throw new Error(`${file} isn't valid JSON; left it alone`);
 	}
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
 	return value;
 }
-/** Writes the settings whole, as two-space JSON. */
+/** Writes a JSON file whole, as two-space JSON. */
 const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
 async function writeWhole(file, text) {
 	const target = await fs$1.realpath(file).catch(() => file);
 	const mode = (await fs$1.stat(target).catch(() => null))?.mode;
@@ -25608,6 +25741,233 @@ async function writeWhole(file, text) {
 	} catch (err) {
 		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
+	}
+}
+//#endregion
+//#region src/install/agents-set-up.ts
+const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+async function readEntries(claudeDir) {
+	try {
+		const record = JSON.parse(await fs$1.readFile(agentsSetUpPath(claudeDir), "utf8"));
+		return record && typeof record === "object" && !Array.isArray(record) ? record : {};
+	} catch {
+		return {};
+	}
+}
+/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
+async function otherAgents(claudeDir) {
+	const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
+		const entry = value;
+		return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, {
+			home: entry.home,
+			plugin: entry.plugin
+		}]] : [];
+	});
+	return Object.fromEntries(whole);
+}
+const isThere = (dir) => fs$1.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether an agent other than Claude Code still has the plugin. */
+async function setUpState({ home, plugin }) {
+	if (await isThere(plugin) !== false) return "enabled";
+	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+}
+/** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
+async function agentStates(place, project) {
+	const states = {};
+	const { dataLayer } = await readWakeRecord(place.claudeDir);
+	if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
+	for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent] = await setUpState(setUp);
+	return states;
+}
+/**
+* What Claude Code says of the plugin whose data layer wake.json records (state.ts); enabled when none
+* is recorded. With none, but another agent set up, it is as if disabled: Isoplan is on the computer
+* for that agent alone, so Claude Code's sessions aren't reported, whether the plugin was never
+* installed there, was uninstalled, or was opted out.
+*/
+async function recordedState(place, project) {
+	const { dataLayer } = await readWakeRecord(place.claudeDir);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	return Object.keys(await otherAgents(place.claudeDir)).length ? "disabled" : "enabled";
+}
+[
+	"$ErrorActionPreference = 'Stop'",
+	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
+	"[System.Windows.Forms.Application]::EnableVisualStyles()",
+	"$f = New-Object System.Windows.Forms.Form",
+	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
+	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
+	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
+	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
+	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
+	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
+	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
+	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
+	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
+	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
+	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
+	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
+	"$r = $f.ShowDialog(); $timer.Stop()",
+	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
+].join("\n");
+//#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Whether a background uninstall is running, or holding off after one failed. */
+const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
+//#endregion
+//#region src/install/machine-part.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+const newSession = (source, id, at) => ({
+	v: 1,
+	source,
+	id,
+	fromStart: false,
+	prompted: false,
+	folder: null,
+	lastAt: at,
+	name: {
+		current: null,
+		unsure: null,
+		prompts: []
+	},
+	contextWindow: null,
+	used: null,
+	agents: { [id]: newAgent(id, at) },
+	spawns: [],
+	edited: [],
+	notes: {
+		waiting: [],
+		queued: []
+	}
+});
+const newAgent = (id, at) => ({
+	id,
+	firstAt: at,
+	lastAt: at,
+	agentType: null,
+	parent: null,
+	turn: {
+		id: null,
+		open: false,
+		openedAt: at,
+		closedAt: 0,
+		closedBy: null,
+		ended: []
+	},
+	lastCall: null,
+	edits: [],
+	reads: [],
+	tokens: null,
+	calls: [],
+	requests: [],
+	compacted: false,
+	answer: null
+});
+/** The session's lead: the agent the person talks to. */
+const leadOf = (state) => state.agents[state.id];
+/** Adds `id` to the newest `max` of `seen`; false when it is there already. */
+function firstTime(seen, id, max = 200) {
+	if (seen.includes(id)) return false;
+	seen.push(id);
+	if (seen.length > max) seen.splice(0, seen.length - max);
+	return true;
+}
+//#endregion
+//#region src/data-layer/agent-events/saved-state.ts
+/** The folder the states of `source`'s sessions are in. */
+const agentSessionsDir = (claudeDir, source) => path.join(claudeDir, "isoplan", "agent-sessions", source);
+/** Whether `id` can name a file here: a session's bare id as an agent makes one, never a path. */
+const isSessionName = (id) => /^[A-Za-z0-9][\w-]{0,127}$/.test(id);
+function savedStates(claudeDir, source, log) {
+	const dir = agentSessionsDir(claudeDir, source);
+	const writing = /* @__PURE__ */ new Map();
+	const next = /* @__PURE__ */ new Map();
+	async function write(state) {
+		const file = path.join(dir, `${state.id}.json`);
+		const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+		try {
+			await fs$1.mkdir(dir, { recursive: true });
+			await fs$1.writeFile(temp, JSON.stringify(state), { mode: 384 });
+			await move(temp, file);
+		} catch (err) {
+			log(`a ${source} session's state could not be saved: ${err.message}`);
+			await fs$1.rm(temp, { force: true }).catch(() => void 0);
+		}
+	}
+	function save(state) {
+		const now = writing.get(state.id);
+		if (now) {
+			const waiting = next.get(state.id);
+			if (waiting) return waiting;
+			const after = now.then(() => {
+				next.delete(state.id);
+				return start(state);
+			});
+			next.set(state.id, after);
+			return after;
+		}
+		return start(state);
+	}
+	function start(state) {
+		const run = write(state).then(() => {
+			if (!next.has(state.id)) writing.delete(state.id);
+		});
+		writing.set(state.id, run);
+		return run;
+	}
+	return {
+		async load(keepDays, now) {
+			const states = [];
+			for (const name of await fs$1.readdir(dir).catch(() => [])) {
+				const file = path.join(dir, name);
+				const [, id = "", left] = /^(.*?)\.json(\.\d+\.[0-9a-f]{8}\.tmp)?$/.exec(name) ?? [];
+				if (!isSessionName(id)) continue;
+				try {
+					if (now - (await fs$1.stat(file)).mtimeMs > keepDays * 864e5) {
+						await fs$1.rm(file, { force: true });
+						continue;
+					}
+					if (left) continue;
+					const state = JSON.parse(await fs$1.readFile(file, "utf8"));
+					if (state?.v === 1 && state.id === id && state.source === source && state.agents?.[id]) states.push(state);
+					else log(`a saved ${source} session wasn't read: ${name} isn't in the form this version saves`);
+				} catch (err) {
+					log(`a saved ${source} session wasn't read: ${name}: ${err.message}`);
+				}
+			}
+			return states;
+		},
+		save
+	};
+}
+async function move(from, to) {
+	for (let tries = 0;; tries++) try {
+		return await fs$1.rename(from, to);
+	} catch (err) {
+		if (tries >= 5 || ![
+			"EPERM",
+			"EACCES",
+			"EBUSY"
+		].includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 20 * 2 ** tries));
+	}
+}
+//#endregion
+//#region src/runner/codex-record.ts
+const codexRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex.json");
+/** The record; null when there is none that can be used. */
+async function readCodexRecord(claudeDir) {
+	try {
+		const { command, home } = JSON.parse(await fs$1.readFile(codexRecordPath(claudeDir), "utf8"));
+		return Array.isArray(command) && command.length > 0 && command.every((c) => typeof c === "string" && path.isAbsolute(c)) && !/\.(?:cmd|bat|ps1)$/i.test(command[0]) && typeof home === "string" && path.isAbsolute(home) ? {
+			command,
+			home
+		} : null;
+	} catch {
+		return null;
 	}
 }
 //#endregion
@@ -26205,6 +26565,33 @@ async function introduceOnce(file, now = Date.now()) {
 	}
 }
 //#endregion
+//#region src/data-layer/source-session-gate.ts
+function createSourceSessionGate(gate, { takes, connected }) {
+	let isOpen = false;
+	return {
+		async home(candidates) {
+			const answer = await gate.home(candidates);
+			if (!answer.home) {
+				isOpen = false;
+				return answer;
+			}
+			const said = takes();
+			isOpen = said === true || said === null && connected();
+			if (isOpen) return answer;
+			gate.drop();
+			return {
+				home: null,
+				dormancy: said === null ? "source-not-said" : "source-not-taken"
+			};
+		},
+		link: () => isOpen ? gate.link() : null,
+		current: () => gate.current(),
+		drop: () => gate.drop(),
+		notWanted: () => gate.notWanted(),
+		mayConnect: async () => await gate.mayConnect() && takes() === true
+	};
+}
+//#endregion
 //#region src/data-layer/report-session.ts
 const LOG_CAP_BYTES$2 = 65536;
 const DORMANT_MS = 3e4;
@@ -26294,6 +26681,7 @@ async function reportSession(o) {
 async function reporting(o, c) {
 	const { sessionId, cwd, closed } = o;
 	const hooked = o.by === "hooks";
+	const hasModule = hooked && !o.source;
 	const takesMessages = hooked && !!o.takesMessages;
 	const answersLate = takesMessages && !!o.endsTurns;
 	const here = path.join(o.appDir, "dist");
@@ -26319,7 +26707,7 @@ async function reporting(o, c) {
 		type: "log",
 		text
 	}));
-	const source = createClaudeCode({
+	const source = o.source ?? createClaudeCode({
 		...io,
 		claudeDir,
 		home: os.homedir()
@@ -26362,10 +26750,10 @@ async function reporting(o, c) {
 	};
 	const project = o.project ?? cwd;
 	const self = path.join(hooked && o.root ? path.join(o.root, "dist") : here, "data-layer.js");
-	const isOff = o.isOff ?? (async () => await pluginState(place, self, project).catch(() => "enabled") !== "enabled");
+	const isOff = o.isOff ?? (async () => await pluginState(place, self, project).catch(() => "enabled") !== "enabled" || (await readWakeRecord(claudeDir)).disabled);
 	if (await isOff()) return end("Claude Code lists the Isoplan plugin as uninstalled or disabled here, so this session isn't reported");
 	const since = o.since ?? Date.now();
-	const lockExtra = hooked ? {
+	const lockExtra = hasModule ? {
 		dataLayer: self,
 		detached: false,
 		since,
@@ -26373,14 +26761,15 @@ async function reporting(o, c) {
 		runner: true,
 		cwd
 	} : {
+		...o.source && { source: o.source.source },
 		detached: true,
 		runner: true,
 		cwd
 	};
-	const isOutdated = async () => hooked && await outdatedCopy(claudeDir, env, self, project);
+	const isOutdated = async () => hasModule && await outdatedCopy(claudeDir, env, self, project);
 	let outdated = await isOutdated();
 	const takenOver = (reason) => {
-		if (hooked) emit({
+		if (hasModule) emit({
 			type: "superseded",
 			reason: "earlier"
 		});
@@ -26391,7 +26780,7 @@ async function reporting(o, c) {
 	try {
 		const held = await readLock(lock);
 		if (held?.pid === null) await fs$1.rm(lock, { force: true });
-		const over = hooked && !outdated && takesOver(held, self, since);
+		const over = hasModule && !outdated && takesOver(held, self, since);
 		if (over) emit({
 			type: "log",
 			text: "an earlier version's data layer reported this session: the runner reports it now, for its hooks module, and that data layer leaves it"
@@ -26415,7 +26804,7 @@ async function reporting(o, c) {
 	let checking = false;
 	let checkedAt = Date.now();
 	const checkUpdate = (gapMs) => {
-		if (!hooked || !pluginId || outdated || checking || !config.updateCheckHours) return;
+		if (!hasModule || !pluginId || outdated || checking || !config.updateCheckHours) return;
 		checkedAt = Date.now();
 		const off = updatesOffBy(env);
 		if (off) return emit({
@@ -26458,7 +26847,7 @@ async function reporting(o, c) {
 		type: "log",
 		text: `not reporting to ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`
 	});
-	if (hooked) {
+	if (hasModule) {
 		for (const dir of [
 			answersDir,
 			waitsDir,
@@ -26506,7 +26895,7 @@ async function reporting(o, c) {
 	let checkouts = {};
 	let answered = (_id) => false;
 	let contextWindow = null;
-	const account = await accountOf({
+	const account = o.source ? machineAccount : await accountOf({
 		readText: (p) => fs$1.readFile(p, "utf8").catch(() => null),
 		run: io.run
 	}, claudeJson, cwd);
@@ -26527,7 +26916,7 @@ async function reporting(o, c) {
 				const file = path.join(answersDir, `${randomUUID()}.json`);
 				c.watch(fs$1.mkdir(answersDir, { recursive: true }).then(async () => {
 					const relayed = await relayOwnerAnswer(message, {
-						detached: !hooked,
+						detached: !hasModule,
 						session: sessionId,
 						facts: () => run.sent,
 						file,
@@ -26558,7 +26947,7 @@ async function reporting(o, c) {
 			if (message.type === "request" && message.kind === "owner-message") {
 				const file = path.join(messagesDir, `${randomUUID()}.json`);
 				c.watch(relayOwnerMessage(message, {
-					detached: !hooked,
+					detached: !hasModule,
 					takes: takesMessages,
 					owner: account.id,
 					session: sessionId,
@@ -26582,7 +26971,7 @@ async function reporting(o, c) {
 		hello: {
 			type: "hello",
 			v: 1,
-			source: "claude-code",
+			source: o.source?.source ?? "claude-code",
 			account,
 			machine: { name: machine },
 			session: factsSession,
@@ -26613,7 +27002,7 @@ async function reporting(o, c) {
 		run.emit = c.guard((line) => {
 			if (line.type === "status") {
 				run.connected = line.state === "connected";
-				if (run.connected && hooked && !introduceAsked) {
+				if (run.connected && hasModule && !introduceAsked) {
 					introduceAsked = true;
 					c.watch(introduceOnce(introducedPath(claudeDir)).then((first) => first && emit({ type: "introduce" })));
 				}
@@ -26663,13 +27052,17 @@ async function reporting(o, c) {
 				})
 			});
 		}
-		const open = (home, mayConnect) => openLink(run, home, mayConnect);
+		const open = (home, mayConnect) => openLink(run, home, o.source ? () => run.gate.mayConnect() : mayConnect);
 		run.gate = builder ? createEmployeeBuilderSessionGate({
 			ours: server === builder.server,
 			open
 		}) : createSessionGate({
 			approved: run.approved,
 			open
+		});
+		if (o.source) run.gate = createSourceSessionGate(run.gate, {
+			takes: () => o.source.officeTakes(server),
+			connected: () => run.connected
 		});
 		return run;
 	}));
@@ -26698,13 +27091,17 @@ async function reporting(o, c) {
 				type: "status",
 				server,
 				label,
-				state: dormancy ?? "waiting",
+				state: !dormancy || dormancy === "source-not-said" ? "waiting" : dormancy,
 				...workspace && dormancy && { workspace: true }
 			});
 			const what = workspace ? "none of the repos in this folder is" : `${projects[0]?.id ?? cwd} isn't`;
 			if (dormancy === "not-approved") emit({
 				type: "log",
 				text: `${what} one the office at ${server} takes, so nothing of this session is sent to it`
+			});
+			if (dormancy === "source-not-taken") emit({
+				type: "log",
+				text: `the office at ${server} is from before ${o.source?.source} sessions, so nothing of this one is sent to it until it is updated`
 			});
 			if (dormancy === "no-list") emit({
 				type: "log",
@@ -26807,7 +27204,7 @@ async function reporting(o, c) {
 		for (const run of runs) apply(run);
 		gatedOn = lists();
 		const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-		pending = runs.some((r) => !r.known);
+		pending = runs.some((r) => !r.known || r.dormant === "source-not-said");
 		dormant = taking.length ? null : pending ? "no-list" : runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved";
 		if (!taking.length) {
 			if (!hooked && dormant === "not-approved") {
@@ -26883,7 +27280,7 @@ async function reporting(o, c) {
 			patternLog(`couldn't read the secret patterns, so every report is withheld: ${String(err?.message ?? err)}`);
 			return null;
 		});
-		const reply = await takeReply(titleFile);
+		const reply = o.source ? null : await takeReply(titleFile);
 		if (reply) {
 			const text = reply.key === asked ? cleanTitle(reply.text) : null;
 			if (text && title) title = {
@@ -26892,8 +27289,8 @@ async function reporting(o, c) {
 				at: title.at
 			};
 		}
-		const named = read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
-		const ask = named ? null : nextTitle(read.facts, title, now, patterns);
+		const named = !o.source && read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
+		const ask = named || o.source ? null : nextTitle(read.facts, title, now, patterns);
 		if (ask && await fs$1.mkdir(titlesDir, { recursive: true }).then(() => true, () => false)) {
 			title = {
 				key: title?.key ?? null,
@@ -26911,7 +27308,7 @@ async function reporting(o, c) {
 				file: titleFile
 			});
 		}
-		if (hooked) contextWindow = await windowOf(windowFile) ?? contextWindow;
+		if (hasModule) contextWindow = await windowOf(windowFile) ?? contextWindow;
 		const given = named ?? (read.facts.session.titleFrom === "branch" ? title?.title : null);
 		const titled = given ? {
 			...read.facts,
@@ -26939,7 +27336,7 @@ async function reporting(o, c) {
 		if (facts.session.title) o.titled?.(facts.session.title);
 		checkouts = read.checkouts ?? {};
 		answered = read.answered ?? answered;
-		marks = hooked ? await waitsOf(waitsDir, facts) : /* @__PURE__ */ new Map();
+		marks = hasModule ? await waitsOf(waitsDir, facts) : /* @__PURE__ */ new Map();
 		shown = [facts, patterns];
 		for (const run of taking) try {
 			run.gate.link()?.update(run.sent = outgoing(run, facts, patterns));
@@ -27463,6 +27860,1022 @@ function watchSessions(o) {
 	};
 }
 //#endregion
+//#region src/data-layer/agent-events/subagents.ts
+const MAX_SPAWNS = 200;
+const text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
+/** An agent called a tool that starts another. */
+function spawnCalled(state, by, id, input, at) {
+	if (state.spawns.some((s) => s.id === id)) return;
+	const task = input && typeof input === "object" ? text(input.task_name) : null;
+	state.spawns.push({
+		id,
+		by,
+		at,
+		task,
+		done: false,
+		agent: null
+	});
+	if (state.spawns.length > MAX_SPAWNS) state.spawns.splice(0, state.spawns.length - MAX_SPAWNS);
+}
+/** That call answered. */
+function spawnAnswered(state, id, answer) {
+	const spawn = state.spawns.find((s) => s.id === id);
+	if (!spawn) return;
+	spawn.done = true;
+	spawn.agent = text(parsed(answer)?.agent_id) ?? spawn.agent;
+}
+function parsed(answer) {
+	let value = answer;
+	if (typeof value === "string") try {
+		value = JSON.parse(value);
+	} catch {
+		return null;
+	}
+	return value && typeof value === "object" ? value : null;
+}
+/** The thread a Codex transcript is of, from its file's name; null when it names none. */
+const threadOfTranscript = (path) => /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl[^\\/]*$/i.exec(path ?? "")?.[1]?.toLowerCase() ?? null;
+/** Each subagent's call, by the subagent's bare id; one whose call isn't known is left out. */
+function matchSpawns(state) {
+	const matched = /* @__PURE__ */ new Map();
+	const free = new Set(state.spawns);
+	const give = (agent, spawn) => {
+		if (!spawn) return;
+		matched.set(agent.id, spawn);
+		free.delete(spawn);
+	};
+	const subagents = Object.values(state.agents).filter((a) => a.id !== state.id).sort((a, b) => a.firstAt - b.firstAt);
+	for (const agent of subagents) give(agent, state.spawns.find((s) => s.agent === agent.id));
+	const earliest = (agent, by) => {
+		const fits = [...free].filter((s) => s.agent === null && s.at <= agent.firstAt && s.by !== agent.id && (by === null || s.by === by));
+		return fits.find((s) => s.done) ?? fits[0];
+	};
+	for (const agent of subagents) if (agent.parent && !matched.has(agent.id)) give(agent, earliest(agent, agent.parent));
+	for (const agent of subagents) if (!agent.parent && !matched.has(agent.id)) give(agent, earliest(agent, null));
+	return matched;
+}
+//#endregion
+//#region src/data-layer/agent-events/title.ts
+/** How much of a prompt is kept to compare names with, and how many prompts. */
+const START = 200;
+const MAX_PROMPTS = 50;
+/** The longest title sent. */
+const MAX_TITLE = 200;
+const plain = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
+const uncut = (name) => plain(name).replace(/\s*(?:…|\.\.\.)$/, "");
+/** Keeps the start of `prompt`: the first ones for the session's life, as Codex names it by the first. */
+function rememberPrompt(name, prompt) {
+	const text = plain(prompt);
+	if (!text) return;
+	const start = text.slice(0, START);
+	if (name.prompts.some((p) => p.start === start)) return;
+	name.prompts.push({
+		start,
+		cut: text.length > START
+	});
+	if (name.prompts.length > MAX_PROMPTS) name.prompts.splice(MAX_PROMPTS / 2, 1);
+}
+/** The coding agent shows the session under `name` now. */
+function nameSeen(state, name) {
+	const text = name?.replace(/\s+/g, " ").trim() || null;
+	state.name.current = text;
+	if (text && state.name.unsure === null && !(state.fromStart && state.name.prompts.length)) state.name.unsure = text;
+}
+const isPrompt = (name, text) => {
+	const said = uncut(text);
+	return !said || name.prompts.some((p) => p.start.startsWith(said) || p.cut && said.startsWith(p.start));
+};
+/** The session's title; null while its name says nothing but what the person typed. */
+function titleOf({ name }) {
+	if (!name.current || name.current === name.unsure || isPrompt(name, name.current)) return null;
+	return name.current.length > MAX_TITLE ? `${name.current.slice(0, 199).trimEnd()}…` : name.current;
+}
+//#endregion
+//#region src/data-layer/agent-events/tokens.ts
+const OVER = 1e5;
+const tally = () => ({
+	input: 0,
+	cacheWrite: 0,
+	cacheWrite1h: 0,
+	cacheRead: 0,
+	output: 0
+});
+const count = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+function counted(usage) {
+	const input = count(usage.input_tokens);
+	const output = count(usage.output_tokens);
+	const cacheRead = Math.min(count(usage.cached_input_tokens), input);
+	const cacheWrite = count(usage.cache_write_input_tokens);
+	const apart = count(usage.total_tokens) >= input + output + cacheWrite && cacheWrite > 0;
+	const written = apart ? cacheWrite : Math.min(cacheWrite, input - cacheRead);
+	return {
+		counts: {
+			input: apart ? input - cacheRead : input - cacheRead - written,
+			cacheWrite: written,
+			cacheWrite1h: 0,
+			cacheRead,
+			output
+		},
+		prompt: apart ? input + cacheWrite : input
+	};
+}
+/** Adds one model call to `agent`'s tokens, the first time it is told. */
+function addTokens(agent, call, at) {
+	if (!call.token_usage || typeof call.token_usage !== "object" || typeof call.model !== "string" || !call.model) return;
+	if (!firstTime(agent.requests, call.response_id ?? `${call.request_id}:${call.attempt_number}`)) return;
+	const { counts, prompt } = counted(call.token_usage);
+	const tokens = agent.tokens ??= {
+		model: call.model,
+		context: 0,
+		at,
+		totals: tally(),
+		over100k: tally()
+	};
+	for (const key of Object.keys(counts)) {
+		tokens.totals[key] += counts[key];
+		if (prompt > OVER) tokens.over100k[key] += counts[key];
+	}
+	if (at < tokens.at || call.kind === "foreground_compaction") return;
+	tokens.model = call.model;
+	tokens.context = prompt;
+	tokens.at = at;
+}
+/** An agent's `usage` as its fact has it: null until a model call has said its tokens. */
+const usageOf = (agent) => agent.tokens && {
+	model: agent.tokens.model,
+	context: agent.tokens.context,
+	...agent.tokens.totals,
+	over100k: { ...agent.tokens.over100k },
+	at: iso$6(agent.tokens.at, agent.lastAt)
+};
+//#endregion
+//#region src/data-layer/agent-events/apply-patch.ts
+const FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm;
+/** The paths `patch` names, as it writes them, in order: added, updated, deleted, and what one is moved to. */
+const patchedFiles = (patch) => [...new Set([...patch.matchAll(FILE_LINE)].map((m) => m[1]))];
+/** A shell command without the patches in it: a changed line can read as a command. */
+const withoutPatches = (command) => command.replace(/^\*\*\* Begin Patch[\s\S]*?(?:^\*\*\* End Patch[^\S\n]*$|(?![\s\S]))/gm, "");
+//#endregion
+//#region src/data-layer/agent-events/tool-files.ts
+/** The tool Codex edits files with. */
+const PATCH_TOOL = "apply_patch";
+const AGENT_TOOL = /(?:spawn_agent|send_input|send_message|followup_task|wait_agent|resume_agent|close_agent|interrupt_agent)$/;
+/** Whether `tool` starts another agent. */
+const startsAgent = (tool) => /spawn_agent$/.test(tool);
+const commandOf = (input) => {
+	const command = input && typeof input === "object" ? input.command : null;
+	return typeof command === "string" ? command : null;
+};
+const isPowerShell = (command, machine) => machine.windows && !/<<-?\s*['"]?\w/.test(command);
+/** What the call `tool` with `input`, made in `cwd`, reads, writes and shows as. `cwd` is the call's own folder. */
+function toolFiles(tool, input, cwd, config, machine) {
+	const command = commandOf(input);
+	if (tool === "apply_patch") {
+		const writes = command === null ? [] : patchedFiles(command).map((file) => join(cwd, file));
+		return {
+			writes,
+			reads: [],
+			doing: {
+				kind: "write",
+				file: writes.at(-1) ?? null,
+				cwd
+			}
+		};
+	}
+	if (config.shellTools.includes(tool)) {
+		if (command === null) return {
+			writes: [],
+			reads: [],
+			doing: {
+				kind: "run",
+				file: null,
+				cwd
+			}
+		};
+		const typed = withoutPatches(command);
+		const { writes, reads, dirs } = shellFiles(typed, cwd, {
+			powershell: isPowerShell(typed, machine),
+			home: machine.home,
+			isDir: machine.isDir
+		});
+		const dir = dirs.at(-1);
+		if (!machine.windows && /\bapply_patch\b/.test(typed)) writes.push(...patchedFiles(command).map((file) => join(dir ?? cwd, file)));
+		return {
+			writes,
+			reads,
+			doing: writes.length ? {
+				kind: "write",
+				file: writes.at(-1),
+				cwd
+			} : {
+				kind: "run",
+				file: null,
+				cwd,
+				...dir ? { dir } : {}
+			}
+		};
+	}
+	return {
+		writes: [],
+		reads: [],
+		doing: AGENT_TOOL.test(tool) ? {
+			kind: "talk",
+			file: null,
+			cwd
+		} : null
+	};
+}
+//#endregion
+//#region src/data-layer/agent-events/session-facts.ts
+/** How long a subagent stays in view after it was last heard of: while it is idle, or its edits still count towards a conflict. */
+const viewMs = (config) => Math.max(config.idleMinutes, config.touchedWindowMinutes) * 6e4;
+/** Whether the lead's turn is open now. One quiet past `stalledMinutes` isn't: its end may never be told. */
+const leadWorking = (state, now, config) => {
+	const { turn, lastAt } = leadOf(state);
+	return turn.open && now - lastAt <= config.stalledMinutes * 6e4;
+};
+/** The facts, or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
+async function sessionFacts(state, now, config, where, place) {
+	if (!state.prompted) return null;
+	const idleMs = config.idleMinutes * 6e4;
+	const quiet = now - state.lastAt;
+	if (quiet > Math.max(idleMs, config.lightsOffHours * 36e5)) return null;
+	const lit = quiet <= idleMs;
+	const main = leadOf(state);
+	if (!lit && !main.tokens) return null;
+	const { source } = state;
+	const id = sessionId(source, state.id);
+	const lead = leadId(source, state.id);
+	const title = titleOf(state);
+	const facts = {
+		session: {
+			id,
+			source,
+			lead,
+			title: title ?? where.branch,
+			titleFrom: title ? "source" : "branch",
+			branch: where.branch,
+			checkout: where.toplevel,
+			lastActive: iso$6(state.lastAt),
+			status: quiet <= config.activeMinutes * 6e4 ? "active" : "idle",
+			lights: lit ? "on" : "off",
+			...state.contextWindow && { contextWindow: state.contextWindow }
+		},
+		agents: [],
+		edits: [],
+		reads: [],
+		waits: [],
+		reports: []
+	};
+	const from = lit ? now : state.lastAt;
+	const inView = Object.values(state.agents).filter((a) => a !== main && from - a.lastAt <= viewMs(config)).sort((a, b) => a.firstAt - b.firstAt);
+	const spawns = matchSpawns(state);
+	const factId = (agent) => agent !== null && inView.some((a) => a.id === agent) ? sessionId(source, agent) : lead;
+	for (const agent of [main, ...inView]) {
+		const spawn = spawns.get(agent.id);
+		const starter = agent === main ? null : spawn?.by ?? agent.parent;
+		const own = agent === main ? lead : sessionId(source, agent.id);
+		const { status, since } = agent === main ? leadStatus(state, now, config) : subagentStatus(agent, state.agents[starter ?? state.id] ?? main, now, config);
+		const live = status === "working" || status === "stalled";
+		facts.agents.push({
+			id: own,
+			source,
+			session: id,
+			startedBy: agent === main ? null : factId(starter),
+			agentType: agent.agentType,
+			task: spawn?.task ?? null,
+			status,
+			statusSince: iso$6(since),
+			lastActive: iso$6(agent.lastAt),
+			doing: live && agent.lastCall ? await doingAt(agent.lastCall.kind, agent.lastCall, place, agent.lastAt) : null,
+			usage: usageOf(agent)
+		});
+		if (agent !== main && live) facts.waits.push({
+			waiter: factId(starter),
+			on: own,
+			since: iso$6(agent.turn.openedAt)
+		});
+		if (agent.answer && (agent === main || !live)) facts.reports.push(cutReport({
+			agent: own,
+			at: iso$6(agent.answer.at),
+			text: agent.answer.text
+		}));
+		await addFiles(facts.edits, own, agent.edits, [PATCH_TOOL, ...config.shellTools], now, config, place, true);
+		await addFiles(facts.reads, own, agent.reads, config.shellTools, now, config, place);
+	}
+	return facts;
+}
+function leadStatus(state, now, config) {
+	const { turn, lastAt } = leadOf(state);
+	if (leadWorking(state, now, config)) return {
+		status: "working",
+		since: turn.openedAt
+	};
+	return {
+		status: "idle",
+		since: turn.open ? lastAt : turn.closedAt || lastAt
+	};
+}
+function subagentStatus(agent, starter, now, config) {
+	const { turn, lastAt } = agent;
+	if (!turn.open) return {
+		status: turn.closedBy === "interrupt" ? "stopped" : "done",
+		since: turn.closedAt || lastAt
+	};
+	const stalledMs = config.stalledMinutes * 6e4;
+	const quietSince = Math.max(lastAt, starter.lastAt);
+	return now - quietSince > stalledMs ? {
+		status: "stalled",
+		since: quietSince + stalledMs
+	} : {
+		status: "working",
+		since: turn.openedAt
+	};
+}
+//#endregion
+//#region src/data-layer/agent-events/turns.ts
+const MAX_ENDED$1 = 20;
+/** Something only an agent at work does, in the turn `id`. Returns true when that opened a turn. */
+function turnGoesOn(turn, id, at) {
+	if (turn.open && turn.id === id) return false;
+	const ended = turn.ended.find((e) => e.id === id);
+	if (ended && (ended.by === "interrupt" || at <= ended.at)) return false;
+	if (at < (turn.open ? turn.openedAt : turn.closedAt)) return false;
+	turn.id = id;
+	turn.open = true;
+	turn.openedAt = at;
+	return true;
+}
+/** The turn `id` ended. Returns false when it had ended already, or a newer turn is open. */
+function turnEnds(turn, id, at, by) {
+	const before = turn.ended.find((e) => e.id === id);
+	if (before && at <= before.at) return false;
+	if (before) Object.assign(before, {
+		at,
+		by
+	});
+	else turn.ended.push({
+		id,
+		at,
+		by
+	});
+	if (turn.ended.length > MAX_ENDED$1) turn.ended.splice(0, turn.ended.length - MAX_ENDED$1);
+	if (turn.open && turn.id !== id && at < turn.openedAt) return false;
+	if (!turn.open && at < turn.closedAt) return false;
+	turn.id = id;
+	turn.open = false;
+	turn.closedAt = at;
+	turn.closedBy = by;
+	return true;
+}
+//#endregion
+//#region src/data-layer/agent-events/take-event.ts
+/** Folds `event` into `state`, the session it names. With `goesOn`, a Stop doesn't end the turn: it is answered with something for the agent to do. */
+function takeEvent(state, event, config, machine, goesOn = false) {
+	const { at } = event;
+	const id = event.event === "SubagentStart" || event.event === "SubagentStop" ? event.data.agent_id : event.thread;
+	const agent = state.agents[id] ??= newAgent(id, at);
+	const lead = agent.id === state.id;
+	state.lastAt = Math.max(state.lastAt, at);
+	agent.firstAt = Math.min(agent.firstAt, at);
+	agent.lastAt = Math.max(agent.lastAt, at);
+	if (lead && event.event !== "SessionStart" && event.event !== "PostCompact") state.prompted = true;
+	switch (event.event) {
+		case "SessionStart":
+			if (event.data.source === "compact") agent.compacted = true;
+			else if (lead && !state.prompted) state.fromStart = event.data.source === "startup" || event.data.source === "clear";
+			if (lead) inFolder(state, event.data.cwd);
+			break;
+		case "UserPromptSubmit":
+			rememberPrompt(state.name, event.data.prompt);
+			if (lead) inFolder(state, event.data.cwd);
+			working(agent, event.data.turn_id, at);
+			break;
+		case "PreToolUse":
+			working(agent, event.data.turn_id, at);
+			toolCalled(state, agent, event.data, at, config, machine);
+			break;
+		case "PostToolUse":
+			if (startsAgent(event.data.tool_name)) spawnAnswered(state, event.data.tool_use_id, event.data.tool_response);
+			working(agent, event.data.turn_id, at);
+			break;
+		case "PostModelRequest":
+			addTokens(agent, event.data, at);
+			if (event.data.kind !== "foreground_compaction") working(agent, event.data.turn_id, at);
+			break;
+		case "SubagentStart":
+			agent.agentType = typeOf(event.data.agent_type);
+			working(agent, event.data.turn_id, at);
+			break;
+		case "SubagentStop":
+			agent.agentType = typeOf(event.data.agent_type);
+			agent.parent = parentOf(agent, event.data.transcript_path);
+			ended(agent, event.data, at, "stop");
+			break;
+		case "Stop":
+			if (lead) inFolder(state, event.data.cwd);
+			if (goesOn) working(agent, event.data.turn_id, at);
+			else ended(agent, event.data, at, "stop");
+			break;
+		case "Interrupt":
+			ended(agent, event.data, at, "interrupt");
+			break;
+		case "PostCompact": agent.compacted = true;
+	}
+}
+/**
+* Lets go of what no fact can show any more: the files and reply of an agent last heard of over `viewMs`
+* before the session's newest event. Its tokens stay, and it is whole again with its next turn.
+*/
+function forgetOutOfView(state, viewMs) {
+	for (const agent of Object.values(state.agents)) {
+		if (agent.id === state.id || state.lastAt - agent.lastAt <= viewMs) continue;
+		Object.assign(agent, {
+			edits: [],
+			reads: [],
+			answer: null,
+			lastCall: null
+		});
+	}
+}
+function inFolder(state, cwd) {
+	if (typeof cwd === "string" && cwd) state.folder = normalize(cwd);
+}
+function working(agent, turn, at) {
+	if (turnGoesOn(agent.turn, turn, at)) agent.lastCall = null;
+}
+function ended(agent, data, at, by) {
+	if (!turnEnds(agent.turn, data.turn_id, at, by)) return;
+	agent.lastCall = null;
+	const said = data.last_assistant_message;
+	if (typeof said !== "string" || !said.trim()) return;
+	agent.answer = {
+		text: said.length > 2e4 ? cutReport({
+			agent: agent.id,
+			at: "",
+			text: said
+		}).text : said,
+		at
+	};
+}
+function toolCalled(state, agent, call, at, config, machine) {
+	if (!firstTime(agent.calls, call.tool_use_id)) return;
+	if (startsAgent(call.tool_name)) spawnCalled(state, agent.id, call.tool_use_id, call.tool_input, at);
+	const cwd = call.cwd || state.folder;
+	if (!cwd) return;
+	const { writes, reads, doing } = toolFiles(call.tool_name, call.tool_input, cwd, config, machine);
+	const touch = (path) => ({
+		at,
+		cwd,
+		name: call.tool_name,
+		path
+	});
+	const since = at - config.touchedWindowMinutes * 6e4;
+	agent.edits = [...agent.edits.filter((t) => t.at >= since), ...writes.map(touch)];
+	agent.reads = [...agent.reads.filter((t) => t.at >= since), ...reads.map(touch)];
+	if (!agent.lastCall || at >= agent.lastCall.at) agent.lastCall = doing && {
+		...doing,
+		at
+	};
+	if (agent.id === state.id && call.tool_name === "apply_patch") state.edited = [...state.edited.filter((f) => !writes.includes(f)), ...writes].slice(-200);
+}
+const typeOf = (type) => typeof type === "string" && type && type !== "default" ? type : null;
+function parentOf(agent, transcript) {
+	const thread = threadOfTranscript(transcript);
+	return thread && thread !== agent.id ? thread : agent.parent;
+}
+//#endregion
+//#region src/data-layer/agent-events/sessions.ts
+function createAgentSessions(source, io, loadConfig) {
+	const states = /* @__PURE__ */ new Map();
+	const footers = /* @__PURE__ */ new Map();
+	const saved = savedStates(io.claudeDir, source, io.log);
+	const isWorkspace = createWorkspaceCheck(io);
+	const places = attributionCache();
+	const listeners = [];
+	const machine = {
+		windows: io.windows,
+		home: io.home,
+		isDir: io.isDirSync && ((p) => io.isDirSync(p))
+	};
+	const of = (session, at) => {
+		if (!isSessionName(session)) throw new Error(`"${session.slice(0, 80)}" is no ${source} session's id`);
+		let state = states.get(session);
+		if (!state) states.set(session, state = newSession(source, session, at));
+		return state;
+	};
+	const changed = (session) => {
+		for (const listener of listeners) listener(session);
+	};
+	return {
+		source,
+		async load() {
+			const { agentSessionKeepDays } = await loadConfig();
+			for (const state of await saved.load(agentSessionKeepDays, Date.now())) if (!states.has(state.id)) states.set(state.id, state);
+		},
+		async take(event, { goesOn = false } = {}) {
+			const config = await loadConfig();
+			const state = of(event.session, event.at);
+			takeEvent(state, event, config, machine, goesOn);
+			forgetOutOfView(state, viewMs(config));
+			changed(event.session);
+			await saved.save(state);
+		},
+		async footer(session, { name, contextWindow, used, at }) {
+			footers.set(session, Math.max(at, footers.get(session) ?? 0));
+			const state = of(session, at);
+			const shown = () => JSON.stringify([
+				state.name,
+				state.contextWindow,
+				state.used
+			]);
+			const before = shown();
+			nameSeen(state, name);
+			state.used = used;
+			if (contextWindow !== null && Number.isSafeInteger(contextWindow) && contextWindow > 0) state.contextWindow = contextWindow;
+			if (shown() === before) return;
+			changed(session);
+			await saved.save(state);
+		},
+		footerAt: (session) => footers.get(session) ?? null,
+		async read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null }) {
+			const none = (status = null) => ({
+				facts: null,
+				status,
+				errors: {
+					count: 0,
+					first: null
+				}
+			});
+			const state = states.get(sessionId);
+			if (!state?.prompted) return {
+				...none(),
+				unstarted: true
+			};
+			const home = await resolve(cwd);
+			const workspace = !home && await isWorkspace(cwd, now, config);
+			const where = home ?? (workspace ? {
+				toplevel: normalize(cwd),
+				commonDir: "",
+				branch: null
+			} : null);
+			if (!where) return none(`git could not place ${normalize(cwd)}`);
+			const place = createAttribution({
+				folder: cwd,
+				where: home,
+				resolve,
+				projectOf,
+				rootCommit,
+				stat: (p) => io.stat(p),
+				realpath: (p) => io.realpath ? io.realpath(p) : p,
+				cache: places,
+				now
+			});
+			return {
+				...none(),
+				facts: await sessionFacts(state, now, config, where, place),
+				workspace
+			};
+		},
+		state: (session) => states.get(session) ?? null,
+		async lead(session) {
+			const config = await loadConfig();
+			const state = states.get(session);
+			if (!state?.folder) return null;
+			const lead = leadOf(state);
+			return {
+				cwd: state.folder,
+				working: leadWorking(state, Date.now(), config),
+				compacted: lead.compacted,
+				context: lead.tokens?.context ?? 0,
+				lastActive: lead.lastAt
+			};
+		},
+		editedFiles: (session) => [...states.get(session)?.edited ?? []].reverse(),
+		hasTurns(session) {
+			const state = states.get(session);
+			return !state || state.prompted || state.used !== false;
+		},
+		folders: () => [...states.values()].flatMap((s) => s.folder && s.prompted ? [{
+			session: s.id,
+			cwd: s.folder,
+			at: s.lastAt
+		}] : []).sort((a, b) => b.at - a.at),
+		notes: (session) => states.get(session)?.notes ?? {
+			waiting: [],
+			queued: []
+		},
+		async keepNotes(session, notes) {
+			const state = states.get(session);
+			if (!state) return;
+			state.notes = notes;
+			await saved.save(state);
+		},
+		onChange: (listener) => void listeners.push(listener)
+	};
+}
+/** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
+function conflictNoteText(text, instructions, max) {
+	const note = text.length > max ? text.slice(0, max - 1) + "…" : text;
+	return instructions?.trim() ? `${note}\n\n${instructions.trim()}` : note;
+}
+//#endregion
+//#region src/runner/agent-notes.ts
+function createAgentNotes({ sessions, config, queue, nothingLeft, now = Date.now }) {
+	const going = /* @__PURE__ */ new Set();
+	const queueing = /* @__PURE__ */ new Set();
+	const notQueued = /* @__PURE__ */ new Set();
+	const waitingFor = (session, agent) => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id));
+	const keep = (session, change, queued = sessions.notes(session).queued) => sessions.keepNotes(session, {
+		waiting: sessions.notes(session).waiting.flatMap((n) => change(n) ?? []),
+		queued
+	});
+	const take = (session, agent) => {
+		const notes = waitingFor(session, agent);
+		const ids = new Set(notes.map((n) => n.id));
+		for (const id of ids) going.add(id);
+		return {
+			texts: notes.map((n) => n.text),
+			async shown(written) {
+				if (written && ids.size) await keep(session, (n) => ids.has(n.id) ? null : n);
+				for (const id of ids) going.delete(id);
+			}
+		};
+	};
+	const given = (session, agent) => {
+		const { texts, shown } = take(session, agent);
+		return texts.length ? {
+			context: texts.join("\n\n"),
+			shown
+		} : {};
+	};
+	async function wake(session) {
+		if (queueing.has(session)) return;
+		const { footerFreshSeconds } = await config();
+		const state = sessions.state(session);
+		const isAsked = waitingFor(session, session).filter((n) => n.asked === null && !notQueued.has(n.id));
+		if (!state || !isAsked.length || queueing.has(session)) return;
+		const { turn } = leadOf(state);
+		const seenAt = Math.max(state.lastAt, sessions.footerAt(session) ?? 0);
+		if (turn.open || turn.closedBy !== "stop" || now() - seenAt > footerFreshSeconds * 1e3) return;
+		queueing.add(session);
+		try {
+			const { line } = isAsked[0];
+			const ids = new Set(isAsked.map((n) => n.id));
+			const mark = (asked) => (n) => ids.has(n.id) ? {
+				...n,
+				asked
+			} : n;
+			await keep(session, mark("queued"), [...sessions.notes(session).queued.filter((l) => l !== line), line].slice(-20));
+			if (await queue(session, line)) return;
+			for (const id of ids) notQueued.add(id);
+			await keep(session, mark(null), sessions.notes(session).queued.filter((l) => l !== line));
+		} finally {
+			queueing.delete(session);
+		}
+	}
+	return {
+		async add(session, agent, { line, text }) {
+			const { waiting, queued } = sessions.notes(session);
+			if (waiting.some((n) => n.agent === agent && n.text === text)) return;
+			await sessions.keepNotes(session, {
+				waiting: [...waiting, {
+					id: randomUUID(),
+					agent,
+					line,
+					text,
+					at: now(),
+					asked: null
+				}],
+				queued
+			});
+			if (agent === session) await wake(session);
+		},
+		async answer(event) {
+			const { session, thread } = event;
+			const isLead = thread === session;
+			if (event.event === "PostToolUse") return given(session, thread);
+			if (event.event === "UserPromptSubmit" && isLead) {
+				const since = now() - (await config()).lightsOffHours * 36e5;
+				if (sessions.notes(session).waiting.some((n) => n.at < since)) await keep(session, (n) => n.at < since ? null : n);
+				const prompt = event.data.prompt.trim();
+				const { queued } = sessions.notes(session);
+				const isQueued = queued.includes(prompt);
+				if (isQueued) await keep(session, (n) => n, queued.filter((l) => l !== prompt));
+				const note = given(session, session);
+				return note.context || !isQueued ? note : { context: await nothingLeft() };
+			}
+			if (event.event === "Stop" && isLead && !event.data.stop_hook_active) {
+				const notes = waitingFor(session, session).filter((n) => n.asked === null);
+				if (!notes.length) return {};
+				const ids = new Set(notes.map((n) => n.id));
+				await keep(session, (n) => ids.has(n.id) ? {
+					...n,
+					asked: "held"
+				} : n);
+				return {
+					hold: notes[0].line,
+					shown: async (written) => {
+						if (!written) await keep(session, (n) => ids.has(n.id) ? {
+							...n,
+							asked: null
+						} : n);
+					}
+				};
+			}
+			return {};
+		},
+		take,
+		wake
+	};
+}
+//#endregion
+//#region src/runner/hook-fed-reporting.ts
+function watchHookFedSessions(o) {
+	const { sessions, now = Date.now, stopWaitMs = STOP_WAIT_MS } = o;
+	const seen = /* @__PURE__ */ new Map();
+	let timer = null;
+	let stopped = false;
+	/** Why the session isn't there any more; null while it is, or can't be told yet. */
+	const endedWhy = (id, s, { agentGoneSeconds, footerQuietSeconds }) => {
+		if (!s.connection) return now() - s.since > agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null;
+		const footerAt = sessions.footerAt(id);
+		if (footerAt === null || footerAt < s.since) return null;
+		const heardAt = Math.max(footerAt, sessions.state(id)?.lastAt ?? 0);
+		return now() - heardAt > footerQuietSeconds * 1e3 ? "its agent stopped showing it, and nothing has come from it since" : null;
+	};
+	const start = (id, s, cwd) => {
+		let stop = (_why) => {};
+		const closed = new Promise((resolve) => stop = resolve);
+		let wasStopped = false;
+		s.running = {
+			cwd,
+			stop: (why) => (wasStopped = true, stop(why)),
+			done: o.report({
+				sessionId: id,
+				cwd,
+				closed
+			}).then(() => {}, async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).then(() => {
+				s.running = null;
+				if (!wasStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
+				else look();
+			})
+		};
+	};
+	const consider = (id, limits) => {
+		const connection = o.connection(id);
+		let s = seen.get(id);
+		if (!s) {
+			if (!connection) return;
+			seen.set(id, s = {
+				connection,
+				since: now(),
+				running: null,
+				leftAt: null
+			});
+		} else if (s.connection !== connection) Object.assign(s, {
+			connection,
+			since: now()
+		});
+		const gone = endedWhy(id, s, limits);
+		if (gone) {
+			s.running?.stop(gone);
+			if (!s.running && !connection) seen.delete(id);
+			return;
+		}
+		const state = sessions.state(id);
+		if (!state?.prompted || !state.folder) return;
+		if (s.running) {
+			if (s.running.cwd !== state.folder) s.running.stop(`it works in ${state.folder} now, and is reported from there`);
+			return;
+		}
+		if (!connection || s.leftAt !== null && state.lastAt <= s.leftAt) return;
+		start(id, s, state.folder);
+	};
+	async function look() {
+		const limits = await o.config();
+		if (stopped) return;
+		for (const id of /* @__PURE__ */ new Set([...seen.keys(), ...sessions.folders().map((f) => f.session)])) consider(id, limits);
+	}
+	const next = async () => {
+		let seconds = 1;
+		try {
+			await look();
+			seconds = (await o.config()).streamSeconds;
+		} catch (err) {
+			o.log(`couldn't look for the sessions its agents' hooks tell of: ${String(err?.message ?? err)}`);
+		}
+		if (stopped) return;
+		timer = setTimeout(() => void next(), seconds * 1e3);
+		timer.unref?.();
+	};
+	next();
+	return {
+		heldOff: () => false,
+		reporting: () => [...seen].flatMap(([id, s]) => s.running ? [id] : []),
+		sessions: () => [...seen].flatMap(([session, s]) => s.running ? [{
+			session,
+			cwd: s.running.cwd
+		}] : []),
+		async end(id, why) {
+			const s = seen.get(id);
+			if (!s?.running) return;
+			s.leftAt = sessions.state(id)?.lastAt ?? now();
+			const { stop, done } = s.running;
+			stop(why);
+			await done;
+		},
+		look,
+		rehook: (id) => {
+			o.config().then((limits) => !stopped && consider(id, limits), () => {});
+		},
+		async stop() {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+			const running = [...seen.values()].flatMap((s) => s.running ?? []);
+			for (const r of running) r.stop("the runner stopped");
+			let timeout;
+			await Promise.race([Promise.all(running.map((r) => r.done)), new Promise((r) => timeout = setTimeout(r, stopWaitMs))]);
+			clearTimeout(timeout);
+		}
+	};
+}
+//#endregion
+//#region src/runner/agent-sessions.ts
+const NOTE_MAX = 1e3;
+/** What follows each conflict note, as prompts/conflict.md does for Claude Code: here Isoplan's check_conflict tool runs git (handoff/check-conflict.ts), since the agent's own shell may not reach the remote or write to the repo. */
+const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
+/** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
+const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
+/** What it is told when it comes to look and no note is left. */
+const NOTHING_LEFT_PROMPT = "prompts/note-nothing-left.md";
+function createAgentSessionsHere(o) {
+	const { source, sessions, config, log, report = reportSession } = o;
+	const connected = /* @__PURE__ */ new Set();
+	const statuses = /* @__PURE__ */ new Map();
+	const connection = (session) => {
+		const hooked = o.hooked(session);
+		return hooked?.source === source ? hooked : null;
+	};
+	const prompt = async (file) => (await fs$1.readFile(path.join(o.appDir, file), "utf8")).trim();
+	const notes = createAgentNotes({
+		sessions,
+		config,
+		queue: o.queue,
+		nothingLeft: () => prompt(NOTHING_LEFT_PROMPT)
+	});
+	const noted = async (session, message) => {
+		const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), void 0));
+		const agent = parseSessionId(message.agent);
+		if (!agent) return;
+		await notes.add(session, agent.id, {
+			line: fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) }),
+			text: conflictNoteText(message.text, instructions, NOTE_MAX)
+		});
+	};
+	const reporting = watchHookFedSessions({
+		sessions,
+		connection,
+		config,
+		patterns: o.patterns,
+		log,
+		async report({ sessionId, cwd, closed }) {
+			const said = sessionLog(o.claudeDir, sessionId);
+			said.say(`Isoplan reports this ${source} session, in ${cwd}`);
+			const last = /* @__PURE__ */ new Map();
+			statuses.set(sessionId, last);
+			const send = (line) => connection(sessionId)?.send(line);
+			try {
+				return await report({
+					sessionId,
+					cwd,
+					by: "hooks",
+					appDir: o.appDir,
+					env: connection(sessionId)?.env,
+					source: {
+						source,
+						read: sessions.read,
+						officeTakes: (server) => o.officeTakes(server, source)
+					},
+					isOff: async () => false,
+					emit(line) {
+						said.emit(line);
+						if (line.type === "conflict") return void noted(sessionId, line).catch((err) => said.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
+						if (line.type === "status") last.set(line.server, line);
+						send(line);
+						o.pairLinks.sent(sessionId, line, send);
+					},
+					closed,
+					shared: o.shared,
+					titled: (title) => o.titled(sessionId, title)
+				});
+			} catch (err) {
+				said.say(`stopping: something went wrong: ${errorText$1(err, await o.patterns().catch(() => null))}`);
+				throw err;
+			} finally {
+				o.pairLinks.ended(sessionId, send);
+				if (statuses.get(sessionId) === last) statuses.delete(sessionId);
+				await said.flushed();
+			}
+		}
+	});
+	sessions.onChange(reporting.rehook);
+	const has = (session) => connected.has(session) || sessions.state(session) !== null;
+	return {
+		reporting,
+		has,
+		async event(event) {
+			const answer = await notes.answer(event);
+			await sessions.take(event, { goesOn: answer.hold !== void 0 });
+			if (event.event === "Stop" && event.thread === event.session && !answer.hold) notes.wake(event.session).catch((err) => log(`couldn't wake session ${event.session}: ${err.message}`));
+			if (!answer.hold) return answer;
+			return {
+				...answer,
+				async shown(written) {
+					await answer.shown?.(written);
+					if (!written) await sessions.take(event);
+				}
+			};
+		},
+		async footer({ session, name, contextWindow, used, at }) {
+			await sessions.footer(session, {
+				name,
+				contextWindow,
+				used,
+				at: Math.min(at, Date.now())
+			});
+			if (sessions.notes(session).waiting.length) notes.wake(session).catch((err) => log(`couldn't wake session ${session}: ${err.message}`));
+			return {};
+		},
+		async notesFor(session, thread) {
+			const { texts, shown } = notes.take(session, thread);
+			return texts.length ? {
+				context: texts.join("\n\n"),
+				shown
+			} : {};
+		},
+		async about(session) {
+			return {
+				folder: sessions.state(session)?.folder ?? null,
+				editedFiles: sessions.editedFiles(session),
+				hasTurns: sessions.hasTurns(session),
+				officesTake: Object.fromEntries(officesOf(await config()).map(({ server }) => [server, o.officeTakes(server, source)]))
+			};
+		},
+		rehooked(session) {
+			const now = connection(session);
+			if (now) connected.add(session);
+			if (!has(session)) return false;
+			reporting.rehook(session);
+			for (const line of statuses.get(session)?.values() ?? []) now?.send(line);
+			return true;
+		}
+	};
+}
+//#endregion
+//#region src/runner/codex-queue.ts
+/** Whether `line` was stored for `session`. */
+const createCodexQueue = ({ codex, log, timeoutMs = 2e4 }) => async (session, line) => {
+	const found = await codex();
+	if (!found) return log(`couldn't tell the agent of session ${session} of a note now: it isn't known here where Codex is. It gets it with its next turn`), false;
+	const [program, ...before] = found.command;
+	return new Promise((resolve) => {
+		execFile(program, [
+			...before,
+			"queue",
+			"--thread",
+			session,
+			"--message",
+			line
+		], {
+			env: {
+				...process.env,
+				CODEX_HOME: found.home
+			},
+			windowsHide: true,
+			timeout: timeoutMs
+		}, (err, _stdout, stderr) => {
+			if (err) log(`couldn't tell the agent of session ${session} of a note now: ${stderr.trim().split("\n").at(-1) || err.message}. It gets it with its next turn`);
+			resolve(!err);
+		});
+	});
+};
+//#endregion
+//#region src/runner/joined-reporting.ts
+/** `isHookFed` says which a session is: by the agent its connection named, or what is known of it. */
+const joinReporting = (claudeCode, hookFed, isHookFed) => {
+	const of = (sessionId) => isHookFed(sessionId) ? hookFed : claudeCode;
+	return {
+		heldOff: (id) => of(id).heldOff(id),
+		reporting: () => [...claudeCode.reporting(), ...hookFed.reporting()],
+		sessions: () => [...claudeCode.sessions(), ...hookFed.sessions()],
+		end: (id, why, remove) => of(id).end(id, why, remove),
+		look: async () => void await Promise.all([claudeCode.look(), hookFed.look()]),
+		rehook: (id) => of(id).rehook(id),
+		stop: async () => void await Promise.all([claudeCode.stop(), hookFed.stop()])
+	};
+};
+//#endregion
 //#region src/handoff/connection.ts
 async function openSideLink(url, hello, timeoutMs) {
 	const ws = new WebSocket(url);
@@ -27517,6 +28930,42 @@ async function openSideLink(url, hello, timeoutMs) {
 		}
 	};
 }
+/** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
+const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
+/**
+* What a command is told when the office server refuses its hello for this machine's pairing.
+* `needsPairing` says where the link to pair it is in the coding agent the command runs in (agent-words.ts).
+*/
+const pairingRefused = (needsPairing) => ({
+	"not-paired": needsPairing,
+	"pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${needsPairing}`,
+	"forged-hello": "The office server says another paired machine reports this session, so it won't take this from here."
+});
+pairingRefused(NEEDS_PAIRING);
+nodeIo();
+//#endregion
+//#region src/handoff/offices-here.ts
+/**
+* Why nothing of this session may go to `office` yet, or null when it may: the office doesn't take
+* this coding agent's sessions, or that isn't known now, which is never read as a yes (HandoverCall.officeTakes).
+*/
+async function notTaken(call, office) {
+	const takes = await call.officeTakes(office.server);
+	if (takes) return null;
+	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
+}
+//#endregion
+//#region src/handoff/session-hello.ts
+const sessionHello = ({ source, session, account, project, token }) => ({
+	type: "hello",
+	v: 1,
+	source,
+	account,
+	machine: { name: os.hostname() },
+	session: sessionId(source, session),
+	project,
+	...token ? { token } : {}
+});
 //#endregion
 //#region src/ask/text.ts
 /** The longest the ask script waits in all, checks included, whatever runner.json says. */
@@ -27554,12 +29003,13 @@ const ANSWER_MS$2 = 2e4;
 const isAsked = (id) => (m) => m.type === "asked" && (id === null || m.question === id);
 /** The server refused the hello as `token-expired`: the caller renews the token and asks again, under the same key. */
 var TokenExpired = class extends Error {};
-/** What the agent is told when the office server won't let this session in (pairing, #23). */
-const REFUSED = {
-	"not-paired": "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
-	"pairing-ended": "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+/** What the agent is told when the office server won't let this session in (pairing, #23), in its own words for where the link to pair is. */
+const refusedIn = (words) => ({
+	"not-paired": words.askNotPaired,
+	"pairing-ended": words.askPairingEnded,
 	"forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here."
-};
+});
+refusedIn(CLAUDE_CODE_WORDS);
 /** What the agent is told when the server didn't confirm the ask: it may have been logged. */
 const UNCONFIRMED = "The office server didn't confirm the question in time. It may have been logged all the same, and if so its answer reaches you later as a note on one of your next tool results. Carry on without it, and don't ask it again.";
 /**
@@ -27567,7 +29017,7 @@ const UNCONFIRMED = "The office server didn't confirm the question in time. It m
 * `failed` when the question was refused or dropped; a question still queued, or one the server
 * didn't confirm, isn't a failure, as its answer may still come.
 */
-async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me } = {}) {
+async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me, words = CLAUDE_CODE_WORDS } = {}) {
 	const left = () => deadline - now();
 	link.send({
 		type: "ask-room",
@@ -27579,7 +29029,7 @@ async function askRoom(link, question, s, { key, deadline = Date.now() + MAX_WAI
 	if (!first) return { text: UNCONFIRMED };
 	if (first.type === "error") {
 		if (first.code === "token-expired") throw new TokenExpired(first.message);
-		const refused = REFUSED[first.code];
+		const refused = refusedIn(words)[first.code];
 		return {
 			text: refused ? `${refused} Carry on without the answer.` : `The earlier session can't be asked: ${first.message}`,
 			failed: true
@@ -27627,7 +29077,7 @@ async function askFromMachine(a) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 	const isoplanDir = path.join(claudeDir, "isoplan");
 	const io = nodeIo();
-	const { session, cwd, ack, ackReport, ackQuestion, ackMessage, ackEscalation, ackGate } = a;
+	const { source = "claude-code", session, cwd, ack, ackReport, ackQuestion, ackMessage, ackEscalation, ackGate } = a;
 	const key = a.key || void 0;
 	const acking = ack || ackReport || ackQuestion || ackMessage || ackEscalation || ackGate;
 	const question = acking ? "" : (a.question ?? "").trim();
@@ -27646,7 +29096,15 @@ async function askFromMachine(a) {
 	};
 	const settings = await loadSettings(io, path.join(a.appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
 	const config = await loadConfig(io, path.join(a.appDir, "config.json"), path.join(isoplanDir, "config.json"));
-	const found = await askIn(config, a.servers, session, cwd, claudeDir);
+	const words = agentWords(source);
+	const officeTakes = async (server) => source === "claude-code" || (a.officeTakes?.(server) ?? null);
+	const found = await askIn(config, a.servers, session, cwd, claudeDir, {
+		source,
+		notTaken: (office) => notTaken({
+			words,
+			officeTakes
+		}, office)
+	});
 	if (!found) return {
 		text: `The earlier session can't be asked: ${a.servers.join(", ")} isn't one of the office servers in config.json. Carry on without the answer.`,
 		failed: true
@@ -27662,7 +29120,7 @@ async function askFromMachine(a) {
 	try {
 		for (let tries = 0;; tries++) {
 			const token = await pairing.token();
-			const said = await hello(session, cwd, token, found.home, claudeJson, io);
+			const said = await hello(session, cwd, token, found.home, claudeJson, io, source);
 			const link = await openSideLink(server, said, CONNECT_MS);
 			try {
 				if (ack) {
@@ -27716,7 +29174,8 @@ async function askFromMachine(a) {
 				return await askRoom(link, question, settings, {
 					key,
 					deadline,
-					me: said.account.name || void 0
+					me: said.account.name || void 0,
+					words
 				});
 			} catch (err) {
 				if (!(err instanceof TokenExpired) || tries > 0) throw err;
@@ -27732,17 +29191,20 @@ async function askFromMachine(a) {
 /**
 * The office to ask in, of those `servers` names (askOffices), with the session's project there: the
 * first whose list takes the session's repo. Why none does, the last one's reason; null when none of
-* `servers` is in config.json.
+* `servers` is in config.json. `notTaken` says why an office can't be asked in from this session's
+* coding agent, or null.
 */
-async function askIn(config, servers, session, cwd, claudeDir) {
+async function askIn(config, servers, session, cwd, claudeDir, { source = "claude-code", notTaken = async () => null } = {}) {
 	const offices = askOffices(officesOf(config), servers, await takenOffice(claudeDir, session));
 	if (!offices.length) return null;
 	let found = { refused: "" };
 	for (const each of offices) {
-		found = each.plainRefused ? { refused: `config.json's server ${each.server} is plain ws:// to another machine.` } : await commandHome(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)), {
+		const without = each.plainRefused ? `config.json's server ${each.server} is plain ws:// to another machine.` : await notTaken(each);
+		found = without ? { refused: without } : await commandHome(cwd, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)), {
 			file: approvedPath(claudeDir, each.server),
 			server: each.server,
-			maxAgeMs: config.approvedMaxAgeMinutes * 6e4
+			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
+			source
 		});
 		if ("home" in found) return {
 			office: each,
@@ -27751,21 +29213,18 @@ async function askIn(config, servers, session, cwd, claudeDir) {
 	}
 	return found;
 }
-/** The session's hello, as its own link says it, with the machine's token when it has one. */
-async function hello(session, cwd, token, project, claudeJson, io) {
-	return {
-		type: "hello",
-		v: 1,
-		source: "claude-code",
+/** The session's hello, as its own link says it, with the machine's token when it has one. Another agent's session than Claude Code reports as the machine's own account, whichever folder it is in. */
+async function hello(session, cwd, token, project, claudeJson, io, source = "claude-code") {
+	return sessionHello({
+		source,
+		session,
 		account: await accountOf({
 			readText: readText$2,
 			run: io.run
-		}, claudeJson, cwd),
-		machine: { name: os.hostname() },
-		session: sessionId("claude-code", session),
+		}, claudeJson, source === "claude-code" ? cwd : os.homedir()),
 		project,
-		...token ? { token } : {}
-	};
+		token
+	});
 }
 /** This machine's pairing with `server`, found for the machine's Claude account as every lookup finds it (pairingKey): another login's entry does when that account has none. */
 async function machinePairing(office, allowPlainWs, claudeDir, claudeJson, io) {
@@ -40006,14 +41465,16 @@ const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESS
 const isReject = (m) => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 const isRemindLater = (m) => m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
 const isSettingsChange = (m) => m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
-/** What a change without its session's settings key is told: the band's person makes it there. */
-const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
+CLAUDE_CODE_WORDS.settingsByThePersonAlone;
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
 const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
 const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 const isAgentEvent = (m) => m.type === "agent-event" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread) && isAgentEventName(m.event) && typeof m.at === "number" && Number.isFinite(m.at) && !!m.data && typeof m.data === "object" && !Array.isArray(m.data);
+const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && typeof m.at === "number" && Number.isFinite(m.at);
+const isAgentNotes = (m) => m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
+const isAgentSession = (m) => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
 /** Writes a connection's one answer and ends it: whether the line went into the pipe. */
@@ -40220,7 +41681,7 @@ async function createPipeServer(o) {
 			text: `The change couldn't be made: ${String(err?.message ?? err)}`,
 			failed: true
 		})) : {
-			text: KEYS_ONLY_TEXT,
+			text: agentWords(hooked?.source ?? "claude-code").settingsByThePersonAlone,
 			failed: true
 		};
 		writeLine(socket, {
@@ -40229,14 +41690,18 @@ async function createPipeServer(o) {
 		});
 		socket.end();
 	};
-	const agentEvent = async (socket, { type: _type, v: _v, token: _token, ...event }, run) => {
-		const { shown, ...answered } = registered.get(event.session)?.source === event.source ? await run(event).catch((err) => (o.log(`couldn't take a ${event.event} of ${event.session}: ${String(err?.message ?? err)}`), {})) : { unregistered: true };
+	const forAgent = async (socket, from, what, run) => {
+		const { shown, ...answered } = registered.get(from.session)?.source === from.source ? await run().catch((err) => (o.log(`couldn't take a ${what} of ${from.session}: ${String(err?.message ?? err)}`), {})) : { unregistered: true };
 		const written = await writeLast(socket, {
 			type: "agent-answer",
 			...answered
 		});
 		await shown?.(written);
 	};
+	const agentEvent = (socket, { type: _type, v: _v, token: _token, ...event }, run) => forAgent(socket, event, event.event, () => run(event));
+	const agentFooter = (socket, { type: _type, v: _v, token: _token, ...read }, run) => forAgent(socket, read, "footer", () => run(read));
+	const agentNotes = (socket, { type: _type, v: _v, token: _token, ...asked }, run) => forAgent(socket, asked, "request for notes", () => run(asked));
+	const agentSession = (socket, asked, run) => forAgent(socket, asked, "question about the session", async () => ({ about: await run(asked.session) }));
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -40274,6 +41739,9 @@ async function createPipeServer(o) {
 			if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
 			if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
 			if (o.agentEvent && isAgentEvent(m)) return void agentEvent(socket, m, o.agentEvent);
+			if (o.agentFooter && isAgentFooter(m)) return void agentFooter(socket, m, o.agentFooter);
+			if (o.agentNotes && isAgentNotes(m)) return void agentNotes(socket, m, o.agentNotes);
+			if (o.agentSession && isAgentSession(m)) return void agentSession(socket, m, o.agentSession);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -40605,6 +42073,74 @@ async function closeProcess(close, records, o) {
 	return null;
 }
 //#endregion
+//#region src/runner/start-outside-caller.ts
+const DETACHED_PROCESS = 8;
+const WMI_MS = 2e4;
+const WMI_START = `$want = $input | ConvertFrom-Json
+$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = [string[]]$want.env }
+$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $want.command; CurrentDirectory = $want.cwd; ProcessStartupInformation = $startup }
+"started $($made.ReturnValue)"`;
+/** One argument of a Windows command line, quoted as Windows programs read it (CommandLineToArgvW): backslashes before a quote are doubled. */
+const windowsArgument = (arg) => arg && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
+const asciiJson = (value) => JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** Has Windows start `file args`; false when it wouldn't, or didn't say in time. */
+function startThroughWindows(file, args, cwd, env, powershell, waitMs) {
+	const want = {
+		command: [file, ...args].map(windowsArgument).join(" "),
+		cwd,
+		env: Object.entries(env).flatMap(([name, value]) => value === void 0 || name.startsWith("=") ? [] : [`${name}=${value}`])
+	};
+	return new Promise((resolve) => {
+		let said = "";
+		const shell = spawn(powershell, [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			WMI_START
+		], {
+			windowsHide: true,
+			stdio: [
+				"pipe",
+				"pipe",
+				"ignore"
+			],
+			timeout: waitMs
+		});
+		shell.on("error", () => resolve(false)).on("close", () => resolve(said.trim() === "started 0"));
+		shell.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
+		shell.stdin.on("error", () => {}).end(asciiJson(want) + "\n");
+	});
+}
+const startAsChild = (file, args, cwd, env) => spawn(file, args, {
+	cwd,
+	env,
+	detached: true,
+	stdio: "ignore",
+	windowsHide: true
+}).on("error", () => {}).unref();
+/** Starts `file args` in `cwd`, hidden, where the caller's end doesn't end it; settles once it has been started. */
+async function startProgramOutsideCaller(file, args, cwd, env, { platform = process.platform, powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), waitMs = WMI_MS } = {}) {
+	if (platform === "win32" && await startThroughWindows(file, args, cwd, env, powershell, waitMs)) return "outside";
+	startAsChild(file, args, cwd, env);
+	return "child";
+}
+//#endregion
+//#region src/runner/uninstalled-plugins.ts
+const LOOK_MS = 6e4;
+const startUninstall = (args, cwd) => startProgramOutsideCaller(machineNode(), args, cwd, process.env);
+/** Starts the background uninstall if an agent other than Claude Code no longer has the plugin, unless one is running or holding off. True when it did. */
+async function uninstallIfGone(place, start = startUninstall) {
+	if (!Object.entries(await agentStates(place)).some(([agent, state]) => agent !== "claude-code" && state === "uninstalled") || await isUninstalling(place.claudeDir)) return false;
+	await start([wakeScriptPath(place.claudeDir), "--uninstall"], place.claudeDir);
+	return true;
+}
+/** Looks every minute, for as long as the runner runs. */
+function watchForUninstalledPlugins(place, log) {
+	setInterval(() => {
+		uninstallIfGone(place).then((did) => did && log("a coding agent no longer has the Isoplan plugin: taking out what was set up for it"), (err) => log(`couldn't look at which coding agents have the Isoplan plugin: ${String(err?.message ?? err)}`));
+	}, LOOK_MS).unref();
+}
+//#endregion
 //#region src/runner/main.ts
 const LOG_CAP_BYTES = 262144;
 const CHECK_MS = 6e4;
@@ -40776,6 +42312,33 @@ async function worker() {
 		log
 	});
 	const sourcesOfficesTake = createSourcesOfficesTake({ log });
+	const titles = /* @__PURE__ */ new Map();
+	const codexSessions = createAgentSessions("codex", {
+		...io,
+		claudeDir,
+		windows: process.platform === "win32",
+		log
+	}, config);
+	await codexSessions.load().catch((err) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
+	let codexConnection = (_session) => null;
+	const codex = createAgentSessionsHere({
+		source: "codex",
+		sessions: codexSessions,
+		claudeDir,
+		appDir,
+		config,
+		hooked: (session) => codexConnection(session),
+		officeTakes: sourcesOfficesTake.takes,
+		queue: createCodexQueue({
+			codex: () => readCodexRecord(claudeDir),
+			log
+		}),
+		shared,
+		pairLinks,
+		titled: (session, title) => void titles.set(session, title),
+		patterns: errorPatterns,
+		log
+	});
 	const sharing = await openSessionSharing({
 		remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
 		hooked: () => (pipe?.all() ?? []).map((h) => ({
@@ -40799,6 +42362,7 @@ async function worker() {
 		dir: path.join(isoplanDir, "runner", "takes"),
 		isWaiting: (code) => sharing.isWaiting(code),
 		hasTurns: async (session, cwd) => {
+			if (codex.has(session)) return codexSessions.hasTurns(session);
 			const file = await transcriptOf(claudeDir, cwd, session);
 			return file !== null && await transcriptHasTurns(file);
 		},
@@ -40812,16 +42376,21 @@ async function worker() {
 	const pipe = await createPipeServer({
 		claudeDir,
 		log,
-		onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
-		ask: (request) => request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
-			...request,
-			appDir,
-			scan: scanText
-		})) : askFromMachine({
-			...request,
-			appDir,
-			scan: scanText
-		}),
+		onChange: (session) => (builderToolsOffered.rehooked(session), codex.rehooked(session) || rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+		ask: (request) => {
+			const source = pipe?.hooked(request.session)?.source ?? "claude-code";
+			return request.ack && expertQuestionsOnceStarted?.holds(request.ack) ? expertQuestionsOnceStarted.ack(request.session, request.ack) : request.lead || request.reply !== void 0 || request.message ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({
+				...request,
+				appDir,
+				scan: scanText
+			})) : askFromMachine({
+				...request,
+				source,
+				appDir,
+				scan: scanText,
+				officeTakes: (server) => sourcesOfficesTake.takes(server, source)
+			});
+		},
 		askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? {
 			text: expertText("EXPERT_RUNNER_UNREACHABLE", {
 				expert: request.expert,
@@ -40862,6 +42431,10 @@ async function worker() {
 				failed: true
 			} : { text: told.text };
 		},
+		agentEvent: codex.event,
+		agentFooter: codex.footer,
+		agentNotes: ({ session, thread }) => codex.notesFor(session, thread),
+		agentSession: codex.about,
 		notices: (session, cwd) => sharing.notices(session, cwd),
 		take: async (session, code) => {
 			const r = await takeInSession(session, code);
@@ -40893,7 +42466,7 @@ async function worker() {
 				account: account.id,
 				legacy: !!office.legacy
 			}, log);
-			const done = await changeAt(office.server, pairing, request.change);
+			const done = await changeAt(office.server, pairing, request.change, void 0, agentWords(pipe?.hooked(request.session)?.source ?? "claude-code"));
 			log(`settings change at ${office.server} (${request.change.op}) from the band of ${request.session}${done.failed ? ` failed: ${done.text}` : ""}`);
 			return done;
 		},
@@ -40902,14 +42475,14 @@ async function worker() {
 			failed: true
 		}
 	}).catch((err) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
-	const titles = /* @__PURE__ */ new Map();
+	codexConnection = (session) => pipe?.hooked(session) ?? null;
 	const expertsDir = path.join(isoplanDir, "experts");
 	let experts = null;
 	const employeesDir = path.join(isoplanDir, "employees");
 	let employees = null;
 	let jobsStartedByHandOnceStarted = null;
 	let employeeCreationSuggestionsOnceStarted = null;
-	const reporting = watchSessions({
+	const claudeCodeReporting = watchSessions({
 		claudeDir,
 		io,
 		config,
@@ -40988,7 +42561,8 @@ async function worker() {
 			}
 		}
 	});
-	rehook = reporting.rehook;
+	const reporting = joinReporting(claudeCodeReporting, codex.reporting, codex.has);
+	rehook = claudeCodeReporting.rehook;
 	const registry = createRegistry({
 		file: registryPath(claudeDir),
 		log
@@ -41070,6 +42644,7 @@ async function worker() {
 	});
 	await claude.check().catch((err) => log(`couldn't check for Claude Code here: ${err.message}`));
 	setInterval(() => void checkDesktop().then(() => claude.check()).catch(() => {}), DESKTOP_CHECK_MS).unref();
+	watchForUninstalledPlugins(paths, log);
 	const names = askingRemoteNames(claudeDir);
 	const gitCacheMs = first.gitCacheSeconds * 1e3;
 	const homeIo = machineHomeIo(first.workspaceRepos, names, os.hostname(), false, gitCacheMs);
@@ -41114,6 +42689,10 @@ async function worker() {
 			for (const r of registry.list()) if (r.kind === "driven" && r.folder) seen.push({
 				folder: r.folder,
 				at: Date.parse(r.lastActivity) || 0
+			});
+			for (const s of codexSessions.folders()) if (s.at >= since) seen.push({
+				folder: s.cwd,
+				at: s.at
 			});
 			const repos = await repoFolders(seen, {
 				claudeDir,
@@ -41753,7 +43332,10 @@ async function worker() {
 		},
 		paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
 		idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && builderEmployeeRuns.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
-		lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
+		lit: async () => {
+			const since = Date.now() - askableMs(await config().catch(() => first));
+			return (codexSessions.folders()[0]?.at ?? 0) >= since || anyRoomSince(io, path.join(claudeDir, "projects"), since);
+		},
 		keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
 		gone: new Promise((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume()),
 		log,

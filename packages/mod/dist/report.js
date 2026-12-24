@@ -10958,6 +10958,44 @@ function readLines(socket, onLine, maxBytes = 1 << 20) {
 const writeLine = (socket, value) => {
 	if (!socket.destroyed && socket.writable) socket.write(JSON.stringify(value) + "\n");
 };
+//#endregion
+//#region src/agent-words.ts
+const CLAUDE_CODE_WORDS = {
+	name: "Claude Code",
+	connectButton: "Connect Claude Code",
+	connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+	approveHooks: null,
+	connectCommand: "/isoplan:connect",
+	handoverCommand: "/isoplan:handover",
+	settingsCommand: "/isoplan:settings",
+	peopleCommand: "/isoplan:people",
+	reposCommand: "/isoplan:repos",
+	takeCommand: (code) => `/isoplan:take ${code}`,
+	menuPlace: "in the Isoplan band above the prompt",
+	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+	reload: "type /reload-plugins",
+	runner: "Isoplan's runner",
+	installRunner: "run the plugin's install script",
+	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+	handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+	receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+	receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+	receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+	ownNewSession: "a new Claude Code session of this same person's",
+	askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+	editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+};
+//#endregion
+//#region src/ask/ask.ts
+/** What the agent is told when the office server won't let this session in (pairing, #23), in its own words for where the link to pair is. */
+const refusedIn = (words) => ({
+	"not-paired": words.askNotPaired,
+	"pairing-ended": words.askPairingEnded,
+	"forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here."
+});
+refusedIn(CLAUDE_CODE_WORDS);
 [
 	"Report your task to your lead, once, when you are done or can't go on. It ends your attempt at the task: you can send nothing more for it.",
 	"- outcome: succeeded only when the task is done; failed otherwise. Never hide a failure in the prose.",
