@@ -106,7 +106,10 @@ function removals() {
   return { changes, remove, stopped };
 }
 
-const installedAgain = (agent: Source) => `stopped: ${agentWords(agent).name} lists the plugin as installed again`;
+// An agent a newer copy of the plugin recorded, which this one doesn't know, goes by its record's name.
+const nameOf = (agent: Source) => (agentWords(agent) as { name: string } | undefined)?.name ?? agent;
+
+const installedAgain = (agent: Source) => `stopped: ${nameOf(agent)} lists the plugin as installed again`;
 
 /** Takes Isoplan out for one agent: its own part alone while another still has the plugin, else everything. */
 export async function uninstall(paths: Place & SettingsPlace, options: UninstallOptions = {}): Promise<Uninstalled> {
@@ -158,11 +161,11 @@ async function leave(paths: Place & SettingsPlace, agent: Source, { optOut = fal
   } else {
     const setUp = (await otherAgents(claudeDir))[agent];
     if (setUp) changes.push(...((await ownParts[agent]?.(setUp)) ?? []));
-    if (await underInstallLock(claudeDir, () => recordAgent(claudeDir, agent, null))) changes.push(`took ${agentWords(agent).name} out of ${agentsSetUpPath(claudeDir)}`);
+    if (await underInstallLock(claudeDir, () => recordAgent(claudeDir, agent, null))) changes.push(`took ${nameOf(agent)} out of ${agentsSetUpPath(claudeDir)}`);
   }
   await remove(uninstallLogPath(claudeDir));
   await remove(uninstallLockPath(claudeDir));
-  const names = (await agentsWithPluginOn(paths)).map((other) => agentWords(other).name).join(" and ");
+  const names = (await agentsWithPluginOn(paths)).map(nameOf).join(" and ");
   changes.push(`kept the runner, the pairing and the rest of what the agents share${names ? `, which ${names} still uses` : ""}`);
   return { changes, isDone: true };
 }
