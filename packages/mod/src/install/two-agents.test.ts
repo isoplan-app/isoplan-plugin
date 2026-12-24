@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { agentSessionsDir } from "../data-layer/agent-events/saved-state.js";
+import { writeCodexRecord } from "../runner/codex-record.js";
 import { agentsWithPluginOn, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
 import { installWake, wakeCommand, wakeScriptPath } from "./install.js";
 import { computer } from "./two-agents-fixture.js";
@@ -18,12 +20,16 @@ async function both() {
   await c.codex.start("0.31.0");
   c.write(path.join(c.isoplan, "pairing.json"), "{}");
   c.write(path.join(c.isoplan, "config.json"), "{}");
+  // What is known of Codex's sessions, and where Codex is, which are Codex's part alone.
+  c.write(path.join(agentSessionsDir(c.claudeDir, "codex"), "s1.json"), "{}");
+  await writeCodexRecord(c.claudeDir, { command: [process.execPath], home: c.codexHome });
   const settings = () => JSON.parse(fs.readFileSync(c.paths.settings, "utf8")) as typeof person;
   const inBackground = (options: Pick<UninstallOptions, "ownParts"> = {}) => uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ...options });
   return { ...c, settings, inBackground };
 }
 
-const SHARED = ["agents-set-up.json", "config.json", "pairing.json", "runner", "wake.json", "wake.mjs"];
+const OF_CODEX = ["agent-sessions", "agents-set-up.json", "codex.json"];
+const BOTH = [...OF_CODEX, "config.json", "pairing.json", "runner", "wake.json", "wake.mjs"].sort();
 
 test("only Codex: the machine's files and its runner, and nothing of Claude Code's", async () => {
   const c = computer();
@@ -55,7 +61,7 @@ test("Codex's start never reads or writes a settings.json that is there, broken 
 
 test("Claude Code beside Codex: each start keeps the other's record, and Claude Code's part is as it is alone", async () => {
   const c = await both();
-  expect(c.files()).toEqual([...SHARED]);
+  expect(c.files()).toEqual(BOTH);
   expect(c.wake().dataLayer).toContain("data-layer.js");
   expect(await agentsWithPluginOn(c.paths)).toEqual(["claude-code", "codex"]);
   const alone = computer();
@@ -74,7 +80,7 @@ test("Claude Code's plugin goes first: only its own part does, and Codex goes on
   c.claude.uninstall();
   await c.inBackground();
   expect(c.settings()).toEqual(person);
-  expect(c.files()).toEqual([...SHARED]);
+  expect(c.files()).toEqual(BOTH);
   expect(Object.keys(c.wake())).toEqual(["runner"]);
   expect(c.isRunning()).toBe(true);
   expect(await recordedState(c.paths)).toBe("disabled");
@@ -96,7 +102,7 @@ test("Codex's plugin goes first: its own part does, Claude Code's stays as it wa
   const gone: unknown[] = [];
   await c.inBackground({ ownParts: { codex: async (it) => (gone.push(it), []) } });
   expect(gone).toEqual([setUp]);
-  expect(c.files()).toEqual(SHARED.filter((name) => name !== "agents-set-up.json"));
+  expect(c.files()).toEqual(BOTH.filter((name) => !OF_CODEX.includes(name)));
   expect(c.wake()).toEqual(wake);
   expect(fs.readFileSync(c.paths.settings, "utf8")).toBe(hooks);
   expect(c.isRunning()).toBe(true);
@@ -125,7 +131,7 @@ test("an agent's own part that can't be taken out leaves the rest, for the next 
   c.claude.uninstall();
   c.codex.uninstall();
   await c.inBackground({ ownParts: { codex: () => Promise.reject(new Error("hooks.json isn't valid JSON")) } });
-  expect(c.files()).toEqual([...SHARED, "uninstall.json", "uninstall.log"].sort());
+  expect(c.files()).toEqual([...BOTH, "uninstall.json", "uninstall.log"].sort());
   expect(c.isRunning()).toBe(true);
   expect(fs.readFileSync(path.join(c.isoplan, "uninstall.log"), "utf8")).toContain("hooks.json isn't valid JSON");
 });
@@ -143,7 +149,7 @@ test("opted out of Claude Code beside Codex: Claude Code's sessions stay out, wh
   expect(await c.claude.start("0.31.0")).toBe("not-installed");
   expect(c.settings()).toEqual(person);
   expect(await c.codex.start("0.31.0")).toBe("running");
-  expect(c.files()).toEqual([...SHARED]);
+  expect(c.files()).toEqual(BOTH);
   // A newer version of Codex's plugin keeps the opt-out as it records the runner, and so does its uninstall.
   c.codex.install("0.32.0");
   expect(await c.codex.start("0.32.0")).toBe("started");

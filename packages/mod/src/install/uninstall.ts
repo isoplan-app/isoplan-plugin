@@ -2,9 +2,10 @@
 //
 // What an agent has of its own goes when its plugin does: Claude Code's wake hooks, the auto-update
 // the plugin turned on in settings.json and the record of the `claude` binary; another agent's by
-// `ownParts`, which its installer gives. What the agents share (the runner and its copy, the desktop
-// app, the pairing, the link handler, the login item and everything else under <claude dir>/isoplan)
-// stays while any other agent still has the plugin (agents-set-up.ts), and goes with the last one.
+// `ownParts`, which its installer gives, with what its hooks told the runner of its sessions. What the
+// agents share (the runner and its copy, the desktop app, the pairing, the link handler, the login
+// item and everything else under <claude dir>/isoplan) stays while any other agent still has the
+// plugin (agents-set-up.ts), and goes with the last one.
 //
 // The last uninstall takes out everything install and the plugin put in place: the running runner (the
 // desktop app, app.ts, when it is the runner, and its folder), the plugin's files under
@@ -28,8 +29,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Source } from "@isoplan/protocol/session-id";
 import { agentWords } from "../agent-words.js";
+import { agentSessionsDir } from "../data-layer/agent-events/saved-state.js";
 import { loadConfig } from "../data-layer/config.js";
 import { nodeIo } from "../data-layer/io.js";
+import { codexRecordPath } from "../runner/codex-record.js";
 import { recordedAppDir } from "../runner/start.js";
 import { alive, holdOff, releaseLock, takeLock } from "../wake/lock.js";
 import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
@@ -56,10 +59,11 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // check's record and lock (src/update), the locks of a link handler's or login item's registration
 // that was killed part way (link-handler.lock, login-item.lock) and an install's (install.lock), the launchers and tasks of starts
 // outside the floor (starts/), owner messages waiting for their session (messages/), GitHub repos'
-// current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/), and
-// the mark that the headless commands were introduced (introduced.json).
+// current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/),
+// the mark that the headless commands were introduced (introduced.json), what the other coding agents'
+// hooks told of their sessions (agent-sessions/), and where Codex is (codex.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json", "agent-sessions", "codex.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
 const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json"];
 
@@ -161,6 +165,10 @@ async function leave(paths: Place & SettingsPlace, agent: Source, { optOut = fal
   } else {
     const setUp = (await otherAgents(claudeDir))[agent];
     if (setUp) changes.push(...((await ownParts[agent]?.(setUp)) ?? []));
+    const told = agentSessionsDir(claudeDir, agent);
+    await remove(told);
+    await fs.rmdir(path.dirname(told)).catch(() => {}); // unless another agent's are in it
+    if (agent === "codex") await remove(codexRecordPath(claudeDir));
     if (await underInstallLock(claudeDir, () => recordAgent(claudeDir, agent, null))) changes.push(`took ${nameOf(agent)} out of ${agentsSetUpPath(claudeDir)}`);
   }
   await remove(uninstallLogPath(claudeDir));

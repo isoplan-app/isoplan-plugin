@@ -2,9 +2,9 @@
 // Isoplan's MCP server writes it, since Codex started that and it knows; the runner reads it to queue a
 // line in a session (codex-queue.ts) and to ask one a question, with the same Codex the person uses.
 
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { writeIfChanged } from "../install/whole-file.js";
 
 export interface CodexRecord {
   /**
@@ -30,12 +30,4 @@ export async function readCodexRecord(claudeDir: string): Promise<CodexRecord | 
 }
 
 /** Writes it whole, when it says something else. */
-export async function writeCodexRecord(claudeDir: string, record: CodexRecord): Promise<void> {
-  const file = codexRecordPath(claudeDir);
-  const text = JSON.stringify({ command: record.command, home: record.home }) + "\n";
-  if ((await fs.readFile(file, "utf8").catch(() => null)) === text) return;
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  await fs.writeFile(temp, text);
-  await fs.rename(temp, file);
-}
+export const writeCodexRecord = async (claudeDir: string, { command, home }: CodexRecord): Promise<void> => void (await writeIfChanged(codexRecordPath(claudeDir), JSON.stringify({ command, home }) + "\n"));
