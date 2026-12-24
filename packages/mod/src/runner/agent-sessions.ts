@@ -12,11 +12,11 @@ import type { ConflictMessage } from "@isoplan/protocol";
 import { parseSessionId, type Source } from "@isoplan/protocol/session-id";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
-import type { Config } from "../data-layer/config.js";
+import { officesOf, type Config } from "../data-layer/config.js";
 import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
-import { CONFLICT_PROMPT, conflictNoteText } from "../hooks/conflict-notice.js";
+import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, StatusLine } from "../lines.js";
-import type { AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
+import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
@@ -27,6 +27,8 @@ import { errorText, type Pattern } from "./scan.js";
 
 // The office's own words in a note, cut as they are for Claude Code (hooks/register.ts).
 const NOTE_MAX = 1000;
+/** What follows each conflict note, as prompts/conflict.md does for Claude Code: here Isoplan's check_conflict tool runs git (handoff/check-conflict.ts), since the agent's own shell may not reach the remote or write to the repo. */
+export const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
 /** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
 export const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
 /** What it is told when it comes to look and no note is left. */
@@ -63,6 +65,8 @@ export interface AgentSessionsHere {
   footer(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
   /** The notes that wait for an agent of a session, for the tool it asks for them with. */
   notesFor(session: string, thread: string): Promise<AgentAnswerToGive>;
+  /** What is known of a session, for the tools its agent hands over with. */
+  about(session: string): Promise<AboutAgentSession>;
   /** A session's connection changed or went. Returns whether the session is this agent's. */
   rehooked(session: string): boolean;
 }
@@ -81,7 +85,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   const notes = createAgentNotes({ sessions, config, queue: o.queue, nothingLeft: () => prompt(NOTHING_LEFT_PROMPT) });
 
   const noted = async (session: string, message: ConflictMessage) => {
-    const instructions = await prompt(CONFLICT_PROMPT).catch((err: Error) => (log(`${CONFLICT_PROMPT} couldn't be read: ${err.message}`), undefined));
+    const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
     const agent = parseSessionId(message.agent);
     if (!agent) return;
     await notes.add(session, agent.id, {
@@ -163,6 +167,14 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     async notesFor(session, thread) {
       const { texts, shown } = notes.take(session, thread);
       return texts.length ? { context: texts.join("\n\n"), shown } : {};
+    },
+    async about(session) {
+      return {
+        folder: sessions.state(session)?.folder ?? null,
+        editedFiles: sessions.editedFiles(session),
+        hasTurns: sessions.hasTurns(session),
+        officesTake: Object.fromEntries(officesOf(await config()).map(({ server }) => [server, o.officeTakes(server, source)])),
+      };
     },
     rehooked(session) {
       const now = connection(session);

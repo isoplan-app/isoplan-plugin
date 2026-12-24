@@ -43,7 +43,8 @@
 // registered now as that same agent's, by a runner given `agentEvent`. It is no proof that a person
 // did anything, as the agent runs commands with the same token: what only a person may do needs, with
 // the event, something the agent never sees. What the agent shows at a session's footer
-// (`agent-footer`), and its asking for the notes that wait for it (`agent-notes`), are taken the same way.
+// (`agent-footer`), its asking for the notes that wait for it (`agent-notes`), and what its tools ask
+// about its session (`agent-session`), are taken the same way.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -51,13 +52,14 @@
 import { timingSafeEqual } from "node:crypto";
 import net, { type Socket } from "node:net";
 import { SOURCES, type Source } from "@isoplan/protocol/session-id";
+import { agentWords, CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { expertText } from "../ask/expert-text.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
 import { isAgentEventName, type AgentEvent } from "../data-layer/agent-events/event.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type AgentAnswerToGive, type ExpertTold, type PipeAgentAnswer, type PipeAgentEvent, type PipeAgentFooter, type PipeAgentNotes, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type AboutAgentSession, type AgentAnswerToGive, type ExpertTold, type PipeAgentAnswer, type PipeAgentEvent, type PipeAgentFooter, type PipeAgentNotes, type PipeAgentSession, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
@@ -113,6 +115,8 @@ export interface PipeServerOptions {
   agentFooter?(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
   /** The notes that wait for the agent `thread` of `session`. */
   agentNotes?(asked: Omit<PipeAgentNotes, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** What is known of `session`, for the tools its agent hands over with. */
+  agentSession?(session: string): Promise<AboutAgentSession>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -163,8 +167,8 @@ const isRemindLater = (m: Partial<PipeRemindLater>): m is PipeRemindLater =>
 const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChange =>
   m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
 
-/** What a change without its session's settings key is told: the band's person makes it there. */
-export const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
+/** What a change without its session's settings key is told in Claude Code: the band's person makes it there. */
+export const KEYS_ONLY_TEXT = CLAUDE_CODE_WORDS.settingsByThePersonAlone;
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
@@ -232,6 +236,8 @@ const isAgentFooter = (m: { [K in keyof PipeAgentFooter]?: unknown }): m is Pipe
 
 const isAgentNotes = (m: { [K in keyof PipeAgentNotes]?: unknown }): m is PipeAgentNotes =>
   m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
+
+const isAgentSession = (m: { [K in keyof PipeAgentSession]?: unknown }): m is PipeAgentSession => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);
 
 const isWake = (m: Partial<PipeWake>): m is PipeWake => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 
@@ -392,15 +398,15 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     const given = Buffer.from(request.key);
     const keyed = !!held && held.length === given.length && timingSafeEqual(held, given);
     o.log(`${request.session} asks to change settings at ${request.server} (${request.change.op})${keyed ? "" : ", without its band's key: refused"}`);
-    const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: KEYS_ONLY_TEXT, failed: true };
+    const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: agentWords(hooked?.source ?? "claude-code").settingsByThePersonAlone, failed: true };
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };
 
   // Answers a coding agent with what `run` gives, when its session is registered as that agent's.
-  const forAgent = async (socket: Socket, from: { session: string; source: Source }, what: string, run: () => Promise<AgentAnswerToGive>) => {
+  const forAgent = async (socket: Socket, from: { session: string; source: Source }, what: string, run: () => Promise<AgentAnswerToGive & Pick<PipeAgentAnswer, "about">>) => {
     const isRegistered = registered.get(from.session)?.source === from.source;
-    const { shown, ...answered }: AgentAnswerToGive & Pick<PipeAgentAnswer, "unregistered"> = isRegistered
+    const { shown, ...answered }: AgentAnswerToGive & Pick<PipeAgentAnswer, "about" | "unregistered"> = isRegistered
       ? await run().catch((err: unknown) => (o.log(`couldn't take a ${what} of ${from.session}: ${String((err as Error)?.message ?? err)}`), {}))
       : { unregistered: true };
     const written = await writeLast(socket, { type: "agent-answer", ...answered } satisfies PipeAgentAnswer);
@@ -409,6 +415,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
   const agentEvent = (socket: Socket, { type: _type, v: _v, token: _token, ...event }: PipeAgentEvent, run: NonNullable<PipeServerOptions["agentEvent"]>) => forAgent(socket, event, event.event, () => run(event));
   const agentFooter = (socket: Socket, { type: _type, v: _v, token: _token, ...read }: PipeAgentFooter, run: NonNullable<PipeServerOptions["agentFooter"]>) => forAgent(socket, read, "footer", () => run(read));
   const agentNotes = (socket: Socket, { type: _type, v: _v, token: _token, ...asked }: PipeAgentNotes, run: NonNullable<PipeServerOptions["agentNotes"]>) => forAgent(socket, asked, "request for notes", () => run(asked));
+  const agentSession = (socket: Socket, asked: PipeAgentSession, run: NonNullable<PipeServerOptions["agentSession"]>) => forAgent(socket, asked, "question about the session", async () => ({ about: await run(asked.session) }));
 
   const close = async (socket: Socket, request: PipeClose) => {
     const closed = o.close ? await o.close(request.close, request.remove === true).catch((err: unknown) => (o.log(`couldn't close ${request.close}: ${String((err as Error)?.message ?? err)}`), false)) : false;
@@ -445,6 +452,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.agentEvent && isAgentEvent(m)) return void agentEvent(socket, m, o.agentEvent);
       if (o.agentFooter && isAgentFooter(m)) return void agentFooter(socket, m, o.agentFooter);
       if (o.agentNotes && isAgentNotes(m)) return void agentNotes(socket, m, o.agentNotes);
+      if (o.agentSession && isAgentSession(m)) return void agentSession(socket, m, o.agentSession);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

@@ -15,7 +15,7 @@ import { by } from "../data-layer/agent-events/sessions-fixture.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import { modDir } from "../data-layer/fixture.js";
 import { computerWithRepo, type Message } from "../data-layer/hook-fed-fixture.js";
-import { openPipe, pipeInfoPath, readPipeInfo, writeLine, type PipeInfo } from "../pipe/pipe.js";
+import { openPipe, pipeInfoPath, readPipeInfo, writeLine, type AboutAgentSession, type PipeInfo } from "../pipe/pipe.js";
 import { writeCodexRecord } from "./codex-record.js";
 
 const closing: (() => Promise<unknown>)[] = [];
@@ -107,6 +107,11 @@ test("runner worker: a Codex session goes to the office that takes them, and not
   const usage = () => takes.sent.flatMap((m) => [m.facts, m.upsert] as { agents?: { usage?: { input: number } }[] }[]).flatMap((f) => f?.agents ?? []).flatMap((a) => a.usage?.input ?? []);
   await expect.poll(usage, { timeout: 30000 }).toContain(500);
   await expect.poll(() => JSON.stringify(takes.sent), { timeout: 10000 }).toContain('"name":"cart.ts"');
+  // What Isoplan's tools in the session go by to hand it over, and which office they may talk to.
+  const about = async () => ((await w.say({ type: "agent-session", source: "codex", session: "s1" })) as unknown as [{ about: AboutAgentSession }])[0].about;
+  await expect.poll(async () => (await about()).officesTake, { timeout: 10000 }).toEqual({ [takes.url]: true, [before.url]: false });
+  const { folder, editedFiles, hasTurns } = await about();
+  expect([path.relative(repo, folder!), editedFiles.map((f) => path.relative(repo, f)), hasTurns]).toEqual(["", ["cart.ts"], true]);
 
   await w.say({ type: "agent-footer", source: "codex", session: "s1", name: "the person's own words", contextWindow: 258400, used: true, at: Date.now() });
   takes.say({ type: "conflict", v, agent: "codex:s1:lead", file: "cart.ts", text: "Possible conflict: cart.ts was also edited 1m ago by Kim" });

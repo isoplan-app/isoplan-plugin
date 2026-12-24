@@ -272,6 +272,30 @@ export interface PipeAgentNotes {
   thread: string;
 }
 
+/**
+ * What Isoplan's tools in a coding agent ask before they hand its session over, take into it or ask for
+ * it, sent as an `agent-event` is: the answer's `about` is what the runner knows of the session. The MCP
+ * server that runs the tool may be new since the session's last event, so it keeps none of this itself.
+ */
+export interface PipeAgentSession {
+  type: "agent-session";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+}
+
+export interface AboutAgentSession {
+  /** The session's own folder; null until an event of it named one. */
+  folder: string | null;
+  /** The files its lead changed, absolute, newest first: a handover is made from the checkout they are in (handoff/worked-in.ts). */
+  editedFiles: string[];
+  /** Whether a prompt of it has gone to the model; true too when that isn't known. */
+  hasTurns: boolean;
+  /** Each office's data-layer address, and whether it takes this agent's sessions: null while that isn't known, when nothing may be sent to it either (runner/sources-offices-take.ts). */
+  officesTake: Record<string, boolean | null>;
+}
+
 /** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
 export interface AgentAnswer {
   /** Text for the agent alone, added to what it reads next. */
@@ -282,9 +306,11 @@ export interface AgentAnswer {
   hold?: string;
 }
 
-/** The runner's one answer to an `agent-event`, an `agent-footer` or an `agent-notes`. */
+/** The runner's one answer to an `agent-event`, an `agent-footer`, an `agent-notes` or an `agent-session`. */
 export interface PipeAgentAnswer extends AgentAnswer {
   type: "agent-answer";
+  /** To an `agent-session` only; absent from that too when the runner couldn't tell. */
+  about?: AboutAgentSession;
   /** The session isn't registered as that source's now, so the event was dropped: say hello for it and send the event again. */
   unregistered?: true;
 }

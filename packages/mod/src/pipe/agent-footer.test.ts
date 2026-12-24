@@ -1,5 +1,5 @@
-// What a coding agent shows at a session's footer, and its asking for its notes, on the runner's pipe:
-// taken as its hooks' events are (agent-event.test.ts).
+// What a coding agent shows at a session's footer, its asking for its notes, and what its tools ask
+// about its session, on the runner's pipe: taken as its hooks' events are (agent-event.test.ts).
 
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -14,6 +14,8 @@ afterEach(async () => {
 
 const footer = { type: "agent-footer", source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, at: 1766570400000 };
 const notes = { type: "agent-notes", source: "codex", session: "t1", thread: "t2" };
+const session = { type: "agent-session", source: "codex", session: "t1" };
+const about = { folder: "C:/w/shop", editedFiles: ["C:/w/shop/cart.ts"], hasTurns: true, officesTake: { "wss://acme.example/data-layer": true, "wss://old.example/data-layer": null } };
 
 async function runner(options: Partial<PipeServerOptions>) {
   const claudeDir = path.join(tempRoot(), "claude");
@@ -48,6 +50,18 @@ test("both are taken for a session registered as that agent's, and their sender 
     { source: "codex", session: "t1", name: null, contextWindow: null, used: true, at: footer.at },
     { source: "codex", session: "t1", thread: "t2" },
   ]);
+});
+
+test("what is known of a session goes only to a sender that names it as the agent it is registered as; one that can't be told is answered without it", async () => {
+  const r = await runner({ agentSession: async (id) => (id === "t1" ? about : Promise.reject(new Error("no such session"))) });
+  expect(await r.said(session)).toEqual([{ type: "agent-answer", unregistered: true }]);
+  await r.hello("codex");
+  expect(await r.said(session)).toEqual([{ type: "agent-answer", about }]);
+  expect(await r.said({ ...session, source: "claude-code" })).toEqual([{ type: "agent-answer", unregistered: true }]);
+  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "x", session: "../t1" })) expect([field, await r.said({ ...session, [field]: value })]).toEqual([field, []]);
+  const failing = await runner({ agentSession: () => Promise.reject(new Error("no config")) });
+  await failing.hello("codex");
+  expect(await failing.said(session)).toEqual([{ type: "agent-answer" }]);
 });
 
 test("one without the token, malformed, or to a runner that takes none closes the connection with no answer", async () => {

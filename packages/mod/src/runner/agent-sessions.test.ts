@@ -1,6 +1,8 @@
 // A Codex session through all of the runner's own parts: its hooks' events on a real pipe, a real
 // report of it to a stand-in office, and the office's note back to the agent whose edit it is about.
 
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { by } from "../data-layer/agent-events/sessions-fixture.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
@@ -8,9 +10,10 @@ import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import { defaults, modDir } from "../data-layer/fixture.js";
 import { computerWithRepo, standInOffice } from "../data-layer/hook-fed-fixture.js";
 import { nodeIo } from "../data-layer/io.js";
+import { CONFLICT_PROMPT } from "../hooks/conflict-notice.js";
 import { openPipe, readPipeInfo, writeLine } from "../pipe/pipe.js";
 import { createPipeServer, type PipeServer } from "../pipe/server.js";
-import { createAgentSessionsHere } from "./agent-sessions.js";
+import { CONFLICT_CHECK_PROMPT, createAgentSessionsHere } from "./agent-sessions.js";
 import { createPairLinks } from "./pair-links.js";
 
 vi.setConfig({ testTimeout: 30000 });
@@ -111,9 +114,20 @@ test("a conflict note reaches the subagent that made the edit, once, through a r
   expect(await again.event(lead.done())).toEqual({ type: "agent-answer" });
   const told = (await again.event(sub.done()))!.context as string;
   expect(told).toMatch(/^Possible conflict: .*cart\.ts was also edited 1m ago by Kim\n\n/);
-  expect(told).toContain("git merge-tree");
+  // Isoplan's tool runs git, which the agent's own shell may not be let to.
+  expect(told).toContain("check_conflict");
+  expect(told).not.toMatch(/`git /);
   expect(await again.event(sub.done())).toEqual({ type: "agent-answer" });
   expect(again.queued).toEqual([]);
+});
+
+test("a conflict is reported the same way from every coding agent: what its report holds is worded once", () => {
+  const report = (file: string) => {
+    const text = fs.readFileSync(path.join(modDir, file), "utf8");
+    return text.slice(text.indexOf("  - title:"));
+  };
+  expect(report(CONFLICT_CHECK_PROMPT)).toBe(report(CONFLICT_PROMPT));
+  expect(report(CONFLICT_PROMPT)).toContain("severity");
 });
 
 test("an idle session's agent is started with one plain sentence that names the file and nothing else", async () => {

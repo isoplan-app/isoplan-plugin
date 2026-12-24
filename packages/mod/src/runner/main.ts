@@ -105,6 +105,7 @@ import { uncommittedFor, uncommittedHere } from "../handoff/take.js";
 import { sharedTree } from "../handoff/in-use.js";
 import { anyRoomSince, askableMs, NOT_WANTED_CODE, onEscapes, supervise, UNPAIRED_CODE } from "./lifecycle.js";
 import { fill, loadPrompts } from "./prompts.js";
+import { agentWords } from "../agent-words.js";
 import { builderMcpFor, createBuilderSessions } from "./builder-session.js";
 import { createRunGit, gitFailed, handoffBranch, handoffNote, HandoffGitError, prepare, pushHandoff, type Prepared } from "../handoff/git.js";
 import { focusHandoff } from "../handoff/focus.js";
@@ -415,10 +416,11 @@ async function worker(): Promise<number> {
       const told = await builderToolsOnceStarted.call({ server, session: request.session }, request.tool, request.input);
       return told.isError ? { text: told.text, failed: true } : { text: told.text };
     },
-    // Another coding agent's hooks, its footer and its notes (isoplan-app#489).
+    // Another coding agent's hooks, its footer, its notes, and what its tools ask about its session (isoplan-app#489).
     agentEvent: codex.event,
     agentFooter: codex.footer,
     agentNotes: ({ session, thread }) => codex.notesFor(session, thread),
+    agentSession: codex.about,
     // The session's notices as it starts (isoplan-app#469): from what the offices already sent.
     notices: (session, cwd) => sharing.notices(session, cwd),
     // The band's Take it (isoplan-app#469): as Accept on the handover's page.
@@ -436,7 +438,7 @@ async function worker(): Promise<number> {
       const office = answering.find((o) => o.server === request.server);
       if (!office) return { text: "That office isn't set up on this computer any more.", failed: true };
       const pairing = commandPairing({ file: pairingPath(claudeDir), writeLock: pairingWriteLockPath(claudeDir), server: office.server, account: account.id, legacy: !!office.legacy }, log);
-      const done = await changeAt(office.server, pairing, request.change);
+      const done = await changeAt(office.server, pairing, request.change, undefined, agentWords(pipe?.hooked(request.session)?.source ?? "claude-code"));
       log(`settings change at ${office.server} (${request.change.op}) from the band of ${request.session}${done.failed ? ` failed: ${done.text}` : ""}`);
       return done;
     },
