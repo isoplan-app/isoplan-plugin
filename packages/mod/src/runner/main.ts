@@ -341,8 +341,6 @@ async function worker(): Promise<number> {
     dir: path.join(isoplanDir, "runner", "takes"),
     isWaiting: (code) => sharing.isWaiting(code),
     hasTurns: async (session, cwd) => {
-      // Only Claude Code's sessions have a transcript to read it from. Of another agent's it isn't known here, which counts as yes.
-      if ((pipe?.hooked(session)?.source ?? "claude-code") !== "claude-code") return true;
       const file = await transcriptOf(claudeDir, cwd, session);
       return file !== null && (await transcriptHasTurns(file));
     },

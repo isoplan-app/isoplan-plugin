@@ -3,7 +3,8 @@
 // and which repos it may take. Nothing here talks to an office.
 
 import type { Project } from "@isoplan/protocol";
-import { notConnectedSentence } from "../connect/not-connected.js";
+import { CLAUDE_CODE_WORDS } from "../agent-words.js";
+import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 import { approvedPath, cachedRepos } from "../data-layer/approved.js";
 import { officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { commandHome, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -16,7 +17,8 @@ import { stop } from "./stop.js";
 /** The offices config.json names that may be used, and the one `name` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
 export async function officesNamed(call: HandoverCall, name: string | null): Promise<{ offices: Office[]; picked: Office | null }> {
   const all = officesOf(await configOf(call));
-  if (!all.length) stop(notConnectedSentence(call.words));
+  // The button on the office's page is named for the coding agent it connects.
+  if (!all.length) stop(NOT_CONNECTED_SENTENCE.replace(CLAUDE_CODE_WORDS.connectButton, call.words.connectButton));
   const offices = all.filter((o) => !o.plainRefused);
   const picked = name === null ? null : (officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`));
   if (picked?.plainRefused) stop(`${picked.server} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`);
