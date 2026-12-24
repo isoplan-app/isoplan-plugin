@@ -201,6 +201,8 @@
 // Isoplan command that needs the office to take this repo, an admin is offered to add it there (#515).
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+// By its own path, which has no zod in it: this module is loaded into every session.
+import { leadId, sessionId } from "@isoplan/protocol/session-id";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
@@ -543,7 +545,7 @@ export function register(on: On): void {
       void checkSession($);
       void sendWindow($);
       if (!lead || r.deny || r.isError) return r;
-      const agent = e.agentId ? "claude-code:" + e.agentId : lead;
+      const agent = e.agentId ? sessionId("claude-code", e.agentId) : lead;
       // A message from the lead waits for the turn to end, once turn events say when that is.
       const all = notes.get(agent) ?? [];
       const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
@@ -855,7 +857,7 @@ async function run($: Host): Promise<void> {
     openExpertSetUpOffers.clear();
     openEmployeeCreationSuggestions.clear();
     running = session;
-    lead = `claude-code:${session}:lead`;
+    lead = leadId("claude-code", session);
     let switched = false;
     const switching = new Promise<null>((resolve) => {
       stop = () => {

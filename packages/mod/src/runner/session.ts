@@ -218,6 +218,7 @@ import {
   type DriveRefusalReason,
   type StartMode,
 } from "@isoplan/protocol";
+import { bareId, sessionId } from "@isoplan/protocol/session-id";
 import { homeAsTilde } from "../data-layer/attribution.js";
 import { pathKey } from "../data-layer/git.js";
 import { isTurn } from "../fresh-session.js";
@@ -564,7 +565,6 @@ interface Session {
   builderMcp: BuilderMcp | null;
 }
 
-const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** `text` within `max`, its start kept, and whether it was cut. */
@@ -898,7 +898,7 @@ export function createDriver(o: DriverOptions): Driver {
           return { reason: "unavailable", detail: NO_BUILDER_TOOLS };
         }
       }
-      const uuid = uuidOf(s.record.session);
+      const uuid = bareId(s.record.session);
       // A session that crashed in its first turn has a transcript too. One that had a turn end but
       // whose transcript is gone is resumed all the same, and Claude Code says it can't find it.
       const resume = d.transcript || (await transcriptOf(o.claudeDir, s.record.folder, uuid)) !== null;
@@ -1281,7 +1281,7 @@ export function createDriver(o: DriverOptions): Driver {
     // Checked and taken with no await between, so two starts can't both take the last place.
     if (m.task === undefined && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
     const at = iso(now());
-    const session = `claude-code:${uuid ?? newId()}`;
+    const session = sessionId("claude-code", uuid ?? newId());
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
@@ -1316,7 +1316,7 @@ export function createDriver(o: DriverOptions): Driver {
     starts.add(b.id);
     if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value!);
     const at = iso(now());
-    const session = `claude-code:${newId()}`;
+    const session = sessionId("claude-code", newId());
     const room = `room:${session}`;
     const s = newSession(
       { kind: "driven", pid: null, spawned: null, session, folder: b.folder, started: at, lastActivity: at, state: "closed", driven: { room, project: b.project.toLowerCase(), office: server, owner: b.owner, permissions: DRIVEN_PERMISSIONS, asked: DRIVEN_PERMISSIONS, transcript: false, builder: { employee: b.employee, model: b.model } } },
@@ -1351,7 +1351,7 @@ export function createDriver(o: DriverOptions): Driver {
     if (r.problem) o.log(`start ${m.id} (${mode}): ${r.problem}`);
     const said = r.problem && (await o.scan(r.problem)) ? PROBLEM_WITHHELD : r.problem;
     if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
-    const session = `claude-code:${uuid}`;
+    const session = sessionId("claude-code", uuid);
     sendTo(server, { ...driven, kind: "opened", id: m.id, session, room: `room:${session}`, mode, ...(said ? { note: said } : {}) });
   }
 
@@ -1530,7 +1530,7 @@ export function createDriver(o: DriverOptions): Driver {
     }
     const session = s.record.session;
     emit(s, () => ({ ...driven, kind: "released", session, why: "handed-back", id }));
-    emit(s, () => ({ ...driven, kind: "handed-back", id, session, command: `claude --resume ${uuidOf(session)}`, folder: s.record.folder }));
+    emit(s, () => ({ ...driven, kind: "handed-back", id, session, command: `claude --resume ${bareId(session)}`, folder: s.record.folder }));
     o.log(`handed driven session ${session} back to its person, in ${s.record.folder}`);
     forget(s);
   }
@@ -1553,7 +1553,7 @@ export function createDriver(o: DriverOptions): Driver {
       if (!kept) return refuse(server, id, "unavailable", { detail: TURN_GONE });
       found = kept;
     } else {
-      const file = await transcriptOf(o.claudeDir, s.record.folder, uuidOf(session));
+      const file = await transcriptOf(o.claudeDir, s.record.folder, bareId(session));
       found = file ? await transcriptText(file).catch(() => ({ text: "", cut: false })) : { text: "", cut: false };
     }
     const text = found.text.trim();
@@ -1710,7 +1710,7 @@ export function createDriver(o: DriverOptions): Driver {
           kind: "driven",
           pid: null,
           spawned: null,
-          session: `claude-code:${uuid}`,
+          session: sessionId("claude-code", uuid),
           folder: t.folder,
           started: at,
           lastActivity: at,

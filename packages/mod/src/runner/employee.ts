@@ -47,6 +47,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_LEARNED_ELSEWHERE_TOKENS_PER_QUESTION, MAX_WHAT_WAS_LEARNED_LENGTH, TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES, type Repo } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import type { Usage } from "./answerer.js";
 import { weighted, type CapSettings, type Ledger } from "./caps.js";
 import { claudeCommand } from "./claude-binary.js";
@@ -459,7 +460,7 @@ export function createEmployeeTrunk(o: EmployeeTrunkOptions): EmployeeTrunk {
       const g = saved.generations.find((x) => x.trunk === trunk);
       if (g) discardIfDone(g);
     });
-    o.track?.(child, { kind: "fork", session: `claude-code:${trunk}`, folder: job.folder });
+    o.track?.(child, { kind: "fork", session: sessionId("claude-code", trunk), folder: job.folder });
     busy++;
     try {
       return await converse(child, first, next, timeoutMs, {

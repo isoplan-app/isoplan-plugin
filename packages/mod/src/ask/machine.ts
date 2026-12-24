@@ -16,6 +16,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MAX_QUESTION_LENGTH, PROTOCOL_VERSION, type HelloMessage, type Project } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedPath } from "../data-layer/approved.js";
 import { commandHome, machineHomeIo } from "../data-layer/home.js";
@@ -152,7 +153,7 @@ export async function hello(session: string, cwd: string, token: string | undefi
     source: "claude-code",
     account: await accountOf({ readText, run: io.run }, claudeJson, cwd),
     machine: { name: os.hostname() },
-    session: `claude-code:${session}`,
+    session: sessionId("claude-code", session),
     project,
     ...(token ? { token } : {}),
   };

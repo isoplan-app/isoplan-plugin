@@ -64,6 +64,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { AreaPathSchema, DEFAULT_LEARNED_ELSEWHERE_TOKENS_PER_QUESTION, MAX_FILES_WHAT_WAS_LEARNED_RESTS_ON, MAX_WHAT_WAS_LEARNED_LENGTH, type FileWhatWasLearnedRestsOn } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import type { Usage } from "./answerer.js";
 import { estimate, openLedger, weighted, type CapSettings, type Ledger } from "./caps.js";
 import { claudeCommand } from "./claude-binary.js";
@@ -470,7 +471,7 @@ export function createExpert(o: ExpertOptions): Expert {
       const g = saved.generations.find((x) => x.trunk === trunk);
       if (g) discardIfDone(g);
     });
-    if (trunk) o.track?.(child, { kind: "fork", session: `claude-code:${trunk}`, folder: cwd });
+    if (trunk) o.track?.(child, { kind: "fork", session: sessionId("claude-code", trunk), folder: cwd });
     busy++;
     try {
       return await converse(child, first, next, timeoutMs, { root: readDir, ...opts });

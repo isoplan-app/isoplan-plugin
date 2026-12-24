@@ -8,6 +8,7 @@ import { afterAll } from "vitest";
 import { createClaudeCode, type ReadInput, type SourceRead } from "./claude-code.js";
 import type { Config } from "./config.js";
 import type { Project } from "@isoplan/protocol";
+import { bareId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { createGit, type Where } from "./git.js";
 import { projectOf } from "./identity.js";
 import { nodeIo, type NodeIo } from "./io.js";
@@ -155,6 +156,6 @@ export async function factsOf(home: string, sessionId: string, opts?: SourceOpti
   return facts;
 }
 
-/** Records keyed by their id without the "claude-code:" prefix: a subagent's own id, or "<session>:lead". */
-export const byId = <T extends { id: string }>(records: T[]): Record<string, T> => Object.fromEntries(records.map((r) => [r.id.replace(/^claude-code:/, ""), r]));
-export const cc = (id: string) => "claude-code:" + id;
+/** Records keyed by their id without its source: a subagent's own id, or "<session>:lead". */
+export const byId = <T extends { id: string }>(records: T[]): Record<string, T> => Object.fromEntries(records.map((r) => [bareId(r.id), r]));
+export const cc = (id: string) => idOf("claude-code", id);

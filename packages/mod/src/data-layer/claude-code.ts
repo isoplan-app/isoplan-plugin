@@ -42,6 +42,7 @@
 
 import { createHash } from "node:crypto";
 import { AreaPathSchema, type AgentFact, type AreaFact, type Facts, type FileFact, type Project, type QuestionFact, type WorkflowFact } from "@isoplan/protocol";
+import { leadId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { attributionCache, createAttribution, type Attribution, type Placed } from "./attribution.js";
 import type { Config } from "./config.js";
 import { dirname, isAbsolute, join, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
@@ -350,8 +351,8 @@ export function createClaudeCode(io: SourceIo) {
     checkouts: Record<string, string>,
     corrected: ReadInput["corrected"],
   ): Promise<{ facts: Facts; answered: (id: string) => boolean; said: NonNullable<SourceRead["said"]>; readings: FileReading[] }> {
-    const session = `${SOURCE}:${c.id}`;
-    const lead = `${session}:lead`;
+    const session = idOf(SOURCE, c.id);
+    const lead = leadId(SOURCE, c.id);
     const agentFiles: (AgentFile & { t: TranscriptState; meta: Meta })[] = [];
     const readAgents = async (list: AgentFile[]) => {
       for (const a of list) {
@@ -823,7 +824,7 @@ interface AreaSource {
   lastText: string | null;
 }
 
-const agentId = (id: string) => `${SOURCE}:${id}`;
+const agentId = (id: string) => idOf(SOURCE, id);
 
 // Pushes each question `t` asked that has no result yet, as the protocol shapes it. A call whose
 // input doesn't have that shape (the tool's input is the model's to write) is left out. One of which

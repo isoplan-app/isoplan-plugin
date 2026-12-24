@@ -103,6 +103,7 @@ import { realpath } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isGitFolder, PROTOCOL_VERSION, type Handoff, type HandoffMessage, type HandoffRepo, type TakenMessage } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import os from "node:os";
 import { promisify } from "node:util";
 import { normalize, pathKey } from "../data-layer/git.js";
@@ -790,7 +791,7 @@ export async function takeHandoff(message: Pick<HandoffMessage, "handoff" | "mod
         return done();
       }
       o.log(`handoff ${handoff.id}: Claude Code session ${id} opens in ${dir}, run from the floor`);
-      return done(`claude-code:${id}`);
+      return done(sessionId("claude-code", id));
     }
     const words: OpenWords = {
       read: "read the handoff",
@@ -805,7 +806,7 @@ export async function takeHandoff(message: Pick<HandoffMessage, "handoff" | "mod
     const opened = await openSession({ mode: message.mode as OpenMode, bin, env, dir, folder, addDir: true, prompt, session: id, name, orca, settings: s, startedAt, label: `handoff ${handoff.id}`, words }, o);
     if (opened.problem) await fail("open", opened.problem);
     if (opened.terminal !== undefined) await recordOrca(folder, opened.terminal, dir).catch((err: Error) => o.log(`handoff ${handoff.id}: couldn't record its Orca terminal: ${err.message}`));
-    return done(opened.opened ? `claude-code:${id}` : undefined);
+    return done(opened.opened ? sessionId("claude-code", id) : undefined);
   } catch (err) {
     o.log(`handoff ${handoff.id}: taking it failed: ${(err as Error)?.stack ?? String(err)}`);
     if (!failures.length) failures.push({ step: "worktree", output: "The runner failed while taking the handoff; its log on this machine says why." });
@@ -892,7 +893,7 @@ export async function openSession(x: OpenSession, o: OpenOptions): Promise<{ ope
     }
     // The first turn ends before the app opens the session, so the two never write to it at once.
     const readMs = Math.min(s.desktopReadTimeoutMinutes * 60000, left());
-    const read = await hidden(argv, dir, env, readMs, (child) => o.track?.(child, { kind: "desktop-read", session: `claude-code:${id}`, folder: dir }));
+    const read = await hidden(argv, dir, env, readMs, (child) => o.track?.(child, { kind: "desktop-read", session: sessionId("claude-code", id), folder: dir }));
     const said = ((): { is_error?: unknown; subtype?: unknown; session_id?: unknown } | null => {
       try {
         return JSON.parse(read.stdout.trim().split(/\r?\n/).at(-1) ?? "") as { is_error?: unknown; subtype?: unknown; session_id?: unknown };

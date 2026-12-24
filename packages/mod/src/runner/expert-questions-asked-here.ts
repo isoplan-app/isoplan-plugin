@@ -54,6 +54,7 @@
 
 import { randomUUID } from "node:crypto";
 import { AreaPathSchema, expertDisplayName, MAX_QUESTION_LENGTH, PROTOCOL_VERSION, type ExpertCode, type ExpertDirectoryMessage, type ExpertQuestionMessage, type ExpertRight, type FileWhatWasLearnedRestsOn } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import type { Config } from "../data-layer/config.js";
 import { askIn } from "../ask/machine.js";
 import { answeredText, askedText, expertText, exploreMeanwhileText, type ExpertAbout } from "../ask/expert-text.js";
@@ -203,7 +204,7 @@ export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOption
       id: q.id,
       key: q.key,
       expertRecordId: q.expertRecordId,
-      session: q.employee ? q.session : `claude-code:${q.session}`,
+      session: q.employee ? q.session : sessionId("claude-code", q.session),
       ...(q.employee && { employee: q.employee }),
       blocking: q.blocking,
       state: q.state,

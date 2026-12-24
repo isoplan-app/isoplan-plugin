@@ -56,6 +56,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HandoffRepoSchema, MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
+import { sessionId } from "@isoplan/protocol/session-id";
 import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { findRoom, handOverOffice } from "./offices.js";
 import { floorUrl } from "../lead/text.js";
@@ -132,15 +133,14 @@ async function settings() {
  * included (#91).
  */
 async function hello(cwd: string, project: Project): Promise<HelloMessage> {
-  const id = process.env.CLAUDE_CODE_SESSION_ID;
-  if (!id) stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
+  const id = process.env.CLAUDE_CODE_SESSION_ID || stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
   return {
     type: "hello",
     v: PROTOCOL_VERSION,
     source: "claude-code",
     account: await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, cwd),
     machine: { name: os.hostname() },
-    session: `claude-code:${id}`,
+    session: sessionId("claude-code", id),
     project,
   };
 }
