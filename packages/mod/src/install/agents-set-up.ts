@@ -104,8 +104,8 @@ export async function recordedState(place: Place, project?: string): Promise<Plu
   return Object.keys(await otherAgents(place.claudeDir)).length ? "disabled" : "enabled";
 }
 
-/** The agents that have the plugin here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
-export async function agentsHere(place: Place): Promise<Source[]> {
+/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
+export async function agentsWithPluginOn(place: Place): Promise<Source[]> {
   const states = await agentStates(place);
-  return SOURCES.filter((agent) => states[agent] && states[agent] !== "uninstalled");
+  return SOURCES.filter((agent) => states[agent] === "enabled");
 }

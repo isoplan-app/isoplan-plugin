@@ -96,3 +96,23 @@ test("where only Codex has the plugin, the runner notices that it has gone; Clau
   other.claude.uninstall();
   expect(await uninstallIfGone(other.paths, (args) => asked.push(args))).toBe(false);
 });
+
+test("the last agent's plugin gone, the uninstall the runner starts ends the runner, outlives it, and takes everything out", async () => {
+  const c = await machine({ claude: false });
+  fs.copyFileSync(path.join(modDir, "config.json"), path.join(runnerAppDir(c.claudeDir), "config.json"));
+  // The person's own file: it stays, and keeps the wait for running sessions short here.
+  c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ streamSeconds: 1 }));
+  c.codex.uninstall();
+  // What the uninstall runs with: nothing of the operating system's is looked at (src/wake/main.ts).
+  const before = process.env.ISOPLAN_NO_OS_REGISTRATION;
+  process.env.ISOPLAN_NO_OS_REGISTRATION = "1";
+  try {
+    expect(await uninstallIfGone(c.paths)).toBe(true);
+  } finally {
+    if (before === undefined) delete process.env.ISOPLAN_NO_OS_REGISTRATION;
+    else process.env.ISOPLAN_NO_OS_REGISTRATION = before;
+  }
+  await until(() => c.files()?.join() === "config.json", "everything was taken out", 60000);
+  expect(c.isRunning()).toBe(false);
+  expect(fs.readdirSync(c.claudeDir)).toEqual(["isoplan"]);
+}, 90000);

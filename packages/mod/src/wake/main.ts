@@ -82,7 +82,9 @@ const loginItem = { platform: process.platform, home: os.homedir(), configHome: 
 if (process.argv.includes("--uninstall")) {
   const settle = await settleMs(claudeDir, path.join(runnerAppDir(claudeDir), "config.json"));
   const linkHandler = { platform: process.platform, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME };
-  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, linkHandler, loginItem }).catch(() => {});
+  // A test that runs this sets it, so the operating system is left alone, as by an install (src/install/machine-start.ts).
+  const places = process.env.ISOPLAN_NO_OS_REGISTRATION ? {} : { linkHandler, loginItem };
+  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ...places }).catch(() => {});
   process.exit(0);
 }
 if (process.argv.includes("--login")) {

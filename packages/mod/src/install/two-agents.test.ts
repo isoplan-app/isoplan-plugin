@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { agentsHere, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
+import { agentsWithPluginOn, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
 import { installWake, wakeCommand, wakeScriptPath } from "./install.js";
 import { computer } from "./two-agents-fixture.js";
 import { uninstall, uninstallInBackground, type UninstallOptions } from "./uninstall.js";
@@ -57,7 +57,7 @@ test("Claude Code beside Codex: each start keeps the other's record, and Claude 
   const c = await both();
   expect(c.files()).toEqual([...SHARED]);
   expect(c.wake().dataLayer).toContain("data-layer.js");
-  expect(await agentsHere(c.paths)).toEqual(["claude-code", "codex"]);
+  expect(await agentsWithPluginOn(c.paths)).toEqual(["claude-code", "codex"]);
   const alone = computer();
   alone.write(alone.paths.settings, JSON.stringify(person));
   alone.claude.install("0.31.0");
@@ -66,7 +66,7 @@ test("Claude Code beside Codex: each start keeps the other's record, and Claude 
   expect(fs.readFileSync(c.paths.settings, "utf8")).toBe(local(fs.readFileSync(alone.paths.settings, "utf8")));
   expect(fs.readFileSync(path.join(c.isoplan, "wake.json"), "utf8")).toBe(local(fs.readFileSync(path.join(alone.isoplan, "wake.json"), "utf8")));
   await c.claude.start("0.31.0");
-  expect(await agentsHere(c.paths)).toEqual(["claude-code", "codex"]);
+  expect(await agentsWithPluginOn(c.paths)).toEqual(["claude-code", "codex"]);
 });
 
 test("Claude Code's plugin goes first: only its own part does, and Codex goes on with the same runner and pairing", async () => {
@@ -134,7 +134,7 @@ test("opted out of Claude Code beside Codex: Claude Code's sessions stay out, wh
   const c = await both();
   const { changes, isDone } = await uninstall(c.paths, { optOut: true });
   expect(isDone).toBe(true);
-  expect(changes.at(-1)).toBe("kept the runner, the pairing and the rest of what is shared, which Codex still uses");
+  expect(changes.at(-1)).toBe("kept the runner, the pairing and the rest of what the agents share, which Codex still uses");
   expect(c.settings()).toEqual(person);
   const { runner } = c.wake();
   expect(c.wake()).toEqual({ disabled: true, runner });

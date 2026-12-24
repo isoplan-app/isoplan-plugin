@@ -33,7 +33,7 @@ import { nodeIo } from "../data-layer/io.js";
 import { recordedAppDir } from "../runner/start.js";
 import { alive, holdOff, releaseLock, takeLock } from "../wake/lock.js";
 import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
-import { agentsHere, agentsSetUpPath, agentStates, otherAgents, recordAgent, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
+import { agentsWithPluginOn, agentsSetUpPath, agentStates, otherAgents, recordAgent, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
 import { ownBinaryRecord } from "./claude-binary-record.js";
 import { takeOutWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
 import { underInstallLock } from "./install-lock.js";
@@ -148,11 +148,13 @@ async function leave(paths: Place & SettingsPlace, agent: Source, { optOut = fal
     // recorded until they have, so an uninstall that can't take them out is tried again.
     if (optOut) changes.push(...(await underInstallLock(claudeDir, async () => optOutClaude(claudeDir, (await readWakeRecord(claudeDir)).runner))));
     changes.push(...(await takeOutWakeHooks(paths)));
-    if (!optOut) await underInstallLock(claudeDir, async () => {
-      const { runner, dataLayer } = await readWakeRecord(claudeDir);
-      if (!runner) return remove(wakeRecordPath(claudeDir));
-      if (dataLayer && (await writeRecord(claudeDir, { runner }))) changes.push(`took Claude Code's data layer out of ${wakeRecordPath(claudeDir)}`);
-    });
+    if (!optOut) {
+      await underInstallLock(claudeDir, async () => {
+        const { runner, dataLayer } = await readWakeRecord(claudeDir);
+        if (!runner) return remove(wakeRecordPath(claudeDir));
+        if (dataLayer && (await writeRecord(claudeDir, { runner }))) changes.push(`took Claude Code's data layer out of ${wakeRecordPath(claudeDir)}`);
+      });
+    }
   } else {
     const setUp = (await otherAgents(claudeDir))[agent];
     if (setUp) changes.push(...((await ownParts[agent]?.(setUp)) ?? []));
@@ -160,15 +162,14 @@ async function leave(paths: Place & SettingsPlace, agent: Source, { optOut = fal
   }
   await remove(uninstallLogPath(claudeDir));
   await remove(uninstallLockPath(claudeDir));
-  const names = (await agentsHere(paths)).map((other) => agentWords(other).name).join(" and ");
-  changes.push(`kept the runner, the pairing and the rest of what is shared${names ? `, which ${names} still uses` : ""}`);
+  const names = (await agentsWithPluginOn(paths)).map((other) => agentWords(other).name).join(" and ");
+  changes.push(`kept the runner, the pairing and the rest of what the agents share${names ? `, which ${names} still uses` : ""}`);
   return { changes, isDone: true };
 }
 
 /**
  * Takes out everything install and the plugin put in place, in this order: the other agents' own
- * parts; the running runner;
- * under <claude dir>/isoplan the session locks; a wait of `settleMs`; the runner's copy and its records (environment, ledger, lock),
+ * parts; the running runner; under <claude dir>/isoplan the session locks; a wait of `settleMs`; the runner's copy and its records (environment, ledger, lock),
  * the pairing credential, the logs, the title files and the released-report hashes, and
  * claude-binary.json unless it was set by hand; then the wake
  * hooks in settings.json, and wake.mjs and wake.json. What else is in the folder, the files a
