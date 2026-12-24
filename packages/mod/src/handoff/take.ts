@@ -106,6 +106,7 @@ import { isGitFolder, PROTOCOL_VERSION, type Handoff, type HandoffMessage, type 
 import { sessionId } from "@isoplan/protocol/session-id";
 import os from "node:os";
 import { promisify } from "node:util";
+import { CLAUDE_CODE_WORDS, type AgentWords } from "../agent-words.js";
 import { normalize, pathKey } from "../data-layer/git.js";
 import type { NodeIo } from "../data-layer/io.js";
 import { atLeast, claudeCommand, claudeVersion, DESKTOP_MIN_VERSION, desktopPlatform } from "../runner/claude-binary.js";
@@ -1026,19 +1027,20 @@ export async function uncommittedFor(run: RunGit, cwd: string, repos: readonly {
  * them, in the folder that holds them, or in a folder that is in no repo, where the missing ones are
  * cloned. Asked once the code is looked up, before the office is told anything, so a take in the wrong
  * folder doesn't use the handover up: it still waits, under the same code. `repo` is the handover's
- * repo by its short name, and `code` the take code, for the person to run it again in the right place.
+ * repo by its short name, and `code` the take code, for the person to run it again in the right place,
+ * in the coding agent `words` are for.
  */
-export async function notItsFolder(run: RunGit, cwd: string, repos: readonly { path: string; remote: string }[], timeoutMs: number, { repo, code, names = null }: { repo: string; code: string; names?: RemoteNames | null }): Promise<string | null> {
+export async function notItsFolder(run: RunGit, cwd: string, repos: readonly { path: string; remote: string }[], timeoutMs: number, { repo, code, names = null, words = CLAUDE_CODE_WORDS }: { repo: string; code: string; names?: RemoteNames | null; words?: AgentWords }): Promise<string | null> {
   const own = repos.find((r) => r.path === ".");
   const subs = repos.filter((r) => r.path !== ".");
   const { at, inside, base } = await takeFolder(run, cwd, subs, timeoutMs, names);
-  const again = `run /isoplan:take ${code} there`;
+  const again = `run ${words.takeCommand(code)} there`;
   if (own) {
     if (at && (await remoteFor(await remotesOf(run, base, timeoutMs), own.remote, names))) return null;
-    return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open Claude Code in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
+    return `This handover is in ${repo}, and this session's folder isn't a clone of it, so nothing was taken: the handover still waits for you. Open ${words.name} in your clone of ${repo} and ${again}. If you have no clone of it yet, clone ${own.remote} first.`;
   }
   if (!at || inside) return null;
-  return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open Claude Code in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
+  return `This handover is of the repos ${subs.map((r) => r.path).join(", ")} in one folder, and this session is in another repo, at ${at}, so nothing was taken: the handover still waits for you. Open ${words.name} in the folder that holds those repos, or in an empty one to clone them, and ${again}.`;
 }
 
 // Uncommitted changes to tracked files in the repo `dir` is in, or, `own`, the repo `dir` is the top

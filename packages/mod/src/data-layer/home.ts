@@ -6,10 +6,12 @@
 
 import os from "node:os";
 import type { Facts, Project } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import { createGit, join, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 import { cachedRepos } from "./approved.js";
 import { projectOf } from "./identity.js";
 import { nodeIo, type DirEntry } from "./io.js";
+import { listReadAgain } from "./list-read-again.js";
 import type { RemoteNames } from "./remote-names.js";
 
 export interface HomeIo {
@@ -96,11 +98,12 @@ export function machineHomeIo(workspaceRepos: number, names: RemoteNames | null 
  * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
  * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
  * no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
+ * `source` is the coding agent the command runs in, Claude Code unless it says.
  */
-export async function commandHome(folder: string, io: HomeIo, list: { file: string; server: string; maxAgeMs: number; now?: number }): Promise<{ home: Project } | { refused: string; unlisted?: true }> {
+export async function commandHome(folder: string, io: HomeIo, list: { file: string; server: string; maxAgeMs: number; now?: number; source?: Source }): Promise<{ home: Project } | { refused: string; unlisted?: true }> {
   const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
   if (!repos) {
-    return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 60000)} minutes), so nothing is sent. A Claude Code session with the Isoplan plugin reads it again within a few minutes.` };
+    return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 60000)} minutes), so nothing is sent. ${listReadAgain(list.source ?? "claude-code")}.` };
   }
   const { projects, workspace } = await candidatesOf(folder, io);
   const home = projects.find((p) => repos.has(p.id.toLowerCase()));
