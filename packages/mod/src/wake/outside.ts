@@ -22,13 +22,15 @@ export interface Outside {
   spawn: StartOptions["spawn"];
   /** At login: where the login item is, to take it out while startAtLogin is off. */
   login?: Omit<LoginItemPlace, "node">;
+  /** Opens the desktop app, where it is the runner; as the caller's own child without it. */
+  open?: StartOptions["open"];
   isAlive?: StartOptions["isAlive"];
 }
 
 /** What it did: startRunner's answer; or nothing, as the plugin is `disabled`; or it started the background uninstall (`uninstalling`); or the item took itself out (`off`). */
 export type FromOutside = Started | "disabled" | "uninstalling" | "off";
 
-export async function startFromOutside({ paths, spawn, login, isAlive }: Outside): Promise<FromOutside> {
+export async function startFromOutside({ paths, spawn, login, open, isAlive }: Outside): Promise<FromOutside> {
   const { claudeDir } = paths;
   // Each agent's plugin set up here; none on record counts as enabled.
   const states = Object.values(await agentStates(paths).catch(() => ({})));
@@ -42,5 +44,5 @@ export async function startFromOutside({ paths, spawn, login, isAlive }: Outside
     await unregisterLoginItem({ ...login, claudeDir, script: wakeScriptPath(claudeDir) }).catch(() => []);
     return "off";
   }
-  return startRunner({ claudeDir, spawn, ...(isAlive && { isAlive }) });
+  return startRunner({ claudeDir, spawn, open, ...(isAlive && { isAlive }) });
 }

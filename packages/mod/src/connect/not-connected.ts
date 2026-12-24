@@ -4,14 +4,22 @@
 // started, which makes a new office; someone whose team already has one connects from its page, so
 // the status line names both, and an invited member isn't sent to make an office of their own (isoplan-app#526).
 
+import { CLAUDE_CODE_CONNECT_WORDS, type ConnectWords } from "./words.js";
+
 /** Where a new office is made: isoplan.app's Get started. */
 export const START_URL = "https://accounts.isoplan.app/start?plan=free";
 
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+export const notConnectedStatus = (words: ConnectWords) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+
+/** The same as a sentence. */
+export const notConnectedSentence = (words: ConnectWords) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+
 /** The session's status line, after the `isoplan:` Claude Code puts before every line of the plugin's. */
-export const NOT_CONNECTED_STATUS = `not connected · start an office at ${START_URL}, or open your team's office and press Connect Claude Code`;
+export const NOT_CONNECTED_STATUS = notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 
 /** /isoplan:connect's and /isoplan:repos's answer. */
-export const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press Connect Claude Code.`;
+export const NOT_CONNECTED_SENTENCE = notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 
 /** The docs' guide to connecting from an office, which the settings band opens on a pick. */
 export const CONNECT_GUIDE_URL = "https://docs.isoplan.app/guides/connect-claude-code";

@@ -1,5 +1,6 @@
 // Connect Claude Code, on this computer's side: what the isoplan:// link handler does with the link
-// the floor opened (main.ts). One link at a time on the machine (connect.lock): another that comes
+// the floor opened (main.ts); Connect Codex too, since a computer is connected once for every coding
+// agent on it (words.ts). One link at a time on the machine (connect.lock): another that comes
 // while a dialog is open is refused, so a page can't stack them. It reads the link strictly
 // (link.ts), then asks the office whose code it is (POST <office>/data-layer/connect/peek, which
 // doesn't use it up), since a link can come from someone else: the dialog names the office's host
@@ -23,13 +24,14 @@ import { httpUrl, keepCredential, machineIdOf, pairingEntry, pairingPath, pairin
 import { killTree, processCommand, stopOurRunner } from "../install/install.js";
 import { alive, readLock, releaseLock, takeLock } from "../wake/lock.js";
 import { labelOf, parseLink, shown, withOffice } from "./link.js";
+import { CLAUDE_CODE_CONNECT_WORDS, type ConnectWords } from "./words.js";
 
 export interface ConnectOptions {
   claudeDir: string;
   /** The mod's config.json, which the person's overrides. */
   defaultsPath: string;
-  /** The machine's Claude account, as its data layers pair as. */
-  account: () => Promise<Account>;
+  /** The machine's Claude account, as its data layers pair as; `person` is whose link it is, to name one that has no name of its own. */
+  account: (person: string) => Promise<Account>;
   machine: string;
   /** Connect or Cancel; throws when it couldn't be shown. */
   ask: (title: string, text: string) => Promise<boolean>;
@@ -37,10 +39,11 @@ export interface ConnectOptions {
   /** Stops what reads config.json and pairing.json only as it starts; says what it stopped. */
   restart: () => Promise<string[]>;
   log: (text: string) => void;
+  /** What the agents on this computer are called; Claude Code alone when it isn't given. */
+  words?: ConnectWords;
   post?: Post;
 }
 
-const TITLE = "Connect Claude Code to Isoplan";
 /** How much of an office's own message is shown. */
 const MAX_SAID = 200;
 /** config.write.lock: free once this old, and waited for at most this long. */
@@ -67,12 +70,12 @@ export async function connect(text: string, o: ConnectOptions): Promise<boolean>
   }
 }
 
-async function connectOne(text: string, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, post = postJson }: ConnectOptions): Promise<boolean> {
+async function connectOne(text: string, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, words = CLAUDE_CODE_CONNECT_WORDS, post = postJson }: ConnectOptions): Promise<boolean> {
   const link = parseLink(text);
   // Before the swap, nothing here has changed anything.
   const fail = async (why: string, host?: string) => {
     log(`not connected: ${why}`);
-    await tell(TITLE, `Claude Code wasn't connected${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
+    await tell(words.title, `${words.wasnt}${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
     return false;
   };
   if (typeof link === "string") return fail(link);
@@ -92,13 +95,13 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
     return fail(`the office couldn't be reached (${String((err as Error)?.message ?? err)})`, link.host);
   }
 
-  const who = await account();
+  const who = await account(whose.person);
   const file = pairingPath(claudeDir);
   const writeLock = pairingWriteLockPath(claudeDir);
   const replaces = !!pairingEntry(await readPairing(file), link.server, who.id)?.credential;
   let yes: boolean;
   try {
-    yes = await ask(TITLE, dialogText(link.host, whose, replaces));
+    yes = await ask(words.title, dialogText(link.host, whose, replaces, words));
   } catch (err) {
     return fail(`the confirmation couldn't be shown (${String((err as Error)?.message ?? err)})`, link.host);
   }
@@ -123,7 +126,7 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
   } catch (err) {
     const why = String((err as Error)?.message ?? err);
     log(`paired by ${link.server}, but its credential couldn't be saved: ${why}`);
-    await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on ${link.host} in the browser again.`, true);
+    await tell(words.title, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so ${words.agents} can't report to it. Press ${words.connectButton} on ${link.host} in the browser again.`, true);
     return false;
   }
   let added: boolean;
@@ -133,12 +136,12 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
     const why = String((err as Error)?.message ?? err);
     const line = JSON.stringify({ label: labelOf(link.name) || link.host, server: link.server });
     log(`paired with ${link.server}, but couldn't add it to config.json: ${why}`);
-    await tell(TITLE, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
+    await tell(words.title, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
     return false;
   }
   log(`connected to ${link.server} as ${whose.email}${added ? ", added to config.json" : ""}`);
   for (const change of await restart().catch((err: unknown) => [`couldn't stop the running data layers: ${String((err as Error)?.message ?? err)}`])) log(change);
-  await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. Claude Code reports to it from your next prompt.`);
+  await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. ${words.report} to it from your next prompt.${words.stillToDo}`);
   return true;
 }
 
@@ -146,12 +149,12 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
  * What the person is asked. A link can come from someone else, so the host and the person this
  * computer will report as come first, and the last line says when to connect.
  */
-export function dialogText(host: string, whose: { person: string; email: string }, replaces: boolean): string {
+export function dialogText(host: string, whose: { person: string; email: string }, replaces: boolean, words = CLAUDE_CODE_CONNECT_WORDS): string {
   return [
     `Connect this computer to ${host} as ${whose.person} (${whose.email})?`,
     ...(replaces ? [`This replaces its current pairing with ${host}.`] : []),
     "",
-    "Only connect if you just pressed Connect Claude Code there.",
+    `Only connect if you just pressed ${words.connectButton} there.`,
   ].join("\n");
 }
 
