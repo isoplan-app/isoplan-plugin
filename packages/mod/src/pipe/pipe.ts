@@ -26,13 +26,22 @@
 // --reject); the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
+//
+// A session of another coding agent (isoplan-app#489) is reached through that agent's Isoplan MCP
+// server in place of a hooks module: its hello names its `source`, and each of the agent's hooks
+// sends one `agent-event`, answered with what goes back into the agent (`agent-answer`). Session ids
+// on the pipe are bare whatever the source. A runner from before other agents ignores a hello's
+// `source`, and would look for a Claude Code transcript of that session, and closes the connection
+// on an `agent-event`: whoever says hello for one makes sure first that the runner is new enough.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
 import type { Outcome } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import type { ExpertTextCode } from "../ask/expert-text.js";
+import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import type { SettingsChange } from "../settings/office.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
@@ -41,6 +50,8 @@ export interface PipeHello {
   v: 1;
   token: string;
   session: string;
+  /** The coding agent the session runs in (isoplan-app#489); absent, Claude Code. */
+  source?: Source;
   /** The session's folder. */
   cwd: string;
   /** When the hooks module started, in ms: of one version, the later window's keeps the session. */
@@ -220,6 +231,31 @@ export interface PipeRemindLater {
   until: number;
 }
 
+/**
+ * What a coding agent's Isoplan MCP server sends for each of the agent's hooks (isoplan-app#489), one
+ * per connection. Any process that holds the pipe's token may send one, not only the connection that
+ * said hello for the session: a subagent's come from an MCP server of its own. It is taken only while
+ * the session it names is registered, and as one of the same source.
+ */
+export type PipeAgentEvent = { type: "agent-event"; v: 1; token: string } & AgentEvent;
+
+/** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
+export interface AgentAnswer {
+  /** Text for the agent alone, added to what it reads next. */
+  context?: string;
+  /** One short line for the person, shown in their session. */
+  notice?: string;
+  /** On a Stop only: the turn goes on, with this as what the agent is told. The person sees it too. */
+  hold?: string;
+}
+
+/** The runner's one answer to an `agent-event`. */
+export interface PipeAgentAnswer extends AgentAnswer {
+  type: "agent-answer";
+  /** The session isn't registered as that source's now, so the event was dropped: say hello for it and send the event again. */
+  unregistered?: true;
+}
+
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
 export interface PipeClose {
   type: "close";
@@ -286,6 +322,12 @@ export type Told = Omit<PipeAnswer, "type">;
  * with one of its agent's next tool results (runner/expert-questions-asked-here.ts).
  */
 export type ExpertTold = Told & { shown?: (written: boolean) => Promise<void> };
+
+/**
+ * An agent's answer as the runner works it out, with `shown`, to call once its line was written to the
+ * process that asked (`written`) or couldn't be: a note not written goes with a later event instead.
+ */
+export type AgentAnswerToGive = AgentAnswer & { shown?: (written: boolean) => void | Promise<void> };
 
 /** Where the worker's pipe is, as pipe.json holds it. */
 export interface PipeInfo {
