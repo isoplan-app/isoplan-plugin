@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Project } from "@isoplan/protocol";
+import { CLAUDE_CODE_WORDS, type AgentWords } from "../agent-words.js";
 import { loadConfig, officesOf } from "../data-layer/config.js";
 import { candidatesOf, machineHomeIo } from "../data-layer/home.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
@@ -47,15 +48,16 @@ export interface SettingsLook {
 
 export const RUNNER_UNREACHABLE_TEXT = "Couldn't reach Isoplan on this computer: try again in a moment.";
 /** An Isoplan app too old to take a change from the band. */
-export const RUNNER_TOO_OLD_TEXT = "Isoplan on this computer needs updating before settings change here: type /reload-plugins, or change them on the floor.";
+const runnerTooOldText = (words: AgentWords) => `Isoplan on this computer needs updating before settings change here: ${words.reload}, or change them on the floor.`;
+export const RUNNER_TOO_OLD_TEXT = runnerTooOldText(CLAUDE_CODE_WORDS);
 
 const flag = (argv: string[], name: string) => {
   const i = argv.indexOf(name);
   return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1]! : null;
 };
 
-/** Sends a change to the runner for `session`, with the band's `key`. */
-export async function sendChange(claudeDir: string, session: string, request: { server: string; key: string; change: SettingsChange }): Promise<ChangeDone> {
+/** Sends a change to the runner for `session`, with the band's `key`; `words` are its coding agent's. */
+export async function sendChange(claudeDir: string, session: string, request: { server: string; key: string; change: SettingsChange }, words = CLAUDE_CODE_WORDS): Promise<ChangeDone> {
   const info = await readPipeInfo(claudeDir);
   if (!info) return { text: RUNNER_UNREACHABLE_TEXT, failed: true };
   let said: ChangeDone | null = null;
@@ -69,7 +71,7 @@ export async function sendChange(claudeDir: string, session: string, request: { 
     writeLine(socket, { type: "settings-change", v: 1, token: info.token, session, ...request } satisfies PipeSettingsChange);
   });
   // An older runner closes a connection whose message it doesn't know, without an answer.
-  return said ?? { text: RUNNER_TOO_OLD_TEXT, failed: true };
+  return said ?? { text: runnerTooOldText(words), failed: true };
 }
 
 async function look(claudeDir: string, claudeJson: string, cwd: string, log: (text: string) => void): Promise<SettingsLook> {

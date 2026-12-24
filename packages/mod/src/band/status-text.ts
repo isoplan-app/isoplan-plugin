@@ -11,10 +11,10 @@ export const updatedText = (words: AgentWords) => `${words.reload} to update`;
 /** The runner can't be reached: it is being started, or, by why, it won't be. */
 export const runnerDownText = (words: AgentWords, held: "held-off" | "not-installed" | undefined) =>
   held === "held-off"
-    ? "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)"
+    ? `this session isn't reaching the office: ${words.runner} is holding off for up to an hour (runner.log says why)`
     : held === "not-installed"
-      ? `this session isn't reaching the office: Isoplan's runner isn't installed; ${words.installRunner}`
-      : "this session isn't reaching the office until Isoplan's runner is back; starting it";
+      ? `this session isn't reaching the office: ${words.runner} isn't installed; ${words.installRunner}`
+      : `this session isn't reaching the office until ${words.runner} is back; starting it`;
 
 /** An earlier version of the plugin still reports the session. */
 export const earlierCopyText = (words: AgentWords) => `an earlier copy of Isoplan reports this session until this window reloads: ${words.reload}`;
@@ -43,6 +43,9 @@ export function officeText(line: StatusLine, pair: PairLine | undefined): string
       return `${label}: this session belongs to someone else on the office, so it isn't reported`;
     case "not-shared":
       return `${label}: session sharing is off, so this session isn't sent`;
+    // Only another coding agent's session hears this (source-session-gate.ts).
+    case "source-not-taken":
+      return `${label} needs updating before it takes this session`;
     case "insecure":
       return `${label}: not reporting: ${line.server} is plain ws:// to another machine${line.unchecked ? " (whether its office takes this repo can't be checked)" : ""}; use wss://, or set "allowPlainWs": true in config.json`;
     case "pairing":

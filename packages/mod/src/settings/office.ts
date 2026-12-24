@@ -16,6 +16,7 @@
 // these routes answers 404 to /me, which reads as `too-old`. Nothing of this folder's repo is sent
 // until an admin adds it: the look sends no repo id at all (ADR 0004).
 
+import { CLAUDE_CODE_WORDS, type AgentWords } from "../agent-words.js";
 import type { Pairing } from "../data-layer/pairing.js";
 import { httpUrl } from "../data-layer/pairing.js";
 import { floorUrl } from "../lead/text.js";
@@ -67,7 +68,7 @@ export function tooOldText(server: string): string {
   if (url.protocol === "wss:" && url.hostname.endsWith(".isoplan.app")) return `This office can't change its settings from here yet: change them on its Isoplan page, ${floorUrl(server)}, for now.`;
   return "This office is too old to change its settings from here: change them on the floor, or update the office.";
 }
-const NOT_PAIRED_TEXT = "This computer isn't connected to the office: press Connect Claude Code on the floor first.";
+const notPairedText = (words: AgentWords) => `This computer isn't connected to the office: press ${words.connectButton} on the floor first.`;
 const UNREACHABLE_TEXT = "Couldn't reach the office: try again in a moment.";
 
 async function call(fetcher: Fetch, server: string, pairing: Pairing, method: "GET" | "POST", path: string, body?: object): Promise<{ status: number; body: Record<string, unknown> } | "not-paired" | "unreachable"> {
@@ -114,11 +115,11 @@ const ROUTES: Record<SettingsChange["op"], string> = {
   "remove-person": "/people/remove",
 };
 
-/** Makes `change` at `server`, as the person the machine is paired to. The runner's alone to call. */
-export async function changeAt(server: string, pairing: Pairing, change: SettingsChange, fetcher: Fetch = fetch): Promise<ChangeDone> {
+/** Makes `change` at `server`, as the person the machine is paired to, and says how it went in `words`, the session's coding agent's. The runner's alone to call. */
+export async function changeAt(server: string, pairing: Pairing, change: SettingsChange, fetcher: Fetch = fetch, words = CLAUDE_CODE_WORDS): Promise<ChangeDone> {
   const { op, ...body } = change;
   const answer = await call(fetcher, server, pairing, "POST", ROUTES[op], body);
-  if (answer === "not-paired") return { text: NOT_PAIRED_TEXT, failed: true };
+  if (answer === "not-paired") return { text: notPairedText(words), failed: true };
   if (answer === "unreachable") return { text: UNREACHABLE_TEXT, failed: true };
   // An office without the route answers with Fastify's own 404, which carries a `message`; the office's own refusals carry only `error`.
   if (answer.status === 404 && typeof answer.body.message === "string") return { text: tooOldText(server), failed: true };

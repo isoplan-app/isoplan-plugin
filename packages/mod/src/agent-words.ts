@@ -35,7 +35,9 @@ export interface AgentWords {
 
   /** A clause that gets the plugin's newest version into the session, in "<reload> to update". */
   reload: string;
-  /** A clause for when this computer has no runner yet, in "Isoplan's runner isn't installed; <installRunner>". */
+  /** What its people are told keeps this computer in touch with the office: "<runner> isn't installed". */
+  runner: string;
+  /** A clause for when this computer has none yet, in "<runner> isn't installed; <installRunner>". */
   installRunner: string;
 
   /** Said to the agent when this computer isn't paired with the office it asks, ... */
@@ -78,6 +80,7 @@ export const CLAUDE_CODE_WORDS: AgentWords = {
   settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
   addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
   reload: "type /reload-plugins",
+  runner: "Isoplan's runner",
   installRunner: "run the plugin's install script",
   askNotPaired:
     "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
@@ -111,6 +114,7 @@ export const CODEX_WORDS: AgentWords = {
   addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
   // Codex updates its plugins itself, each time it opens.
   reload: "close Codex and open it again",
+  runner: "the Isoplan app",
   installRunner: "close Codex and open it again",
   askNotPaired:
     "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
