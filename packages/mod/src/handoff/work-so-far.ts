@@ -36,7 +36,8 @@ export async function workSoFar({ git, index, copy }: Checkout, file: string, th
   if (unmerged.stdout) return { why: "a merge in this checkout still has conflicts to settle" };
 
   const known = (await git(["ls-files", "-z", "--", `:(top,literal,icase)${file}`], env)).stdout.split("\0");
-  const spelled = known.includes(file) ? file : (known.find((k) => k.toLowerCase() === file.toLowerCase()) ?? file);
+  const other = known.includes(file) ? undefined : known.find((k) => k.toLowerCase() === file.toLowerCase());
+  const spelled = other && (await git(["config", "--type=bool", "--get", "core.ignorecase"])).stdout.trim() === "true" ? other : file;
 
   // Line endings git would warn about, or refuse with core.safecrlf, don't matter to a commit nobody keeps.
   const add = async (...what: string[]) => git(["-c", "core.safecrlf=false", "add", ...what], env);

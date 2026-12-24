@@ -131,7 +131,7 @@ async function check(at: string, branch: string, run: RunGit, until: number, tem
     } else if (WHOLE_FILE.includes(conflict.kind) || !without.some((c) => c.kind === conflict.kind && c.paths.join("\0") === conflict.paths.join("\0"))) {
       // Of a file that isn't text git says so, and then again that it conflicts.
       if (conflict.kind === IN_LINES && found.some((c) => c.kind !== IN_LINES && c.paths.includes(conflict.paths[0]!))) continue;
-      says.push(conflict.says.replaceAll(ours, "your side").replaceAll(theirs, branch));
+      says.push(conflict.says.replaceAll(ours, "your side").replaceAll(theirs, () => branch));
     }
   }
   if (!blocks.length && !says.length) return { result: "clean" };

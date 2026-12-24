@@ -92,6 +92,8 @@ test("two branches that change the same line conflict: the block is given with t
   // The same by the file's full path, and with their branch fetched already.
   git(s.mine, "fetch", "-q", "origin");
   expect(await check(s.mine, { folder: s.root, file: path.join(s.mine, "src", "prices.txt") })).toEqual(conflict);
+  // And in other capitals, where those name the same file.
+  if (fs.existsSync(path.join(s.mine, "SRC", "Prices.txt"))) expect(await check(s.mine, { file: "SRC/Prices.txt" })).toEqual(conflict);
   // The person's own merge style adds a third part, the lines as they were, which isn't a side's.
   git(s.mine, "config", "merge.conflictStyle", "diff3");
   expect(await check(s.mine)).toEqual(conflict);
@@ -238,9 +240,9 @@ test("a branch name git could read as anything but one branch never reaches git"
     expect(await checkConflict({ folder: ".", file: "a.txt", branch, run, timeoutMs: MS }), branch).toEqual(cant("isn't a branch name"));
   }
   const s = twoClones();
-  s.samPushes({ "src/prices.txt": prices({ 6: "sam" }) }, "sam/#12-prix-été_v1.2@home");
+  s.samPushes({ "src/prices.txt": prices({ 6: "sam" }) }, "sam/#12-$&-été_v1.2@home");
   commit(s.mine, { "src/prices.txt": prices({ 6: "mine" }) });
-  expect(await check(s.mine, { branch: "sam/#12-prix-été_v1.2@home" })).toMatchObject({ result: "conflict" });
+  expect(await check(s.mine, { branch: "sam/#12-$&-été_v1.2@home" })).toMatchObject({ result: "conflict", blocks: [expect.stringContaining(">>>>>>> sam/#12-$&-été_v1.2@home")] });
 }, MS);
 
 test("what git can't settle is a check that couldn't tell: no commit, a merge half done, a remote that is gone, and a check that takes too long", async () => {
