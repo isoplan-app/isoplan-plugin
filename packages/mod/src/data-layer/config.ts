@@ -34,6 +34,14 @@ export interface Config {
   gitCacheSeconds: number;
   /** A session folder git can't place is a workspace when it holds between one and this many repos directly. */
   workspaceRepos: number;
+  /** How long what is known of a session that a coding agent's hooks tell of is kept after it was last heard of (agent-events/saved-state.ts). */
+  agentSessionKeepDays: number;
+  /** Such a session has ended once its agent's connection to the runner has been gone for this long. */
+  agentGoneSeconds: number;
+  /** It has ended too once its footer, which its agent draws about once a second while the session is open, hasn't been for this long. */
+  footerQuietSeconds: number;
+  /** The session is open on a screen now when its footer was drawn, or its agent did something, within this long. */
+  footerFreshSeconds: number;
   /** How often the list of repos the office takes is checked again (approved.ts). */
   approvedRefreshMinutes: number;
   /** A copy of that list not confirmed by the server for this long approves nothing. */

@@ -1,0 +1,79 @@
+// A session's title is never what a person typed (ADR 0004).
+
+import { expect, test } from "vitest";
+import { by, madeUpRepo, storeIn, takeAll, type Store } from "./sessions-fixture.js";
+
+const REPO = "C:/work/shop";
+const PROMPT = "Please fix the cart total,\n  it is wrong when a voucher is used twice";
+const at = Date.parse("2026-12-24T12:00:00Z");
+const named = (store: Store, name: string | null) => store.sessions.footer("s1", { name, contextWindow: 258400, used: true, at });
+const title = async (store: Store) => {
+  const { title, titleFrom } = (await store.facts("s1"))!.session;
+  return [title, titleFrom];
+};
+
+async function prompted(...before: (string | null)[]) {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  for (const name of before) await named(store, name);
+  await takeAll(store, [s.start(), s.prompt(PROMPT)]);
+  return { store, s };
+}
+
+test("the first prompt, whole or cut off, is never the title: the branch is, until there is a real one", async () => {
+  const { store } = await prompted(null);
+  for (const name of [PROMPT, PROMPT.replace(/\s+/g, " "), "Please fix the cart total, it is…", "Please fix the cart total, it is...", "please fix the", "P", " … "]) {
+    await named(store, name);
+    expect([name, ...(await title(store))]).toEqual([name, "voucher-fix", "branch"]);
+    expect(JSON.stringify(await store.facts("s1"))).not.toMatch(/please fix/i);
+  }
+  await named(store, "Voucher cart total");
+  expect(await title(store)).toEqual(["Voucher cart total", "source"]);
+});
+
+test("a name shown before its prompt has reached Isoplan isn't used either", async () => {
+  const { store } = await prompted("Please fix the cart total");
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+  await named(store, "Voucher cart total");
+  expect(await title(store)).toEqual(["Voucher cart total", "source"]);
+});
+
+test("a prompt longer than what is kept of it is still known as one", async () => {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  const long = `Fix ${"the cart and ".repeat(60)}then stop`;
+  await takeAll(store, [s.start(), s.prompt(long)]);
+  for (const name of [long, long.slice(0, 500), long.slice(0, 80)]) {
+    await named(store, name);
+    expect((await title(store))[1]).toBe("branch");
+  }
+});
+
+test("a session resumed or forked from one Isoplan never saw may be named by a prompt nobody here knows, so its name waits until it changes", async () => {
+  for (const source of ["resume", "fork"]) {
+    const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+    const s = by("s1", REPO);
+    await takeAll(store, [s.start(source), s.prompt("and now the tests")]);
+    await named(store, "fix the cart total");
+    expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+    await named(store, "Cart totals and tests");
+    expect(await title(store)).toEqual(["Cart totals and tests", "source"]);
+  }
+});
+
+test("what is known of the name outlives a new start of Isoplan's app", async () => {
+  const { store } = await prompted(null);
+  await named(store, "Please fix the cart total");
+  const again = await storeIn(madeUpRepo(REPO, "voucher-fix"), { claudeDir: store.claudeDir });
+  expect(await title(again)).toEqual(["voucher-fix", "branch"]);
+  await named(again, "Please fix the cart");
+  expect(await title(again)).toEqual(["voucher-fix", "branch"]);
+});
+
+test("with no branch and no name of its own, the session has no title", async () => {
+  const store = await storeIn(madeUpRepo(REPO, null));
+  const s = by("s1", REPO);
+  await takeAll(store, [s.start(), s.prompt(PROMPT)]);
+  await named(store, PROMPT);
+  expect(await title(store)).toEqual([null, "branch"]);
+});
