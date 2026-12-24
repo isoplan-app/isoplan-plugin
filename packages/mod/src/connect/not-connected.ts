@@ -10,8 +10,11 @@ export const START_URL = "https://accounts.isoplan.app/start?plan=free";
 /** The session's status line, after the `isoplan:` Claude Code puts before every line of the plugin's. */
 export const NOT_CONNECTED_STATUS = `not connected · start an office at ${START_URL}, or open your team's office and press Connect Claude Code`;
 
+/** The same in a sentence, naming the button that connects the agent the person is in. */
+export const notConnectedSentence = (connectButton: string) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${connectButton}.`;
+
 /** /isoplan:connect's and /isoplan:repos's answer. */
-export const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press Connect Claude Code.`;
+export const NOT_CONNECTED_SENTENCE = notConnectedSentence("Connect Claude Code");
 
 /** The docs' guide to connecting from an office, which the settings band opens on a pick. */
 export const CONNECT_GUIDE_URL = "https://docs.isoplan.app/guides/connect-claude-code";
