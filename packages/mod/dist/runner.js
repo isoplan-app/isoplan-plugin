@@ -5700,12 +5700,45 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+const LEAD = ":lead";
+const sourceOf = (text) => SOURCES.find((source) => text.startsWith(`${source}:`)) ?? null;
+/** The id a session, or a subagent, goes by outside its machine: `<source>:<id>`. */
+const sessionId = (source, id) => `${source}:${id}`;
+/** The id of a session's lead agent: `<source>:<id>:lead`. */
+const leadId = (source, id) => sessionId(source, id) + LEAD;
+/** What `text` names, or null when it isn't the id of a session or agent of a source known here. */
+function parseSessionId(text) {
+	const source = sourceOf(text);
+	if (!source) return null;
+	const rest = text.slice(source.length + 1);
+	const lead = rest.endsWith(LEAD);
+	const id = lead ? rest.slice(0, -5) : rest;
+	return id ? {
+		source,
+		id,
+		lead
+	} : null;
+}
+/** `text` without its source: a session's bare id. One that names no source known here, such as an id that is bare already, stays as it is. */
+function bareId(text) {
+	const source = sourceOf(text);
+	return source ? text.slice(source.length + 1) : text;
+}
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -8017,7 +8050,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -9709,6 +9742,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal$1("session-sharing"),
@@ -9716,7 +9755,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -15283,8 +15323,8 @@ function createClaudeCode(io) {
 		return is;
 	}
 	async function sessionFacts(c, main, where, workspace, now, config, resolve, place, fail, checkouts, corrected) {
-		const session = `${SOURCE}:${c.id}`;
-		const lead = `${session}:lead`;
+		const session = sessionId(SOURCE, c.id);
+		const lead = leadId(SOURCE, c.id);
 		const agentFiles = [];
 		const readAgents = async (list) => {
 			for (const a of list) try {
@@ -15586,7 +15626,7 @@ function createClaudeCode(io) {
 		lead
 	};
 }
-const agentId = (id) => `${SOURCE}:${id}`;
+const agentId = (id) => sessionId(SOURCE, id);
 function addQuestions(list, agent, t, results, mtimeMs) {
 	for (const [id, ask] of t.asks) {
 		if (results.has(id)) continue;
@@ -16474,8 +16514,85 @@ function atLeast(version, min) {
 /** Whether the Claude app can open Claude Code sessions on this OS: a Mac, or Windows on x64. */
 const desktopPlatform = (platform, arch) => platform === "darwin" || platform === "win32" && arch === "x64";
 //#endregion
+//#region src/runner/lifecycle.ts
+const RETRY_BASE_MS = 1e3;
+const RETRY_CAP_MS = 6e4;
+const STABLE_MS = 6e4;
+/** Runs the worker until it exits cleanly, starting it again after each crash, up to MAX_FAST_FAILURES in a row. */
+async function supervise({ run, log, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+	let failures = 0;
+	for (;;) {
+		const startedAt = now();
+		const code = await run();
+		if (code === 0) return "done";
+		if (code === 3) return "not-wanted";
+		if (code === 4) return "unpaired";
+		failures = now() - startedAt >= STABLE_MS ? 1 : failures + 1;
+		const how = code === null ? "was killed" : `exited with code ${code}`;
+		if (failures >= 5) {
+			log(`the runner's worker ${how}, the ${failures}th time in a row within a minute of starting; giving up until the runner is started again`);
+			return "gave-up";
+		}
+		const delay = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (failures - 1));
+		log(`the runner's worker ${how}; starting it again in ${Math.round(delay / 1e3)} s`);
+		await sleep(delay);
+	}
+}
+/**
+* What the worker does with an error nothing caught (#104), each session's own having ended that
+* session alone (report-session.ts). It is logged, its text checked for secrets (`said`). After a
+* rejection the worker goes on: the code that made it has already unwound. After an exception it
+* exits with code 1 once the log is written, since a handler that threw partway may have left its
+* state half-changed; the supervisor starts it again, with its backoff and crash-loop hold-off, and
+* the worker reports its sessions again at its first look.
+*/
+function onEscapes(o) {
+	const told = (err) => o.said(err).catch(() => "(its text couldn't be checked for secrets, so it is left out)");
+	o.on("unhandledRejection", (err) => void told(err).then((text) => o.log(`the runner's worker caught an error nothing else did, and goes on: ${text}`)));
+	o.on("uncaughtException", (err) => void told(err).then((text) => {
+		o.log(`the runner's worker caught an error nothing else did, so it starts again: ${text}`);
+		o.exit();
+	}));
+}
+/** Whether any session transcript under `projectsDir` was written since `since`, so its room is still lit. */
+async function anyRoomSince(io, projectsDir, since) {
+	for (const dir of await io.listDir(projectsDir)) {
+		if (!dir.isDir) continue;
+		for (const entry of await io.listDir(`${projectsDir}/${dir.name}`)) {
+			if (entry.isDir || !entry.name.endsWith(".jsonl")) continue;
+			const st = await io.stat(`${projectsDir}/${dir.name}/${entry.name}`);
+			if (st && st.mtimeMs >= since) return true;
+		}
+	}
+	return false;
+}
+/** The window a room stays askable after its session's last write: its lights-off window, or the idle one when that is off. */
+const askableMs = ({ lightsOffHours, idleMinutes }) => Math.max(lightsOffHours * 36e5, idleMinutes * 6e4);
+//#endregion
+//#region src/runner/reported-session.ts
+/**
+* The session `session` names, by its source and bare id; null for an agent's id, a source unknown
+* here, or an id that isn't a plain name: it goes into file names and command lines.
+*/
+function namedSession(session) {
+	const named = parseSessionId(session);
+	return named && !named.lead && /^\w[\w-]*$/.test(named.id) ? {
+		source: named.source,
+		id: named.id
+	} : null;
+}
+/** Whether the session, with its lead as the answerer gave it, is one the runner reports to the office. */
+async function isReportedSession(session, lead, o) {
+	const id = namedSession(session)?.id;
+	if (!id || o.heldOff(id) || o.isIsoplans(id)) return false;
+	const config = await o.config();
+	const now = (o.now ?? Date.now)();
+	const handedOver = o.askableUntil(id, config.handoverAskableDays);
+	if (now - lead.lastActive > askableMs(config) && !(handedOver !== null && now < handedOver)) return false;
+	return o.isTaken(lead.cwd);
+}
+//#endregion
 //#region src/runner/claude.ts
-const PREFIX = "claude-code:";
 const EXIT_GRACE_MS$2 = 5e3;
 /** Turns off every hook in a process Isoplan runs for itself: the person's hooks read their prompts too, even with `--setting-sources ""`. */
 const NO_HOOKS = ["--settings", JSON.stringify({ disableAllHooks: true })];
@@ -16546,10 +16663,10 @@ const userTurn = (text) => JSON.stringify({
 		}]
 	}
 }) + "\n";
-/** A session id names a transcript file and goes on the command line: a plain name, not an option. */
+/** The bare id of a Claude Code session: it names a transcript file and goes on the command line, so it is a plain name, not an option. */
 const forkableId = (session) => {
-	const id = session.startsWith(PREFIX) ? session.slice(12) : null;
-	return id && /^\w[\w-]*$/.test(id) ? id : null;
+	const named = namedSession(session);
+	return named?.source === "claude-code" ? named.id : null;
 };
 /** Ends a process and everything it started: on Windows `kill` reaches only the process itself. */
 function killTree(child, platform = process.platform) {
@@ -16783,12 +16900,11 @@ function processInfo(pid, platform = process.platform, now = Date.now) {
 		});
 	});
 }
-const uuidOf$2 = (session) => session.slice(session.indexOf(":") + 1);
 /** Whether `info`, what the OS says of the record's pid, shows the process is the one the record names. */
 function isOurs(record, info) {
 	if (!info || !record.spawned) return false;
 	const spawned = Date.parse(record.spawned);
-	const uuid = uuidOf$2(record.session);
+	const uuid = bareId(record.session);
 	return Number.isFinite(spawned) && Math.abs(info.startMs - spawned) <= 15e3 && uuid.length >= 8 && info.command.includes(uuid);
 }
 const keyOf$1 = (r) => r.kind === "driven" ? `driven ${r.session}` : `${r.kind} ${r.pid}`;
@@ -17669,7 +17785,6 @@ async function readOnce(file) {
 //#endregion
 //#region src/runner/session-sharing.ts
 const DAY$4 = 864e5;
-const bare = (session) => session.replace(/^claude-code:/, "");
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 const codeKey = (code) => code.replace("-", "").toUpperCase();
 async function openSessionSharing(o) {
@@ -17680,7 +17795,7 @@ async function openSessionSharing(o) {
 		for (const r of handovers.get(server)?.rejected ?? []) {
 			if (!rejectionsShown.has(r.id)) {
 				const hooked = o.hooked();
-				const giving = hooked.find((h) => h.session === bare(r.session));
+				const giving = hooked.find((h) => h.session === bareId(r.session));
 				const at = Date.parse(r.at);
 				const target = giving ? giving.rejections ? giving : null : hooked.find((h) => h.rejections && h.since > at) ?? null;
 				if (!target) continue;
@@ -17704,7 +17819,7 @@ async function openSessionSharing(o) {
 	const waitingLine = async (server, session, cwd) => {
 		const message = handovers.get(server);
 		const rejectable = message?.rejected !== void 0;
-		const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
+		const givenHere = new Set(message?.given.filter((g) => bareId(g.session) === session).map((g) => g.id));
 		const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id) && !reminders[w.id]);
 		const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
 		return {
@@ -17726,7 +17841,7 @@ async function openSessionSharing(o) {
 			})
 		};
 	};
-	const rights = (server, session) => (handovers.get(server)?.took ?? []).filter((t) => bare(t.session) === session).map((t) => ({
+	const rights = (server, session) => (handovers.get(server)?.took ?? []).filter((t) => bareId(t.session) === session).map((t) => ({
 		type: "ask-rights",
 		v: 1,
 		room: t.room,
@@ -17795,7 +17910,7 @@ async function openSessionSharing(o) {
 		askableUntil(session, askableDays) {
 			let until = null;
 			for (const message of handovers.values()) for (const given of message.given) {
-				if (bare(given.session) !== session) continue;
+				if (bareId(given.session) !== session) continue;
 				const end = given.open ? Infinity : given.takenAt ? Date.parse(given.takenAt) + askableDays * DAY$4 : null;
 				if (end !== null && (until === null || end > until)) until = end;
 			}
@@ -17868,6 +17983,24 @@ async function writeAtomically(file, text) {
 		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
 	}
+}
+//#endregion
+//#region src/runner/sources-offices-take.ts
+function createSourcesOfficesTake({ log }) {
+	const said = /* @__PURE__ */ new Map();
+	const logged = /* @__PURE__ */ new Map();
+	return {
+		heard(server, message) {
+			if (message.type !== "session-sharing" && said.has(server)) return;
+			const sources = message.type === "session-sharing" && message.sources || ["claude-code"];
+			said.set(server, new Set(sources));
+			const text = `${server} takes sessions of ${sources.join(", ")}`;
+			if (logged.get(server) !== text) log(text);
+			logged.set(server, text);
+		},
+		closed: (server) => void said.delete(server),
+		takes: (server, source) => source === "claude-code" || (said.get(server)?.has(source) ?? null)
+	};
 }
 //#endregion
 //#region src/runner/repo-folders.ts
@@ -19395,7 +19528,7 @@ async function takeHandoff(message, o) {
 				return done();
 			}
 			o.log(`handoff ${handoff.id}: Claude Code session ${id} opens in ${dir}, run from the floor`);
-			return done(`claude-code:${id}`);
+			return done(sessionId("claude-code", id));
 		}
 		const words = {
 			read: "read the handoff",
@@ -19425,7 +19558,7 @@ async function takeHandoff(message, o) {
 		}, o);
 		if (opened.problem) await fail("open", opened.problem);
 		if (opened.terminal !== void 0) await recordOrca(folder, opened.terminal, dir).catch((err) => o.log(`handoff ${handoff.id}: couldn't record its Orca terminal: ${err.message}`));
-		return done(opened.opened ? `claude-code:${id}` : void 0);
+		return done(opened.opened ? sessionId("claude-code", id) : void 0);
 	} catch (err) {
 		o.log(`handoff ${handoff.id}: taking it failed: ${err?.stack ?? String(err)}`);
 		if (!failures.length) failures.push({
@@ -19475,7 +19608,7 @@ async function openSession(x, o) {
 		const readMs = Math.min(s.desktopReadTimeoutMinutes * 6e4, left());
 		const read = await hidden(argv, dir, env, readMs, (child) => o.track?.(child, {
 			kind: "desktop-read",
-			session: `claude-code:${id}`,
+			session: sessionId("claude-code", id),
 			folder: dir
 		}));
 		const said = (() => {
@@ -20059,61 +20192,6 @@ async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutM
 	const at = top.stdout.trim();
 	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
 }
-//#endregion
-//#region src/runner/lifecycle.ts
-const RETRY_BASE_MS = 1e3;
-const RETRY_CAP_MS = 6e4;
-const STABLE_MS = 6e4;
-/** Runs the worker until it exits cleanly, starting it again after each crash, up to MAX_FAST_FAILURES in a row. */
-async function supervise({ run, log, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
-	let failures = 0;
-	for (;;) {
-		const startedAt = now();
-		const code = await run();
-		if (code === 0) return "done";
-		if (code === 3) return "not-wanted";
-		if (code === 4) return "unpaired";
-		failures = now() - startedAt >= STABLE_MS ? 1 : failures + 1;
-		const how = code === null ? "was killed" : `exited with code ${code}`;
-		if (failures >= 5) {
-			log(`the runner's worker ${how}, the ${failures}th time in a row within a minute of starting; giving up until the runner is started again`);
-			return "gave-up";
-		}
-		const delay = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (failures - 1));
-		log(`the runner's worker ${how}; starting it again in ${Math.round(delay / 1e3)} s`);
-		await sleep(delay);
-	}
-}
-/**
-* What the worker does with an error nothing caught (#104), each session's own having ended that
-* session alone (report-session.ts). It is logged, its text checked for secrets (`said`). After a
-* rejection the worker goes on: the code that made it has already unwound. After an exception it
-* exits with code 1 once the log is written, since a handler that threw partway may have left its
-* state half-changed; the supervisor starts it again, with its backoff and crash-loop hold-off, and
-* the worker reports its sessions again at its first look.
-*/
-function onEscapes(o) {
-	const told = (err) => o.said(err).catch(() => "(its text couldn't be checked for secrets, so it is left out)");
-	o.on("unhandledRejection", (err) => void told(err).then((text) => o.log(`the runner's worker caught an error nothing else did, and goes on: ${text}`)));
-	o.on("uncaughtException", (err) => void told(err).then((text) => {
-		o.log(`the runner's worker caught an error nothing else did, so it starts again: ${text}`);
-		o.exit();
-	}));
-}
-/** Whether any session transcript under `projectsDir` was written since `since`, so its room is still lit. */
-async function anyRoomSince(io, projectsDir, since) {
-	for (const dir of await io.listDir(projectsDir)) {
-		if (!dir.isDir) continue;
-		for (const entry of await io.listDir(`${projectsDir}/${dir.name}`)) {
-			if (entry.isDir || !entry.name.endsWith(".jsonl")) continue;
-			const st = await io.stat(`${projectsDir}/${dir.name}/${entry.name}`);
-			if (st && st.mtimeMs >= since) return true;
-		}
-	}
-	return false;
-}
-/** The window a room stays askable after its session's last write: its lights-off window, or the idle one when that is off. */
-const askableMs = ({ lightsOffHours, idleMinutes }) => Math.max(lightsOffHours * 36e5, idleMinutes * 6e4);
 //#endregion
 //#region src/runner/prompts.ts
 async function loadPrompts(dir) {
@@ -21430,7 +21508,6 @@ const DENIED_TO_CLAUDE = "The user denied this permission request from the Isopl
 const TIMED_OUT_TO_CLAUDE = "No answer to this permission request came from the Isoplan floor in time, so it was denied.";
 const UNSUPPORTED_TO_CLAUDE = "Not supported: the Isoplan runner driving this session answers only permission requests.";
 const capOf = (st) => Math.max(1, Math.floor(st.drivenPerProject));
-const uuidOf$1 = (session) => session.slice(session.indexOf(":") + 1);
 const iso$4 = (ms) => new Date(ms).toISOString();
 /** `text` within `max`, its start kept, and whether it was cut. */
 function cutStart(text, max) {
@@ -21799,7 +21876,7 @@ function createDriver(o) {
 					};
 				}
 			}
-			const uuid = uuidOf$1(s.record.session);
+			const uuid = bareId(s.record.session);
 			const resume = d.transcript || await transcriptOf(o.claudeDir, s.record.folder, uuid) !== null;
 			const mode = modeFor(s);
 			const mcp = s.builderMcp;
@@ -22327,7 +22404,7 @@ function createDriver(o) {
 			detail: capReached(cap)
 		});
 		const at = iso$4(now());
-		const session = `claude-code:${uuid ?? newId()}`;
+		const session = sessionId("claude-code", uuid ?? newId());
 		const room = m.room ?? `room:${session}`;
 		const s = newSession({
 			kind: "driven",
@@ -22387,7 +22464,7 @@ function createDriver(o) {
 		starts.add(b.id);
 		if (starts.size > STARTS_KEPT) starts.delete(starts.values().next().value);
 		const at = iso$4(now());
-		const session = `claude-code:${newId()}`;
+		const session = sessionId("claude-code", newId());
 		const room = `room:${session}`;
 		const s = newSession({
 			kind: "driven",
@@ -22453,7 +22530,7 @@ function createDriver(o) {
 		if (r.problem) o.log(`start ${m.id} (${mode}): ${r.problem}`);
 		const said = r.problem && await o.scan(r.problem) ? PROBLEM_WITHHELD : r.problem;
 		if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
-		const session = `claude-code:${uuid}`;
+		const session = sessionId("claude-code", uuid);
 		sendTo(server, {
 			...driven,
 			kind: "opened",
@@ -22670,7 +22747,7 @@ function createDriver(o) {
 			kind: "handed-back",
 			id,
 			session,
-			command: `claude --resume ${uuidOf$1(session)}`,
+			command: `claude --resume ${bareId(session)}`,
 			folder: s.record.folder
 		}));
 		o.log(`handed driven session ${session} back to its person, in ${s.record.folder}`);
@@ -22701,7 +22778,7 @@ function createDriver(o) {
 			if (!kept) return refuse(server, id, "unavailable", { detail: TURN_GONE });
 			found = kept;
 		} else {
-			const file = await transcriptOf(o.claudeDir, s.record.folder, uuidOf$1(session));
+			const file = await transcriptOf(o.claudeDir, s.record.folder, bareId(session));
 			found = file ? await transcriptText(file).catch(() => ({
 				text: "",
 				cut: false
@@ -22897,7 +22974,7 @@ function createDriver(o) {
 				kind: "driven",
 				pid: null,
 				spawned: null,
-				session: `claude-code:${uuid}`,
+				session: sessionId("claude-code", uuid),
 				folder: t.folder,
 				started: at,
 				lastActivity: at,
@@ -23350,18 +23427,23 @@ function orcaRunner(bin, env, timeoutMs = 6e4) {
 //#endregion
 //#region src/handoff/taken-office.ts
 const SAFE = /^[\w-]{1,200}$/;
-const recordPath = (claudeDir, session) => path.join(claudeDir, "isoplan", "handoffs", "sessions", `${session}.json`);
+/** Where the session's record is, or null for an id that isn't a plain name. */
+const recordPath = (claudeDir, session) => {
+	const id = bareId(session);
+	return SAFE.test(id) ? path.join(claudeDir, "isoplan", "handoffs", "sessions", `${id}.json`) : null;
+};
 async function recordTakenOffice(claudeDir, session, server) {
-	if (!SAFE.test(session)) return;
 	const file = recordPath(claudeDir, session);
+	if (!file) return;
 	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	await fs$1.writeFile(file, JSON.stringify({ server }) + "\n");
 }
 /** The office server the session took its handoff through, or null when none is recorded. */
 async function takenOffice(claudeDir, session) {
-	if (!SAFE.test(session)) return null;
+	const file = recordPath(claudeDir, session);
+	if (!file) return null;
 	try {
-		const { server } = JSON.parse(await fs$1.readFile(recordPath(claudeDir, session), "utf8"));
+		const { server } = JSON.parse(await fs$1.readFile(file, "utf8"));
 		return typeof server === "string" ? server : null;
 	} catch {
 		return null;
@@ -24840,6 +24922,7 @@ function createExpertCreationSuggestions(o) {
 				why: "no-draft"
 			});
 			const first = m.sessions[0];
+			const named = parseSessionId(first);
 			saved.foldersAlreadySuggested.push({
 				session: first,
 				project,
@@ -24848,7 +24931,7 @@ function createExpertCreationSuggestions(o) {
 				expertCreationSuggestionId: m.request
 			});
 			saved.expertCreationSuggestions.push({
-				...record(message, first.startsWith("claude-code:") ? first.slice(12) : null, [server]),
+				...record(message, named?.source === "claude-code" ? named.id : null, [server]),
 				officeWideReason: {
 					searchedBySessions: m.searchedBySessions,
 					searchWindowDays: m.searchWindowDays
@@ -27679,7 +27762,7 @@ async function hello(session, cwd, token, project, claudeJson, io) {
 			run: io.run
 		}, claudeJson, cwd),
 		machine: { name: os.hostname() },
-		session: `claude-code:${session}`,
+		session: sessionId("claude-code", session),
 		project,
 		...token ? { token } : {}
 	};
@@ -29316,7 +29399,7 @@ function createExpertQuestionsAskedHere(o) {
 			id: q.id,
 			key: q.key,
 			expertRecordId: q.expertRecordId,
-			session: q.employee ? q.session : `claude-code:${q.session}`,
+			session: q.employee ? q.session : sessionId("claude-code", q.session),
 			...q.employee && { employee: q.employee },
 			blocking: q.blocking,
 			state: q.state,
@@ -31386,7 +31469,7 @@ function createExpert(o) {
 		});
 		if (trunk) o.track?.(child, {
 			kind: "fork",
-			session: `claude-code:${trunk}`,
+			session: sessionId("claude-code", trunk),
 			folder: cwd
 		});
 		busy++;
@@ -33944,7 +34027,7 @@ function createEmployeeTrunk(o) {
 		});
 		o.track?.(child, {
 			kind: "fork",
-			session: `claude-code:${trunk}`,
+			session: sessionId("claude-code", trunk),
 			folder: job.folder
 		});
 		busy++;
@@ -39886,6 +39969,22 @@ function bindWhatEmployeesLearned(employees, ties, servers, links) {
 	ties.onChange(() => employees.tiesMayHaveChanged());
 }
 //#endregion
+//#region src/data-layer/agent-events/event.ts
+const NAMES = {
+	SessionStart: true,
+	UserPromptSubmit: true,
+	PreToolUse: true,
+	PostToolUse: true,
+	PostModelRequest: true,
+	SubagentStart: true,
+	SubagentStop: true,
+	Stop: true,
+	Interrupt: true,
+	PostCompact: true
+};
+Object.keys(NAMES);
+const isAgentEventName = (name) => typeof name === "string" && Object.hasOwn(NAMES, name);
+//#endregion
 //#region src/pipe/server.ts
 const SESSION = /^[\w-]{1,200}$/;
 const NOT_CONNECTED = "The earlier session can't be asked from here: this session isn't connected to Isoplan's runner. Carry on without the answer.";
@@ -39900,7 +39999,8 @@ function compareVersions(a, b) {
 	for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
 	return 0;
 }
-const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
+const isSource = (source) => SOURCES.includes(source);
+const isHello = (m) => m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && (m.source === void 0 || isSource(m.source)) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 const isNotices = (m) => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 const isTake = (m) => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 const isReject = (m) => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
@@ -39913,8 +40013,18 @@ const isAsk = (m) => m.type === "ask" && typeof m.session === "string" && typeof
 const isStartSession = (m) => m.type === "start-session" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.spec === void 0 || typeof m.spec === "string") && (m.task === void 0 || typeof m.task === "string") && Array.isArray(m.deps) && m.deps.every((d) => typeof d === "string");
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
 const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
+const isAgentEvent = (m) => m.type === "agent-event" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread) && isAgentEventName(m.event) && typeof m.at === "number" && Number.isFinite(m.at) && !!m.data && typeof m.data === "object" && !Array.isArray(m.data);
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 const isAskExpert = (m) => m.type === "ask-expert" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.expert === "string" && typeof m.question === "string" && typeof m.blocking === "boolean" && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100;
+/** Writes a connection's one answer and ends it: whether the line went into the pipe. */
+async function writeLast(socket, answer) {
+	const written = await new Promise((resolve) => {
+		if (socket.destroyed || !socket.writable) return resolve(false);
+		socket.write(JSON.stringify(answer) + "\n", (err) => resolve(!err));
+	});
+	socket.end();
+	return written;
+}
 async function createPipeServer(o) {
 	const platform = o.platform ?? process.platform;
 	const address = o.address ?? pipeAddress(o.claudeDir, platform);
@@ -39928,6 +40038,7 @@ async function createPipeServer(o) {
 		const closed = new Promise((resolve) => gone = resolve);
 		const entry = {
 			session: hello.session,
+			source: hello.source ?? "claude-code",
 			cwd: hello.cwd,
 			since: hello.since,
 			messages: hello.messages === true,
@@ -40003,14 +40114,10 @@ async function createPipeServer(o) {
 			...request,
 			cwd: hooked.cwd
 		}).catch((err) => unreachable(String(err?.message ?? err))) : unreachable("this session isn't connected to it");
-		const written = await new Promise((resolve) => {
-			if (socket.destroyed || !socket.writable) return resolve(false);
-			socket.write(JSON.stringify({
-				type: "answer",
-				...told
-			}) + "\n", (err) => resolve(!err));
+		const written = await writeLast(socket, {
+			type: "answer",
+			...told
 		});
-		socket.end();
 		await shown?.(written);
 	};
 	const runFor = async (socket, request, run, unreachable) => {
@@ -40122,6 +40229,14 @@ async function createPipeServer(o) {
 		});
 		socket.end();
 	};
+	const agentEvent = async (socket, { type: _type, v: _v, token: _token, ...event }, run) => {
+		const { shown, ...answered } = registered.get(event.session)?.source === event.source ? await run(event).catch((err) => (o.log(`couldn't take a ${event.event} of ${event.session}: ${String(err?.message ?? err)}`), {})) : { unregistered: true };
+		const written = await writeLast(socket, {
+			type: "agent-answer",
+			...answered
+		});
+		await shown?.(written);
+	};
 	const close = async (socket, request) => {
 		const closed = o.close ? await o.close(request.close, request.remove === true).catch((err) => (o.log(`couldn't close ${request.close}: ${String(err?.message ?? err)}`), false)) : false;
 		writeLine(socket, {
@@ -40158,6 +40273,7 @@ async function createPipeServer(o) {
 			if (o.reject && isReject(m)) return reject(socket, m, o.reject);
 			if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
 			if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
+			if (o.agentEvent && isAgentEvent(m)) return void agentEvent(socket, m, o.agentEvent);
 			if (isClose(m)) return void close(socket, m);
 			if (isWake(m)) return void wake(socket, m);
 			socket.destroy();
@@ -40424,7 +40540,6 @@ function createStatus({ file, offices, pid = process.pid, now = Date.now }) {
 		written: () => writing
 	};
 }
-const uuidOf = (session) => session.slice(session.indexOf(":") + 1);
 /**
 * The sessions for the menu: each one reported now (its transcript's id and folder), and each process
 * of the runner's still running (registry.ts). A driven session or a take's first turn is headless,
@@ -40438,9 +40553,9 @@ const uuidOf = (session) => session.slice(session.indexOf(":") + 1);
 */
 function sessionsSeen(reported, records, background = /* @__PURE__ */ new Set(), titles = /* @__PURE__ */ new Map()) {
 	const closeOf = (r) => r.kind === "driven" ? r.session : `pid:${r.pid}`;
-	const drivenNames = new Map(records.flatMap((r) => r.kind === "driven" && r.driven?.name ? [[uuidOf(r.session), r.driven.name]] : []));
-	const nameOf = (r) => r.driven?.name || drivenNames.get(uuidOf(r.session)) || titles.get(uuidOf(r.session)) || path.basename(r.folder);
-	const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [uuidOf(r.session), r]));
+	const drivenNames = new Map(records.flatMap((r) => r.kind === "driven" && r.driven?.name ? [[bareId(r.session), r.driven.name]] : []));
+	const nameOf = (r) => r.driven?.name || drivenNames.get(bareId(r.session)) || titles.get(bareId(r.session)) || path.basename(r.folder);
+	const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [bareId(r.session), r]));
 	const listed = /* @__PURE__ */ new Set();
 	const seen = reported.map(({ session, cwd }) => {
 		const r = own.get(session);
@@ -40466,7 +40581,7 @@ function sessionsSeen(reported, records, background = /* @__PURE__ */ new Set(),
 		close: closeOf(r),
 		...r.kind === "fork" && { fork: true },
 		folder: r.folder,
-		id: uuidOf(r.session),
+		id: bareId(r.session),
 		pid: r.pid
 	});
 	return seen.sort((a, b) => a.name.localeCompare(b.name) || Number(b.headless) - Number(a.headless));
@@ -40481,7 +40596,7 @@ async function closeProcess(close, records, o) {
 	const record = records.find((r) => r.kind !== "driven" && r.pid !== null && `pid:${r.pid}` === close);
 	if (!record) return null;
 	const pid = record.pid;
-	const id = uuidOf(record.session);
+	const id = bareId(record.session);
 	if (record.kind === "desktop-read") o.closing.add(id);
 	o.kill(pid);
 	for (const until = Date.now() + o.waitMs; o.alive(pid) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
@@ -40660,6 +40775,7 @@ async function worker() {
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
 	});
+	const sourcesOfficesTake = createSourcesOfficesTake({ log });
 	const sharing = await openSessionSharing({
 		remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
 		hooked: () => (pipe?.all() ?? []).map((h) => ({
@@ -41042,15 +41158,16 @@ async function worker() {
 				send: (message) => send(index)(message),
 				log,
 				isDir,
-				isReported: async (session, lead) => {
-					const id = forkableId(session);
-					if (!id || reporting.heldOff(id) || hosted.isExpertSession(id) || employees?.isEmployeeSession(id)) return false;
-					const now = await config().catch(() => first);
-					const handedOver = sharing.askableUntil(id, now.handoverAskableDays);
-					if (Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
-					await approved.refresh();
-					return await approvedHome(lead.cwd, homeIo, approved.repos()) !== null;
-				},
+				isReported: (session, lead) => isReportedSession(session, lead, {
+					heldOff: (id) => reporting.heldOff(id),
+					isIsoplans: (id) => hosted.isExpertSession(id) || !!employees?.isEmployeeSession(id),
+					askableUntil: (id, days) => sharing.askableUntil(id, days),
+					config: () => config().catch(() => first),
+					isTaken: async (cwd) => {
+						await approved.refresh();
+						return await approvedHome(cwd, homeIo, approved.repos()) !== null;
+					}
+				}),
 				prepareBrief: async (lead, handoff) => {
 					const ready = await prepare(git, lead.cwd, await gitMs(), (await settings()).repoSearchDepth, void 0, await takes()).catch((err) => Promise.reject(told(err)));
 					if (ready.notInOffice.length) log(`handoff ${handoff}: left out, not in the office: ${ready.notInOffice.join(", ")}`);
@@ -41500,7 +41617,7 @@ async function worker() {
 		scan: scanText,
 		log,
 		namer,
-		removed: (session) => reporting.end(session.slice(session.indexOf(":") + 1), REMOVED, true),
+		removed: (session) => reporting.end(bareId(session), REMOVED, true),
 		endStrays: (session, folder) => endStrays(session, folder, { log }),
 		projectOf: async (folder) => (await homeIo.projectOf(await homeIo.resolve(folder), folder)).id,
 		isoplanClone,
@@ -41526,7 +41643,7 @@ async function worker() {
 		}
 	});
 	driver = drive;
-	wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
+	wakeFor = (session, text, gone) => drive.wake(sessionId("claude-code", session), text, gone);
 	closeFor = async (close, remove) => {
 		if (close.startsWith("pid:")) {
 			const record = await closeProcess(close, registry.list(), {
@@ -41537,7 +41654,7 @@ async function worker() {
 			});
 			if (!record) return false;
 			log(`closed the ${record.kind} process ${record.pid} of ${record.session} from the desktop app's menu`);
-			if (record.kind === "desktop-read") await reporting.end(record.session.slice(record.session.indexOf(":") + 1), CLOSED_FROM_MENU);
+			if (record.kind === "desktop-read") await reporting.end(bareId(record.session), CLOSED_FROM_MENU);
 			return true;
 		}
 		return drive.end(close, remove);
@@ -41591,11 +41708,12 @@ async function worker() {
 				url: office.server,
 				emit: emitFor(office),
 				pairing,
-				onMessage: (message) => runner.take(message),
-				onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
-				onSharing: (message) => sharing.take(office.server, message),
-				onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
+				onMessage: (message) => (sourcesOfficesTake.heard(office.server, message), runner.take(message)),
+				onDrive: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
+				onSharing: (message) => (sourcesOfficesTake.heard(office.server, message), sharing.take(office.server, message)),
+				onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
 				onExpertCreationSuggestionMessages: (message) => {
+					sourcesOfficesTake.heard(office.server, message);
 					if (message.type === "expert-creation-suggestion-dismissals") records.dismissals();
 					expertCreationSuggestions.take(answering.indexOf(office), message);
 				},
@@ -41609,7 +41727,7 @@ async function worker() {
 					expertCreationSuggestions.linked(answering.indexOf(office));
 					readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
 				},
-				onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+				onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
 				onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
 				onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
 				hello: () => ({

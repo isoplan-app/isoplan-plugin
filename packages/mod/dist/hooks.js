@@ -1,3 +1,9 @@
+//#region ../protocol/src/session-id.ts
+const LEAD = ":lead";
+/** The id a session, or a subagent, goes by outside its machine: `<source>:<id>`. */
+const sessionId = (source, id) => `${source}:${id}`;
+/** The id of a session's lead agent: `<source>:<id>:lead`. */
+const leadId = (source, id) => sessionId(source, id) + LEAD;
 const cut = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
 /** `text` as quoted data: each line after "> ". */
 const quote = (text) => cut(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
@@ -1662,7 +1668,7 @@ function register(on) {
 			checkSession($);
 			sendWindow($);
 			if (!lead || r.deny || r.isError) return r;
-			const agent = e.agentId ? "claude-code:" + e.agentId : lead;
+			const agent = e.agentId ? sessionId("claude-code", e.agentId) : lead;
 			const all = notes.get(agent) ?? [];
 			const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
 			const forTurnEnd = all.filter((n) => !waiting.includes(n));
@@ -1968,7 +1974,7 @@ async function run($) {
 		openExpertSetUpOffers.clear();
 		openEmployeeCreationSuggestions.clear();
 		running = session;
-		lead = `claude-code:${session}:lead`;
+		lead = leadId("claude-code", session);
 		let switched = false;
 		const switching = new Promise((resolve) => {
 			stop = () => {

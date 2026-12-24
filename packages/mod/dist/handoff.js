@@ -5697,12 +5697,29 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+const sourceOf = (text) => SOURCES.find((source) => text.startsWith(`${source}:`)) ?? null;
+/** The id a session, or a subagent, goes by outside its machine: `<source>:<id>`. */
+const sessionId = (source, id) => `${source}:${id}`;
+/** `text` without its source: a session's bare id. One that names no source known here, such as an id that is bare already, stays as it is. */
+function bareId(text) {
+	const source = sourceOf(text);
+	return source ? text.slice(source.length + 1) : text;
+}
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -7859,7 +7876,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -9547,6 +9564,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9554,7 +9577,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11093,10 +11117,14 @@ function floorUrl(server) {
 //#endregion
 //#region src/handoff/taken-office.ts
 const SAFE = /^[\w-]{1,200}$/;
-const recordPath = (claudeDir, session) => path.join(claudeDir, "isoplan", "handoffs", "sessions", `${session}.json`);
+/** Where the session's record is, or null for an id that isn't a plain name. */
+const recordPath = (claudeDir, session) => {
+	const id = bareId(session);
+	return SAFE.test(id) ? path.join(claudeDir, "isoplan", "handoffs", "sessions", `${id}.json`) : null;
+};
 async function recordTakenOffice(claudeDir, session, server) {
-	if (!SAFE.test(session)) return;
 	const file = recordPath(claudeDir, session);
+	if (!file) return;
 	await fs.mkdir(path.dirname(file), { recursive: true });
 	await fs.writeFile(file, JSON.stringify({ server }) + "\n");
 }
@@ -13531,8 +13559,7 @@ async function settings() {
 * included (#91).
 */
 async function hello(cwd, project) {
-	const id = process.env.CLAUDE_CODE_SESSION_ID;
-	if (!id) stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
+	const id = process.env.CLAUDE_CODE_SESSION_ID || stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
 	return {
 		type: "hello",
 		v: 1,
@@ -13542,7 +13569,7 @@ async function hello(cwd, project) {
 			run: io.run
 		}, claudeJson, cwd),
 		machine: { name: os.hostname() },
-		session: `claude-code:${id}`,
+		session: sessionId("claude-code", id),
 		project
 	};
 }
