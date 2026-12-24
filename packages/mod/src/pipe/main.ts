@@ -21,14 +21,16 @@ import type { DataLayerLine } from "../lines.js";
 import { loadConfig, officesOf } from "../data-layer/config.js";
 import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
-import { appComputer, sessionLog, spawnHidden, startMachine, systemPlaces } from "../data-layer/report-session.js";
+import { sessionLog } from "../data-layer/report-session.js";
+import { appComputer, spawnHidden, startMachine, systemPlaces } from "../install/machine-start.js";
 import { managedDir, newestDataLayer, pluginDirsOf, pluginsDir, type Place } from "../install/state.js";
 import { startRunner } from "../runner/start.js";
 import { alive } from "../wake/lock.js";
+import { readWakeRecord } from "../wake/wake.js";
 import { relay } from "./client.js";
 import { askNotices } from "./notices.js";
 import { waitForOffice } from "./office-wait.js";
-import { sessionEnv } from "./pipe.js";
+import { readPipeInfo, sessionEnv } from "./pipe.js";
 
 // How often it checks that its parent is still there.
 const PARENT_CHECK_MS = 5000;
@@ -67,6 +69,11 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   // The desktop app installs in the background while the session runs (startMachine's `app`).
   const started = outdated ? Promise.resolve(null) : startMachine({ place, here, spawn: spawnHidden, log: (text) => out({ type: "log", text }), ...systemPlaces(), app: appComputer() }).started;
 
+  // Once Claude Code was opted out of Isoplan (src/wake/wake.ts), its sessions find no runner, as where none is
+  // installed, though another agent's plugin may keep one here.
+  const isOptedOut = async () => (await readWakeRecord(claudeDir)).disabled;
+  const readInfo = async (dir: string) => ((await isOptedOut()) ? null : readPipeInfo(dir));
+
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
   const retryMs = async () => (await config()).runnerRetrySeconds * 1000;
@@ -76,7 +83,7 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   void config()
     // The band's remind-me-later choices go first, so they are known by the time the band shows a handover.
     .then((c) => (out({ type: "remind-later-choices", minutes: c.remindLaterMinutes, tomorrowHour: c.remindLaterTomorrowHour }), c))
-    .then((c) => askNotices({ claudeDir, session, cwd, started, waitMs: c.noticesWaitSeconds * 1000, retryMs: c.runnerRetrySeconds * 1000, out: (line) => noticed || out(line) }))
+    .then((c) => askNotices({ claudeDir, session, cwd, started, readInfo, waitMs: c.noticesWaitSeconds * 1000, retryMs: c.runnerRetrySeconds * 1000, out: (line) => noticed || out(line) }))
     .then((how) => {
       if (how === "answered") return;
       // A runner from before notices never sends them: the band shows none rather than wait for them.
@@ -97,7 +104,8 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
     hello: { session, cwd, since: Number(value(argv, "--since")) || Date.now(), messages: argv.includes("--messages"), endsTurns: argv.includes("--ends-turns"), experts: true, rejections: true, root: appDir, version, env: sessionEnv(process.env) },
     out,
     goOn,
-    startRunner: () => startRunner({ claudeDir, spawn: spawnHidden }),
+    startRunner: async () => ((await isOptedOut()) ? "not-installed" : startRunner({ claudeDir, spawn: spawnHidden })),
+    readInfo,
     say: said.say,
     retryMs,
   });

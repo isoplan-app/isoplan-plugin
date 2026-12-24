@@ -80,25 +80,22 @@
 // leaves the session to it. Either way it ends as soon as such a data layer takes the lock back,
 // telling a hooks module it reported for that it is `superseded` (`earlier`).
 
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROTOCOL_VERSION, type AreaFact, type Facts, type Project } from "@isoplan/protocol";
-import { installApp, type InstallApp } from "../install/app.js";
-import { installWake, type LinkHandlerPlace } from "../install/install.js";
-import type { LoginItemPlace } from "../install/login-item.js";
+import { startMachine, type MachineStart } from "../install/machine-start.js";
 import { managedDir, newestDataLayer, normalPath, pluginDirsOf, pluginIdOf, pluginState, pluginsDir, type Place } from "../install/state.js";
 import type { ContextWindow, DataLayerLine, TitleReply, WaitMark } from "../lines.js";
-import { claudeBinary, claudeCommand, findClaude } from "../runner/claude-binary.js";
+import { claudeBinary, claudeCommand } from "../runner/claude-binary.js";
 import { SESSION_ENV } from "../pipe/pipe.js";
 import { drivenName, registryPath } from "../runner/registry.js";
 import { employeeBuilderFolderOf, employeeBuilderProject } from "../runner/employee-builder-folder.js";
 import { errorText, loadPatterns, type Pattern } from "../runner/scan.js";
-import { startRunner, type StartOptions, type Started } from "../runner/start.js";
 import { checkForUpdate, commandEnv, gitChoices, START_GAP_MS, updatesOffBy } from "../update/update.js";
 import { alive, HOLD_OFF_MS, lockHolder, lockPath, readLock, refreshLock, releaseLock, takeLock, type LockBody } from "../wake/lock.js";
+import { readWakeRecord } from "../wake/wake.js";
 import { approvedPath, cachedRepos, createApproved, createSessionGate, type Approved, type Dormancy, type SessionGate } from "./approved.js";
 import { forOffice } from "./attribution.js";
 import { candidatesOf, inRepos } from "./home.js";
@@ -430,7 +427,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   const project = o.project ?? cwd;
   // The copy of the plugin, by its dist/data-layer.js as Claude Code's records know it: the hooks module's, or the runner's own.
   const self = path.join(hooked && o.root ? path.join(o.root, "dist") : here, "data-layer.js");
-  const isOff = o.isOff ?? (async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled");
+  // Opted out of (src/wake/wake.ts), Claude Code's sessions aren't reported either, though another agent's plugin keeps a runner here.
+  const isOff = o.isOff ?? (async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled" || (await readWakeRecord(claudeDir)).disabled);
   if (await isOff()) return end("Claude Code lists the Isoplan plugin as uninstalled or disabled here, so this session isn't reported");
   // The session's folder too, so /isoplan:repos (src/repos) looks at the folder this reports as.
   // For a hooks module, in the shape an earlier version's data layer gives the session up to (see above).
@@ -924,70 +922,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   return { why };
 }
 
-/** Starts `node <args>` detached and hidden, without waiting for it. */
-export const spawnHidden: StartOptions["spawn"] = (args, dir, env) => spawn(process.execPath, args, { cwd: dir, env, detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
-
-/**
- * Where this machine finds the claude binary, and keeps the isoplan:// link handler and the login item (src/install).
- * With $ISOPLAN_NO_OS_REGISTRATION set, as a test that runs a bundle sets it, neither is named, so the
- * install registers nothing with the operating system: no registry key, LaunchAgent or desktop entry
- * of the person running the tests is touched.
- */
-export const systemPlaces = () => ({
-  findClaude: () => findClaude(process.env, process.platform, os.homedir()),
-  ...(process.env.ISOPLAN_NO_OS_REGISTRATION
-    ? {}
-    : {
-        linkHandler: { platform: process.platform, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME, node: process.execPath },
-        loginItem: { platform: process.platform, home: os.homedir(), configHome: process.env.XDG_CONFIG_HOME, uid: process.getuid?.(), node: process.execPath },
-      }),
-});
-
-export interface MachineStart {
-  place: Place;
-  /** The dist/ folder this data layer runs from. */
-  here: string;
-  spawn: StartOptions["spawn"];
-  log: (text: string) => void;
-  findClaude?: () => Promise<string | null>;
-  linkHandler?: LinkHandlerPlace;
-  loginItem?: LoginItemPlace;
-  /** This computer, for the desktop app (src/install/app.ts); without it the app isn't installed. */
-  app?: Omit<InstallApp, "claudeDir" | "from">;
-}
-
-/** This computer, for the desktop app. */
-export const appComputer = (): Omit<InstallApp, "claudeDir" | "from"> => ({ platform: process.platform, arch: process.arch, home: os.homedir(), env: process.env });
-
-/**
- * The machine's part of a current copy of the plugin's start (the hooks module's end of the pipe, src/pipe/main.ts): the wake hook and the runner's copy
- * (src/install), then the runner (src/runner/start.ts), which replaces one running older code. The
- * runner answers for the machine's rooms and reports every session. Not
- * while the plugin is disabled for the machine, though a session's project enables it. Then, in the
- * background (`app`), the desktop app this version names, which takes over from the node runner once
- * it is in place.
- */
-export function startMachine(o: MachineStart): { installed: Promise<void>; started: Promise<Started | null>; app: Promise<void> } {
-  const self = path.join(o.here, "data-layer.js");
-  const installed = installWake({ ...o.place, settings: path.join(o.place.claudeDir, "settings.json") }, self, path.join(o.here, "wake.js"), {
-    auto: true,
-    runnerFrom: path.join(o.here, ".."),
-    findClaude: o.findClaude,
-    linkHandler: o.linkHandler,
-    loginItem: o.loginItem,
-  }).then(
-    (changes) => changes.forEach((text) => o.log(text)),
-    (err: unknown) => o.log(`couldn't install the wake hook: ${String((err as Error)?.message ?? err)}`),
-  );
-  const started = installed.then(async () => ((await pluginState(o.place, self)) === "enabled" ? startRunner({ claudeDir: o.place.claudeDir, spawn: o.spawn }) : null)).catch(() => null);
-  const app = started.then(async (runner) => {
-    if (!o.app || runner === null) return;
-    const { changes } = await installApp({ ...o.app, claudeDir: o.place.claudeDir, from: path.join(o.here, "..") });
-    changes.forEach((text) => o.log(text));
-    if (changes.length) await startRunner({ claudeDir: o.place.claudeDir, spawn: o.spawn });
-  }).catch((err: unknown) => o.log(`couldn't install the desktop app: ${String((err as Error)?.message ?? err)}`));
-  return { installed, started, app };
-}
+export { systemPlaces } from "../install/machine-start.js";
 
 /**
  * For `--detached` (main.ts): a wake hook or runner of an earlier version started this data layer

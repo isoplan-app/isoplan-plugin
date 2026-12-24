@@ -160,6 +160,12 @@ function compareSemver(a: Semver, b: Semver): number {
   return a.pre.length - b.pre.length;
 }
 
+/** Two versions of the plugin in semantic version order: below, equal to or above 0, as sort takes it. 0 too when either is missing or isn't x.y.z, so neither counts as newer. */
+export function compareVersions(a: string | null, b: string | null): number {
+  const [x, y] = [semver(a), semver(b)];
+  return x && y ? compareSemver(x, y) : 0;
+}
+
 // Whether an install's folder holds KEY_FILES and its plugin.json agrees with the recorded version.
 async function isComplete(install: Install): Promise<boolean> {
   for (const file of KEY_FILES) if (!(await fs.stat(path.join(install.installPath!, ...file)).then((s) => s.isFile(), () => false))) return false;
