@@ -57,6 +57,8 @@ export interface HandoverSettings extends TakeSettings {
   takenTextMaxBytes: number;
   /** How long a take by a key pressed may keep the person waiting (take-by-key.ts). */
   takeByKeySeconds: number;
+  /** How long a check for a conflict may take before it counts as one that couldn't tell (check-conflict.ts). */
+  conflictCheckSeconds: number;
 }
 
 type Files = Pick<HandoverCall, "claudeDir" | "modDir">;

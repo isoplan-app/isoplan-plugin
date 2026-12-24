@@ -22,6 +22,7 @@
   "takeCapMinutes": 45,
   "takeByKeySeconds": 110,
   "takenTextMaxBytes": 36000,
+  "conflictCheckSeconds": 60,
   "cloneSearchDays": 30,
   "repoSearchDepth": 3,
   "askPolls": 6,
