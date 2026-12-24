@@ -3,13 +3,16 @@
 // does (src/connect/main.ts), for the web app's "Restart Isoplan on this machine". As on every
 // prompt (main.ts): nothing while the plugin is disabled for the machine; once Claude Code lists it
 // as uninstalled, the uninstall in the background, which takes the login item out too, so a machine
-// where no session runs again is still cleared; otherwise startRunner, whose lock decides whether a
+// where no session runs again is still cleared. With another agent's plugin on the computer
+// (src/install/agents-set-up.ts), the runner is started while any of them has it on, and one that is
+// uninstalled is taken out beside that; otherwise startRunner, whose lock decides whether a
 // runner already runs, so starting one that runs does nothing. At login the off switch,
 // `startAtLogin` in runner.json, is read first: off, the login item takes itself out and starts
 // nothing.
 
 import path from "node:path";
-import { isUninstalling, recordedState, runnerAppDir, wakeScriptPath, type Paths } from "../install/install.js";
+import { agentStates } from "../install/agents-set-up.js";
+import { isUninstalling, runnerAppDir, wakeScriptPath, type Paths } from "../install/install.js";
 import { startsAtLogin, unregisterLoginItem, type LoginItemPlace } from "../install/login-item.js";
 import { startRunner, type Started, type StartOptions } from "../runner/start.js";
 
@@ -27,13 +30,14 @@ export type FromOutside = Started | "disabled" | "uninstalling" | "off";
 
 export async function startFromOutside({ paths, spawn, login, isAlive }: Outside): Promise<FromOutside> {
   const { claudeDir } = paths;
-  const state = await recordedState(paths).catch(() => "enabled" as const);
-  if (state === "uninstalled") {
+  // Each agent's plugin set up here; none on record counts as enabled.
+  const states = Object.values(await agentStates(paths).catch(() => ({})));
+  if (states.includes("uninstalled")) {
     // Started in the config folder, never inside the isoplan folder it removes.
     if (!(await isUninstalling(claudeDir))) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-    return "uninstalling";
+    if (states.every((state) => state === "uninstalled")) return "uninstalling";
   }
-  if (state === "disabled") return "disabled";
+  if (states.length && !states.includes("enabled")) return "disabled";
   if (login && !(await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json")))) {
     await unregisterLoginItem({ ...login, claudeDir, script: wakeScriptPath(claudeDir) }).catch(() => []);
     return "off";

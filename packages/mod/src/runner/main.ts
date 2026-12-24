@@ -162,6 +162,7 @@ import { startPlaces, startWhere, tidyStarts } from "./start-where.js";
 import { runnerEnvPath } from "./environment.js";
 import { applyClaudeDir, LOCK_REFRESH_MS, RUNNER_FRESH_MS, runnerCode, runnerLockPath } from "./start.js";
 import { closeProcess, createStatus, sessionsSeen, statusPath } from "./status.js";
+import { watchForUninstalledPlugins } from "./uninstalled-plugins.js";
 
 // The runner's log starts over once it is this big.
 const LOG_CAP_BYTES = 256 * 1024;
@@ -564,6 +565,7 @@ async function worker(): Promise<number> {
   const claude = createClaudeSetup({ binary, send: (message) => driver?.say(message), scan: scanText, log, cwd: os.homedir(), env: forkEnv(process.env) });
   await claude.check().catch((err: Error) => log(`couldn't check for Claude Code here: ${err.message}`));
   setInterval(() => void checkDesktop().then(() => claude.check()).catch(() => {}), DESKTOP_CHECK_MS).unref();
+  watchForUninstalledPlugins(paths, log);
   // A GitHub repo's current name, asked for before a remote first seen is used (remote-names.ts).
   const names = askingRemoteNames(claudeDir);
   // Where a folder sits in git is looked up again once older than config.json's gitCacheSeconds, as a session's data layer does.
