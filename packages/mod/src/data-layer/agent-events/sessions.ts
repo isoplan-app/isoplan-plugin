@@ -13,7 +13,7 @@ import { createWorkspaceCheck, type WorkspaceIo } from "../workspace-folder.js";
 import type { AgentEvent } from "./event.js";
 import { isSessionName, savedStates } from "./saved-state.js";
 import { leadWorking, sessionFacts, viewMs } from "./session-facts.js";
-import { leadOf, newSession, type SessionState } from "./session-state.js";
+import { leadOf, newSession, type NotesState, type SessionState } from "./session-state.js";
 import { forgetOutOfView, takeEvent } from "./take-event.js";
 import { nameSeen } from "./title.js";
 
@@ -63,6 +63,10 @@ export interface AgentSessions {
   hasTurns(session: string): boolean;
   /** Each session's folder and when it was last heard of, newest first. */
   folders(): { session: string; cwd: string; at: number }[];
+  /** What waits to be told to the session's agents. */
+  notes(session: string): Readonly<NotesState>;
+  /** Changes that. Resolves once it is saved. */
+  keepNotes(session: string, notes: NotesState): Promise<void>;
   /** Calls `changed` with a session's id after each event of it, and when its footer says something new. */
   onChange(changed: (session: string) => void): void;
 }
@@ -152,6 +156,13 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       [...states.values()]
         .flatMap((s) => (s.folder && s.prompted ? [{ session: s.id, cwd: s.folder, at: s.lastAt }] : []))
         .sort((a, b) => b.at - a.at),
+    notes: (session) => states.get(session)?.notes ?? { waiting: [], queued: [] },
+    async keepNotes(session, notes) {
+      const state = states.get(session);
+      if (!state) return;
+      state.notes = notes;
+      await saved.save(state);
+    },
     onChange: (listener) => void listeners.push(listener),
   };
 }

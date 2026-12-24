@@ -99,6 +99,27 @@ export interface NameState {
   prompts: { start: string; cut: boolean }[];
 }
 
+/** A note for one of the session's agents that isn't in front of it yet (runner/agent-notes.ts). */
+export interface WaitingNote {
+  id: string;
+  /** The bare id of the agent it is for. */
+  agent: string;
+  /** One short plain sentence: all the person sees of it. */
+  line: string;
+  /** The note as the agent reads it. */
+  text: string;
+  at: number;
+  /** How the agent was asked to look, if it was: its turn was held at its end, or `line` was queued as its next prompt. */
+  asked: "held" | "queued" | null;
+}
+
+export interface NotesState {
+  /** Oldest first. */
+  waiting: WaitingNote[];
+  /** The lines queued as prompts that haven't come back as one. */
+  queued: string[];
+}
+
 export interface SessionState {
   v: typeof STATE_VERSION;
   source: Source;
@@ -120,6 +141,7 @@ export interface SessionState {
   spawns: Spawn[];
   /** The files its lead changed with the agent's own editing tool, absolute, newest last: a handover is made from where the newest is. */
   edited: string[];
+  notes: NotesState;
 }
 
 export const newSession = (source: Source, id: string, at: number): SessionState => ({
@@ -136,6 +158,7 @@ export const newSession = (source: Source, id: string, at: number): SessionState
   agents: { [id]: newAgent(id, at) },
   spawns: [],
   edited: [],
+  notes: { waiting: [], queued: [] },
 });
 
 export const newAgent = (id: string, at: number): AgentState => ({
