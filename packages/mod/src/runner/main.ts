@@ -45,6 +45,9 @@
 // it isn't opened again. A driven session or a take's first turn stops being reported, so its links to
 // the offices close; a fork shares its lead's session, whose report goes on.
 //
+// Codex's sessions are told of by its hooks, over the same pipe, and reported beside those
+// (agent-sessions.ts, joined-reporting.ts, isoplan-app#489); the office's notes go back the same way.
+//
 // The worker also drives its person's sessions from the floor (session.ts; its hello says `drive`),
 // for every office through one driver, and records every process it starts for that, and every
 // fork and take into the Claude app's first turn, in <claude dir>/isoplan/runner/processes.json
@@ -120,6 +123,11 @@ import { createExpertCreationSuggestionModelCalls } from "./expert-creation-sugg
 import { createExpertCreationSuggestions, type ExpertCreationSuggestions, type ExpertCreationSuggestionsRunnerSettings } from "./expert-creation-suggestions.js";
 import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type Driver, type DriveSettings } from "./session.js";
 import { watchSessions } from "./reporting.js";
+import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
+import { createAgentSessionsHere } from "./agent-sessions.js";
+import { readCodexRecord } from "./codex-record.js";
+import { createCodexQueue } from "./codex-queue.js";
+import { joinReporting } from "./joined-reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
 import { lockFreshMs, reportSession, sessionLog } from "../data-layer/report-session.js";
@@ -321,6 +329,28 @@ async function worker(): Promise<number> {
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
   // Which coding agents' sessions each office takes (isoplan-app#489): nothing of another agent's than Claude Code goes to one that doesn't.
   const sourcesOfficesTake = createSourcesOfficesTake({ log });
+  // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
+  // menu (status.ts sessionsSeen); in memory only.
+  const titles = new Map<string, string>();
+  // Codex's sessions, told of by its hooks (agent-sessions.ts, isoplan-app#489); what was known of each is read before the pipe opens to them.
+  const codexSessions = createAgentSessions("codex", { ...io, claudeDir, windows: process.platform === "win32", log }, config);
+  await codexSessions.load().catch((err: Error) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
+  let codexConnection = (_session: string): Hooked | null => null;
+  const codex = createAgentSessionsHere({
+    source: "codex",
+    sessions: codexSessions,
+    claudeDir,
+    appDir,
+    config,
+    hooked: (session) => codexConnection(session),
+    officeTakes: sourcesOfficesTake.takes,
+    queue: createCodexQueue({ codex: () => readCodexRecord(claudeDir), log }),
+    shared,
+    pairLinks,
+    titled: (session, title) => void titles.set(session, title),
+    patterns: errorPatterns,
+    log,
+  });
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
@@ -341,6 +371,7 @@ async function worker(): Promise<number> {
     dir: path.join(isoplanDir, "runner", "takes"),
     isWaiting: (code) => sharing.isWaiting(code),
     hasTurns: async (session, cwd) => {
+      if (codex.has(session)) return codexSessions.hasTurns(session);
       const file = await transcriptOf(claudeDir, cwd, session);
       return file !== null && (await transcriptHasTurns(file));
     },
@@ -356,7 +387,7 @@ async function worker(): Promise<number> {
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
-    onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+    onChange: (session) => (builderToolsOffered.rehooked(session), codex.rehooked(session) || rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
@@ -381,6 +412,10 @@ async function worker(): Promise<number> {
       const told = await builderToolsOnceStarted.call({ server, session: request.session }, request.tool, request.input);
       return told.isError ? { text: told.text, failed: true } : { text: told.text };
     },
+    // Another coding agent's hooks, its footer and its notes (isoplan-app#489).
+    agentEvent: codex.event,
+    agentFooter: codex.footer,
+    agentNotes: ({ session, thread }) => codex.notesFor(session, thread),
     // The session's notices as it starts (isoplan-app#469): from what the offices already sent.
     notices: (session, cwd) => sharing.notices(session, cwd),
     // The band's Take it (isoplan-app#469): as Accept on the handover's page.
@@ -405,9 +440,7 @@ async function worker(): Promise<number> {
     // The band's remind-me-later (isoplan-app#469): hidden in every session on this machine until then.
     remindLater: (ids, until) => (sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : { text: "These handovers aren't waiting for you any more.", failed: true }),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
-  // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
-  // menu (status.ts sessionsSeen); in memory only.
-  const titles = new Map<string, string>();
+  codexConnection = (session) => pipe?.hooked(session) ?? null;
   // The experts this machine hosts (experts.ts), made once git is; declared here because the first
   // look below runs before that, and must not read a const declared after it. Their trunks are
   // never reported: each one's folder is under expertsDir, or experts/ of a folder clonesFolder has
@@ -419,7 +452,7 @@ async function worker(): Promise<number> {
   let employees: Employees | null = null;
   let jobsStartedByHandOnceStarted: JobsStartedByHand | null = null;
   let employeeCreationSuggestionsOnceStarted: EmployeeCreationSuggestions | null = null;
-  const reporting = watchSessions<Hooked>({
+  const claudeCodeReporting = watchSessions<Hooked>({
     claudeDir,
     io,
     config,
@@ -483,7 +516,8 @@ async function worker(): Promise<number> {
       }
     },
   });
-  rehook = reporting.rehook;
+  const reporting = joinReporting(claudeCodeReporting, codex.reporting, codex.has);
+  rehook = claudeCodeReporting.rehook;
 
   // Every process it starts is recorded; what an earlier run left that is Isoplan's ends now. Only a
   // worker whose supervisor holds the runner's lock gets here.
@@ -616,6 +650,7 @@ async function worker(): Promise<number> {
       const since = Date.now() - (await settings()).cloneSearchDays * 86400000;
       const seen = await sessionFolders(io, path.join(claudeDir, "projects"), since, transcriptFolders, { gone: true });
       for (const r of registry.list()) if (r.kind === "driven" && r.folder) seen.push({ folder: r.folder, at: Date.parse(r.lastActivity) || 0 });
+      for (const s of codexSessions.folders()) if (s.at >= since) seen.push({ folder: s.cwd, at: s.at });
       // Never one of Isoplan's own folders, such as an expert trunk's: not one a person worked in here.
       const repos = await repoFolders(seen, {
         claudeDir,
@@ -1222,7 +1257,10 @@ async function worker(): Promise<number> {
     paired: async (office) => !!pairingEntry(await readPairing(pairingPath(claudeDir)), office.server, account.id)?.credential,
     // Nor while it reports sessions: their links, and the pairing they share, would end with it.
     idle: () => answerers.every((a) => a.runner.idle()) && reporting.reporting().length === 0 && !pipe?.all().length && hosted.idle() && employeesOnThisComputer.idle() && builderEmployeeRuns.idle() && expertQuestions.idle() && expertCreationSuggestions.idle() && outbox.held() === 0,
-    lit: async () => anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - askableMs(await config().catch(() => first))),
+    lit: async () => {
+      const since = Date.now() - askableMs(await config().catch(() => first));
+      return (codexSessions.folders()[0]?.at ?? 0) >= since || anyRoomSince(io, path.join(claudeDir, "projects"), since);
+    },
     // An employee tied to a published record, or made in the employee builder, keeps its runner up for its runs.
     keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
     gone,

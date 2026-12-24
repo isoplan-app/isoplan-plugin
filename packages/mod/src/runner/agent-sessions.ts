@@ -1,0 +1,176 @@
+// The sessions of a coding agent whose hooks tell the runner of it (isoplan-app#489), put together:
+// what is known of each (data-layer/agent-events), which are reported (hook-fed-reporting.ts), the
+// notes that wait for their agents (agent-notes.ts), and each one's connection, which gets the
+// office's other lines for the session's footer.
+//
+// A session's report outlives its connection, since its agent's MCP server starts again under it: a
+// new connection is given each office's last status line, which the report won't say again.
+
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { ConflictMessage } from "@isoplan/protocol";
+import { parseSessionId, type Source } from "@isoplan/protocol/session-id";
+import type { AgentEvent } from "../data-layer/agent-events/event.js";
+import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
+import type { Config } from "../data-layer/config.js";
+import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
+import { CONFLICT_PROMPT, conflictNoteText } from "../hooks/conflict-notice.js";
+import type { DataLayerLine, StatusLine } from "../lines.js";
+import type { AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
+import type { Hooked } from "../pipe/server.js";
+import { createAgentNotes } from "./agent-notes.js";
+import { watchHookFedSessions } from "./hook-fed-reporting.js";
+import type { PairLinks } from "./pair-links.js";
+import { fill } from "./prompts.js";
+import type { Reporting } from "./reporting.js";
+import { errorText, type Pattern } from "./scan.js";
+
+// The office's own words in a note, cut as they are for Claude Code (hooks/register.ts).
+const NOTE_MAX = 1000;
+/** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
+export const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
+/** What it is told when it comes to look and no note is left. */
+export const NOTHING_LEFT_PROMPT = "prompts/note-nothing-left.md";
+
+export interface AgentSessionsHereOptions {
+  source: Exclude<Source, "claude-code">;
+  /** Loaded already, so a session that connects at once has what was known of it. */
+  sessions: AgentSessions;
+  claudeDir: string;
+  /** The folder with config.json and prompts/. */
+  appDir: string;
+  config: () => Promise<Config>;
+  /** The session's connection to the runner's pipe, whichever agent's it is, or null. */
+  hooked: (session: string) => Hooked | null;
+  officeTakes: (server: string, source: Source) => boolean | null;
+  /** Queues a line as the session's next prompt; false when it couldn't be. */
+  queue: (session: string, line: string) => Promise<boolean>;
+  shared: ReportSessionOptions["shared"];
+  pairLinks: PairLinks;
+  titled: (session: string, title: string) => void;
+  patterns: () => Promise<Pattern[] | null>;
+  log: (text: string) => void;
+  report?: typeof reportSession;
+}
+
+export interface AgentSessionsHere {
+  reporting: Reporting;
+  /** Whether a session is this agent's. */
+  has(session: string): boolean;
+  /** One event of its hooks, and what goes back into the agent with it. */
+  event(event: AgentEvent): Promise<AgentAnswerToGive>;
+  /** What the agent shows at a session's footer. */
+  footer(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** The notes that wait for an agent of a session, for the tool it asks for them with. */
+  notesFor(session: string, thread: string): Promise<AgentAnswerToGive>;
+  /** A session's connection changed or went. Returns whether the session is this agent's. */
+  rehooked(session: string): boolean;
+}
+
+export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessionsHere {
+  const { source, sessions, config, log, report = reportSession } = o;
+  // Every one that connected, since one that did nothing yet is known by that alone.
+  const connected = new Set<string>();
+  const statuses = new Map<string, Map<string, StatusLine>>();
+  const connection = (session: string): Hooked | null => {
+    const hooked = o.hooked(session);
+    return hooked?.source === source ? hooked : null;
+  };
+  const prompt = async (file: string) => (await fs.readFile(path.join(o.appDir, file), "utf8")).trim();
+
+  const notes = createAgentNotes({ sessions, config, queue: o.queue, nothingLeft: () => prompt(NOTHING_LEFT_PROMPT) });
+
+  const noted = async (session: string, message: ConflictMessage) => {
+    const instructions = await prompt(CONFLICT_PROMPT).catch((err: Error) => (log(`${CONFLICT_PROMPT} couldn't be read: ${err.message}`), undefined));
+    const agent = parseSessionId(message.agent);
+    if (!agent) return;
+    await notes.add(session, agent.id, {
+      line: fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) }),
+      text: conflictNoteText(message.text, instructions, NOTE_MAX),
+    });
+  };
+
+  const reporting = watchHookFedSessions({
+    sessions,
+    connection,
+    config,
+    patterns: o.patterns,
+    log,
+    async report({ sessionId, cwd, closed }) {
+      const said = sessionLog(o.claudeDir, sessionId);
+      said.say(`Isoplan reports this ${source} session, in ${cwd}`);
+      const last = new Map<string, StatusLine>();
+      statuses.set(sessionId, last);
+      const send = (line: DataLayerLine) => connection(sessionId)?.send(line);
+      try {
+        return await report({
+          sessionId,
+          cwd,
+          by: "hooks",
+          appDir: o.appDir,
+          env: connection(sessionId)?.env,
+          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source) },
+          // Its connection says that the agent has the plugin on.
+          isOff: async () => false,
+          emit(line) {
+            said.emit(line);
+            if (line.type === "conflict") return void noted(sessionId, line).catch((err: Error) => said.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
+            if (line.type === "status") last.set(line.server, line);
+            send(line);
+            o.pairLinks.sent(sessionId, line, send);
+          },
+          closed,
+          shared: o.shared,
+          titled: (title) => o.titled(sessionId, title),
+        });
+      } catch (err) {
+        said.say(`stopping: something went wrong: ${errorText(err, await o.patterns().catch(() => null))}`);
+        throw err;
+      } finally {
+        o.pairLinks.ended(sessionId, send);
+        if (statuses.get(sessionId) === last) statuses.delete(sessionId);
+        await said.flushed();
+      }
+    },
+  });
+  sessions.onChange(reporting.rehook);
+  const has = (session: string) => connected.has(session) || sessions.state(session) !== null;
+
+  return {
+    reporting,
+    has,
+    async event(event) {
+      const answer = await notes.answer(event);
+      await sessions.take(event, { goesOn: answer.hold !== undefined });
+      const endsTurn = event.event === "Stop" && event.thread === event.session;
+      if (endsTurn && !answer.hold) void notes.wake(event.session).catch((err: Error) => log(`couldn't wake session ${event.session}: ${err.message}`));
+      if (!answer.hold) return answer;
+      return {
+        ...answer,
+        async shown(written) {
+          await answer.shown?.(written);
+          // Not told to go on, so it has ended.
+          if (!written) await sessions.take(event);
+        },
+      };
+    },
+    async footer({ session, name, contextWindow, used, at }) {
+      await sessions.footer(session, { name, contextWindow, used, at: Math.min(at, Date.now()) });
+      // One left waiting while Isoplan's app wasn't running, or while the session wasn't on a screen.
+      if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
+      return {};
+    },
+    async notesFor(session, thread) {
+      const { texts, shown } = notes.take(session, thread);
+      return texts.length ? { context: texts.join("\n\n"), shown } : {};
+    },
+    rehooked(session) {
+      const now = connection(session);
+      if (now) connected.add(session);
+      if (!has(session)) return false;
+      reporting.rehook(session);
+      for (const line of statuses.get(session)?.values() ?? []) now?.send(line);
+      return true;
+    },
+  };
+}

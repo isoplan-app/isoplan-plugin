@@ -1,0 +1,160 @@
+// Which sessions of a coding agent the runner reports when the agent's hooks tell of them
+// (isoplan-app#489): beside reporting.ts, which finds Claude Code's by their transcripts. There is no
+// transcript here to find a session by, or to see that one is still going.
+//
+// A session is reported from its first prompt on, at once, so the office has it before its first edit;
+// one connected again (Isoplan's app started again, or the session resumed) from then on. It is
+// reported for as long as it is there: no hook says that a session has ended, so it has once
+// - its agent's connection to the runner is gone and hasn't come back within `agentGoneSeconds` (its
+//   MCP server ends with it, and also starts again under a session that goes on); or
+// - its footer, which had been read about once a second, hasn't been for `footerQuietSeconds`, and
+//   nothing has come from its hooks since: the connection can outlast the agent.
+// A session that moves to another folder is reported again from there, since the repo decides which
+// office it goes to. One whose report ended by itself is reported again at its next event.
+
+import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
+import type { Config } from "../data-layer/config.js";
+import type { Ended } from "../data-layer/report-session.js";
+import { STOP_WAIT_MS, type Reporting } from "./reporting.js";
+import { errorText, type Pattern } from "./scan.js";
+
+/** One session for `report`: it reports it until `closed` settles, which says why. */
+export interface HookFedToReport {
+  sessionId: string;
+  cwd: string;
+  closed: Promise<string>;
+}
+
+export interface HookFedReportingOptions {
+  sessions: Pick<AgentSessions, "state" | "footerAt" | "folders">;
+  /** The session's connection to the runner, or null; a new one each time it connects. */
+  connection: (sessionId: string) => object | null;
+  config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "streamSeconds">>;
+  report: (session: HookFedToReport) => Promise<Ended>;
+  log: (text: string) => void;
+  /** The secret patterns a report's error is checked against before `log` says it (scan.ts errorText). */
+  patterns: () => Promise<Pattern[] | null>;
+  now?: () => number;
+  stopWaitMs?: number;
+}
+
+interface Seen {
+  connection: object | null;
+  /** When this connection was made, or the last one went. */
+  since: number;
+  running: { cwd: string; stop: (why: string) => void; done: Promise<void> } | null;
+  /** When the session was last heard of as its report ended by itself, or was ended from here. */
+  leftAt: number | null;
+}
+
+export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
+  const { sessions, now = Date.now, stopWaitMs = STOP_WAIT_MS } = o;
+  const seen = new Map<string, Seen>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  type Limits = Awaited<ReturnType<HookFedReportingOptions["config"]>>;
+
+  /** Why the session isn't there any more; null while it is, or can't be told yet. */
+  const endedWhy = (id: string, s: Seen, { agentGoneSeconds, footerQuietSeconds }: Limits): string | null => {
+    if (!s.connection) return now() - s.since > agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null;
+    const footerAt = sessions.footerAt(id);
+    // Only a footer read over this connection says that reads were coming.
+    if (footerAt === null || footerAt < s.since) return null;
+    const heardAt = Math.max(footerAt, sessions.state(id)?.lastAt ?? 0);
+    return now() - heardAt > footerQuietSeconds * 1000 ? "its agent stopped showing it, and nothing has come from it since" : null;
+  };
+
+  const start = (id: string, s: Seen, cwd: string) => {
+    let stop = (_why: string) => {};
+    const closed = new Promise<string>((resolve) => (stop = resolve));
+    let wasStopped = false;
+    const done = o
+      .report({ sessionId: id, cwd, closed })
+      .then(
+        () => {},
+        async (err: unknown) => o.log(`couldn't report session ${id}: ${errorText(err, await o.patterns().catch(() => null))}`),
+      )
+      .then(() => {
+        s.running = null;
+        if (!wasStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
+        // Stopped for a move to another folder: reported from there at once.
+        else void look();
+      });
+    s.running = { cwd, stop: (why) => ((wasStopped = true), stop(why)), done };
+  };
+
+  const consider = (id: string, limits: Limits) => {
+    const connection = o.connection(id);
+    let s = seen.get(id);
+    if (!s) {
+      if (!connection) return;
+      seen.set(id, (s = { connection, since: now(), running: null, leftAt: null }));
+    } else if (s.connection !== connection) Object.assign(s, { connection, since: now() });
+    const gone = endedWhy(id, s, limits);
+    if (gone) {
+      s.running?.stop(gone);
+      if (!s.running && !connection) seen.delete(id);
+      return;
+    }
+    const state = sessions.state(id);
+    if (!state?.prompted || !state.folder) return;
+    if (s.running) {
+      if (s.running.cwd !== state.folder) s.running.stop(`it works in ${state.folder} now, and is reported from there`);
+      return;
+    }
+    if (!connection || (s.leftAt !== null && state.lastAt <= s.leftAt)) return;
+    start(id, s, state.folder);
+  };
+
+  // Every session connected, or that was.
+  async function look(): Promise<void> {
+    const limits = await o.config();
+    if (stopped) return;
+    for (const id of new Set([...seen.keys(), ...sessions.folders().map((f) => f.session)])) consider(id, limits);
+  }
+
+  const next = async () => {
+    let seconds = 1;
+    try {
+      await look();
+      seconds = (await o.config()).streamSeconds;
+    } catch (err) {
+      o.log(`couldn't look for the sessions its agents' hooks tell of: ${String((err as Error)?.message ?? err)}`);
+    }
+    if (stopped) return;
+    timer = setTimeout(() => void next(), seconds * 1000);
+    timer.unref?.();
+  };
+  void next();
+
+  return {
+    heldOff: () => false,
+    reporting: () => [...seen].flatMap(([id, s]) => (s.running ? [id] : [])),
+    sessions: () => [...seen].flatMap(([session, s]) => (s.running ? [{ session, cwd: s.running.cwd }] : [])),
+    async end(id, why) {
+      const s = seen.get(id);
+      if (!s?.running) return;
+      s.leftAt = sessions.state(id)?.lastAt ?? now();
+      const { stop, done } = s.running;
+      stop(why);
+      await done;
+    },
+    look,
+    rehook: (id) => {
+      void o.config().then(
+        (limits) => !stopped && consider(id, limits),
+        () => {}, // looked at again within a second
+      );
+    },
+    async stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      const running = [...seen.values()].flatMap((s) => s.running ?? []);
+      for (const r of running) r.stop("the runner stopped");
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(running.map((r) => r.done)), new Promise((r) => (timeout = setTimeout(r, stopWaitMs)))]);
+      clearTimeout(timeout);
+    },
+  };
+}

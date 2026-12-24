@@ -1,0 +1,156 @@
+// A Codex session through all of the runner's own parts: its hooks' events on a real pipe, a real
+// report of it to a stand-in office, and the office's note back to the agent whose edit it is about.
+
+import { afterEach, expect, test, vi } from "vitest";
+import { by } from "../data-layer/agent-events/sessions-fixture.js";
+import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
+import type { AgentEvent } from "../data-layer/agent-events/event.js";
+import { defaults, modDir } from "../data-layer/fixture.js";
+import { computerWithRepo, standInOffice } from "../data-layer/hook-fed-fixture.js";
+import { nodeIo } from "../data-layer/io.js";
+import { openPipe, readPipeInfo, writeLine } from "../pipe/pipe.js";
+import { createPipeServer, type PipeServer } from "../pipe/server.js";
+import { createAgentSessionsHere } from "./agent-sessions.js";
+import { createPairLinks } from "./pair-links.js";
+
+vi.setConfig({ testTimeout: 30000 });
+
+const closing: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const close of closing.splice(0).reverse()) await close();
+  vi.unstubAllEnvs();
+});
+
+/** The parts of a runner that Codex's sessions go through, on this computer's files; made again, a runner that started again. */
+async function runner(claudeDir: string) {
+  const log: string[] = [];
+  const queued: string[] = [];
+  const sessions = createAgentSessions("codex", { ...nodeIo(), claudeDir, windows: process.platform === "win32", log: (t) => void log.push(t) }, () => defaults);
+  await sessions.load();
+  let pipe: PipeServer | null = null;
+  const codex = createAgentSessionsHere({
+    source: "codex",
+    sessions,
+    claudeDir,
+    appDir: modDir,
+    config: async () => defaults,
+    hooked: (session) => pipe?.hooked(session) ?? null,
+    officeTakes: () => true,
+    queue: async (_session, line) => (queued.push(line), true),
+    shared: undefined,
+    pairLinks: createPairLinks(),
+    titled: () => {},
+    patterns: async () => [],
+    log: (t) => void log.push(t),
+  });
+  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentNotes: ({ session, thread }) => codex.notesFor(session, thread) });
+  const server = pipe;
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    await codex.reporting.stop();
+    await server.close();
+  };
+  closing.push(stop);
+  const info = (await readPipeInfo(claudeDir))!;
+  /** One message on a connection of its own, and what came back on it. */
+  const say = async (message: object): Promise<Record<string, unknown>[]> => {
+    const got: Record<string, unknown>[] = [];
+    const socket = (await openPipe(info, (line) => void got.push(line as Record<string, unknown>)))!;
+    const closed = new Promise((resolve) => socket.on("close", resolve));
+    writeLine(socket, { v: 1, token: info.token, ...message });
+    await closed;
+    return got;
+  };
+  return {
+    codex,
+    sessions,
+    queued,
+    log,
+    stop,
+    /** The session's own connection, and the lines that came down it. */
+    async connect(session: string, cwd: string) {
+      const lines: Record<string, unknown>[] = [];
+      const socket = (await openPipe(info, (line) => void lines.push(line as Record<string, unknown>)))!;
+      writeLine(socket, { v: 1, token: info.token, type: "hello", session, source: "codex", cwd, since: 1, messages: false, root: "/plugin", version: "1.0.0" });
+      await expect.poll(() => server.hooked(session)).not.toBeNull();
+      return { lines, close: () => void socket.destroy() };
+    },
+    event: async (event: AgentEvent) => (await say({ type: "agent-event", ...event }))[0],
+    say,
+  };
+}
+
+test("a conflict note reaches the subagent that made the edit, once, through a runner that starts again before it is told; its lead never has it", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const start = Date.now() - 60_000;
+  const lead = by("s1", repo, { start });
+  const sub = by("s1", repo, { thread: "t2", start: start + 10_000 });
+
+  const r = await runner(claudeDir);
+  await r.connect("s1", repo);
+  for (const e of [lead.start(), lead.prompt("Fix the cart"), sub.patch("cart.ts")]) expect(await r.event(e)).toEqual({ type: "agent-answer" });
+  const edits = () => o.connections.flat().flatMap((m) => (m.type === "changes" ? ((m as { upsert?: { edits?: { agent: string; key: string }[] } }).upsert?.edits ?? []) : []));
+  await expect.poll(edits, { timeout: 15000 }).toMatchObject([{ agent: "codex:t2", name: "cart.ts" }]);
+
+  o.say({ type: "conflict", v: 1, agent: "codex:t2", file: "cart.ts", key: edits()[0]!.key, text: "Possible conflict: {file} was also edited 1m ago by Kim" });
+  // One for an agent that isn't this session's goes nowhere.
+  o.say({ type: "conflict", v: 1, agent: "codex:someone-else", file: "cart.ts", text: "Not for this session" });
+  await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
+  expect(await r.event(lead.done())).toEqual({ type: "agent-answer" });
+  await r.stop();
+
+  const again = await runner(claudeDir);
+  // Until the session says hello again its events aren't taken, and its MCP server is told so.
+  expect(await again.event(sub.done())).toEqual({ type: "agent-answer", unregistered: true });
+  await again.connect("s1", repo);
+  expect(await again.event(lead.done())).toEqual({ type: "agent-answer" });
+  const told = (await again.event(sub.done()))!.context as string;
+  expect(told).toMatch(/^Possible conflict: .*cart\.ts was also edited 1m ago by Kim\n\n/);
+  expect(told).toContain("git merge-tree");
+  expect(await again.event(sub.done())).toEqual({ type: "agent-answer" });
+  expect(again.queued).toEqual([]);
+});
+
+test("an idle session's agent is started with one plain sentence that names the file and nothing else", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const lead = by("s1", repo, { start: Date.now() - 5_000 });
+  const r = await runner(claudeDir);
+  await r.connect("s1", repo);
+  for (const e of [lead.prompt("Fix the cart"), lead.patch("src/cart.ts"), lead.stop()]) await r.event(e);
+  const facts = () => JSON.stringify(o.connections.flat());
+  await expect.poll(facts, { timeout: 15000 }).toContain("cart.ts");
+  expect(await r.say({ type: "agent-footer", source: "codex", session: "s1", name: null, contextWindow: 258400, used: true, at: Date.now() })).toEqual([{ type: "agent-answer" }]);
+  o.say({ type: "conflict", v: 1, agent: "codex:s1:lead", file: "cart.ts", text: "Possible conflict: src/cart.ts was also edited 1m ago by Kim" });
+  await expect.poll(() => r.queued, { timeout: 10000 }).toEqual(["Isoplan: check whether your change to cart.ts conflicts with someone else's."]);
+  // The tool it asks for the note with has it, and then nothing does.
+  const [note] = await r.say({ type: "agent-notes", source: "codex", session: "s1", thread: "s1" });
+  expect(note!.context).toMatch(/^Possible conflict: src\/cart\.ts was also edited 1m ago by Kim/);
+  expect(await r.say({ type: "agent-notes", source: "codex", session: "s1", thread: "s1" })).toEqual([{ type: "agent-answer" }]);
+  // What it is told when the sentence comes back all the same.
+  expect((await r.event(lead.prompt("Isoplan: check whether your change to cart.ts conflicts with someone else's.")))!.context).toMatch(/nothing left to check/);
+});
+
+test("a new connection of a session that is still reported is given each office's last status line", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const r = await runner(claudeDir);
+  const first = await r.connect("s1", repo);
+  await r.event(by("s1", repo, { start: Date.now() - 5_000 }).prompt("Fix the cart"));
+  const states = (lines: Record<string, unknown>[]) => lines.flatMap((l) => (l.type === "status" ? [l.state] : []));
+  await expect.poll(() => states(first.lines).at(-1), { timeout: 15000 }).toBe("connected");
+  first.close();
+  await expect.poll(() => r.codex.reporting.reporting()).toEqual(["s1"]);
+  const second = await r.connect("s1", repo);
+  await expect.poll(() => states(second.lines)).toEqual(["connected"]);
+  expect(o.connections).toHaveLength(1);
+});
