@@ -453,6 +453,7 @@ async function worker(): Promise<number> {
     // Another coding agent's hooks, its footer, its notes, and what its tools ask about its session (isoplan-app#489).
     agentEvent: codex.event,
     agentFooter: codex.footer,
+    agentWindow: codex.windowOpen,
     agentNotes: ({ session, thread }) => codex.notesFor(session, thread),
     agentSession: codex.about,
     // The session's notices as it starts (isoplan-app#469): from what the offices already sent.

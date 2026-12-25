@@ -1,7 +1,10 @@
 // One of Codex's hooks from its arguments to what Codex does with the answer: what is a person's prompt
 // and what isn't, and what is told to Isoplan's app.
 
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test, vi } from "vitest";
+import { tempRoot } from "../../data-layer/fixture.js";
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { ToolCall } from "../mcp/tools.js";
@@ -35,6 +38,22 @@ test("a prompt Isoplan uses never reaches the model, and the app isn't told a tu
   expect(await run("lead", prompt("Fix the login"))).toEqual({});
   expect(told).toMatchObject([{ event: "UserPromptSubmit", data: { prompt: "Fix the login" } }]);
   expect(threads.of("lead").isPrompted).toBe(true);
+});
+
+test("where Codex reads no footer of Isoplan's, its window is noted as the person types, and not for a program's prompt", async () => {
+  const transcript = path.join(tempRoot(), "s.jsonl");
+  const began = (turn: string, by: string) => JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: turn, turn_attribution: { turn_trigger: by } } });
+  fs.writeFileSync(transcript, [began("u1", "queue"), began("u2", "user"), ""].join("\n"));
+  const threads = createThreads();
+  const typedIn = vi.fn();
+  const tool = agentEventTool({ threads, steps: [], seen: () => {}, typedIn, tell: async () => ({}), log: () => {} });
+  const send = (turn: string) => tool.run({ ...prompt("Go on"), turn_id: turn, transcript_path: transcript }, { thread: "lead", signal: new AbortController().signal } as unknown as ToolCall);
+  await send("u1");
+  await send("u2");
+  await expect.poll(() => typedIn.mock.calls).toEqual([[threads.of("lead")]]);
+  threads.of("lead").readAt = 1;
+  await send("u2");
+  expect(typedIn).toHaveBeenCalledTimes(1);
 });
 
 test("a first prompt stopped with Esc while Isoplan has it is no turn for the app; the end of one the model has is told, whatever stopped it", async () => {

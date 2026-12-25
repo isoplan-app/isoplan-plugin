@@ -48,7 +48,7 @@ async function runner(claudeDir: string) {
     patterns: async () => [],
     log: (t) => void log.push(t),
   });
-  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentNotes: ({ session, thread }) => codex.notesFor(session, thread) });
+  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentWindow: codex.windowOpen, agentNotes: ({ session, thread }) => codex.notesFor(session, thread) });
   const server = pipe;
   let stopped = false;
   const stop = async () => {
@@ -182,6 +182,38 @@ test("a late reply to the agent's question starts it with one plain sentence, an
   await expect.poll(() => r.read).toEqual([{ session: "s1", cwd: repo.replaceAll("\\", "/"), server: o.url, question: "q1" }]);
   // Its window hears nothing of it: there is nothing there to tell the agent twice.
   expect(lines.some((line) => line.type === "asked")).toBe(false);
+});
+
+test("a session whose footer isn't Isoplan's is asked whether its window is open once there is something to start its agent for, and is started when it says so", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const lead = by("s1", repo, { start: Date.now() - 60_000 });
+  const r = await runner(claudeDir);
+  const { lines } = await r.connect("s1", repo);
+  const asked = () => lines.filter(({ type }) => type === "is-window-open").length;
+  const open = () => r.say({ type: "agent-window", source: "codex", session: "s1", at: Date.now() });
+  for (const e of [lead.prompt("Fix the cart"), lead.patch("src/cart.ts")]) await r.event(e);
+  await expect.poll(() => JSON.stringify(o.connections.flat()), { timeout: 15000 }).toContain("cart.ts");
+  const reply = { type: "asked", v: 1, question: "q1", text: "Why the voucher table?", owner: "Kim", state: "answered", answer: "For the audit." } as const;
+  o.say(reply);
+  await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
+  // While the agent works there is nothing to ask for, and its window being open starts nothing.
+  await open();
+  expect([asked(), r.queued]).toEqual([0, []]);
+  await r.event(lead.stop());
+  await expect.poll(asked).toBe(1);
+  expect(r.queued).toEqual([]);
+  await open();
+  await expect.poll(() => r.queued.length).toBe(1);
+  await r.event(lead.prompt(r.queued[0]!));
+  // The person stops the next turn: their session is left alone.
+  await r.event(lead.interrupt());
+  o.say({ ...reply, question: "q2" });
+  await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
+  await open();
+  expect([asked(), r.queued.length]).toEqual([1, 1]);
 });
 
 test("a rejected handover is told to the agent of the session that is shown it, in Claude Code's own words, even one nothing was heard of yet", async () => {

@@ -26,6 +26,8 @@ export interface AgentEventToolOptions {
   steps: readonly PromptStep[];
   /** A hook of the thread's came, with the session it is of and, on some, the session's folder: its link is made if it has none (runner-link/link.ts). */
   seen(thread: Thread): void;
+  /** The person typed a prompt in a session that Codex reads no footer of Isoplan's in (window/window-open.ts). */
+  typedIn?(thread: Thread): void;
   tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
   log(text: string): void;
   now?: () => number;
@@ -36,7 +38,7 @@ const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]
 /** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
 const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
-export function agentEventTool({ threads, steps, seen, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+export function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
   /** Tells the app, and answers with what it says and the lines that wait for the person. */
   async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
     const answer = await tellApp(thread, event);
@@ -64,7 +66,9 @@ export function agentEventTool({ threads, steps, seen, tell: tellApp, log, now =
     personHasRead(thread.shown);
     const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
     let by: ReturnType<typeof typedBy> | null = null;
-    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: () => (by ??= typedBy(transcript, turn)) }, log);
+    const typed = () => (by ??= typedBy(transcript, turn));
+    if (typedIn && thread.readAt === null) void typed().then((who) => who === "person" && typedIn(thread));
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed }, log);
     if (used?.to === "person") {
       const end = endOfTurn(thread, event);
       if (!end) return usedUp(used.say);

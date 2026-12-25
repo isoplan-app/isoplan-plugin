@@ -21,7 +21,7 @@ import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
 import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.js";
-import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
+import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
@@ -74,6 +74,8 @@ export interface AgentSessionsHere {
   event(event: AgentEvent): Promise<AgentAnswerToGive>;
   /** What the agent shows at a session's footer. */
   footer(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** A session was asked whether it is open on a screen, and is. */
+  windowOpen(open: Omit<PipeAgentWindow, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
   /** The notes that wait for an agent of a session, for the tool it asks for them with. */
   notesFor(session: string, thread: string): Promise<AgentAnswerToGive>;
   /** A handover of the session's person's was rejected, and this session is the one that is told (session-sharing.ts): its agent is too. */
@@ -107,6 +109,16 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
   });
 
+  const wake = (session: string, seenAt: number) => void notes.wake(session, seenAt).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
+  /** A session whose footer is drawn says by that that it is on a screen; any other is asked, once there is something to start its agent for. */
+  const askIfOpen = (session: string) => {
+    if (sessions.footerAt(session) !== null || !sessions.notes(session).waiting.length) return;
+    void notes
+      .isToWake(session)
+      .then((isToWake) => isToWake && connection(session)?.send({ type: "is-window-open" }))
+      .catch((err: Error) => log(`couldn't ask whether session ${session} is open: ${err.message}`));
+  };
+
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
     const agent = parseSessionId(message.agent);
@@ -115,6 +127,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       line: fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) }),
       text: conflictNoteText(message.text, instructions, NOTE_MAX),
     });
+    askIfOpen(session);
   };
 
   // An expert's replies and a lead's are for Claude Code alone.
@@ -122,6 +135,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     if (line.expert || line.lead || !line.server || (line.state !== "answered" && line.state !== "dropped")) return;
     const { question, server } = line;
     await notes.add(session, session, { line: await prompt(LATE_REPLY_LINE_PROMPT), text: endText(line, true), key: `reply:${question}`, reply: { question, server } });
+    askIfOpen(session);
   };
 
   const reporting = watchHookFedSessions({
@@ -189,6 +203,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (settled) connection(event.session)?.send({ type: "conflict-settled", report: settled });
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
+      askIfOpen(event.session);
       if (!answer.hold) return answer;
       return {
         ...answer,
@@ -201,7 +216,11 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
     async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
       await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: Math.min(at, Date.now()) });
-      if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
+      if (sessions.notes(session).waiting.length) wake(session, sessions.footerAt(session)!);
+      return {};
+    },
+    async windowOpen({ session, at }) {
+      wake(session, Math.min(at, Date.now()));
       return {};
     },
     async notesFor(session, thread) {

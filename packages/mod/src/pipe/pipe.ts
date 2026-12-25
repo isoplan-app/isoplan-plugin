@@ -281,6 +281,17 @@ export interface PipeAgentFooter {
   at: number;
 }
 
+/** That a session whose footer Isoplan isn't asked to draw is open on a screen now: the answer to an `is-window-open` line, sent as an `agent-event` is, and only where that can be told. */
+export interface PipeAgentWindow {
+  type: "agent-window";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+  /** When that was so, in ms. */
+  at: number;
+}
+
 /** What Isoplan's tool that shows an agent its notes sends, as an `agent-event` is: the answer's `context` is the notes that wait for the agent `thread`, which it then has. */
 export interface PipeAgentNotes {
   type: "agent-notes";
@@ -325,7 +336,7 @@ export interface AgentAnswer {
   hold?: string;
 }
 
-/** The runner's one answer to an `agent-event`, an `agent-footer`, an `agent-notes` or an `agent-session`. */
+/** The runner's one answer to an `agent-event`, an `agent-footer`, an `agent-window`, an `agent-notes` or an `agent-session`. */
 export interface PipeAgentAnswer extends AgentAnswer {
   type: "agent-answer";
   /** To an `agent-session` only; absent from that too when the runner couldn't tell. */

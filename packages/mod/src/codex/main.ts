@@ -49,6 +49,9 @@ import { waitingHandoverStep } from "./take/waiting-handover.js";
 import { createThreads, type Thread } from "./thread/thread.js";
 import { heardForTools } from "./tools/heard.js";
 import { MODEL_TOOLS } from "./tools/tools.js";
+import { keptForMs } from "./window/kept-for.js";
+import { createSayOpen } from "./window/say-open.js";
+import { createWindowOpen } from "./window/window-open.js";
 
 const plugin = readPluginFiles(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const { dir: claudeDir } = claudePaths(process.env, os.homedir());
@@ -89,6 +92,9 @@ const onSession = (codex: CodexClient) => {
     .then(nowInPlace);
 };
 
+const windows = createWindowOpen({ keptForMs: () => keptForMs(codexHome) });
+const sayOpen = createSayOpen({ askApp, openAt: windows.openAt, log });
+
 const link = createLink({
   claudeDir,
   plugin,
@@ -103,7 +109,10 @@ const link = createLink({
     await inPlace;
     return startRunner({ claudeDir, spawn: startOutsideCaller, open: openAppOutsideCaller });
   },
-  onLine: heardForTools,
+  onLine: (thread, line) => {
+    heardForTools(thread, line);
+    sayOpen(thread, line);
+  },
   say: log,
 });
 const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
@@ -144,7 +153,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps, seen: hookSeen, typedIn: windows.typedIn, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw, seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

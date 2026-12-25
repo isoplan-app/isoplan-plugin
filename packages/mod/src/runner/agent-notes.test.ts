@@ -36,7 +36,7 @@ function notesOn(store: Store, { stored = true } = {}) {
     async shows(ready?: boolean) {
       now += 1000;
       await store.sessions.footer("s1", { name: null, contextWindow: 1, used: true, ...(ready === undefined ? {} : { ready }), at: now });
-      await notes.wake("s1");
+      await notes.wake("s1", store.sessions.footerAt("s1")!);
     },
     /** The event's answer, with whether it was written. */
     async said(event: AgentEvent, written = true) {
@@ -225,7 +225,7 @@ test("a queued sentence that comes back after the note was given is told that no
 });
 
 test("after the person stops a turn, or until the session is seen on a screen again, nothing is started: the note waits for the next prompt", async () => {
-  const { notes, said, shows, queued, at, lead } = await editing();
+  const { store, notes, said, shows, queued, at, lead } = await editing();
   await said(lead.interrupt());
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
   await shows();
@@ -235,9 +235,10 @@ test("after the person stops a turn, or until the session is seen on a screen ag
   await said(lead.stop());
   await shows();
   // Its window may have been closed in the moment since.
+  at(lead.now() + 1200);
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
   at(lead.now() + 1500);
-  await notes.wake("s1");
+  await notes.wake("s1", store.sessions.footerAt("s1")!);
   expect(queued).toEqual([]);
   await shows();
   expect(queued).toEqual([LINE]);
@@ -309,11 +310,11 @@ test("a turn whose end was never told is over once its lead shows as idle, and a
     lead.wait(quietMs);
     // One that goes on without a word, a long command say, isn't.
     await footer(false);
-    await notes.wake("s1");
+    await notes.wake("s1", store.sessions.footerAt("s1")!);
     expect(queued).toEqual([]);
     lead.wait(60_000);
     await footer(true);
-    await notes.wake("s1");
+    await notes.wake("s1", store.sessions.footerAt("s1")!);
     expect(queued).toEqual([LINE]);
     expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
   }

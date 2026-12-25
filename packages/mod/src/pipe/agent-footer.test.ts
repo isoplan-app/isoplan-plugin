@@ -1,5 +1,6 @@
-// What a coding agent shows at a session's footer, its asking for its notes, and what its tools ask
-// about its session, on the runner's pipe: taken as its hooks' events are (agent-event.test.ts).
+// What a coding agent shows at a session's footer, that its window is open, its asking for its notes, and
+// what its tools ask about its session, on the runner's pipe: taken as its hooks' events are
+// (agent-event.test.ts).
 
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -13,6 +14,7 @@ afterEach(async () => {
 });
 
 const footer = { type: "agent-footer", source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, at: 1766570400000 };
+const open = { type: "agent-window", source: "codex", session: "t1", at: 1766570400000 };
 const notes = { type: "agent-notes", source: "codex", session: "t1", thread: "t2" };
 const session = { type: "agent-session", source: "codex", session: "t1" };
 const about = { folder: "C:/w/shop", editedFiles: ["C:/w/shop/cart.ts"], hasTurns: true, officesTake: { "wss://acme.example/data-layer": true, "wss://old.example/data-layer": null } };
@@ -38,19 +40,22 @@ async function runner(options: Partial<PipeServerOptions>) {
   };
 }
 
-test("both are taken for a session registered as that agent's, and their sender is told when it isn't", async () => {
+test("each is taken for a session registered as that agent's, and their sender is told when it isn't", async () => {
   const taken: unknown[] = [];
-  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentNotes: async (asked) => (taken.push(asked), { context: "A note" }) });
+  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentWindow: async (window) => (taken.push(window), {}), agentNotes: async (asked) => (taken.push(asked), { context: "A note" }) });
+  expect(await r.said(open)).toEqual([{ type: "agent-answer", unregistered: true }]);
   expect(await r.said(footer)).toEqual([{ type: "agent-answer", unregistered: true }]);
   expect(await r.said(notes)).toEqual([{ type: "agent-answer", unregistered: true }]);
   await r.hello("codex");
   expect(await r.said({ ...footer, name: null, contextWindow: null })).toEqual([{ type: "agent-answer" }]);
   expect(await r.said({ ...footer, ready: true, promptAt: 1766570300000 })).toEqual([{ type: "agent-answer" }]);
   expect(await r.said(notes)).toEqual([{ type: "agent-answer", context: "A note" }]);
+  expect(await r.said(open)).toEqual([{ type: "agent-answer" }]);
   expect(taken).toEqual([
     { source: "codex", session: "t1", name: null, contextWindow: null, used: true, at: footer.at },
     { source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, ready: true, promptAt: 1766570300000, at: footer.at },
     { source: "codex", session: "t1", thread: "t2" },
+    { source: "codex", session: "t1", at: open.at },
   ]);
 });
 
@@ -68,9 +73,10 @@ test("what is known of a session goes only to a sender that names it as the agen
 
 test("one without the token, malformed, or to a runner that takes none closes the connection with no answer", async () => {
   const taken: unknown[] = [];
-  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentNotes: async (asked) => (taken.push(asked), {}) });
+  const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentWindow: async (window) => (taken.push(window), {}), agentNotes: async (asked) => (taken.push(asked), {}) });
   await r.hello("codex");
   for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", name: 3, contextWindow: "big", used: "yes", ready: "yes", promptAt: "now", at: "now" })) expect([field, await r.said({ ...footer, [field]: value })]).toEqual([field, []]);
+  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "x", session: "../t1", at: "now" })) expect([field, await r.said({ ...open, [field]: value })]).toEqual([field, []]);
   for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "x", session: "", thread: "../t2" })) expect([field, await r.said({ ...notes, [field]: value })]).toEqual([field, []]);
   expect(taken).toEqual([]);
   const older = await runner({});

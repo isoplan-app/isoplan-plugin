@@ -17,7 +17,8 @@
 // It queues only for a session that is open on a screen now: in one that was just closed the sentence
 // would start a turn that nobody sees, or wait in the agent and start one the next time the session is
 // opened. Only a footer read since the note came, and since the turn ended, shows that it is, so an idle
-// session is looked at as its footer is read. After the person stops a turn it waits for them.
+// session is looked at as its footer is read; one whose footer isn't Isoplan's is asked whether its window
+// is open (agent-sessions.ts). After the person stops a turn it waits for them.
 // A turn whose end was never told, since its last model call failed or its Stop was lost, is over once the
 // lead shows as idle, unless the footer says that it goes on.
 // An agent that was held and ended without looking hasn't had the note: it is started for it then, once,
@@ -32,7 +33,7 @@ import type { Config } from "../data-layer/config.js";
 import type { AgentAnswerToGive } from "../pipe/pipe.js";
 
 export interface AgentNotesOptions {
-  sessions: Pick<AgentSessions, "state" | "notes" | "keepNotes" | "footerAt">;
+  sessions: Pick<AgentSessions, "state" | "notes" | "keepNotes">;
   config: () => Promise<Pick<Config, "footerFreshSeconds" | "lightsOffHours" | "stalledMinutes" | "failedCallSeconds">>;
   /** Queues `line` as the session's next prompt; false when it couldn't be. */
   queue(session: string, line: string): Promise<boolean>;
@@ -59,8 +60,10 @@ export interface AgentNotes {
   answer(event: AgentEvent): Promise<AgentAnswerToGive>;
   /** The notes waiting for `agent`, for a tool of Isoplan's that it asks for them with. */
   take(session: string, agent: string): TakenNotes;
-  /** The session's footer has been read: what waits for its lead is queued for, if it may be. */
-  wake(session: string): Promise<void>;
+  /** Whether anything waits that the session's lead, with nothing to do now, would be started for in a session on a screen. */
+  isToWake(session: string): Promise<boolean>;
+  /** The session was on a screen at `seenAt` (ms): what waits for its lead is queued for, if it may be. */
+  wake(session: string, seenAt: number): Promise<void>;
 }
 
 const MAX_QUEUED = 20;
@@ -109,16 +112,20 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, replyRe
     return texts.length ? { context: texts.join("\n\n"), shown } : {};
   };
 
-  async function wake(session: string): Promise<void> {
-    if (queueing.has(session)) return;
-    const limits = await config();
+  /** What the lead would be started for, and since when it could be; null when nothing, or not now. */
+  function toWakeFor(session: string, limits: Awaited<ReturnType<typeof config>>): { isAsked: WaitingNote[]; since: number } | null {
     const state = sessions.state(session);
     const isAsked = waitingFor(session, session).filter((n) => n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id));
-    if (!state || !isAsked.length || queueing.has(session)) return;
+    if (!state || !isAsked.length || queueing.has(session)) return null;
     const { turn } = leadOf(state);
-    const seenAt = sessions.footerAt(session);
     const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop";
-    if (!isOver || seenAt === null || seenAt <= Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) || now() - seenAt > limits.footerFreshSeconds * 1000) return;
+    return isOver ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
+  }
+
+  async function wake(session: string, seenAt: number): Promise<void> {
+    const limits = await config();
+    const { isAsked, since } = toWakeFor(session, limits) ?? {};
+    if (!isAsked || seenAt < since! || now() - seenAt > limits.footerFreshSeconds * 1000) return;
     queueing.add(session);
     try {
       const { line } = isAsked[0]!;
@@ -174,6 +181,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, replyRe
       return {};
     },
     take,
+    isToWake: async (session) => toWakeFor(session, await config()) !== null,
     wake,
   };
 }
