@@ -11392,25 +11392,41 @@ function keepCredential({ file, writeLock, server, account, legacy = false, pid 
 	});
 }
 //#endregion
-//#region src/wake/wake.ts
-const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
-/** What wake.json says, each part null or false when it doesn't, or can't be read. */
-async function readWakeRecord(claudeDir) {
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
 	try {
-		const record = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8"));
-		const text = (value) => typeof value === "string" ? value : null;
-		return {
-			dataLayer: text(record.dataLayer),
-			runner: text(record.runner),
-			disabled: record.disabled === true
-		};
-	} catch {
-		return {
-			dataLayer: null,
-			runner: null,
-			disabled: false
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
 		};
 	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/wake/wake.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+function wakeRecordIn(file) {
+	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+	const text = (value) => typeof value === "string" ? value : null;
+	return {
+		dataLayer: text(dataLayer),
+		runner: text(runner),
+		disabled: disabled === true
+	};
 }
 //#endregion
 //#region src/install/state.ts
@@ -11532,45 +11548,181 @@ async function readJson(file) {
 	}
 }
 //#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+//#endregion
+//#region src/install/claude-wake-hooks.ts
+/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
+function nodeScriptOf(command) {
+	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
+	return m ? m[1] ?? m[2] ?? m[3] : null;
+}
+const isWakeFor = (claudeDir) => {
+	const script = normalPath(wakeScriptPath(claudeDir));
+	return (hook) => {
+		const command = hook?.command;
+		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
+		return runs !== null && normalPath(runs) === script;
+	};
+};
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+async function hasWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings).catch(() => null);
+	if (!current) return null;
+	const { hooks } = current;
+	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+}
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
+	let at = 0;
+	let found = null;
+	const eat = (pattern) => {
+		pattern.lastIndex = at;
+		const match = pattern.exec(text);
+		if (match) at = pattern.lastIndex;
+		return match && match[0];
+	};
+	const need = (pattern) => {
+		const taken = eat(pattern);
+		if (taken === null) throw new Error(`not TOML at ${at}`);
+		return taken;
+	};
+	const key = () => {
+		const parts = [];
+		do {
+			const part = need(/[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y).trim();
+			parts.push(part.startsWith("\"") ? JSON.parse(part) : part.startsWith("'") ? part.slice(1, -1) : part);
+		} while (eat(/\./y));
+		return parts;
+	};
+	const value = (path) => {
+		eat(/[ \t]*/y);
+		if (eat(/"""(?:[^\\]|\\[^])*?"""|'''[^]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y)) return;
+		if (eat(/\{/y)) while (eat(BLANK), !eat(/\}/y)) {
+			const name = key();
+			need(/=/y);
+			value(path && [...path, ...name]);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else if (eat(/\[/y)) while (eat(BLANK), !eat(/\]/y)) {
+			value(null);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else {
+			const word = need(/[^\s,\]}#"'{[]+/y);
+			if (path?.length === wanted.length && path.every((part, i) => part === wanted[i])) found = word === "true" ? true : word === "false" ? false : null;
+		}
+	};
+	try {
+		let table = [];
+		eat(/\uFEFF/y);
+		while (eat(BLANK), at < text.length) {
+			if (eat(/\[\[/y)) {
+				key();
+				need(/\]\]/y);
+				table = null;
+			} else if (eat(/\[/y)) {
+				table = key();
+				need(/\]/y);
+			} else {
+				const name = key();
+				need(/=/y);
+				value(table && [...table, ...name]);
+			}
+			eat(/[^\n]*/y);
+		}
+	} catch {
+		return null;
+	}
+	return found;
+}
+const BLANK = /(?:\s|#[^\n]*)*/y;
+//#endregion
+//#region src/install/codex-plugin-switch.ts
+/** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
+async function isOffInCodex(home, plugin) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
+	if (!marketplace) return false;
+	const text = await fs.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	return [[
+		"plugins",
+		`${name}@${marketplace}`,
+		"enabled"
+	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
+}
+//#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 async function readEntries(claudeDir) {
-	try {
-		const record = JSON.parse(await fs.readFile(agentsSetUpPath(claudeDir), "utf8"));
-		return record && typeof record === "object" && !Array.isArray(record) ? record : {};
-	} catch {
-		return {};
-	}
-}
-/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
-async function otherAgents(claudeDir) {
-	const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
-		const entry = value;
-		return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, {
-			home: entry.home,
-			plugin: entry.plugin
-		}]] : [];
+	const file = await readRecordFile(agentsSetUpPath(claudeDir));
+	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
+	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
+		if (agent === "claude-code") return [];
+		const { home, plugin } = value ?? {};
+		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
+			home,
+			plugin
+		} : null]];
 	});
-	return Object.fromEntries(whole);
 }
 const isThere = (dir) => fs.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether an agent other than Claude Code still has the plugin. */
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin }) {
-	if (await isThere(plugin) !== false) return "enabled";
+	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+}
+/**
+* What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+* there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+* damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+* that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+*/
+async function claudeCodeState(place, project) {
+	const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+	const { dataLayer, disabled } = wakeRecordIn(file);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	if (disabled) return null;
+	const hasHooks = await hasWakeHooks({
+		claudeDir: place.claudeDir,
+		settings: path.join(place.claudeDir, "settings.json")
+	});
+	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
-	const { dataLayer } = await readWakeRecord(place.claudeDir);
-	if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
-	for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent] = await setUpState(setUp);
+	const claudeCode = await claudeCodeState(place, project);
+	if (claudeCode) states["claude-code"] = claudeCode;
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
 	return states;
 }
-/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
-async function agentsWithPluginOn(place) {
+/** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
+async function agentsToName(place) {
 	const states = await agentStates(place);
-	return SOURCES.filter((agent) => states[agent] === "enabled");
+	const isOn = Object.values(states).includes("enabled");
+	return SOURCES.filter((agent) => states[agent] === (isOn ? "enabled" : "disabled"));
 }
 //#endregion
 //#region src/runner/environment.ts
@@ -11893,7 +12045,7 @@ const WORDS = {
 const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/install/uninstall-lock.ts
-/** The uninstall's lock, which also holds off a retry once one has failed. */
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
 const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
 /** Whether a background uninstall is running, or holding off after one failed. */
 const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
@@ -12089,9 +12241,6 @@ const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "a
 const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
 /** The runner's copy, which wake.json names. */
 const runnerScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js"));
-//#endregion
-//#region src/install/machine-part.ts
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
 //#endregion
 //#region src/install/stop-runner.ts
 /**
@@ -12614,7 +12763,7 @@ const paths = {
 	managed: managedDir(process.platform),
 	pluginDirs: pluginDirsOf(process.env)
 };
-const agents = await agentsWithPluginOn(paths).catch(() => []);
+const agents = await agentsToName(paths).catch(() => []);
 const words = connectWords(agents);
 const startDetached = (link, run) => {
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {

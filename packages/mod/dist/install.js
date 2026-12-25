@@ -423,7 +423,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs.readFile(aside, "utf8").catch(() => null);
@@ -440,7 +440,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY = [
+const BUSY$1 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -464,7 +464,7 @@ async function removeStale(file, seen) {
 		const now = await readText(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY.includes(err.code ?? "")) throw err;
+		if (!BUSY$1.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs.rm(take, { force: true });
 	}
@@ -491,25 +491,43 @@ function alive(pid) {
 	}
 }
 //#endregion
-//#region src/wake/wake.ts
-const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
-/** What wake.json says, each part null or false when it doesn't, or can't be read. */
-async function readWakeRecord(claudeDir) {
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
 	try {
-		const record = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8"));
-		const text = (value) => typeof value === "string" ? value : null;
-		return {
-			dataLayer: text(record.dataLayer),
-			runner: text(record.runner),
-			disabled: record.disabled === true
-		};
-	} catch {
-		return {
-			dataLayer: null,
-			runner: null,
-			disabled: false
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
 		};
 	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/wake/wake.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+const readWakeRecord = async (claudeDir) => wakeRecordIn(await readRecordFile(wakeRecordPath(claudeDir)));
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+function wakeRecordIn(file) {
+	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+	const text = (value) => typeof value === "string" ? value : null;
+	return {
+		dataLayer: text(dataLayer),
+		runner: text(runner),
+		disabled: disabled === true
+	};
 }
 //#endregion
 //#region src/runner/start.ts
@@ -1028,68 +1046,6 @@ async function binaryRecord(file) {
 		return "broken";
 	}
 }
-const WORDS = {
-	"claude-code": {
-		name: "Claude Code",
-		connectButton: "Connect Claude Code",
-		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
-		approveHooks: null,
-		connectCommand: "/isoplan:connect",
-		handoverCommand: "/isoplan:handover",
-		settingsCommand: "/isoplan:settings",
-		peopleCommand: "/isoplan:people",
-		reposCommand: "/isoplan:repos",
-		takeCommand: (code) => `/isoplan:take ${code}`,
-		menuPlace: "in the Isoplan band above the prompt",
-		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
-		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
-		reload: "type /reload-plugins",
-		runner: "Isoplan's runner",
-		installRunner: "run the plugin's install script",
-		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
-		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
-		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
-		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
-		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
-		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
-		ownNewSession: "a new Claude Code session of this same person's",
-		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
-		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
-	},
-	codex: {
-		name: "Codex",
-		connectButton: "Connect Codex",
-		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
-		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
-		connectCommand: "$isoplan:connect",
-		handoverCommand: "$isoplan:handover",
-		settingsCommand: "$isoplan:settings",
-		peopleCommand: "$isoplan:people",
-		reposCommand: "$isoplan:repos",
-		takeCommand: (code) => `$isoplan:take ${code}`,
-		menuPlace: "in Isoplan's footer under the prompt",
-		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
-		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
-		reload: "close Codex and open it again",
-		runner: "the Isoplan app",
-		installRunner: "close Codex and open it again",
-		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
-		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
-		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
-		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
-		receiverIsOffered: "a new session there also offers it beside the prompt",
-		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
-		ownNewSession: "a new session of this same person's",
-		askTool: "the Isoplan ask_earlier_session tool",
-		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
-	}
-};
-/** The words for a session of `source`. */
-const agentWords = (source) => WORDS[source];
-//#endregion
-//#region ../protocol/src/session-id.ts
-/** The coding agents whose sessions an office shows (SourceSchema). */
-const SOURCES = ["claude-code", "codex"];
 //#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
@@ -1239,64 +1195,344 @@ async function readJson(file) {
 	}
 }
 //#endregion
+//#region src/install/claude-wake-hooks.ts
+const WAKE_EVENTS = ["UserPromptSubmit", "Stop"];
+const TIMEOUT_SECONDS = 10;
+/**
+* The hook's command. Shell form, quoted, with forward slashes, so Git Bash, PowerShell and sh all
+* read the path the same way.
+*/
+const wakeCommand = (script) => `node "${script.replace(/\\/g, "/")}"`;
+/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
+function nodeScriptOf(command) {
+	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
+	return m ? m[1] ?? m[2] ?? m[3] : null;
+}
+const isWakeFor = (claudeDir) => {
+	const script = normalPath(wakeScriptPath(claudeDir));
+	return (hook) => {
+		const command = hook?.command;
+		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
+		return runs !== null && normalPath(runs) === script;
+	};
+};
+/** Throws when settings.json can't be merged into, for an install to know before it writes anything. */
+const checkWakeHooks = async (place) => void await withWakeHooks(place);
+/**
+* Adds the hooks, or updates them, and says what it changed. settings.json is read again here, just
+* before it is written: an install may have waited for another one since it checked, and what
+* another program saved there meanwhile is kept.
+*/
+async function putInWakeHooks(place) {
+	const { current, done } = await withWakeHooks(place);
+	if (done.length) await writeSettings(place.settings, current);
+	return done;
+}
+async function withWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings);
+	const hooks = current.hooks ??= {};
+	if (typeof hooks !== "object" || Array.isArray(hooks)) throw new Error(`${settings}: "hooks" isn't an object; left it alone`);
+	const want = {
+		type: "command",
+		command: wakeCommand(wakeScriptPath(claudeDir)),
+		timeout: TIMEOUT_SECONDS
+	};
+	const done = [];
+	for (const event of WAKE_EVENTS) {
+		const groups = hooks[event] ??= [];
+		if (!Array.isArray(groups)) throw new Error(`${settings}: hooks.${event} isn't a list; left it alone`);
+		let found = false;
+		let changed = false;
+		const kept = groups.filter((group) => {
+			const list = group?.hooks;
+			if (!Array.isArray(list) || !list.some(isWake)) return true;
+			group.hooks = list.flatMap((hook) => {
+				if (!isWake(hook)) return [hook];
+				if (found) {
+					changed = true;
+					return [];
+				}
+				found = true;
+				if (JSON.stringify(hook) !== JSON.stringify(want)) changed = true;
+				return [want];
+			});
+			return group.hooks.length > 0;
+		});
+		if (!found) kept.push({ hooks: [want] });
+		hooks[event] = kept;
+		if (!found) done.push(`added the wake hook to ${settings} on ${event}`);
+		else if (changed) done.push(`updated the wake hook in ${settings} on ${event}`);
+	}
+	return {
+		current,
+		done
+	};
+}
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+async function hasWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings).catch(() => null);
+	if (!current) return null;
+	const { hooks } = current;
+	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+}
+/** Takes this config folder's wake hooks out of settings.json, keeping every other hook and setting; says what it changed. */
+async function takeOutWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings);
+	const changes = [];
+	const hooks = current.hooks;
+	if (hooks && typeof hooks === "object" && !Array.isArray(hooks)) {
+		for (const [event, groups] of Object.entries(hooks)) {
+			if (!Array.isArray(groups)) continue;
+			let removed = false;
+			const kept = groups.filter((group) => {
+				const list = group?.hooks;
+				if (!Array.isArray(list) || !list.some(isWake)) return true;
+				removed = true;
+				group.hooks = list.filter((hook) => !isWake(hook));
+				return group.hooks.length > 0;
+			});
+			if (!removed) continue;
+			changes.push(`removed the wake hook from ${settings} on ${event}`);
+			if (kept.length) hooks[event] = kept;
+			else delete hooks[event];
+		}
+		if (changes.length && !Object.keys(hooks).length) delete current.hooks;
+	}
+	if (changes.length) await writeSettings(settings, current);
+	return changes;
+}
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
+	let at = 0;
+	let found = null;
+	const eat = (pattern) => {
+		pattern.lastIndex = at;
+		const match = pattern.exec(text);
+		if (match) at = pattern.lastIndex;
+		return match && match[0];
+	};
+	const need = (pattern) => {
+		const taken = eat(pattern);
+		if (taken === null) throw new Error(`not TOML at ${at}`);
+		return taken;
+	};
+	const key = () => {
+		const parts = [];
+		do {
+			const part = need(/[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y).trim();
+			parts.push(part.startsWith("\"") ? JSON.parse(part) : part.startsWith("'") ? part.slice(1, -1) : part);
+		} while (eat(/\./y));
+		return parts;
+	};
+	const value = (path) => {
+		eat(/[ \t]*/y);
+		if (eat(/"""(?:[^\\]|\\[^])*?"""|'''[^]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y)) return;
+		if (eat(/\{/y)) while (eat(BLANK), !eat(/\}/y)) {
+			const name = key();
+			need(/=/y);
+			value(path && [...path, ...name]);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else if (eat(/\[/y)) while (eat(BLANK), !eat(/\]/y)) {
+			value(null);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else {
+			const word = need(/[^\s,\]}#"'{[]+/y);
+			if (path?.length === wanted.length && path.every((part, i) => part === wanted[i])) found = word === "true" ? true : word === "false" ? false : null;
+		}
+	};
+	try {
+		let table = [];
+		eat(/\uFEFF/y);
+		while (eat(BLANK), at < text.length) {
+			if (eat(/\[\[/y)) {
+				key();
+				need(/\]\]/y);
+				table = null;
+			} else if (eat(/\[/y)) {
+				table = key();
+				need(/\]/y);
+			} else {
+				const name = key();
+				need(/=/y);
+				value(table && [...table, ...name]);
+			}
+			eat(/[^\n]*/y);
+		}
+	} catch {
+		return null;
+	}
+	return found;
+}
+const BLANK = /(?:\s|#[^\n]*)*/y;
+//#endregion
+//#region src/install/codex-plugin-switch.ts
+/** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
+async function isOffInCodex(home, plugin) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
+	if (!marketplace) return false;
+	const text = await fs.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	return [[
+		"plugins",
+		`${name}@${marketplace}`,
+		"enabled"
+	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
+}
+//#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 async function readEntries(claudeDir) {
-	try {
-		const record = JSON.parse(await fs.readFile(agentsSetUpPath(claudeDir), "utf8"));
-		return record && typeof record === "object" && !Array.isArray(record) ? record : {};
-	} catch {
-		return {};
-	}
-}
-/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
-async function otherAgents(claudeDir) {
-	const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
-		const entry = value;
-		return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, {
-			home: entry.home,
-			plugin: entry.plugin
-		}]] : [];
+	const file = await readRecordFile(agentsSetUpPath(claudeDir));
+	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
+	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
+		if (agent === "claude-code") return [];
+		const { home, plugin } = value ?? {};
+		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
+			home,
+			plugin
+		} : null]];
 	});
-	return Object.fromEntries(whole);
 }
-/** Records `agent`, or with null takes its entry out, and the file with the last one. True when that changed it. Call it under the install's lock. */
+/** The agents other than Claude Code that Isoplan is set up for; one whose entry can't be read is passed over. */
+async function otherAgents(claudeDir) {
+	return Object.fromEntries((await readEntries(claudeDir)).filter(([, setUp]) => setUp));
+}
+/**
+* Records `agent`, or with null takes its entry out, and the file with the last one. True when that
+* changed it. A damaged file is written anew; one that can't be read is left, and this throws. Call it
+* under the install's lock.
+*/
 async function recordAgent(claudeDir, agent, setUp) {
 	const file = agentsSetUpPath(claudeDir);
-	const { [agent]: before, ...others } = await readEntries(claudeDir);
+	const was = await readRecordFile(file);
+	if (was.kind === "unreadable") throw was.err;
+	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
 	const now = setUp ? {
 		...others,
 		[agent]: setUp
 	} : others;
 	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
 	await fs.rm(file, { force: true });
-	return before !== void 0;
+	return before !== void 0 || was.kind === "damaged";
 }
 const isThere = (dir) => fs.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether an agent other than Claude Code still has the plugin. */
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin }) {
-	if (await isThere(plugin) !== false) return "enabled";
+	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+}
+/**
+* What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+* there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+* damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+* that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+*/
+async function claudeCodeState(place, project) {
+	const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+	const { dataLayer, disabled } = wakeRecordIn(file);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	if (disabled) return null;
+	const hasHooks = await hasWakeHooks({
+		claudeDir: place.claudeDir,
+		settings: path.join(place.claudeDir, "settings.json")
+	});
+	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
-	const { dataLayer } = await readWakeRecord(place.claudeDir);
-	if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
-	for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent] = await setUpState(setUp);
+	const claudeCode = await claudeCodeState(place, project);
+	if (claudeCode) states["claude-code"] = claudeCode;
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
 	return states;
 }
-/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
+/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order. */
 async function agentsWithPluginOn(place) {
 	const states = await agentStates(place);
 	return SOURCES.filter((agent) => states[agent] === "enabled");
 }
 //#endregion
 //#region src/install/uninstall-lock.ts
-/** The uninstall's lock, which also holds off a retry once one has failed. */
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
 const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
 /** Where an uninstall in the background says what stopped it. */
 const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
+/** The agent whose failed uninstall holds off a retry now, by a name this version may not know; null when none does. One that names none is of a version that knew Claude Code alone. */
+async function heldOffFor(claudeDir) {
+	const lock = await readLock(uninstallLockPath(claudeDir));
+	if (!lock?.until || lock.until <= Date.now()) return null;
+	return typeof lock.extra.agent === "string" ? lock.extra.agent : "claude-code";
+}
 /** How long an install waits for a running background uninstall, and for another install. */
 const INSTALL_WAIT_MS = 15e3;
 /** True once no background uninstall is running, waiting up to `waitMs`. A failed one's hold-off doesn't count: it isn't running. */
@@ -1312,10 +1548,37 @@ async function waitForUninstall(claudeDir, waitMs) {
 //#region src/install/install-lock.ts
 const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
 const FRESH_MS = 6e4;
-/** Runs `change` holding the install's lock, waiting up to `waitMs` for another's; throws when it is still held then. */
-async function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const BUSY_MS = 2e3;
+const lines = /* @__PURE__ */ new Map();
+/**
+* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
+* it is still held then. Two changes of one process run one after the other, so `change` must never
+* wait for another itself.
+*/
+function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
 	const lock = installLockPath(claudeDir);
-	for (const until = Date.now() + waitMs; !await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS }); await new Promise((r) => setTimeout(r, 50))) if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
+	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
+	lines.set(lock, settled);
+	return mine;
+}
+async function holding(lock, change, waitMs) {
+	let busySince = null;
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
+		try {
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			busySince = null;
+		} catch (err) {
+			busySince ??= Date.now();
+			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+		}
+		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	}
 	try {
 		return await change();
 	} finally {
@@ -1941,16 +2204,16 @@ async function runnerCopiedFrom(claudeDir) {
 		return null;
 	}
 }
-/** Whether the runner in place came from a newer version of the plugin than `mine`. */
+/** Whether the runner in place is another agent's, from a newer version of the plugin than `mine`. */
 async function isNewerInPlace(claudeDir, mine) {
 	const there = await runnerCopiedFrom(claudeDir);
-	return !!there && compareVersions(mine.version, there.version) < 0;
+	return !!there && there.agent !== mine.agent && compareVersions(mine.version, there.version) < 0;
 }
 /** Whether `mine` replaces the copy that came from `there` (the rules above). */
 function replaces(mine, there) {
-	if (!there) return true;
+	if (!there || there.agent === mine.agent) return true;
 	const order = compareVersions(mine.version, there.version);
-	return order > 0 || order === 0 && (mine.agent === there.agent || mine.agent === "claude-code");
+	return order > 0 || order === 0 && mine.agent === "claude-code";
 }
 /**
 * Copies the runner's files from the plugin's folder `root`, and records whose they are; true when
@@ -1971,9 +2234,8 @@ async function copyRunner(claudeDir, root, mine) {
 }
 //#endregion
 //#region src/install/machine-part.ts
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
 /**
-* Copies the runner and wake.mjs into place, unless a newer copy of the plugin put them there
+* Copies the runner and wake.mjs into place, unless another agent's newer copy of the plugin put them there
 * (runner-copy.ts), and records who installed them. Says what it changed.
 */
 async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs = INSTALL_WAIT_MS }) {
@@ -1993,7 +2255,9 @@ async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs =
 			if (await writeRecord$1(claudeDir, record)) changes.push(`recorded the data layer at ${by.dataLayer}${runner ? ` and the runner at ${runner}` : ""}`);
 			return changes;
 		}
-		const { dataLayer, disabled } = await readWakeRecord(claudeDir);
+		const wake = await readRecordFile(wakeRecordPath(claudeDir));
+		if (wake.kind === "unreadable") throw wake.err;
+		const { dataLayer, disabled } = wakeRecordIn(wake);
 		if (runner && await writeRecord$1(claudeDir, disabled ? {
 			disabled,
 			runner
@@ -2006,8 +2270,10 @@ async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs =
 	}, waitMs);
 }
 const writeRecord$1 = (claudeDir, record) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
-/** Clears what an uninstall that failed, or whose process has gone, left: its lock and log. The plugin is wanted after all. */
-async function clearFailedUninstall(claudeDir) {
+/** Clears what an uninstall that failed, or whose process has gone, left: its lock and log. `agent`'s plugin is wanted after all; another agent's uninstall that failed still holds off, and its log says why. */
+async function clearFailedUninstall(claudeDir, agent) {
+	const failed = await heldOffFor(claudeDir);
+	if (failed && failed !== agent) return [];
 	const changes = [];
 	for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
 	return changes;
@@ -2032,106 +2298,6 @@ async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginIte
 	return changes;
 }
 const exists$1 = (file) => fs.stat(file).then(() => true, () => false);
-//#endregion
-//#region src/install/claude-wake-hooks.ts
-const WAKE_EVENTS = ["UserPromptSubmit", "Stop"];
-const TIMEOUT_SECONDS = 10;
-/**
-* The hook's command. Shell form, quoted, with forward slashes, so Git Bash, PowerShell and sh all
-* read the path the same way.
-*/
-const wakeCommand = (script) => `node "${script.replace(/\\/g, "/")}"`;
-/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
-function nodeScriptOf(command) {
-	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
-	return m ? m[1] ?? m[2] ?? m[3] : null;
-}
-const isWakeFor = (claudeDir) => {
-	const script = normalPath(wakeScriptPath(claudeDir));
-	return (hook) => {
-		const command = hook?.command;
-		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
-		return runs !== null && normalPath(runs) === script;
-	};
-};
-/**
-* Works out what adding or updating the hooks changes, and throws when settings.json can't be merged
-* into, before anything is written; `write` then writes it, when there is something to, and says what.
-*/
-async function planWakeHooks({ claudeDir, settings }) {
-	const isWake = isWakeFor(claudeDir);
-	const current = await readSettings(settings);
-	const hooks = current.hooks ??= {};
-	if (typeof hooks !== "object" || Array.isArray(hooks)) throw new Error(`${settings}: "hooks" isn't an object; left it alone`);
-	const want = {
-		type: "command",
-		command: wakeCommand(wakeScriptPath(claudeDir)),
-		timeout: TIMEOUT_SECONDS
-	};
-	const done = [];
-	for (const event of WAKE_EVENTS) {
-		const groups = hooks[event] ??= [];
-		if (!Array.isArray(groups)) throw new Error(`${settings}: hooks.${event} isn't a list; left it alone`);
-		let found = false;
-		let changed = false;
-		const kept = groups.filter((group) => {
-			const list = group?.hooks;
-			if (!Array.isArray(list) || !list.some(isWake)) return true;
-			group.hooks = list.flatMap((hook) => {
-				if (!isWake(hook)) return [hook];
-				if (found) {
-					changed = true;
-					return [];
-				}
-				found = true;
-				if (JSON.stringify(hook) !== JSON.stringify(want)) changed = true;
-				return [want];
-			});
-			return group.hooks.length > 0;
-		});
-		if (!found) kept.push({ hooks: [want] });
-		hooks[event] = kept;
-		if (!found) done.push(`added the wake hook to ${settings} on ${event}`);
-		else if (changed) done.push(`updated the wake hook in ${settings} on ${event}`);
-	}
-	return { write: async () => {
-		if (done.length) await writeSettings(settings, current);
-		return done;
-	} };
-}
-/** Whether settings.json has a wake hook of this config folder's; false when it can't be read. */
-async function hasWakeHooks({ claudeDir, settings }) {
-	const isWake = isWakeFor(claudeDir);
-	const hooks = await readSettings(settings).then((current) => current.hooks, () => void 0);
-	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
-}
-/** Takes this config folder's wake hooks out of settings.json, keeping every other hook and setting; says what it changed. */
-async function takeOutWakeHooks({ claudeDir, settings }) {
-	const isWake = isWakeFor(claudeDir);
-	const current = await readSettings(settings);
-	const changes = [];
-	const hooks = current.hooks;
-	if (hooks && typeof hooks === "object" && !Array.isArray(hooks)) {
-		for (const [event, groups] of Object.entries(hooks)) {
-			if (!Array.isArray(groups)) continue;
-			let removed = false;
-			const kept = groups.filter((group) => {
-				const list = group?.hooks;
-				if (!Array.isArray(list) || !list.some(isWake)) return true;
-				removed = true;
-				group.hooks = list.filter((hook) => !isWake(hook));
-				return group.hooks.length > 0;
-			});
-			if (!removed) continue;
-			changes.push(`removed the wake hook from ${settings} on ${event}`);
-			if (kept.length) hooks[event] = kept;
-			else delete hooks[event];
-		}
-		if (changes.length && !Object.keys(hooks).length) delete current.hooks;
-	}
-	if (changes.length) await writeSettings(settings, current);
-	return changes;
-}
 //#endregion
 //#region src/data-layer/agent-events/saved-state.ts
 /** The folder the states of `source`'s sessions are in. */
@@ -2451,7 +2617,7 @@ async function installWake(paths, dataLayer, wakeSource, { auto = false, runnerF
 		if (auto) return [];
 		throw new Error(`an uninstall is running (${uninstallLockPath(claudeDir)}); try again once it is done`);
 	}
-	const hooks = await planWakeHooks(paths);
+	await checkWakeHooks(paths);
 	return [
 		...await putMachineFiles({
 			claudeDir,
@@ -2464,14 +2630,14 @@ async function installWake(paths, dataLayer, wakeSource, { auto = false, runnerF
 			waitMs
 		}),
 		...await recordClaudeBinary(claudeDir, findClaude),
-		...await clearFailedUninstall(claudeDir),
+		...await clearFailedUninstall(claudeDir, "claude-code"),
 		...runnerFrom ? await registerWithSystem({
 			claudeDir,
 			runnerFrom,
 			linkHandler,
 			loginItem
 		}) : [],
-		...await hooks.write()
+		...await putInWakeHooks(paths)
 	];
 }
 async function finishOptOut(paths) {

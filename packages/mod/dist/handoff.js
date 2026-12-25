@@ -14228,8 +14228,12 @@ async function takenText(call, taken, opening) {
 	const whole = `${head}\n${handoff.brief}`;
 	if (!call.longestText || Buffer.byteLength(whole) <= call.longestText) return whole;
 	const file = path.join(handoffDir(call.claudeDir, handoff.id), "brief.md");
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, handoff.brief, { mode: 384 });
+	try {
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, handoff.brief, { mode: 384 });
+	} catch (err) {
+		return `${`The brief below is longer than this answer can be, and it couldn't be put in a file here (${err.message}), so its middle may be missing. Ask the session it came from for what is, through ${call.words.askTool}, before you go on.`}\n\n${whole}`;
+	}
 	const rest = `\n\nThat is only the start of the brief, which is long. Read the whole of it in ${file} before you go on.`;
 	return `${head}\n${startOf(handoff.brief, call.longestText - Buffer.byteLength(`${head}\n${rest}`))}${rest}`;
 }

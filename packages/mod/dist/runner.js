@@ -12142,7 +12142,7 @@ function keepToken({ file, writeLock, server, account, legacy = false, pid = pro
 	});
 }
 const page = (worked, text) => `<!doctype html><meta charset="utf-8"><title>Isoplan: ${worked ? "paired" : "not paired"}</title><p style="font:16px system-ui;margin:3em auto;max-width:30em">${text}</p>`;
-const HTML = {
+const HTML$1 = {
 	"content-type": "text/html; charset=utf-8",
 	connection: "close"
 };
@@ -12276,7 +12276,7 @@ function createPairing({ file, lock, writeLock, server, account, machine, emit, 
 			});
 		}
 		try {
-			response.writeHead(worked ? 200 : 400, HTML).end(page(worked, text));
+			response.writeHead(worked ? 200 : 400, HTML$1).end(page(worked, text));
 		} catch {}
 		await stopAnswering().catch(() => {});
 	}
@@ -12289,7 +12289,7 @@ function createPairing({ file, lock, writeLock, server, account, machine, emit, 
 			const url = new URL(request.url ?? "/", "http://127.0.0.1");
 			const code = url.searchParams.get("code");
 			if (request.method !== "GET" || url.pathname !== `/${nonce}` || !code || finishing) {
-				response.writeHead(404, HTML).end(page(false, "Not found."));
+				response.writeHead(404, HTML$1).end(page(false, "Not found."));
 				return;
 			}
 			finishing = true;
@@ -13610,7 +13610,7 @@ const WORDS = {
 const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/connect/words.ts
-const either = (names) => names.join(" or ");
+const either$1 = (names) => names.join(" or ");
 /** The words for `agents`; Claude Code's when none is given. */
 function connectWords(agents) {
 	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
@@ -13620,9 +13620,9 @@ function connectWords(agents) {
 	return {
 		agents: all,
 		title: `Connect ${all} to Isoplan`,
-		connectButton: either(words.map((w) => w.connectButton)),
-		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
-		anyAgent: either(names),
+		connectButton: either$1(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either$1(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either$1(names),
 		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
 		report: `${all} ${isOne ? "reports" : "report"}`,
 		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
@@ -25465,25 +25465,43 @@ function createExpertCreationSuggestions(o) {
 	};
 }
 //#endregion
-//#region src/wake/wake.ts
-const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
-/** What wake.json says, each part null or false when it doesn't, or can't be read. */
-async function readWakeRecord(claudeDir) {
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
 	try {
-		const record = JSON.parse(await fs$1.readFile(wakeRecordPath(claudeDir), "utf8"));
-		const text = (value) => typeof value === "string" ? value : null;
-		return {
-			dataLayer: text(record.dataLayer),
-			runner: text(record.runner),
-			disabled: record.disabled === true
-		};
-	} catch {
-		return {
-			dataLayer: null,
-			runner: null,
-			disabled: false
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
 		};
 	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/wake/wake.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+const readWakeRecord = async (claudeDir) => wakeRecordIn(await readRecordFile(wakeRecordPath(claudeDir)));
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+function wakeRecordIn(file) {
+	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+	const text = (value) => typeof value === "string" ? value : null;
+	return {
+		dataLayer: text(dataLayer),
+		runner: text(runner),
+		disabled: disabled === true
+	};
 }
 //#endregion
 //#region src/runner/environment.ts
@@ -25744,39 +25762,154 @@ async function writeWhole(file, text) {
 	}
 }
 //#endregion
+//#region src/install/claude-wake-hooks.ts
+/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
+function nodeScriptOf(command) {
+	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
+	return m ? m[1] ?? m[2] ?? m[3] : null;
+}
+const isWakeFor = (claudeDir) => {
+	const script = normalPath(wakeScriptPath(claudeDir));
+	return (hook) => {
+		const command = hook?.command;
+		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
+		return runs !== null && normalPath(runs) === script;
+	};
+};
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+async function hasWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings).catch(() => null);
+	if (!current) return null;
+	const { hooks } = current;
+	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+}
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
+	let at = 0;
+	let found = null;
+	const eat = (pattern) => {
+		pattern.lastIndex = at;
+		const match = pattern.exec(text);
+		if (match) at = pattern.lastIndex;
+		return match && match[0];
+	};
+	const need = (pattern) => {
+		const taken = eat(pattern);
+		if (taken === null) throw new Error(`not TOML at ${at}`);
+		return taken;
+	};
+	const key = () => {
+		const parts = [];
+		do {
+			const part = need(/[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y).trim();
+			parts.push(part.startsWith("\"") ? JSON.parse(part) : part.startsWith("'") ? part.slice(1, -1) : part);
+		} while (eat(/\./y));
+		return parts;
+	};
+	const value = (path) => {
+		eat(/[ \t]*/y);
+		if (eat(/"""(?:[^\\]|\\[^])*?"""|'''[^]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y)) return;
+		if (eat(/\{/y)) while (eat(BLANK), !eat(/\}/y)) {
+			const name = key();
+			need(/=/y);
+			value(path && [...path, ...name]);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else if (eat(/\[/y)) while (eat(BLANK), !eat(/\]/y)) {
+			value(null);
+			eat(BLANK);
+			eat(/,/y);
+		}
+		else {
+			const word = need(/[^\s,\]}#"'{[]+/y);
+			if (path?.length === wanted.length && path.every((part, i) => part === wanted[i])) found = word === "true" ? true : word === "false" ? false : null;
+		}
+	};
+	try {
+		let table = [];
+		eat(/\uFEFF/y);
+		while (eat(BLANK), at < text.length) {
+			if (eat(/\[\[/y)) {
+				key();
+				need(/\]\]/y);
+				table = null;
+			} else if (eat(/\[/y)) {
+				table = key();
+				need(/\]/y);
+			} else {
+				const name = key();
+				need(/=/y);
+				value(table && [...table, ...name]);
+			}
+			eat(/[^\n]*/y);
+		}
+	} catch {
+		return null;
+	}
+	return found;
+}
+const BLANK = /(?:\s|#[^\n]*)*/y;
+//#endregion
+//#region src/install/codex-plugin-switch.ts
+/** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
+async function isOffInCodex(home, plugin) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
+	if (!marketplace) return false;
+	const text = await fs$1.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	return [[
+		"plugins",
+		`${name}@${marketplace}`,
+		"enabled"
+	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
+}
+//#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 async function readEntries(claudeDir) {
-	try {
-		const record = JSON.parse(await fs$1.readFile(agentsSetUpPath(claudeDir), "utf8"));
-		return record && typeof record === "object" && !Array.isArray(record) ? record : {};
-	} catch {
-		return {};
-	}
-}
-/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
-async function otherAgents(claudeDir) {
-	const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
-		const entry = value;
-		return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, {
-			home: entry.home,
-			plugin: entry.plugin
-		}]] : [];
+	const file = await readRecordFile(agentsSetUpPath(claudeDir));
+	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
+	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
+		if (agent === "claude-code") return [];
+		const { home, plugin } = value ?? {};
+		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
+			home,
+			plugin
+		} : null]];
 	});
-	return Object.fromEntries(whole);
 }
 const isThere = (dir) => fs$1.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether an agent other than Claude Code still has the plugin. */
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin }) {
-	if (await isThere(plugin) !== false) return "enabled";
+	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+}
+/**
+* What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+* there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+* damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+* that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+*/
+async function claudeCodeState(place, project) {
+	const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+	const { dataLayer, disabled } = wakeRecordIn(file);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	if (disabled) return null;
+	const hasHooks = await hasWakeHooks({
+		claudeDir: place.claudeDir,
+		settings: path.join(place.claudeDir, "settings.json")
+	});
+	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
-	const { dataLayer } = await readWakeRecord(place.claudeDir);
-	if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
-	for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent] = await setUpState(setUp);
+	const claudeCode = await claudeCodeState(place, project);
+	if (claudeCode) states["claude-code"] = claudeCode;
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
 	return states;
 }
 /**
@@ -25786,9 +25919,7 @@ async function agentStates(place, project) {
 * installed there, was uninstalled, or was opted out.
 */
 async function recordedState(place, project) {
-	const { dataLayer } = await readWakeRecord(place.claudeDir);
-	if (dataLayer) return pluginState(place, dataLayer, project);
-	return Object.keys(await otherAgents(place.claudeDir)).length ? "disabled" : "enabled";
+	return await claudeCodeState(place, project) ?? ((await readEntries(place.claudeDir)).length ? "disabled" : "enabled");
 }
 [
 	"$ErrorActionPreference = 'Stop'",
@@ -25813,13 +25944,10 @@ async function recordedState(place, project) {
 ].join("\n");
 //#endregion
 //#region src/install/uninstall-lock.ts
-/** The uninstall's lock, which also holds off a retry once one has failed. */
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
 const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
 /** Whether a background uninstall is running, or holding off after one failed. */
 const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
-//#endregion
-//#region src/install/machine-part.ts
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
 const newSession = (source, id, at) => ({
 	v: 1,
 	source,
@@ -25827,14 +25955,18 @@ const newSession = (source, id, at) => ({
 	fromStart: false,
 	prompted: false,
 	folder: null,
+	folderAt: 0,
+	left: [],
 	lastAt: at,
 	name: {
 		current: null,
+		at: 0,
 		unsure: null,
 		prompts: []
 	},
 	contextWindow: null,
 	used: null,
+	ready: null,
 	agents: { [id]: newAgent(id, at) },
 	spawns: [],
 	edited: [],
@@ -25855,6 +25987,7 @@ const newAgent = (id, at) => ({
 		openedAt: at,
 		closedAt: 0,
 		closedBy: null,
+		failedAt: null,
 		ended: []
 	},
 	lastCall: null,
@@ -27860,6 +27993,134 @@ function watchSessions(o) {
 	};
 }
 //#endregion
+//#region src/data-layer/agent-events/folders.ts
+/** The session itself was in `cwd` at `at`. Only its own events name its folder: a tool call's is the folder that call runs in. */
+function inFolder(state, cwd, at) {
+	if (typeof cwd !== "string" || !cwd || at < state.folderAt) return;
+	const folder = normalize(cwd);
+	if (state.folder !== null && state.folder !== folder) state.left.push({
+		folder: state.folder,
+		at
+	});
+	state.folder = folder;
+	state.folderAt = at;
+}
+/** Whether the session was in `cwd`'s repo at a time: `home` is where that folder is, null when git can't place it, and then only that folder is meant. */
+async function wasHere(state, cwd, home, resolve) {
+	const here = /* @__PURE__ */ new Set();
+	for (const folder of /* @__PURE__ */ new Set([...state.left.map((l) => l.folder), ...state.folder ? [state.folder] : []])) if (pathKey(folder) === pathKey(normalize(cwd)) || home && pathKey((await resolve(folder))?.commonDir ?? "") === pathKey(home.commonDir)) here.add(folder);
+	return (at) => {
+		const folder = state.left.find((l) => at < l.at)?.folder ?? state.folder;
+		return folder === null || here.has(folder);
+	};
+}
+//#endregion
+//#region src/data-layer/agent-events/apply-patch.ts
+const FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm;
+/** The paths `patch` names, as it writes them, in order: added, updated, deleted, and what one is moved to. */
+const patchedFiles = (patch) => [...new Set([...patch.matchAll(FILE_LINE)].map((m) => m[1]))];
+/** A shell command without the patches in it: a changed line can read as a command. */
+const withoutPatches = (command) => command.replace(/^\*\*\* Begin Patch[\s\S]*?(?:^\*\*\* End Patch[^\S\n]*$|(?![\s\S]))/gm, "");
+//#endregion
+//#region src/data-layer/agent-events/which-shell.ts
+const TEXT = /(?<![^\s;(){}|&])#[^\n]*|'[^']*'|"(?:[\\`][\s\S]|[^"\\`])*"/y;
+const HERE_DOCUMENT = /<<(-?)[ \t]*(["']?)([\w.-]+)\2/y;
+const POWERSHELL_TEXT = /@(["'])[ \t]*\r?\n[\s\S]*?\n\1@/;
+/** Whether `command` holds a here-document that is Bash's own. */
+function hasHereDocument(command) {
+	if (POWERSHELL_TEXT.test(command)) return false;
+	const at = (pattern, i) => (pattern.lastIndex = i, pattern.exec(command));
+	const lines = command.split(/\r?\n/);
+	const last = new Map(lines.map((line, i) => [line, i]));
+	const lastIndented = new Map(lines.map((line, i) => [line.replace(/^\t+/, ""), i]));
+	let line = 0;
+	for (let i = 0; i < command.length; i++) {
+		const text = at(TEXT, i)?.[0];
+		if (text) {
+			line += text.split("\n").length - 1;
+			i += text.length - 1;
+		} else if (command[i] === "\n") line++;
+		else if (command[i] === "<" && command[i + 1] === "<") {
+			const [, tabs, , word] = command[i + 2] === "<" ? [] : at(HERE_DOCUMENT, i) ?? [];
+			if (word && ((tabs ? lastIndented : last).get(word) ?? 0) > line) return true;
+			while (command[i + 1] === "<") i++;
+		} else if (command[i] === "\\") i++;
+	}
+	return false;
+}
+//#endregion
+//#region src/data-layer/agent-events/tool-files.ts
+/** The tool Codex edits files with. */
+const PATCH_TOOL = "apply_patch";
+const AGENT_TOOL = /(?:spawn_agent|send_input|send_message|followup_task|wait_agent|resume_agent|close_agent|interrupt_agent|stop_agent)$/;
+/** Whether `tool` starts another agent. */
+const startsAgent = (tool) => /spawn_agent$/.test(tool);
+/** Whether `tool` stops another agent, and whether it stops all that one started as well. */
+const stopsAgent = (tool) => /(?:close|interrupt|stop)_agent$/.test(tool);
+const stopsThoseUnder = (tool) => /close_agent$/.test(tool);
+const commandOf = (input) => {
+	const command = input && typeof input === "object" ? input.command : null;
+	return typeof command === "string" ? command : null;
+};
+/** What the call `tool` with `input`, made in `cwd`, reads, writes and shows as. `cwd` is the call's own folder. */
+function toolFiles(tool, input, cwd, config, machine) {
+	const command = commandOf(input);
+	if (tool === "apply_patch") {
+		const writes = command === null ? [] : patchedFiles(command).map((file) => join(cwd, file));
+		return {
+			writes,
+			reads: [],
+			doing: {
+				kind: "write",
+				file: writes.at(-1) ?? null,
+				cwd
+			}
+		};
+	}
+	if (config.shellTools.includes(tool)) {
+		if (command === null) return {
+			writes: [],
+			reads: [],
+			doing: {
+				kind: "run",
+				file: null,
+				cwd
+			}
+		};
+		const typed = withoutPatches(command);
+		const { writes, reads, dirs } = shellFiles(typed, cwd, {
+			powershell: machine.windows && !hasHereDocument(typed),
+			home: machine.home,
+			isDir: machine.isDir
+		});
+		const dir = dirs.at(-1);
+		if (!machine.windows && /\bapply_patch\b/.test(typed)) writes.push(...patchedFiles(command).map((file) => join(dir ?? cwd, file)));
+		return {
+			writes,
+			reads,
+			doing: writes.length ? {
+				kind: "write",
+				file: writes.at(-1),
+				cwd
+			} : {
+				kind: "run",
+				file: null,
+				cwd,
+				...dir ? { dir } : {}
+			}
+		};
+	}
+	return {
+		writes: [],
+		reads: [],
+		doing: AGENT_TOOL.test(tool) ? {
+			kind: "talk",
+			file: null,
+			cwd
+		} : null
+	};
+}
+//#endregion
 //#region src/data-layer/agent-events/subagents.ts
 const MAX_SPAWNS = 200;
 const text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
@@ -27893,6 +28154,28 @@ function parsed(answer) {
 	}
 	return value && typeof value === "object" ? value : null;
 }
+/**
+* The subagents that a call of `tool` by the agent `by` stopped, once it has answered: Codex sends no hook
+* of their own for it, and none at all for a call that stopped nobody. It names one by its id, or by the
+* name of its work, from the caller down (`tests`, `tests/unit`) or from the lead (`/root/tests`).
+*/
+function stoppedBy(state, by, tool, input) {
+	const target = stopsAgent(tool) && input && typeof input === "object" ? text(input.target) : null;
+	if (!target) return [];
+	const spawns = matchSpawns(state);
+	const startedBy = (id) => Object.values(state.agents).filter((a) => a.id !== state.id && (spawns.get(a.id)?.by ?? a.parent) === id);
+	let named = state.agents[target];
+	if (!named) {
+		const [root, ...rest] = target.split("/");
+		const names = root === "" ? rest.slice(1) : [root, ...rest];
+		named = state.agents[root === "" ? state.id : by];
+		for (const name of names) named = named && startedBy(named.id).findLast((a) => spawns.get(a.id)?.task === name);
+	}
+	if (!named || named.id === state.id || named.id === by) return [];
+	const stopped = [named];
+	if (stopsThoseUnder(tool)) for (const agent of stopped) stopped.push(...startedBy(agent.id).filter((a) => !stopped.includes(a)));
+	return stopped;
+}
 /** The thread a Codex transcript is of, from its file's name; null when it names none. */
 const threadOfTranscript = (path) => /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl[^\\/]*$/i.exec(path ?? "")?.[1]?.toLowerCase() ?? null;
 /** Each subagent's call, by the subagent's bare id; one whose call isn't known is left out. */
@@ -27915,36 +28198,114 @@ function matchSpawns(state) {
 	return matched;
 }
 //#endregion
+//#region src/data-layer/agent-events/prompt-names.ts
+/** How many characters of a prompt are read, as many as Codex reads, and how many letters and digits are compared. */
+const READ = 2e3;
+const COMPARED = 200;
+const REQUEST = "## My request for Codex:";
+const LINE = String.raw`(?<=^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?=[ \t])[ \t>]*)*)`;
+const END = String.raw`(?![\s\S])`;
+const either = (...ways) => new RegExp(ways.join("|"), "gimu");
+const HTML = either(String.raw`${LINE}<!--[\s\S]*?(?:-->[^\n]*|${END})`, String.raw`${LINE}<(?:script|pre|style|textarea)\b[\s\S]*?(?:<\/(?:script|pre|style|textarea)>[^\n]*|${END})`, String.raw`${LINE}<[/?!a-z][\s\S]*?(?=\n[ \t>]*\n|${END})`);
+const BRACKETS = String.raw`\((?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))*\)`;
+const TITLE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`;
+const ADDRESS = String.raw`\(\s*(?:<[^<>\n]*>|(?:\\.|[^\s()\\]|${BRACKETS})*)(?:\s+${TITLE})?\s*\)`;
+const LEFT_OUT = either(String.raw`<!--[\s\S]*?-->`, String.raw`<\?[\s\S]*?\?>`, String.raw`<![a-z][^>]*>`, String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, String.raw`<\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, String.raw`(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$`, String.raw`${LINE}\d{1,9}[.)](?=\s|$)`, String.raw`(?<=\])${ADDRESS}`, String.raw`(?<=\])\[(?:\\.|[^\[\]\\])*\]`, String.raw`${LINE}\[(?:\\.|[^\[\]\\])+\]:\s*(?:<[^<>\n]*>|${ADDRESS}|\S)*`, String.raw`(?<=\]:\s*\S+\s+)${TITLE}[ \t]*$`, String.raw`&(?:amp|lt|gt|quot|apos|nbsp|#39);`);
+const LETTER = /&(?!(?:amp|lt|gt|quot|apos|nbsp|#39);)#?[a-z\d]{2,31};/i;
+const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/** The starts of `prompt` that Codex may name a session by: of all of it, and of what was asked after an editor's context. None when it holds no letter or digit. */
+function promptStarts(prompt) {
+	const asked = prompt.lastIndexOf(REQUEST);
+	return (asked < 0 ? [prompt] : [prompt, prompt.slice(asked + 24)]).map(startOf).filter(({ parts, more }) => parts.length > 0 || more);
+}
+function startOf(prompt) {
+	const text = prompt.trim();
+	const parts = [];
+	let stopped = false;
+	const add = (piece, maybe) => {
+		for (const line of piece.split("\n")) {
+			if (stopped) return;
+			const letter = line.search(LETTER);
+			stopped = letter >= 0;
+			const said = letters(stopped ? line.slice(0, letter) : line).slice(0, COMPARED);
+			if (said) parts.push(maybe ? {
+				text: said,
+				maybe
+			} : { text: said });
+		}
+	};
+	const read = (text, maybe) => {
+		let from = 0;
+		for (const { 0: found, index } of text.matchAll(LEFT_OUT)) {
+			add(text.slice(from, index), maybe);
+			add(found[0], true);
+			read(found.slice(1), true);
+			from = index + found.length;
+		}
+		add(text.slice(from), maybe);
+	};
+	const whole = text.slice(0, READ);
+	let from = 0;
+	for (const { 0: html, index } of whole.matchAll(HTML)) {
+		read(whole.slice(from, index), false);
+		read(html, true);
+		from = index + html.length;
+	}
+	read(whole.slice(from), false);
+	let compared = 0;
+	const enough = parts.findIndex((p) => (compared += p.maybe ? 0 : p.text.length) >= COMPARED) + 1;
+	return enough ? {
+		parts: parts.slice(0, enough),
+		more: true
+	} : {
+		parts,
+		more: stopped || text.length > READ
+	};
+}
+/** Whether `name` is the prompt `start` is of, or begins it. One without a letter or digit says nothing, so it is taken for it. */
+function isNameFrom(name, { parts, more }) {
+	const said = letters(name).slice(0, COMPARED);
+	let read = /* @__PURE__ */ new Set([0]);
+	for (const { text, maybe } of parts) {
+		const on = new Set(maybe ? read : []);
+		for (const from of read) {
+			const rest = said.slice(from);
+			if (text.startsWith(rest)) return true;
+			if (rest.startsWith(text)) on.add(from + text.length);
+		}
+		read = on;
+	}
+	return more && read.size > 0;
+}
+//#endregion
 //#region src/data-layer/agent-events/title.ts
-/** How much of a prompt is kept to compare names with, and how many prompts. */
-const START = 200;
+/** How many prompts are kept to compare names with. */
 const MAX_PROMPTS = 50;
 /** The longest title sent. */
 const MAX_TITLE = 200;
-const plain = (text) => text.replace(/\s+/g, " ").trim().toLowerCase();
-const uncut = (name) => plain(name).replace(/\s*(?:…|\.\.\.)$/, "");
 /** Keeps the start of `prompt`: the first ones for the session's life, as Codex names it by the first. */
 function rememberPrompt(name, prompt) {
-	const text = plain(prompt);
-	if (!text) return;
-	const start = text.slice(0, START);
-	if (name.prompts.some((p) => p.start === start)) return;
-	name.prompts.push({
-		start,
-		cut: text.length > START
-	});
-	if (name.prompts.length > MAX_PROMPTS) name.prompts.splice(MAX_PROMPTS / 2, 1);
+	for (const start of promptStarts(prompt)) {
+		const said = JSON.stringify(start);
+		if (name.prompts.some((p) => JSON.stringify(p) === said)) continue;
+		name.prompts.push(start);
+		if (name.prompts.length > MAX_PROMPTS) name.prompts.splice(MAX_PROMPTS / 2, 1);
+	}
 }
-/** The coding agent shows the session under `name` now. */
-function nameSeen(state, name) {
+/** Isoplan's app started again: a prompt may have been typed while it wasn't there, and the session be named by it. */
+function promptsMissed(state) {
+	if (titleOf(state) === null) state.fromStart = false;
+}
+/** The coding agent shows the session under `name`, as read at `at`. */
+function nameSeen(state, name, at) {
 	const text = name?.replace(/\s+/g, " ").trim() || null;
-	state.name.current = text;
+	if (text !== state.name.current) Object.assign(state.name, {
+		current: text,
+		at
+	});
 	if (text && state.name.unsure === null && !(state.fromStart && state.name.prompts.length)) state.name.unsure = text;
 }
-const isPrompt = (name, text) => {
-	const said = uncut(text);
-	return !said || name.prompts.some((p) => p.start.startsWith(said) || p.cut && said.startsWith(p.start));
-};
+const isPrompt = (name, text) => !/[\p{L}\p{N}]/u.test(text) || name.prompts.some((p) => isNameFrom(text, p));
 /** The session's title; null while its name says nothing but what the person typed. */
 function titleOf({ name }) {
 	if (!name.current || name.current === name.unsure || isPrompt(name, name.current)) return null;
@@ -28009,81 +28370,57 @@ const usageOf = (agent) => agent.tokens && {
 	at: iso$6(agent.tokens.at, agent.lastAt)
 };
 //#endregion
-//#region src/data-layer/agent-events/apply-patch.ts
-const FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm;
-/** The paths `patch` names, as it writes them, in order: added, updated, deleted, and what one is moved to. */
-const patchedFiles = (patch) => [...new Set([...patch.matchAll(FILE_LINE)].map((m) => m[1]))];
-/** A shell command without the patches in it: a changed line can read as a command. */
-const withoutPatches = (command) => command.replace(/^\*\*\* Begin Patch[\s\S]*?(?:^\*\*\* End Patch[^\S\n]*$|(?![\s\S]))/gm, "");
-//#endregion
-//#region src/data-layer/agent-events/tool-files.ts
-/** The tool Codex edits files with. */
-const PATCH_TOOL = "apply_patch";
-const AGENT_TOOL = /(?:spawn_agent|send_input|send_message|followup_task|wait_agent|resume_agent|close_agent|interrupt_agent)$/;
-/** Whether `tool` starts another agent. */
-const startsAgent = (tool) => /spawn_agent$/.test(tool);
-const commandOf = (input) => {
-	const command = input && typeof input === "object" ? input.command : null;
-	return typeof command === "string" ? command : null;
-};
-const isPowerShell = (command, machine) => machine.windows && !/<<-?\s*['"]?\w/.test(command);
-/** What the call `tool` with `input`, made in `cwd`, reads, writes and shows as. `cwd` is the call's own folder. */
-function toolFiles(tool, input, cwd, config, machine) {
-	const command = commandOf(input);
-	if (tool === "apply_patch") {
-		const writes = command === null ? [] : patchedFiles(command).map((file) => join(cwd, file));
-		return {
-			writes,
-			reads: [],
-			doing: {
-				kind: "write",
-				file: writes.at(-1) ?? null,
-				cwd
-			}
-		};
+//#region src/data-layer/agent-events/turns.ts
+const MAX_ENDED$1 = 20;
+/** Something only an agent at work does, in the turn `id`. Returns true when that opened a turn. */
+function turnGoesOn(turn, id, at) {
+	if (turn.open && turn.id === id) {
+		if (turn.failedAt !== null && at > turn.failedAt) turn.failedAt = null;
+		return false;
 	}
-	if (config.shellTools.includes(tool)) {
-		if (command === null) return {
-			writes: [],
-			reads: [],
-			doing: {
-				kind: "run",
-				file: null,
-				cwd
-			}
-		};
-		const typed = withoutPatches(command);
-		const { writes, reads, dirs } = shellFiles(typed, cwd, {
-			powershell: isPowerShell(typed, machine),
-			home: machine.home,
-			isDir: machine.isDir
-		});
-		const dir = dirs.at(-1);
-		if (!machine.windows && /\bapply_patch\b/.test(typed)) writes.push(...patchedFiles(command).map((file) => join(dir ?? cwd, file)));
-		return {
-			writes,
-			reads,
-			doing: writes.length ? {
-				kind: "write",
-				file: writes.at(-1),
-				cwd
-			} : {
-				kind: "run",
-				file: null,
-				cwd,
-				...dir ? { dir } : {}
-			}
-		};
-	}
-	return {
-		writes: [],
-		reads: [],
-		doing: AGENT_TOOL.test(tool) ? {
-			kind: "talk",
-			file: null,
-			cwd
-		} : null
-	};
+	const ended = turn.ended.find((e) => e.id === id);
+	if (ended && (ended.by === "interrupt" || at <= ended.at)) return false;
+	if (at < (turn.open ? turn.openedAt : turn.closedAt)) return false;
+	turn.id = id;
+	turn.open = true;
+	turn.openedAt = at;
+	turn.failedAt = null;
+	return true;
+}
+/** A model call of the turn `id` failed. */
+function callFailed(turn, id, at) {
+	if (turn.open && turn.id === id && at >= turn.openedAt) turn.failedAt = at;
+}
+/** Whether `agent`'s open turn ended with the model call that failed last. `ready` is what the session's footer says of its lead. */
+function endedInFailure({ turn, lastAt }, now, { failedCallSeconds }, ready = null) {
+	if (!turn.open || turn.failedAt === null) return false;
+	if (ready?.is && ready.at > lastAt) return true;
+	return now - Math.max(lastAt, ready && !ready.is ? ready.at : 0) > failedCallSeconds * 1e3;
+}
+/** Whether a turn of any of the session's agents is open, and has told of itself within `idleMinutes`. */
+const isAtWork = (state, now, config) => Object.values(state.agents).some((agent) => agent.turn.open && now - agent.lastAt <= config.idleMinutes * 6e4 && !endedInFailure(agent, now, config, agent.id === state.id ? state.ready : null));
+/** The turn `id` ended. Returns false when it had ended already, or a newer turn is open. */
+function turnEnds(turn, id, at, by) {
+	const before = turn.ended.find((e) => e.id === id);
+	if (before && at <= before.at) return false;
+	if (before) Object.assign(before, {
+		at,
+		by
+	});
+	else turn.ended.push({
+		id,
+		at,
+		by
+	});
+	if (turn.ended.length > MAX_ENDED$1) turn.ended.splice(0, turn.ended.length - MAX_ENDED$1);
+	if (turn.open && turn.id !== id && at < turn.openedAt) return false;
+	if (!turn.open && at < turn.closedAt) return false;
+	turn.id = id;
+	turn.open = false;
+	turn.closedAt = at;
+	turn.closedBy = by;
+	turn.failedAt = null;
+	return true;
 }
 //#endregion
 //#region src/data-layer/agent-events/session-facts.ts
@@ -28091,11 +28428,11 @@ function toolFiles(tool, input, cwd, config, machine) {
 const viewMs = (config) => Math.max(config.idleMinutes, config.touchedWindowMinutes) * 6e4;
 /** Whether the lead's turn is open now. One quiet past `stalledMinutes` isn't: its end may never be told. */
 const leadWorking = (state, now, config) => {
-	const { turn, lastAt } = leadOf(state);
-	return turn.open && now - lastAt <= config.stalledMinutes * 6e4;
+	const lead = leadOf(state);
+	return lead.turn.open && now - lead.lastAt <= config.stalledMinutes * 6e4 && !endedInFailure(lead, now, config, state.ready);
 };
-/** The facts, or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
-async function sessionFacts(state, now, config, where, place) {
+/** The facts for an office of the repo at `where`, `wasHere` saying when the session was in it; or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
+async function sessionFacts(state, now, config, where, place, wasHere) {
 	if (!state.prompted) return null;
 	const idleMs = config.idleMinutes * 6e4;
 	const quiet = now - state.lastAt;
@@ -28106,7 +28443,7 @@ async function sessionFacts(state, now, config, where, place) {
 	const { source } = state;
 	const id = sessionId(source, state.id);
 	const lead = leadId(source, state.id);
-	const title = titleOf(state);
+	const title = wasHere(state.name.at) ? titleOf(state) : null;
 	const facts = {
 		session: {
 			id,
@@ -28128,7 +28465,7 @@ async function sessionFacts(state, now, config, where, place) {
 		reports: []
 	};
 	const from = lit ? now : state.lastAt;
-	const inView = Object.values(state.agents).filter((a) => a !== main && from - a.lastAt <= viewMs(config)).sort((a, b) => a.firstAt - b.firstAt);
+	const inView = Object.values(state.agents).filter((a) => a !== main && from - a.lastAt <= viewMs(config) && wasHere(a.lastAt)).sort((a, b) => a.firstAt - b.firstAt);
 	const spawns = matchSpawns(state);
 	const factId = (agent) => agent !== null && inView.some((a) => a.id === agent) ? sessionId(source, agent) : lead;
 	for (const agent of [main, ...inView]) {
@@ -28143,7 +28480,7 @@ async function sessionFacts(state, now, config, where, place) {
 			session: id,
 			startedBy: agent === main ? null : factId(starter),
 			agentType: agent.agentType,
-			task: spawn?.task ?? null,
+			task: spawn && wasHere(spawn.at) ? spawn.task : null,
 			status,
 			statusSince: iso$6(since),
 			lastActive: iso$6(agent.lastAt),
@@ -28155,7 +28492,7 @@ async function sessionFacts(state, now, config, where, place) {
 			on: own,
 			since: iso$6(agent.turn.openedAt)
 		});
-		if (agent.answer && (agent === main || !live)) facts.reports.push(cutReport({
+		if (agent.answer && wasHere(agent.answer.at) && (agent === main || !live)) facts.reports.push(cutReport({
 			agent: own,
 			at: iso$6(agent.answer.at),
 			text: agent.answer.text
@@ -28173,7 +28510,7 @@ function leadStatus(state, now, config) {
 	};
 	return {
 		status: "idle",
-		since: turn.open ? lastAt : turn.closedAt || lastAt
+		since: turn.open ? turn.failedAt ?? lastAt : turn.closedAt || lastAt
 	};
 }
 function subagentStatus(agent, starter, now, config) {
@@ -28181,6 +28518,10 @@ function subagentStatus(agent, starter, now, config) {
 	if (!turn.open) return {
 		status: turn.closedBy === "interrupt" ? "stopped" : "done",
 		since: turn.closedAt || lastAt
+	};
+	if (endedInFailure(agent, now, config)) return {
+		status: "failed",
+		since: turn.failedAt ?? lastAt
 	};
 	const stalledMs = config.stalledMinutes * 6e4;
 	const quietSince = Math.max(lastAt, starter.lastAt);
@@ -28191,42 +28532,6 @@ function subagentStatus(agent, starter, now, config) {
 		status: "working",
 		since: turn.openedAt
 	};
-}
-//#endregion
-//#region src/data-layer/agent-events/turns.ts
-const MAX_ENDED$1 = 20;
-/** Something only an agent at work does, in the turn `id`. Returns true when that opened a turn. */
-function turnGoesOn(turn, id, at) {
-	if (turn.open && turn.id === id) return false;
-	const ended = turn.ended.find((e) => e.id === id);
-	if (ended && (ended.by === "interrupt" || at <= ended.at)) return false;
-	if (at < (turn.open ? turn.openedAt : turn.closedAt)) return false;
-	turn.id = id;
-	turn.open = true;
-	turn.openedAt = at;
-	return true;
-}
-/** The turn `id` ended. Returns false when it had ended already, or a newer turn is open. */
-function turnEnds(turn, id, at, by) {
-	const before = turn.ended.find((e) => e.id === id);
-	if (before && at <= before.at) return false;
-	if (before) Object.assign(before, {
-		at,
-		by
-	});
-	else turn.ended.push({
-		id,
-		at,
-		by
-	});
-	if (turn.ended.length > MAX_ENDED$1) turn.ended.splice(0, turn.ended.length - MAX_ENDED$1);
-	if (turn.open && turn.id !== id && at < turn.openedAt) return false;
-	if (!turn.open && at < turn.closedAt) return false;
-	turn.id = id;
-	turn.open = false;
-	turn.closedAt = at;
-	turn.closedBy = by;
-	return true;
 }
 //#endregion
 //#region src/data-layer/agent-events/take-event.ts
@@ -28244,11 +28549,11 @@ function takeEvent(state, event, config, machine, goesOn = false) {
 		case "SessionStart":
 			if (event.data.source === "compact") agent.compacted = true;
 			else if (lead && !state.prompted) state.fromStart = event.data.source === "startup" || event.data.source === "clear";
-			if (lead) inFolder(state, event.data.cwd);
+			if (lead) inFolder(state, event.data.cwd, at);
 			break;
 		case "UserPromptSubmit":
 			rememberPrompt(state.name, event.data.prompt);
-			if (lead) inFolder(state, event.data.cwd);
+			if (lead) inFolder(state, event.data.cwd, at);
 			working(agent, event.data.turn_id, at);
 			break;
 		case "PreToolUse":
@@ -28257,11 +28562,14 @@ function takeEvent(state, event, config, machine, goesOn = false) {
 			break;
 		case "PostToolUse":
 			if (startsAgent(event.data.tool_name)) spawnAnswered(state, event.data.tool_use_id, event.data.tool_response);
-			working(agent, event.data.turn_id, at);
+			for (const stopped of stoppedBy(state, agent.id, event.data.tool_name, event.data.tool_input)) if (stopped.turn.open && stopped.turn.id && at >= stopped.turn.openedAt) ended(stopped, { turn_id: stopped.turn.id }, at, "interrupt");
+			if (agent.turn.failedAt === null) working(agent, event.data.turn_id, at);
 			break;
 		case "PostModelRequest":
 			addTokens(agent, event.data, at);
-			if (event.data.kind !== "foreground_compaction") working(agent, event.data.turn_id, at);
+			if (event.data.kind === "foreground_compaction") break;
+			working(agent, event.data.turn_id, at);
+			if (event.data.status === "failed") callFailed(agent.turn, event.data.turn_id, at);
 			break;
 		case "SubagentStart":
 			agent.agentType = typeOf(event.data.agent_type);
@@ -28273,7 +28581,7 @@ function takeEvent(state, event, config, machine, goesOn = false) {
 			ended(agent, event.data, at, "stop");
 			break;
 		case "Stop":
-			if (lead) inFolder(state, event.data.cwd);
+			if (lead) inFolder(state, event.data.cwd, at);
 			if (goesOn) working(agent, event.data.turn_id, at);
 			else ended(agent, event.data, at, "stop");
 			break;
@@ -28297,9 +28605,6 @@ function forgetOutOfView(state, viewMs) {
 			lastCall: null
 		});
 	}
-}
-function inFolder(state, cwd) {
-	if (typeof cwd === "string" && cwd) state.folder = normalize(cwd);
 }
 function working(agent, turn, at) {
 	if (turnGoesOn(agent.turn, turn, at)) agent.lastCall = null;
@@ -28371,7 +28676,11 @@ function createAgentSessions(source, io, loadConfig) {
 		source,
 		async load() {
 			const { agentSessionKeepDays } = await loadConfig();
-			for (const state of await saved.load(agentSessionKeepDays, Date.now())) if (!states.has(state.id)) states.set(state.id, state);
+			for (const state of await saved.load(agentSessionKeepDays, Date.now())) {
+				if (states.has(state.id)) continue;
+				promptsMissed(state);
+				states.set(state.id, state);
+			}
 		},
 		async take(event, { goesOn = false } = {}) {
 			const config = await loadConfig();
@@ -28381,17 +28690,22 @@ function createAgentSessions(source, io, loadConfig) {
 			changed(event.session);
 			await saved.save(state);
 		},
-		async footer(session, { name, contextWindow, used, at }) {
+		async footer(session, { name, contextWindow, used, ready, at }) {
 			footers.set(session, Math.max(at, footers.get(session) ?? 0));
 			const state = of(session, at);
 			const shown = () => JSON.stringify([
 				state.name,
 				state.contextWindow,
-				state.used
+				state.used,
+				state.ready?.is
 			]);
 			const before = shown();
-			nameSeen(state, name);
+			nameSeen(state, name, at);
 			state.used = used;
+			if (ready !== void 0 && at >= (state.ready?.at ?? 0)) state.ready = {
+				is: ready,
+				at
+			};
 			if (contextWindow !== null && Number.isSafeInteger(contextWindow) && contextWindow > 0) state.contextWindow = contextWindow;
 			if (shown() === before) return;
 			changed(session);
@@ -28433,7 +28747,7 @@ function createAgentSessions(source, io, loadConfig) {
 			});
 			return {
 				...none(),
-				facts: await sessionFacts(state, now, config, where, place),
+				facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve)),
 				workspace
 			};
 		},
@@ -28511,13 +28825,13 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, now = Date.now
 	};
 	async function wake(session) {
 		if (queueing.has(session)) return;
-		const { footerFreshSeconds } = await config();
+		const limits = await config();
 		const state = sessions.state(session);
 		const isAsked = waitingFor(session, session).filter((n) => n.asked === null && !notQueued.has(n.id));
 		if (!state || !isAsked.length || queueing.has(session)) return;
 		const { turn } = leadOf(state);
 		const seenAt = Math.max(state.lastAt, sessions.footerAt(session) ?? 0);
-		if (turn.open || turn.closedBy !== "stop" || now() - seenAt > footerFreshSeconds * 1e3) return;
+		if (!(turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop") || now() - seenAt > limits.footerFreshSeconds * 1e3) return;
 		queueing.add(session);
 		try {
 			const { line } = isAsked[0];
@@ -28597,12 +28911,13 @@ function watchHookFedSessions(o) {
 	let timer = null;
 	let stopped = false;
 	/** Why the session isn't there any more; null while it is, or can't be told yet. */
-	const endedWhy = (id, s, { agentGoneSeconds, footerQuietSeconds }) => {
-		if (!s.connection) return now() - s.since > agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null;
+	const endedWhy = (id, s, limits) => {
+		if (!s.connection) return now() - s.since > limits.agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null;
 		const footerAt = sessions.footerAt(id);
 		if (footerAt === null || footerAt < s.since) return null;
-		const heardAt = Math.max(footerAt, sessions.state(id)?.lastAt ?? 0);
-		return now() - heardAt > footerQuietSeconds * 1e3 ? "its agent stopped showing it, and nothing has come from it since" : null;
+		const state = sessions.state(id);
+		if (state && isAtWork(state, now(), limits)) return null;
+		return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1e3 ? "its agent stopped showing it, and nothing has come from it since" : null;
 	};
 	const start = (id, s, cwd) => {
 		let stop = (_why) => {};
@@ -28797,11 +29112,12 @@ function createAgentSessionsHere(o) {
 				}
 			};
 		},
-		async footer({ session, name, contextWindow, used, at }) {
+		async footer({ session, name, contextWindow, used, ready, at }) {
 			await sessions.footer(session, {
 				name,
 				contextWindow,
 				used,
+				ready,
 				at: Math.min(at, Date.now())
 			});
 			if (sessions.notes(session).waiting.length) notes.wake(session).catch((err) => log(`couldn't wake session ${session}: ${err.message}`));
@@ -41472,7 +41788,7 @@ const isStartSession = (m) => m.type === "start-session" && typeof m.session ===
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
 const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 const isAgentEvent = (m) => m.type === "agent-event" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread) && isAgentEventName(m.event) && typeof m.at === "number" && Number.isFinite(m.at) && !!m.data && typeof m.data === "object" && !Array.isArray(m.data);
-const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && typeof m.at === "number" && Number.isFinite(m.at);
+const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && (m.ready === void 0 || typeof m.ready === "boolean") && typeof m.at === "number" && Number.isFinite(m.at);
 const isAgentNotes = (m) => m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
 const isAgentSession = (m) => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
@@ -42127,18 +42443,27 @@ async function startProgramOutsideCaller(file, args, cwd, env, { platform = proc
 //#endregion
 //#region src/runner/uninstalled-plugins.ts
 const LOOK_MS = 6e4;
-const startUninstall = (args, cwd) => startProgramOutsideCaller(machineNode(), args, cwd, process.env);
+const startWake = (args, cwd) => startProgramOutsideCaller(machineNode(), args, cwd, process.env);
 /** Starts the background uninstall if an agent other than Claude Code no longer has the plugin, unless one is running or holding off. True when it did. */
-async function uninstallIfGone(place, start = startUninstall) {
+async function uninstallIfGone(place, start = startWake) {
 	if (!Object.entries(await agentStates(place)).some(([agent, state]) => agent !== "claude-code" && state === "uninstalled") || await isUninstalling(place.claudeDir)) return false;
 	await start([wakeScriptPath(place.claudeDir), "--uninstall"], place.claudeDir);
 	return true;
 }
+/** Starts what stops the runner if the plugin is off in an agent other than Claude Code, and on in none; one off in Claude Code alone is the wake hook's to notice. True when it did. */
+async function stopIfAllOff(place, start = startWake) {
+	const states = Object.entries(await agentStates(place));
+	if (states.some(([, state]) => state === "enabled") || !states.some(([agent, state]) => agent !== "claude-code" && state === "disabled")) return false;
+	await start([wakeScriptPath(place.claudeDir)], place.claudeDir);
+	return true;
+}
 /** Looks every minute, for as long as the runner runs. */
 function watchForUninstalledPlugins(place, log) {
-	setInterval(() => {
-		uninstallIfGone(place).then((did) => did && log("a coding agent no longer has the Isoplan plugin: taking out what was set up for it"), (err) => log(`couldn't look at which coding agents have the Isoplan plugin: ${String(err?.message ?? err)}`));
-	}, LOOK_MS).unref();
+	const look = async () => {
+		if (await uninstallIfGone(place)) return log("a coding agent no longer has the Isoplan plugin: taking out what was set up for it");
+		if (await stopIfAllOff(place)) log("the Isoplan plugin is turned off in every coding agent on this computer: stopping");
+	};
+	setInterval(() => void look().catch((err) => log(`couldn't look at which coding agents have the Isoplan plugin: ${String(err?.message ?? err)}`)), LOOK_MS).unref();
 }
 //#endregion
 //#region src/runner/main.ts
