@@ -60,6 +60,7 @@ export function agentEventTool({ threads, steps, seen, tell: tellApp, log, now =
       return hookAnswer(event.event, await tell(thread, event));
     }
 
+    thread.promptAt = event.at;
     personHasRead(thread.shown);
     const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
     let by: ReturnType<typeof typedBy> | null = null;

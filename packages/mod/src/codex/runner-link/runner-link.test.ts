@@ -193,6 +193,7 @@ test("the app hears of a footer read when it says something new, and otherwise o
   await read("t1", { name: "1", agent: { state: "ready" } });
   // A number typed for Isoplan is no name for the work.
   expect(app.footers).toMatchObject([{ session: "t1", name: null, ready: true, used: false }]);
+  expect(app.footers[0]).not.toHaveProperty("promptAt");
   await read("t1", { name: "Fix the login", agent: { state: "working" }, usage: { total: {}, context: { context_window_size: 200000 } } });
   expect(app.footers.at(-1)).toMatchObject({ name: "Fix the login", ready: false, used: true, contextWindow: 200000 });
   now += 3000;
@@ -201,6 +202,10 @@ test("the app hears of a footer read when it says something new, and otherwise o
   s.threads.of("t2").session = "t1";
   await read("t2", { name: "Helper", agent: { state: "ready" } });
   expect(app.footers).toHaveLength(3);
+  // A prompt Isoplan used is told at the next read, as the app hears of it in no other way.
+  thread.promptAt = now;
+  await read("t1", { name: "Fix the login", agent: { state: "working" }, usage: { total: {}, context: { context_window_size: 200000 } } });
+  expect(app.footers.at(-1)).toMatchObject({ promptAt: now });
 });
 
 test("a session another window has is left to it, and asked back for as soon as that window has gone", async () => {

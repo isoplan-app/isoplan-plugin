@@ -37,6 +37,8 @@ export interface FooterRead {
   used: boolean;
   /** It takes a prompt now, since no turn of the session's lead runs; absent when the agent doesn't say. */
   ready?: boolean;
+  /** When a prompt last came in the session, in ms, one that Isoplan used too; absent while none did. */
+  promptAt?: number;
   /** When it was read, in ms. */
   at: number;
 }
@@ -54,6 +56,8 @@ export interface AgentSessions {
   footer(session: string, read: FooterRead): Promise<void>;
   /** When `session`'s footer was last read, in ms; null when it hasn't been since this started. */
   footerAt(session: string): number | null;
+  /** When a prompt last came in `session`, as its footer said, in ms: one that Isoplan used too, which is no event of the session. Null when none did since this started. */
+  promptAt(session: string): number | null;
   /** The session's facts (ReadInput, SourceRead), as createClaudeCode reads them. */
   read(input: ReadInput): Promise<SourceRead>;
   /** What is known of a session; null for one never heard of. Not to be changed. */
@@ -79,6 +83,7 @@ export interface AgentSessions {
 export function createAgentSessions(source: Source, io: AgentSessionsIo, loadConfig: () => Config | Promise<Config>): AgentSessions {
   const states = new Map<string, SessionState>();
   const footers = new Map<string, number>();
+  const prompts = new Map<string, number>();
   const saved = savedStates(io.claudeDir, source, io.log);
   const isWorkspace = createWorkspaceCheck(io);
   const places = attributionCache();
@@ -111,8 +116,9 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       changed(event.session);
       await saved.save(state);
     },
-    async footer(session, { name, contextWindow, used, ready, at }) {
+    async footer(session, { name, contextWindow, used, ready, promptAt, at }) {
       footers.set(session, Math.max(at, footers.get(session) ?? 0));
+      if (promptAt !== undefined) prompts.set(session, Math.max(promptAt, prompts.get(session) ?? 0));
       const state = of(session, at);
       const shown = () => JSON.stringify([state.name, state.contextWindow, state.used, state.ready?.is]);
       const before = shown();
@@ -125,6 +131,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       await saved.save(state);
     },
     footerAt: (session) => footers.get(session) ?? null,
+    promptAt: (session) => prompts.get(session) ?? null,
     async read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null }) {
       const none = (status: string | null = null): SourceRead => ({ facts: null, status, errors: { count: 0, first: null } });
       const state = states.get(sessionId);

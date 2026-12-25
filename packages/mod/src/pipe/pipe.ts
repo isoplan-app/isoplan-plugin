@@ -272,6 +272,11 @@ export interface PipeAgentFooter {
    * doesn't say.
    */
   ready?: boolean;
+  /**
+   * When a prompt last came in the session, in ms, one that Isoplan used too: the runner is told of no
+   * other sign of those, as they begin no turn. Absent while none did.
+   */
+  promptAt?: number;
   /** When it was read, in ms. */
   at: number;
 }

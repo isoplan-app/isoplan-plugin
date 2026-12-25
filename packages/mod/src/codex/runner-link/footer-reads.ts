@@ -28,6 +28,7 @@ export function createFooterReads({ askApp, everyMs, now = Date.now }: FooterRea
       contextWindow: snapshot.contextWindow,
       used: snapshot.isUsed,
       ...(snapshot.state && { ready: snapshot.state === "ready" }),
+      ...(thread.promptAt !== null && { promptAt: thread.promptAt }),
     };
     const said = JSON.stringify(read);
     const last = told.get(thread.id);

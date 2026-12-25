@@ -10,15 +10,16 @@ const TAKE = { code: "K4P9-2QXA", command: "$isoplan:take K4P9-2QXA" };
 const hooked = { session: "s1", source: "codex" } as Hooked;
 
 /** A session on a screen, just opened; `onQueue` is what happens in it once the take is queued. */
-async function open({ onQueue = async (_: { shows: (ready: boolean) => Promise<void> }): Promise<string | null | void> => {}, before = async (_: { shows: (ready: boolean) => Promise<void>; s: ReturnType<typeof by>; store: Awaited<ReturnType<typeof storeIn>> }) => {} } = {}) {
+async function open({ onQueue = async (_: { shows: (ready: boolean) => Promise<void>; prompts: () => void }): Promise<string | null | void> => {}, before = async (_: { shows: (ready: boolean) => Promise<void>; s: ReturnType<typeof by>; store: Awaited<ReturnType<typeof storeIn>> }) => {} } = {}) {
   const store = await storeIn(madeUpRepo(REPO));
   const s = by("s1", REPO);
   let at = Date.parse("2026-12-24T12:00:00Z");
   let isOpen = true;
   let isReady = true;
+  let promptAt: number | undefined;
   const shows = async (ready: boolean) => {
     isReady = ready;
-    if (isOpen) await store.sessions.footer("s1", { name: null, contextWindow: null, used: false, ready, at });
+    if (isOpen) await store.sessions.footer("s1", { name: null, contextWindow: null, used: false, ready, promptAt, at });
   };
   await shows(true);
   await before({ shows, s, store });
@@ -26,7 +27,7 @@ async function open({ onQueue = async (_: { shows: (ready: boolean) => Promise<v
   const delivery = createCodexTakeDelivery({
     sessions: store.sessions,
     config: async () => ({ footerFreshSeconds: 5 }),
-    queue: async (...line) => (queued.push(line), (await onQueue({ shows })) ?? null),
+    queue: async (...line) => (queued.push(line), (await onQueue({ shows, prompts: () => void (promptAt = at) })) ?? null),
     waitMs: 2000,
     now: () => at,
     // Its footer goes on being read while its window is open.
@@ -40,6 +41,10 @@ test("the take is queued as the person would type it, and is in the session once
   expect(delivery.can(hooked)).toBe(true);
   expect(await delivery.give(hooked, TAKE)).toEqual({ taken: true });
   expect(queued).toEqual([["s1", "$isoplan:take K4P9-2QXA"]]);
+});
+
+test("a take that is over before the session is seen at work, as one the office refuses at once, was in the session all the same", async () => {
+  expect(await (await open({ onQueue: async ({ prompts }) => prompts() })).delivery.give(hooked, TAKE)).toEqual({ taken: true });
 });
 
 test("one that was stored, with nothing seen of it after, isn't said to be in the session", async () => {

@@ -173,8 +173,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         },
       };
     },
-    async footer({ session, name, contextWindow, used, ready, at }) {
-      await sessions.footer(session, { name, contextWindow, used, ready, at: Math.min(at, Date.now()) });
+    async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
+      await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: Math.min(at, Date.now()) });
       if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
       return {};
     },

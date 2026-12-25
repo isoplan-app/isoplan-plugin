@@ -45,11 +45,11 @@ test("both are taken for a session registered as that agent's, and their sender 
   expect(await r.said(notes)).toEqual([{ type: "agent-answer", unregistered: true }]);
   await r.hello("codex");
   expect(await r.said({ ...footer, name: null, contextWindow: null })).toEqual([{ type: "agent-answer" }]);
-  expect(await r.said({ ...footer, ready: true })).toEqual([{ type: "agent-answer" }]);
+  expect(await r.said({ ...footer, ready: true, promptAt: 1766570300000 })).toEqual([{ type: "agent-answer" }]);
   expect(await r.said(notes)).toEqual([{ type: "agent-answer", context: "A note" }]);
   expect(taken).toEqual([
     { source: "codex", session: "t1", name: null, contextWindow: null, used: true, at: footer.at },
-    { source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, ready: true, at: footer.at },
+    { source: "codex", session: "t1", name: "Fix the cart", contextWindow: 258400, used: true, ready: true, promptAt: 1766570300000, at: footer.at },
     { source: "codex", session: "t1", thread: "t2" },
   ]);
 });
@@ -70,7 +70,7 @@ test("one without the token, malformed, or to a runner that takes none closes th
   const taken: unknown[] = [];
   const r = await runner({ agentFooter: async (read) => (taken.push(read), {}), agentNotes: async (asked) => (taken.push(asked), {}) });
   await r.hello("codex");
-  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", name: 3, contextWindow: "big", used: "yes", ready: "yes", at: "now" })) expect([field, await r.said({ ...footer, [field]: value })]).toEqual([field, []]);
+  for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", name: 3, contextWindow: "big", used: "yes", ready: "yes", promptAt: "now", at: "now" })) expect([field, await r.said({ ...footer, [field]: value })]).toEqual([field, []]);
   for (const [field, value] of Object.entries({ token: "0".repeat(64), source: "x", session: "", thread: "../t2" })) expect([field, await r.said({ ...notes, [field]: value })]).toEqual([field, []]);
   expect(taken).toEqual([]);
   const older = await runner({});

@@ -6,8 +6,9 @@
 // something else the person asked, or at once with nobody there to see it. So it is queued only in a
 // session that is open on a screen now, which a footer read since the click shows, whose last turn the
 // person didn't stop (Codex then waits for them to type), and the page is told that the session has it
-// only once the session has begun on something. Isoplan knows all three from its footer, so in a session
-// with another footer the person types the command.
+// only once the session has begun on something: a take that couldn't be done, which can be over between two
+// footer reads, has begun too, and the session says why. Isoplan knows all three from its footer, so in a
+// session with another footer the person types the command.
 
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
 import { leadOf } from "../data-layer/agent-events/session-state.js";
@@ -16,7 +17,7 @@ import type { CodexQueue } from "./codex-queue.js";
 import type { TakeDelivery } from "./take-delivery.js";
 
 export interface CodexTakeDeliveryOptions {
-  sessions: Pick<AgentSessions, "state" | "footerAt">;
+  sessions: Pick<AgentSessions, "state" | "footerAt" | "promptAt">;
   config: () => Promise<Pick<Config, "footerFreshSeconds">>;
   queue: CodexQueue;
   /** How long after the click the session has to begin on it, in ms: Codex looks for a line every ten seconds, and the office waits for thirty. */
@@ -46,7 +47,7 @@ export const createCodexTakeDelivery = ({ sessions, config, queue, waitMs = 20_0
     if (isBusy) return { taken: true, queued: true };
     const hasBegun = () => {
       const { ready, prompted } = sessions.state(session) ?? state;
-      return prompted || (ready?.is === false && ready.at >= queuedAt);
+      return prompted || (ready?.is === false && ready.at >= queuedAt) || (sessions.promptAt(session) ?? 0) >= queuedAt;
     };
     for (; now() < askedAt + waitMs; await sleep(POLL_MS)) if (hasBegun()) return { taken: true };
     return null;
