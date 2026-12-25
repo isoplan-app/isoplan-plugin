@@ -37,7 +37,7 @@ export function handoverOffice(answer = "For the audit."): HandoverOffice {
   const on: HandoverOffice["on"] = {};
   const project = "github.com/team/app";
   const tell = (took: object[] = []) =>
-    office?.sayToApp({ type: "handovers", v, waiting: waiting ? [{ id: ID, from: "Kim", code, project, linkSecret: "s".repeat(32), task: false, title: waiting.title, repos: waiting.repos.map(({ path, remote }) => ({ path, remote })) }] : [], given: [], took });
+    office?.sayToApp({ type: "handovers", v, waiting: waiting ? [{ id: ID, from: "Kim", code, project, linkSecret: "s".repeat(32), task: false, title: waiting.title, repos: waiting.repos.map(({ path, remote }) => ({ path, remote })) }] : [], given: [], took, rejected: [] });
   const reply: Record<string, (message: Message) => Message | undefined> = {
     "hand-over-check": ({ handoff }) => ({ type: "hand-over-ready", handoff, to: { id: "claude:acc-2", name: "Kim" } }),
     "hand-over": ({ handoff }) => ({ type: "handed-over", handoff: (handoff as { id: string }).id, to: { id: "claude:acc-2", name: "Kim" }, code: GIVEN_CODE }),

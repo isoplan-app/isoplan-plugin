@@ -12,6 +12,8 @@ import { shareRepo } from "./shared-repos.js";
 
 const BRIEF = "Goal: the refund button. It is half built in refund.ts.";
 const TAKEN = /Took over Kim's handover · Refund button/;
+/** In the footer. Until it is there, a number is the person's own prompt. */
+const OFFERED = /Handover from Kim[^]*1 Take it/;
 
 /** Codex in the repo, with Kim's handover waiting for it: of this repo, and with `api` of the one in its folder `api` too. */
 async function opened(o: KitOptions = {}, scripts: Record<string, Step[]> = {}, { brief = BRIEF, api = false } = {}) {
@@ -27,9 +29,7 @@ async function opened(o: KitOptions = {}, scripts: Record<string, Step[]> = {}, 
   if (api) share(path.join(computer.repo, "api"), "api", "api");
   office.wait(kit.office, { title: "Refund button", brief, repos });
   const codex = await kit.open();
-  // The app is told of the session with its footer, and tells it at once what waits.
-  await expect.poll(() => kit.app.sessions().length, { timeout: 20_000 }).toBe(1);
-  await sleep(1000);
+  await codex.until(OFFERED, { ms: 40_000 });
   const refund = (...at: string[]) => fs.readFileSync(path.join(computer.repo, ...at, "refund.ts"), "utf8");
   return { kit, codex, office, refund, branch: () => computer.git("branch", "--show-current") };
 }
@@ -110,6 +110,7 @@ test("Esc once the office has given it, with nothing fetched yet, leaves it wait
   await sleep(1000);
   expect(branch()).toBe("voucher-fix");
   expect(kit.model.requests).toEqual([]);
+  await codex.until(OFFERED);
   await codex.type("1");
   await codex.until(TAKEN, { ms: 60_000 });
   expect(branch()).toBe(HANDOVER_BRANCH);
