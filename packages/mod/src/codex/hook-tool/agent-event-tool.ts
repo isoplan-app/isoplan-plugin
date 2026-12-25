@@ -13,6 +13,7 @@ import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
+import { typedBy } from "../prompt/typed-by.js";
 import type { Thread, Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
@@ -45,11 +46,14 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
 
     // How the last thing went has been read by now.
     thread.shown.said = null;
-    const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
+    const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
+    let by: ReturnType<typeof typedBy> | null = null;
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: () => (by ??= typedBy(transcript, turn)) }, log);
     if (used?.to === "person") return usedUp(used.say);
     thread.isPrompted = true;
-    if (used) return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
-    return hookAnswer(event.event, await tell(thread, event));
+    if (used?.to === "model") return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
+    const told = await tell(thread, event);
+    return hookAnswer(event.event, used ? { ...told, notice: [used.say, told.notice].filter(Boolean).join("\n") } : told);
   }
   return {
     name: HOOK_TOOL,

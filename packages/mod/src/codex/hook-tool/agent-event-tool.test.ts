@@ -43,6 +43,13 @@ test("a prompt that goes on with something for the model gives it to the model a
   expect(told).toEqual([]);
 });
 
+test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it", async () => {
+  const { told, run, threads } = hooks([() => ({ to: "on", say: "Sam handed you work." })], () => ({ context: "Kim changed login.ts.", notice: "1 conflict" }));
+  expect(await run("lead", prompt("Fix the login"))).toEqual({ systemMessage: "Sam handed you work.\n1 conflict", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Kim changed login.ts." } });
+  expect(told).toMatchObject([{ event: "UserPromptSubmit" }]);
+  expect(threads.of("lead").isPrompted).toBe(true);
+});
+
 test("what a model tells its subagent is never taken for the person's: it picks nothing and confirms nothing", async () => {
   const step = vi.fn(() => ({ to: "person", say: "Changed." }) as const);
   const { told, run } = hooks([step]);
