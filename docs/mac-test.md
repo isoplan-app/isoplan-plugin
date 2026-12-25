@@ -228,7 +228,7 @@ For a person at a Mac. It takes about an hour. Do the steps in order, since late
 
 Nothing of Isoplan in Codex has been run on a Mac before this. The steps marked **Mac** check what could differ from Windows.
 
-**Let the Mac check itself first.** Paste this into Terminal. It runs all that needs no person, in a folder of its own that it removes, and puts the result on your clipboard after 10 to 30 minutes:
+**Let the Mac check itself first.** Paste this into Terminal. It runs all that needs no person, in a folder of its own that it removes, and puts the result on your clipboard after 20 to 45 minutes:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/isoplan-app/isoplan-plugin/main/packages/mod/kit-codex/check-this-mac.sh | bash

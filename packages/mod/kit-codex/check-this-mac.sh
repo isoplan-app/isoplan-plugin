@@ -193,7 +193,7 @@ main() {
   make_programs
   private_words >"$ROOT/private-words"
 
-  say "Checking Isoplan in Codex on this Mac. It takes 10 to 30 minutes and needs nothing from you." \
+  say "Checking Isoplan in Codex on this Mac. It takes 20 to 45 minutes and needs nothing from you." \
     "Leave the Mac on with its lid open; you can go on using it. The result goes on your clipboard." ""
   say "1 of 5  Getting the code"
   # The app first: should the person's own sign-in ask them something after all, they are still here.

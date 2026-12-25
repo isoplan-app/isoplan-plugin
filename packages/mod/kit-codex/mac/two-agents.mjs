@@ -46,7 +46,9 @@ export async function twoAgents({ root, claude, branch, pnpm }) {
   }
   done = await step("build", 10, ["build"]);
   if (!done.ok) return brokeOff(TWO_AGENTS, "Building the app", done);
+  // Chromium without a window, into the home folder the tests have here: some open the office's page. Without it those say so themselves.
+  await step("browser", 10, ["--filter", "@isoplan/e2e", "exec", "playwright", "install", "--only-shell", "chromium"]);
   const report = path.join(logs, "agents.json");
-  done = await step("agents", 30, ["--filter", "@isoplan/e2e", "run", "test:agents", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`], { ISOPLAN_PLUGIN: plugin, CLAUDE_BIN: claudeCode(root, claude) });
+  done = await step("agents", 60, ["--filter", "@isoplan/e2e", "run", "test:agents", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`], { ISOPLAN_PLUGIN: plugin, CLAUDE_BIN: claudeCode(root, claude) });
   return testsRun(TWO_AGENTS, report, done);
 }
