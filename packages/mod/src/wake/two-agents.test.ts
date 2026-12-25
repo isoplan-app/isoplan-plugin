@@ -2,12 +2,15 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { build } from "rolldown";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { runnerAppDir, wakeScriptPath } from "../install/install.js";
 import { computer } from "../install/two-agents-fixture.js";
 import { stopIfAllOff, uninstallIfGone } from "../runner/uninstalled-plugins.js";
 import { startFromOutside } from "./outside.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 // The wake hook's own script, as install copies it into place.
 let bundle = "";

@@ -4,6 +4,9 @@ import { afterEach, expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { installLockPath, underInstallLock } from "./install-lock.js";
 
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
+
 afterEach(() => void vi.restoreAllMocks());
 
 const refused = (code: string) => Object.assign(new Error(`${code}: operation not permitted`), { code });

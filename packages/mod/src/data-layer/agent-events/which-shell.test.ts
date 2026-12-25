@@ -21,7 +21,8 @@ test("only a word after `<<` that ends the text on a line of its own is a here-d
 });
 
 test("no command takes long to read", () => {
-  const started = Date.now();
+  // In the processor's time: on a busy computer the clock counts what other tests do meanwhile.
+  const before = process.cpuUsage();
   for (const piece of ["<<EOF ", "<<a\n", "'", '"', "@'\n", "# ", "\\"]) hasHereDocument(piece.repeat(20000));
-  expect(Date.now() - started).toBeLessThan(2000);
+  expect(process.cpuUsage(before).user / 1000).toBeLessThan(2000);
 });

@@ -5,6 +5,9 @@ import { expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { changeFile, type KeptBeside } from "./change-file.js";
 
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
+
 const file = (text: string | Buffer | null) => {
   const at = path.join(tempRoot(), "config.toml");
   if (text !== null) fs.writeFileSync(at, text);

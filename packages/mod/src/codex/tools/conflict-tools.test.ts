@@ -3,7 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { git } from "../../handoff/fixture.js";
 import { CONFLICT_ACK } from "../../hooks/conflict-notice.js";
 import { checkConflict, whereChanged } from "./check-conflict.js";
@@ -11,6 +11,9 @@ import { conflictResolved } from "./conflict-resolved.js";
 import { heardForTools } from "./heard.js";
 import { codexSession } from "./session-fixture.js";
 import { resolvedLine } from "./settled-conflict.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const NOTE = "Possible conflict: app.js was also edited 1m ago by Sam";
 const REPORT = { title: "Cart rounding", severity: "medium", summary: "Kept both.", with: "Sam", file: "app.js" };

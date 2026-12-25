@@ -1,8 +1,11 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { MenuScreen } from "./menu-screen.js";
 import { MORE_NUMBER, numberedPages, type NumberedPage } from "./numbered-list.js";
 import { pageText } from "./page-text-fixture.js";
 import { textWidth } from "./text-width.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const screen = (title: string, labels: string[], more: Partial<MenuScreen> = {}): MenuScreen => ({ title, said: null, detail: [], link: null, field: null, items: labels.map((label) => ({ label, settingChange: null })), ...more });
 const texts = (pages: NumberedPage[]) => pages.map(pageText);

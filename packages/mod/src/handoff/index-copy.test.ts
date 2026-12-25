@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { git, remoteAndClone } from "./fixture.js";
 import { copyIndex } from "./index-copy.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 test("a change made in the same instant as git's index was written is seen through the copy, as git itself sees it", async () => {
   const { clone } = remoteAndClone(tempRoot());

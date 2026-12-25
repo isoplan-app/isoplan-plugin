@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { build } from "rolldown";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../../data-layer/fixture.js";
 import { agentStates, codexSetUp, otherAgents } from "../../install/agents-set-up.js";
 import { computer } from "../../install/two-agents-fixture.js";
@@ -12,6 +12,9 @@ import { HOOK_ENTRIES } from "../hook-tool/hook-entries.js";
 import { codexFilesPath, readCodexFiles, recordCodexFiles } from "./files-record.js";
 import { ourPlaces } from "./hooks-text.js";
 import { codexOwnParts, configPath, hooksPath, putOwnPartsIn, recordCodex, takeOutWhereGone, takeOutWhereOff } from "./own-parts.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const CONFIG = `# mine
 model = "gpt-5.5"

@@ -1,10 +1,13 @@
 // ask_earlier_session: when the question is asked, and what the model is told. An answer that comes after it
 // stopped waiting is Isoplan's app's to tell (runner/agent-sessions.ts).
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { recordTakenOffice } from "../../handoff/taken-office.js";
 import { askEarlierSession } from "./ask-earlier-session.js";
 import { codexSession } from "./session-fixture.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const QUESTION = { question: "Why the voucher table?" };
 

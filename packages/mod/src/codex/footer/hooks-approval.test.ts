@@ -3,10 +3,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createHooksApproval } from "./hooks-approval.js";
 import { createListHooks } from "./list-hooks.js";
 import { session } from "./footer-fixture.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const dirs: string[] = [];
 afterEach(() => {

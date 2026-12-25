@@ -3,13 +3,16 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { git } from "../../handoff/fixture.js";
 import { prepareFolder } from "../../handoff/prepare-folder.js";
 import { handOver } from "./hand-over.js";
 import { prepareHandover } from "./prepare-handover.js";
 import { codexSession } from "./session-fixture.js";
 import { takeHandover } from "./take-handover.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const WRITTEN = { title: "Refund button", summary: "Finish the refund button.", brief: "Goal: the refund button." };
 

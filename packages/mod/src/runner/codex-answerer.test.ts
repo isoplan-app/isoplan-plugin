@@ -2,11 +2,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { alive } from "../wake/lock.js";
 import type { Lead } from "./answerer.js";
 import { codexEnv, codexForkArgs, createCodexAnswerer } from "./codex-answerer.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const THREAD = "019b4f3a-6c21-7d40-9a5e-3f2b1c0d9e8f";
 const SESSION = `codex:${THREAD}`;

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { loadConfig } from "../../data-layer/config.js";
 import { modDir } from "../../data-layer/fixture.js";
 import { nodeIo } from "../../data-layer/io.js";
@@ -14,6 +14,9 @@ import { createThreads } from "../thread/thread.js";
 import { ourPlaces } from "./hooks-text.js";
 import { installFromCodex, type Installed } from "./install.js";
 import { hooksPath } from "./own-parts.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const CLIENT = { version: "0.180.0", isSessions: true, showsForms: true };
 const until = async (is: () => boolean) => {

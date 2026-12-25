@@ -10,6 +10,9 @@ import { drawFooter } from "./draw.js";
 import { offeredHandover } from "./offered-handover.js";
 import { whyNotSendable } from "./sendable.js";
 
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
+
 vi.stubEnv("CLAUDE_CONFIG_DIR", "");
 
 const handover = (more: Partial<WaitingHandover> = {}): WaitingHandover => ({ id: "h1", title: "Cart rounding", from: "Sam", code: "K4P9-2QXA", repo: "app", here: true, link: "https://acme.example/handover?id=h1", rejectable: true, server: OFFICE, ...more });

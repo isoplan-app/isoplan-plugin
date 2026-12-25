@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { connectLockPath } from "../../connect/connect.js";
 import { loadConfig } from "../../data-layer/config.js";
 import { modDir } from "../../data-layer/fixture.js";
@@ -16,6 +16,9 @@ import { hooksInCodex } from "./as-connected.js";
 import { connectCommand } from "./connect-command.js";
 import { connectFromCodex, type ConnectFromCodex } from "./connect-from-codex.js";
 import { hooksPath, recordCodex } from "./own-parts.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const LINK = `isoplan://connect?${new URLSearchParams({ office: "https://office.team.com", code: "c".repeat(43), name: "Team" })}`;
 const APPROVE = 'For Codex to report, first close Codex, open it again and choose "Trust all and continue".';

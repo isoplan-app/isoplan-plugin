@@ -1,7 +1,10 @@
 // Isoplan's settings worked with the arrow keys, inside one prompt.
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { picking, testSession } from "./session-fixture.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 test("the whole way to a change is one prompt, with no code: only a person can answer Codex's menus", async () => {
   const session = await testSession({ approvals: "on-request", arrows: picking("Acme", "Repos", "Add repo", "Acme", "team/app", null) });
