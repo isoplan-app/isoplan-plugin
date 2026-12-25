@@ -13,11 +13,16 @@ const NOTE = "Possible conflict: cart.ts was also edited 1m ago by Kim";
 const LOOKED_MS = 12_000;
 /** Longer than Codex's background server keeps a session that no window shows. */
 const LET_GO_MS = 80_000;
-/** Somebody may close a Codex window of their own on this computer meanwhile: which one it was is then known only after that. */
-const STARTED_MS = 200_000;
+/**
+ * Every Codex window on this computer is looked at, those of the tests beside this one and the person's own
+ * too. Each that closes meanwhile may have been the session's: which one it was is known only once Codex
+ * would have let that go. So it does here after seconds, or many of them would take longer than a test may.
+ */
+const LETS_GO_SOON = "thread_unload_delay_secs = 3";
+const STARTED_MS = 150_000;
 
-async function afterEdit(background: boolean, steps: Step[] = [EDIT]) {
-  const kit = await codexKit({ background, footer: false }, { edit: steps });
+async function afterEdit(background: boolean, { steps = [EDIT], top = "" }: { steps?: Step[]; top?: string } = {}) {
+  const kit = await codexKit({ background, footer: false, top }, { edit: steps });
   await tellWhereCodexIs(kit.computer);
   const codex = await kit.open();
   await codex.type("RUN:edit");
@@ -36,7 +41,7 @@ test.each([
   ["as Codex opens one by default", true],
   ["in a window of its own", false],
 ])("it is started for the note, once, in a session %s", async (_, background) => {
-  const { kit, codex } = await afterEdit(background);
+  const { kit, codex } = await afterEdit(background, { top: LETS_GO_SOON });
   await isIdle(kit);
   const before = kit.model.requests.length;
   await conflict(kit);
@@ -61,7 +66,7 @@ test("nothing starts in a window that was just closed, though Codex keeps its se
 });
 
 test("nothing starts after the person stopped a turn, and the note goes with their next prompt", async () => {
-  const { kit, codex } = await afterEdit(true, [EDIT, { say: "Never.", after: () => sleep(60_000) }]);
+  const { kit, codex } = await afterEdit(true, { steps: [EDIT, { say: "Never.", after: () => sleep(60_000) }] });
   await codex.press(KEYS.esc);
   await expect.poll(() => status(kit), { timeout: 30_000 }).not.toBe("working");
   const before = kit.model.requests.length;
