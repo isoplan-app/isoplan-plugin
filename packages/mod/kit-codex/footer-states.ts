@@ -13,8 +13,8 @@ export interface FooterStates {
   codex: Screen;
   /** The rows of the footer in `state`, in a window of this size, once Codex has drawn it. */
   rows(state: Partial<Shown>, size?: { cols: number; rows: number }): Promise<string[]>;
-  /** Which menu the session would get, and what Codex said of its approvals. */
-  seen(): { menu: string; approvals: string; reviewer: string };
+  /** What Codex said of the session's approvals. */
+  seen(): { approvals: string; reviewer: string };
 }
 
 export async function footerStates(o: KitOptions = {}, scripts: Record<string, Step[]> = {}): Promise<FooterStates> {

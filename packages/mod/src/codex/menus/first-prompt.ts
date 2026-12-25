@@ -9,6 +9,7 @@
 
 import { elsewhereText, rejectionWords, type WaitingHandover } from "../../band/handover-rows.js";
 import { CODEX_WORDS } from "../../agent-words.js";
+import { takeableHandovers } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
 import { commandIn, numberIn } from "../prompt/for-isoplan.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
@@ -16,7 +17,6 @@ import { isFresh, type Thread } from "../thread/thread.js";
 import { notAsked } from "./already-asked.js";
 import { workAsForms } from "./as-forms.js";
 import { handoverMenu } from "./handover-menu.js";
-import { takeableHandovers } from "./offered.js";
 import { hasIsoplansFooter } from "./own-footer.js";
 import { noticesCame } from "./notices-came.js";
 

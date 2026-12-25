@@ -76,10 +76,10 @@ test("colour is Isoplan's name and a conflict's meter, by how bad it is; the wor
 });
 
 test.for<[Approvals, object]>([
-  ["never", { menu: "footer-list", approvals: "never" }],
-  ["on-request", { menu: "arrows", approvals: "on-request", reviewer: "user" }],
-  ["auto-review", { menu: "arrows", approvals: "on-request", reviewer: "auto-review" }],
-])("with approvals set to %s the footer is the same, and the session gets the menu Codex can show", async ([approvals, seen]) => {
+  ["never", { approvals: "never" }],
+  ["on-request", { approvals: "on-request", reviewer: "user" }],
+  ["auto-review", { approvals: "on-request", reviewer: "auto-review" }],
+])("with approvals set to %s the footer is the same, and Codex says which they are", async ([approvals, seen]) => {
   const states = await footerStates({ approvals, sandbox: "workspace-write" });
   expect((await states.rows({ ...base, ...waiting() })).join(" ")).toContain(NUMBERS.join("  "));
   expect(states.seen()).toMatchObject(seen);

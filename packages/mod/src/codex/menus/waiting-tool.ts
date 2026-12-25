@@ -4,13 +4,13 @@
 // else, so a program that calls it changes no setting; only the person can answer the menu.
 
 import type { Tool } from "../mcp/tools.js";
+import { takeableHandovers } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
 import { nowAsked } from "./already-asked.js";
 import { workAsForms } from "./as-forms.js";
 import { handoverMenu } from "./handover-menu.js";
 import { noticesCame } from "./notices-came.js";
-import { takeableHandovers } from "./offered.js";
 import { WAITING_TOOL, type WaitingAnswer } from "./waiting-answer.js";
 
 /** `connect`: links the session to Isoplan's app, which has heard nothing of it yet. */

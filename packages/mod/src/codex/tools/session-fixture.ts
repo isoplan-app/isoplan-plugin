@@ -74,7 +74,9 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   };
   const thread = parts.threads.of(THREAD);
   thread.folder = clone;
-  thread.shown.app = "up";
+  // Its footer is on the screen, with the hooks approved: it offers what waits.
+  thread.readAt = Date.now();
+  Object.assign(thread.shown, { app: "up", hooks: "approved" });
   const handover: WaitingHandover = { id: "h9", title: "Refund button", from: "Sam", code: "ABCD-EFGH", repo: "clone", here: true, rejectable: true, server: office.server };
   thread.shown.waiting = new Map([[office.server, [handover]]]);
 

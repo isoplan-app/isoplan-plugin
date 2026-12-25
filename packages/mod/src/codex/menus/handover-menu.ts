@@ -17,7 +17,7 @@ import type { OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
 import { HANDOVER_LEFT_TEXT, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
 
-/** The first ones in the footer's order (offered.ts). */
+/** The first ones in the footer's order (footer/offered-handover.ts). */
 const FIRST = ["take", "later", "reject"];
 const inOrder = (items: HandoverMenuItem[]) => [...FIRST.flatMap((value) => items.filter((item) => item.value === value)), ...items.filter((item) => !FIRST.includes(item.value))];
 
