@@ -5,6 +5,12 @@
 import type { Snapshot } from "./snapshot.js";
 import { nothingShown, type Shown } from "./shown.js";
 
+/** Text for an agent, and what to do as it goes to it. */
+export interface Owed {
+  text: string;
+  given(): void;
+}
+
 export interface Thread {
   readonly id: string;
   /** The session it belongs to: its own id, or for a subagent's thread its lead's. */
@@ -17,7 +23,9 @@ export interface Thread {
   /** A prompt of the person's has gone to the model, as this process saw it. */
   isPrompted: boolean;
   /** Text for its agent that had no hook left to go with: it goes with the next one that can carry it. */
-  owed: string[];
+  owed: (string | Owed)[];
+  /** Lines for the person that a tool of the model's left: a hook shows them, as a tool's own answer can't. */
+  toSay: string[];
   /** The key Isoplan's app gave this session for changes to an office's settings (pipe/server.ts). Never shown, never given to the model. */
   settingsKey: string | null;
   /** The offices whose earlier session this one may ask, by server. */
@@ -25,7 +33,7 @@ export interface Thread {
   shown: Shown;
 }
 
-const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, isPrompted: false, owed: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
+const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, isPrompted: false, owed: [], toSay: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
 
 /** Whether it is a session's lead, as far as is known: a subagent's thread is only told from one by its hooks. */
 export const isLead = (thread: Pick<Thread, "id" | "session">): boolean => thread.session === thread.id;

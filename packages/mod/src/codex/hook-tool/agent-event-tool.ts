@@ -13,6 +13,7 @@ import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
+import { personHasRead } from "../thread/shown.js";
 import type { Thread, Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
@@ -30,8 +31,16 @@ export interface AgentEventToolOptions {
 
 /** The events whose `cwd` is the session's folder; a tool call's is the folder it runs in. */
 const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]);
+/** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
+const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
 export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now }: AgentEventToolOptions): Tool {
+  async function told(thread: Thread, event: AgentEvent): Promise<string> {
+    const answer = await tell(thread, event);
+    if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return hookAnswer(event.event, answer);
+    return hookAnswer(event.event, { ...answer, notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n") });
+  }
+
   async function answer(args: Record<string, unknown>, call: ToolCall): Promise<string> {
     const event = readEvent(args, call.thread, now());
     if (!event) return NOTHING;
@@ -41,15 +50,14 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
     const { cwd } = event.data;
     if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
     seen(thread);
-    if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
+    if (event.event !== "UserPromptSubmit" || !isLeads) return told(thread, event);
 
-    // How the last thing went has been read by now.
-    thread.shown.said = null;
+    personHasRead(thread.shown);
     const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
     if (used?.to === "person") return usedUp(used.say);
     thread.isPrompted = true;
     if (used) return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
-    return hookAnswer(event.event, await tell(thread, event));
+    return told(thread, event);
   }
   return {
     name: HOOK_TOOL,

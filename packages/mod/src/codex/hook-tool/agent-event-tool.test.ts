@@ -43,6 +43,16 @@ test("a prompt that goes on with something for the model gives it to the model a
   expect(told).toEqual([]);
 });
 
+test("a line a tool of the model's left for the person goes with that tool's own hook, once, beside what the app says", async () => {
+  const { run, threads } = hooks([], () => ({ context: "Sam changed login.ts." }));
+  threads.of("lead").toSay.push("Conflict resolved with Sam's agent · Login · low");
+  const of = (hook_event_name: string) => run("lead", { session_id: "lead", hook_event_name, cwd: "/repo" });
+  // Codex shows no line with this one.
+  expect(await of("PreToolUse")).toEqual({});
+  expect(await of("PostToolUse")).toEqual({ systemMessage: "Conflict resolved with Sam's agent · Login · low", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
+  expect(await of("PostToolUse")).not.toHaveProperty("systemMessage");
+});
+
 test("what a model tells its subagent is never taken for the person's: it picks nothing and confirms nothing", async () => {
   const step = vi.fn(() => ({ to: "person", say: "Changed." }) as const);
   const { told, run } = hooks([step]);

@@ -128,7 +128,8 @@ export function createEvents({ askApp, connected, answerMs, retryMs, log }: Even
       }).catch((): AgentAnswer => ({}));
       const answer = await Promise.race([answered, pause(event.event === "Interrupt" ? INTERRUPT_MS : answerMs).then((): AgentAnswer => ((isLate = true), {}))]);
       if (!carries(event) || !thread.owed.length) return answer;
-      const context = [...thread.owed.splice(0), ...(answer.context ? [answer.context] : [])].join("\n\n");
+      const owed = thread.owed.splice(0).map((o) => (typeof o === "string" ? o : (o.given(), o.text)));
+      const context = [...owed, ...(answer.context ? [answer.context] : [])].join("\n\n");
       return { ...answer, context };
     },
     stop() {
