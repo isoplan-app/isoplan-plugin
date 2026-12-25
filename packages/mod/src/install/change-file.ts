@@ -44,7 +44,7 @@ export async function changeFile(file: string, change: (text: string | null) => 
         if ((await readPersonsFile(file).catch(() => undefined)) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
       };
       await notALinkToNothing(file);
-      await notReadOnly(file);
+      if (now !== null) await notReadOnly(file);
       // A copy of nothing would only take the place of a good one.
       if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
       if (now === null) {
@@ -67,7 +67,7 @@ async function notALinkToNothing(file: string): Promise<void> {
   throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
 }
 
-/** Windows never has a read-only file replaced, however often it is tried. Elsewhere that is the folder's to say. */
+/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
 async function notReadOnly(file: string): Promise<void> {
   if (process.platform !== "win32") return;
   const mode = await fs.stat(file).then((stat) => stat.mode, () => null);

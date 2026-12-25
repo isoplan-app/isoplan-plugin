@@ -145,6 +145,13 @@ test("a read-only file is left, with no copy made of it, and changed once its pe
   expect([read(at), read(`${at}.before`)]).toEqual(["a!", "a"]);
 });
 
+test("a read-only file that is Isoplan's alone still goes", async () => {
+  const at = file("a");
+  fs.chmodSync(at, 0o444);
+  expect(await changeFile(at, () => null)).toBe(true);
+  expect(fs.existsSync(at)).toBe(false);
+});
+
 test("a link to a file that isn't there now is left, and never becomes a file of its own", async (t) => {
   const there = path.join(tempRoot(), "dotfiles", "config.toml");
   const link = path.join(tempRoot(), "config.toml");

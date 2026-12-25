@@ -21,6 +21,7 @@ import { changeFile, type KeptBeside } from "../../install/change-file.js";
 import { isThere } from "../../install/folder-gone.js";
 import { underInstallLock } from "../../install/install-lock.js";
 import { readPersonsFile } from "../../install/quiet-file.js";
+import { clearLeftCopies } from "../../install/whole-file.js";
 import { isNewEnough } from "../mcp/codex-client.js";
 import { codexHomesIn, readCodexFiles, recordCodexFiles, type CodexFiles } from "./files-record.js";
 import { footerIn, withFooter, withoutFooter } from "./footer-text.js";
@@ -154,6 +155,8 @@ export async function takeOwnPartsOut(claudeDir: string, home: string, { isBackS
         if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
       }
       await fs.rm(backupOf(file), { force: true });
+      // Only Isoplan writes that one, in the turn this has now.
+      await clearLeftCopies(backupOf(file), 0);
     };
     await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
       const without = withoutOurHooks(text);

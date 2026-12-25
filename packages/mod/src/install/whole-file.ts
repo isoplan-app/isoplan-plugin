@@ -84,14 +84,14 @@ async function moveOver(temp: string, target: string, before?: () => Promise<voi
 // Nobody takes this long to move one.
 const LEFT_MS = 60_000;
 
-/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
-export async function clearLeftCopies(file: string): Promise<void> {
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. With `olderThanMs` 0, for whoever knows that nobody writes one now, each of them. */
+export async function clearLeftCopies(file: string, olderThanMs = LEFT_MS): Promise<void> {
   const target = await targetOf(file);
   const start = `${path.basename(target)}.isoplan-`;
   for (const name of await fs.readdir(path.dirname(target)).catch(() => [] as string[])) {
     if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
     const left = path.join(path.dirname(target), name);
     const age = await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0);
-    if (age > LEFT_MS) await fs.rm(left, { force: true }).catch(() => {});
+    if (age >= olderThanMs) await fs.rm(left, { force: true }).catch(() => {});
   }
 }

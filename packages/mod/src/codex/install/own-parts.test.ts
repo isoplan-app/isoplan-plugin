@@ -300,6 +300,14 @@ test("a CODEX_HOME that was moved to another drive is recorded so as Codex opens
   expect(await known()).toEqual({ plugin: c.codex.setUp().plugin, codex: "0.180.0", isFooterSettled: true });
 });
 
+test("a copy left by an install that was stopped as it kept the file from before Isoplan goes with Isoplan's part, however new", async () => {
+  const c = await codexHere();
+  await c.putIn();
+  fs.writeFileSync(`${configPath(c.home)}.before-isoplan.isoplan-4242`, CONFIG);
+  await c.takeOut();
+  expect(c.beside()).toEqual(["config.toml", "hooks.json"]);
+});
+
 test("several sessions starting at once put one of each in", async () => {
   const c = await codexHere();
   const bundle = path.join(tempRoot(), "put-in.mjs");
