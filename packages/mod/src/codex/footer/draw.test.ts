@@ -72,6 +72,7 @@ test("no number is shown while typing one would do nothing, and none is offered 
   const cases: [string, ReturnType<typeof session>, RegExp][] = [
     ["hooks not known yet", session({ ...could, hooks: "unknown" }), /Handover from Sam  Cart rounding · app/],
     ["hooks not approved", session({ ...could, hooks: "not-approved" }), new RegExp(`^Isoplan  Handover from Sam: to take it, ${APPROVE}$`)],
+    ["only some hooks approved", session({ ...could, hooks: "partly-approved" }), new RegExp(`^Isoplan  Handover from Sam: to take it, ${APPROVE}$`)],
     ["the app isn't there", session({ ...could, app: "connecting" }), /Handover from Sam/],
     ["one is being taken", session({ ...could, doing: "Taking Sam's handover…" }), /^Isoplan  Taking Sam's handover…$/],
     ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it  \$isoplan:menu opens it$/],

@@ -97,7 +97,7 @@ Isoplan does in Codex what it does in Claude Code: your sessions and their subag
 
 Isoplan then shows under the prompt, and the session on the floor from its next message. A computer that is connected already, from Claude Code, needs no step 3. `$isoplan:connect` says which offices this computer is connected to and what is still missing, and `$isoplan:connect <link>` connects with a link from the floor where the browser can't open Isoplan.
 
-Until the hooks are approved, Isoplan can't act on what you type. After **Continue without trusting**, Codex asks again the next time it opens.
+Until the hooks are approved, Isoplan can't act on what you type. After **Continue without trusting**, Codex asks again the next time it opens. Let only some of them run and Isoplan gets only a part of the session, which it says under the prompt.
 
 ### Commands
 
@@ -136,7 +136,11 @@ In Codex's own folder (`~/.codex`, or `$CODEX_HOME`), only once this computer is
 | `hooks.json` | One entry for each of ten events, after any that are there: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostModelRequest`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt` and `PostCompact`. Each calls Isoplan's own MCP server; none runs a shell command. |
 | `config.toml` | `status_line_provider = { server = "isoplan", tool = "footer" }` under `[tui]`, which shows Isoplan under the prompt with Codex's model and folder. Only when no other is set: a footer of your own stays, and so does Codex's own once you choose it. `/statusline` changes it at any time. |
 
-Everything else in both files stays as it is, and each file as it was before Isoplan changed it is kept beside it, as `hooks.json.before-isoplan` and `config.toml.before-isoplan`, until Isoplan's part is taken out. Codex itself keeps the plugin under `plugins/cache/isoplan/` there, and names it in `config.toml`. With a Codex older than 0.178.0 Isoplan writes neither, and says so.
+Everything else in both files stays as it is, and each file as it was before Isoplan's part went in is kept beside it, as `hooks.json.before-isoplan` and `config.toml.before-isoplan`, until that part is taken out. Isoplan waits until no other program is writing the file, and looks once more right before it replaces it; there is no lock that every program knows, so on a Mac a change saved in that same instant can be lost. A file that is a link to one that isn't there now is left alone.
+
+If you keep hooks of your own in `config.toml`, Codex says **1 warning** each time it opens from then on: it finds hooks in both files, and would rather have them in one. Both run. Move yours to `hooks.json` and it goes.
+
+Codex itself keeps the plugin under `plugins/cache/isoplan/` there, and names it in `config.toml`. With a Codex older than 0.178.0 Isoplan writes neither, and says so.
 
 The computer's part is the one Claude Code's plugin uses, in `~/.claude/isoplan/` (`$CLAUDE_CONFIG_DIR/isoplan/` when that is set), on a computer with no Claude Code too: the app that reports your sessions (see [The runner](#the-runner)), the pairing, the `isoplan://` link handler and the login item. Codex's plugin never touches Claude Code's `settings.json`. In that folder it adds:
 
@@ -145,7 +149,9 @@ The computer's part is the one Claude Code's plugin uses, in `~/.claude/isoplan/
 - `codex-files.json`: what Isoplan put in Codex's two files, so that it takes out no more than that, and doesn't put a footer back that you took out;
 - `agent-sessions/codex/`: what Isoplan knows of each session, for `agentSessionKeepDays`, so nothing is lost when it starts again. It holds up to 200 letters and digits from the start of each prompt, to tell whether the name Codex gave the session is something you typed. These files never leave the computer.
 
-With both plugins on a computer there is still one app, one pairing and one connection to each office. Where their versions differ, the newer one's app runs.
+With both plugins on a computer there is still one app, one pairing and one connection to each office. Where their versions differ, the newer one's app runs. Only a plugin for Claude Code from before Codex doesn't know that, and puts its own app back each time a Claude Code session starts: Codex then says under the prompt that Isoplan in Claude Code needs updating.
+
+With more than one `$CODEX_HOME` on a computer each has Isoplan's plugin and part of its own, and they share the rest. Isoplan stays on the computer until the last of them, and Claude Code, no longer has the plugin.
 
 ### Updates in Codex
 
@@ -163,6 +169,10 @@ codex plugin remove isoplan@isoplan
 
 Codex takes out the plugin and leaves the hooks and the footer setting, so Isoplan takes those out itself, within a minute or two: its own entries only, with `codex.json`, `codex-files.json` and `agent-sessions/codex/`. Open Codex before that and it may say **Status line unavailable** or **Hook failed**. Where another tool's hooks come after Isoplan's in `hooks.json`, an empty `{ "hooks": [] }` stays in their place: Codex remembers your approval of a hook by its position, and would ask about theirs again.
 
+It is the Isoplan app on this computer that does this. If you quit it before you removed the plugin, open Isoplan again, log in to the computer again, or run `node ~/.claude/isoplan/wake.mjs --login`.
+
+Where `hooks.json` or `config.toml` can't be read, say because of a comment in `hooks.json`, Isoplan leaves its part in that file, takes the rest out and tries again a day later; `~/.claude/isoplan/uninstall.log` says which file it was.
+
 While Claude Code has the plugin, everything the two share stays, and this computer stays connected. With the last one gone the rest goes too, except the files you write (see [Disable or uninstall](#disable-or-uninstall)). It works the other way round as well: uninstall Claude Code's, and Codex's goes on.
 
 `codex plugin marketplace remove isoplan` takes the marketplace out of Codex.
@@ -172,6 +182,8 @@ While Claude Code has the plugin, everything the two share stays, and this compu
 - **Nothing happens when you press Connect Codex**: check `node --version`, then open Codex, wait a few seconds and press it again.
 - **Status line unavailable**: Codex couldn't start Isoplan, most often because it can't find Node.js. Install it, run `codex app-server daemon stop` in a terminal, so that Codex's background server sees the new `PATH`, and open Codex again.
 - **A command of Isoplan's only gets an answer from your agent**: something is still missing, which that answer names: a newer Codex, an office, or your approval of the hooks.
+- **Hook failed** several times with each prompt, and **Initializing status line…** under it: Isoplan's plugin is off for this project or this run alone (`plugins = false` or `enabled = false` in the project's `.codex/config.toml`, or `codex --disable plugins`), while its hooks, in Codex's own folder, are for every project. Codex has no way to tie a hook to its plugin. Leave the plugin on there, or turn it off for all of Codex.
+- **The Isoplan app on this computer doesn't answer**: it is there but stuck. Your agent goes on without it, and what it did reaches the office once the app answers. If it stays, quit Isoplan from its menu and open it again.
 - **Nothing under the prompt**: Isoplan's footer isn't the one in use. Pick it with `/statusline`.
 - Anything else: `~/.claude/isoplan/logs/codex.log` and `runner.log` beside it say what went wrong.
 
@@ -193,7 +205,7 @@ These keys of `packages/mod/config.json` are Codex's, and can be overridden in `
 | `codexMenuWaitSeconds` | 60 | The longest a menu waits for an office's answer. |
 | `codexConfirmCodeSeconds` | 120 | How long the code that confirms a settings change can be typed. |
 | `codexFirstPromptWaitSeconds` | 3 | With a footer of your own: how long a session's first prompt is held to see whether a handover waits for you. |
-| `codexPopupLookSeconds` | 4 | With a footer of your own, while a handover waits: how often Isoplan looks for a new session of yours to show it in. |
+| `codexPopupLookSeconds` | 4 | With a footer of your own, while a handover waits: how often Isoplan looks for a new session of yours to show it in. Where Codex's background server doesn't answer, ever less often, up to 64 times this. |
 
 ## Disable or uninstall
 

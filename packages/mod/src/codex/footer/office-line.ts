@@ -50,12 +50,12 @@ export function inTheWay(thread: Thread): Piece | null {
 function hooksPiece(thread: Thread): Piece | null {
   switch (thread.shown.hooks) {
     case "missing":
-    case "not-approved": {
+    case "not-approved":
+    case "partly-approved": {
       const [handover] = takeableHandovers(thread);
-      return must(handover ? `${fromText(handover)}: to take it, ${CODEX_WORDS.approveHooks}` : `almost ready: ${CODEX_WORDS.approveHooks}`);
+      const what = handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
+      return must(`${what} ${CODEX_WORDS.approveHooks}`);
     }
-    case "partly-approved":
-      return must(`doesn't get all of this session, as some of its hooks aren't approved: ${CODEX_WORDS.approveHooks}`);
     case "turned-off":
       return must("doesn't get all of this session, as a hook of its own is off: turn it on in /hooks");
     default:
