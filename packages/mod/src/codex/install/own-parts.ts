@@ -16,12 +16,13 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { otherAgents, recordAgent, setUpState, type AgentSetUp } from "../../install/agents-set-up.js";
+import { hasPlugin, otherAgents, recordAgent, setUpState, withItsDrive, type AgentSetUp } from "../../install/agents-set-up.js";
 import { changeFile, type KeptBeside } from "../../install/change-file.js";
+import { isThere } from "../../install/folder-gone.js";
 import { underInstallLock } from "../../install/install-lock.js";
 import { readPersonsFile } from "../../install/quiet-file.js";
 import { isNewEnough } from "../mcp/codex-client.js";
-import { readCodexFiles, recordCodexFiles, type CodexFiles } from "./files-record.js";
+import { codexHomesIn, readCodexFiles, recordCodexFiles, type CodexFiles } from "./files-record.js";
 import { footerIn, withFooter, withoutFooter } from "./footer-text.js";
 import { isBare, ourPlaces, withOurHooks, withoutOurHooks } from "./hooks-text.js";
 
@@ -62,21 +63,27 @@ async function mayHold(file: string, ours: RegExp): Promise<boolean> {
 const said = (err: unknown) => String((err as Error)?.message ?? err);
 
 /** Notes which Codex runs here, for whoever puts the parts in when none is open (src/connect). */
-export async function recordCodex(claudeDir: string, { home, plugin }: AgentSetUp, codex: string | null): Promise<void> {
+export async function recordCodex(claudeDir: string, setUp: AgentSetUp, codex: string | null): Promise<void> {
+  const { home, plugin } = setUp;
   const known = (await readCodexFiles(claudeDir))[home];
-  if (known?.plugin === plugin && known.codex === codex) return;
-  await underInstallLock(claudeDir, async () => recordCodexFiles(claudeDir, home, { ...((await readCodexFiles(claudeDir))[home] ?? {}), plugin, codex }));
+  if (known?.plugin === plugin && known.codex === codex && known.otherDrive === (await withItsDrive(claudeDir, setUp)).otherDrive) return;
+  await underInstallLock(claudeDir, async () => {
+    const { otherDrive: _, ...was } = (await readCodexFiles(claudeDir))[home] ?? {};
+    const { otherDrive } = await withItsDrive(claudeDir, setUp);
+    await recordCodexFiles(claudeDir, home, { ...was, plugin, codex, ...(otherDrive && { otherDrive }) });
+  });
 }
 
 /**
  * Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
- * connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off.
+ * connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
+ * whose folder isn't there now: made anew it would be one without the plugin.
  * A file that can't be changed is left as it is, and `problems` says what the person can do.
  */
 export async function putOwnPartsIn(claudeDir: string, setUp: AgentSetUp, { lookAgainMs = LOOK_AGAIN_MS } = {}): Promise<OwnPartsPut> {
   const { home } = setUp;
   const put: OwnPartsPut = { changes: [], problems: [], hasHooks: false, isNew: false };
-  const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && (await setUpState(setUp)) === "enabled";
+  const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && (await isThere(home)) === true && (await setUpState(setUp)) === "enabled";
   if (!(await mayBe())) return put;
 
   // Nearly always there is nothing to do, and then nobody waits for anybody.
@@ -162,8 +169,8 @@ export async function takeOwnPartsOut(claudeDir: string, home: string, { isBackS
       if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, { ...known, isFooterSettled: false, madeTuiTable: false });
       throw new Error(problems.join("; "));
     }
-    const { plugin, codex, isFooterSettled } = known ?? {};
-    const left: CodexFiles | null = isBackSoon && plugin ? { plugin, codex: codex ?? null, ...(isFooterSettled && !isFooterOurs && { isFooterSettled }) } : null;
+    const { plugin, otherDrive, codex, isFooterSettled } = known ?? {};
+    const left: CodexFiles | null = isBackSoon && plugin ? { plugin, ...(otherDrive && { otherDrive }), codex: codex ?? null, ...(isFooterSettled && !isFooterOurs && { isFooterSettled }) } : null;
     if (known) await recordCodexFiles(claudeDir, home, left);
     return changes;
   });
@@ -183,7 +190,7 @@ export const codexOwnParts =
   (claudeDir: string) =>
   async (setUp: AgentSetUp): Promise<string[]> => {
     const homes = new Set([setUp.home]);
-    for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) if ((await setUpState({ home, plugin })) === "uninstalled") homes.add(home);
+    for (const one of await codexHomesIn(claudeDir)) if (!(await hasPlugin(one))) homes.add(one.home);
     return takeOutOfEach(claudeDir, homes);
   };
 
@@ -200,7 +207,7 @@ const hasOwnParts = async (home: string) => {
 /** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
 export async function takeOutWhereOff(claudeDir: string): Promise<string[]> {
   const off: string[] = [];
-  for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) if ((await setUpState({ home, plugin })) === "disabled" && (await hasOwnParts(home))) off.push(home);
+  for (const one of await codexHomesIn(claudeDir)) if ((await setUpState(one)) === "disabled" && (await hasOwnParts(one.home))) off.push(one.home);
   return takeOutOfEach(claudeDir, off, { isBackSoon: true });
 }
 
@@ -213,11 +220,11 @@ export async function takeOutWhereOff(claudeDir: string): Promise<string[]> {
 export async function takeOutWhereGone(claudeDir: string, recheckMs = GONE_RECHECK_MS): Promise<string[]> {
   const look = async () => {
     const entry = (await otherAgents(claudeDir)).codex;
-    const homes = { ...(entry && { [entry.home]: entry.plugin }), ...Object.fromEntries(Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin }]) => [home, plugin])) };
+    const homes = new Map([...(entry ? [entry] : []), ...(await codexHomesIn(claudeDir))].map((one) => [one.home, one]));
     const has: AgentSetUp[] = [];
     const gone: string[] = [];
-    for (const [home, plugin] of Object.entries(homes)) if ((await setUpState({ home, plugin })) === "uninstalled") gone.push(home);
-      else has.push({ home, plugin });
+    for (const one of homes.values()) if (await hasPlugin(one)) has.push(one);
+      else gone.push(one.home);
     return has.length ? { entry, has, gone } : { entry, has, gone: [] };
   };
   const before = (await look()).gone;

@@ -13,7 +13,7 @@ import type { Source } from "@isoplan/protocol/session-id";
 import { agentWords } from "../agent-words.js";
 import { readRecordFile } from "../wake/record-file.js";
 import { wakeRecordIn, wakeRecordPath, wakeScriptPath, type WakeRecord } from "../wake/wake.js";
-import { recordAgent, setUpState, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
+import { hasPlugin, recordAgent, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
 import { underInstallLock } from "./install-lock.js";
 import { registerLinkHandler, type LinkHandler } from "./link-handler.js";
 import { registerLoginItem, startsAtLogin, unregisterLoginItem, type LoginItemPlace } from "./login-item.js";
@@ -118,7 +118,7 @@ export async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, l
  * still running after `waitMs`: the next start tries again.
  */
 export async function installMachinePart({ claudeDir, agent, setUp, root, waitMs = INSTALL_WAIT_MS, linkHandler, loginItem }: { claudeDir: string; agent: OtherAgent; setUp: AgentSetUp; root: string; waitMs?: number; linkHandler?: LinkHandlerPlace; loginItem?: LoginItemPlace }): Promise<string[]> {
-  if ((await setUpState(setUp)) === "uninstalled" || !(await waitForUninstall(claudeDir, waitMs))) return [];
+  if (!(await hasPlugin(setUp)) || !(await waitForUninstall(claudeDir, waitMs))) return [];
   return [
     ...(await putMachineFiles({ claudeDir, by: { agent, setUp }, runnerFrom: root, wakeSource: path.join(root, "dist", "wake.js"), waitMs })),
     ...(await clearFailedUninstall(claudeDir, agent)),

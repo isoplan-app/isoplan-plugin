@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { agentSessionsDir } from "../data-layer/agent-events/saved-state.js";
 import { writeCodexRecord } from "../runner/codex-record.js";
 import { agentsWithPluginOn, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
@@ -251,12 +251,50 @@ test("Codex's plugin counts as uninstalled only once its folder is known to be g
   expect(await setUpState(setUp)).toBe("enabled");
   c.codex.uninstall();
   expect(await setUpState(setUp)).toBe("uninstalled");
-  // Its whole config folder deleted, too, or the project that held it.
-  for (const home of [path.join(c.root, "none"), path.join(c.root, "shop", ".codex")]) expect(await setUpState({ home, plugin: path.join(home, "plugins") })).toBe("uninstalled");
-  // But not while it is on a drive that may only be away.
-  fs.symlinkSync(path.join(c.root, "drive"), path.join(c.root, "work"), "junction");
-  const away = path.join(c.root, "work", ".codex");
-  expect(await setUpState({ home: away, plugin: path.join(away, "plugins") })).toBe("enabled");
+  // Its config folder has the plugin's in it, so with the one there the other's drive is as well.
+  expect(await setUpState({ ...setUp, otherDrive: true })).toBe("uninstalled");
+  // A plugin elsewhere may be on a drive that is away, by its record or behind a link that leads nowhere.
+  expect(await setUpState({ home: c.codexHome, plugin: path.join(c.root, "checkout", "mod"), otherDrive: true })).toBe("enabled");
+  fs.rmSync(path.join(c.codexHome, "plugins"), { recursive: true });
+  fs.symlinkSync(path.join(c.root, "drive"), path.join(c.codexHome, "plugins"), "junction");
+  expect(await setUpState(setUp)).toBe("enabled");
   // A plugin loaded from a folder of the person's is that folder.
   expect(codexSetUp(c.codexHome, path.join(c.root, "checkout", "mod")).plugin).toBe(path.join(c.root, "checkout", "mod"));
+});
+
+test("a config folder of Codex's that isn't there any more may have been moved, and on another drive may be away; ~/.codex, where Codex always looks, was removed", async () => {
+  const c = computer();
+  const at = (home: string) => ({ home, plugin: path.join(home, "plugins", "cache", "isoplan", "isoplan") });
+  const shop = at(path.join(c.root, "shop", ".codex"));
+  expect(await setUpState(shop)).toBe("gone");
+  expect(await setUpState({ ...shop, otherDrive: true })).toBe("enabled");
+  vi.stubEnv("HOME", c.root);
+  vi.stubEnv("USERPROFILE", c.root);
+  try {
+    expect(await setUpState(at(path.join(c.root, ".codex")))).toBe("uninstalled");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("Codex's config folder is gone with its project: that takes nothing off the computer, and keeps nothing on it once Claude Code's plugin goes", async () => {
+  const c = await both();
+  fs.rmSync(c.codexHome, { recursive: true });
+  expect(await agentStates(c.paths)).toEqual({ "claude-code": "enabled", codex: "enabled" });
+  await c.inBackground();
+  expect(c.files()).toEqual(BOTH);
+  c.claude.uninstall();
+  await c.inBackground();
+  expect(c.files()).toEqual(["config.json"]);
+  expect(c.isRunning()).toBe(false);
+});
+
+test("on a drive that is away it keeps what the agents share, whatever has the drive's letter or folder now", async () => {
+  const c = await both();
+  c.write(path.join(c.isoplan, "agents-set-up.json"), JSON.stringify({ codex: { ...c.codex.setUp(), otherDrive: true } }));
+  fs.rmSync(c.codexHome, { recursive: true });
+  c.claude.uninstall();
+  await c.inBackground();
+  expect(c.files()).toEqual(BOTH);
+  expect(c.isRunning()).toBe(true);
 });

@@ -2,52 +2,38 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
-import { isGone } from "./folder-gone.js";
+import { isBehindDeadLink, isOnOtherDrive } from "./folder-gone.js";
 
 const folder = (...names: string[]) => {
   const at = path.join(...names);
   fs.mkdirSync(at, { recursive: true });
   return at;
 };
+// A junction: Windows lets everyone make one.
+const link = (at: string, to: string) => (fs.symlinkSync(to, at, "junction"), at);
 
-test("a folder is gone when it was removed, alone or with those that held it", async () => {
+test("a folder is on the drive that Isoplan's own is on, also through a link; one that isn't there can't be told", async () => {
   const root = tempRoot();
-  const projects = folder(root, "projects");
-  folder(projects, "another");
-  expect(await isGone(folder(projects, "shop", ".codex"))).toBe(false);
-  for (const removed of [path.join(projects, "shop", ".codex"), path.join(projects, "shop")]) {
-    fs.rmSync(removed, { recursive: true });
-    expect(await isGone(path.join(projects, "shop", ".codex"))).toBe(true);
-  }
+  const own = folder(root, "isoplan");
+  expect(await isOnOtherDrive(own, folder(root, "projects", "shop", ".codex"))).toBe(false);
+  expect(await isOnOtherDrive(own, path.join(link(path.join(root, "work"), path.join(root, "projects")), "shop"))).toBe(false);
+  expect(await isOnOtherDrive(own, path.join(root, "none"))).toBe(true);
 });
 
-test("one on a drive that isn't there now may only be away", async (t) => {
-  if (process.platform !== "win32") return t.skip();
-  const none = [..."ZYXWVUTSRQP"].map((letter) => `${letter}:\\`).find((drive) => !fs.existsSync(drive));
-  if (!none) return t.skip();
-  expect(await isGone(path.join(none, "work", ".codex"))).toBe(false);
+test("one on another drive is known to be", async (t) => {
+  const own = tempRoot();
+  const others = process.platform === "win32" ? [..."DEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => `${letter}:\\`) : ["/dev"];
+  const other = others.find((at) => fs.existsSync(at) && path.parse(own).root.toLowerCase() !== at.toLowerCase());
+  if (!other) return t.skip();
+  expect(await isOnOtherDrive(own, other)).toBe(true);
 });
 
-test("one behind a link that leads nowhere now may only be away", async () => {
+test("one behind a link that leads nowhere now may only be away; one that was removed isn't behind any", async () => {
   const root = tempRoot();
   const drive = folder(root, "drive");
-  // A junction: Windows lets everyone make one.
-  fs.symlinkSync(drive, path.join(root, "work"), "junction");
+  const work = link(path.join(root, "work"), drive);
+  expect(await isBehindDeadLink(path.join(work, "shop", ".codex"))).toBe(false);
   fs.rmSync(drive, { recursive: true });
-  expect(await isGone(path.join(root, "work", "shop", ".codex"))).toBe(false);
-});
-
-// Only a Mac has a /Volumes.
-test.skipIf(process.platform !== "darwin").each(["/Volumes/None of this name/shop/.codex", "/Volumes/None of this name"])("on a Mac, %s may be on a drive that is away", async (at) => {
-  expect(await isGone(at)).toBe(false);
-});
-
-test("on a Mac and on Linux, one that was in a folder with nothing in it now may be on a drive that is away", async () => {
-  const root = tempRoot();
-  const drive = folder(root, "drive");
-  const at = path.join(drive, "shop", ".codex");
-  expect(await isGone(at, "linux")).toBe(false);
-  expect(await isGone(at, "win32")).toBe(true);
-  fs.writeFileSync(path.join(drive, "notes.txt"), "");
-  expect(await isGone(at, "linux")).toBe(true);
+  for (const at of [work, path.join(work, "shop", ".codex")]) expect(await isBehindDeadLink(at)).toBe(true);
+  expect(await isBehindDeadLink(path.join(root, "projects", "shop", ".codex"))).toBe(false);
 });

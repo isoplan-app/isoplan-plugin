@@ -4,11 +4,12 @@ import path from "node:path";
 import { build } from "rolldown";
 import { expect, test } from "vitest";
 import { modDir, tempRoot } from "../../data-layer/fixture.js";
-import { agentStates, otherAgents } from "../../install/agents-set-up.js";
+import { agentStates, codexSetUp, otherAgents } from "../../install/agents-set-up.js";
 import { computer } from "../../install/two-agents-fixture.js";
 import { uninstallInBackground } from "../../install/uninstall.js";
+import { uninstallIfGone } from "../../runner/uninstalled-plugins.js";
 import { HOOK_ENTRIES } from "../hook-tool/hook-entries.js";
-import { codexFilesPath, readCodexFiles } from "./files-record.js";
+import { codexFilesPath, readCodexFiles, recordCodexFiles } from "./files-record.js";
 import { ourPlaces } from "./hooks-text.js";
 import { codexOwnParts, configPath, hooksPath, putOwnPartsIn, recordCodex, takeOutWhereGone, takeOutWhereOff } from "./own-parts.js";
 
@@ -254,6 +255,49 @@ test("codex plugin remove in one CODEX_HOME takes Isoplan out of its files alone
   await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
   await c.putIn();
   expect([c.hooks(), c.config()]).toEqual(first);
+});
+
+test("the only CODEX_HOME renamed with its project loses nothing, and is known by its new place as Codex opens there", async () => {
+  const c = await codexHere();
+  await c.codex.start("0.31.0");
+  await c.putIn();
+  c.write(path.join(c.isoplan, "pairing.json"), "{}");
+  const files = c.files();
+  const now = path.join(c.root, "shop-web");
+  fs.renameSync(c.home, now);
+  let started = 0;
+  expect(await uninstallIfGone(c.paths, () => started++)).toBe(false);
+  await uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ownParts: { codex: codexOwnParts(c.claudeDir) } });
+  expect([started, c.files()]).toEqual([0, files]);
+  // Nor does connecting an office, with no Codex open, make the old one anew: that would be one without the plugin.
+  expect(await putOwnPartsIn(c.claudeDir, c.codex.setUp(), { lookAgainMs: 0 })).toEqual({ changes: [], problems: [], hasHooks: false, isNew: false });
+  expect(fs.existsSync(c.home)).toBe(false);
+
+  const setUp = codexSetUp(now, path.join(now, "plugins", "cache", "isoplan", "isoplan", "0.31.0"));
+  await recordCodex(c.claudeDir, setUp, "0.180.0");
+  expect((await putOwnPartsIn(c.claudeDir, setUp, { lookAgainMs: 0 })).changes).toEqual([]);
+  await takeOutWhereGone(c.claudeDir, 0);
+  expect(Object.keys(await readCodexFiles(c.claudeDir))).toEqual([now]);
+  expect((await otherAgents(c.claudeDir)).codex).toEqual(setUp);
+  // Its project deleted, it keeps nothing here once another folder's Codex is known to have no plugin any more.
+  c.codex.install("0.31.0");
+  await c.codex.start("0.31.0");
+  await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
+  fs.rmSync(now, { recursive: true });
+  c.codex.uninstall();
+  expect(await uninstallIfGone(c.paths, () => started++)).toBe(true);
+  await uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ownParts: { codex: codexOwnParts(c.claudeDir) } });
+  expect(c.files()).toBeNull();
+});
+
+test("a CODEX_HOME that was moved to another drive is recorded so as Codex opens", async () => {
+  const c = await codexHere();
+  const known = async () => (await readCodexFiles(c.claudeDir))[c.home]!;
+  expect((await known()).otherDrive).toBeUndefined();
+  await recordCodexFiles(c.claudeDir, c.home, { ...(await known()), isFooterSettled: true, otherDrive: true });
+  // And back again.
+  await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
+  expect(await known()).toEqual({ plugin: c.codex.setUp().plugin, codex: "0.180.0", isFooterSettled: true });
 });
 
 test("several sessions starting at once put one of each in", async () => {
