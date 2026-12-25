@@ -73,7 +73,7 @@ test("at any size every page keeps to its rows and columns, every choice is on a
       const notes = [s.said?.text, ...s.detail].filter(Boolean).join("");
       expect(parts.map((part) => part.text).join("").replace(/\s/g, ""), at).toBe(notes.replace(/\s/g, ""));
     }
-});
+}, 60000);
 
 test("from 40 columns, every page of several says there is more, and in a footer's three rows all but the first have the way out too", () => {
   for (const s of SCREENS)

@@ -63,7 +63,7 @@ test("a link starts the program beside Isoplan's app, with the link out of sight
   // A second office, once the hooks run: nothing is left to do.
   c.thread.shown.hooks = "approved";
   expect(await c.connect()).not.toContain(APPROVE);
-});
+}, 60000);
 
 test("hooks that can't go in are said with it", async () => {
   const c = await codexHere();

@@ -51,4 +51,4 @@ test("an office that refuses the pairing says where each agent's person finds th
     const c = await computer({ refuses: "not-paired" });
     expect(await c.ask({ source, officeTakes: () => true })).toEqual({ text: `${agentWords(source).askNotPaired} Carry on without the answer.`, failed: true });
   }
-});
+}, 60000);

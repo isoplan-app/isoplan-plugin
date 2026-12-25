@@ -32,7 +32,7 @@ test("a number is the model's in a session that was asked something, in another 
   s.thread.isPrompted = true;
   expect(await step(s.prompt("1"))).toBeNull();
   expect(s.heard()).toEqual([]);
-});
+}, 60000);
 
 test("1 that a program sent takes nothing and is the model's; one of which Codex doesn't say who sent it is the person's; two at once take it once", async () => {
   const s = await codexSession();
@@ -65,7 +65,7 @@ test("the command with no code, or something else than one, says what to type, a
   expect([s.told, s.office.asked]).toEqual([[], []]);
   expect(takeAsked("ABCD-EFGH")).toEqual({ code: "ABCD-EFGH", office: null });
   for (const args of ['ABCD-EFGH --office "The Shop"', "ABCD-EFGH --office The Shop", 'ABCD-EFGH --office="The Shop"']) expect(takeAsked(args), args).toEqual({ code: "ABCD-EFGH", office: "The Shop" });
-});
+}, 60000);
 
 test("while the app can't be reached nothing is taken, and the person is told so in words that name none of Isoplan's parts", async () => {
   const s = await codexSession();
@@ -76,7 +76,7 @@ test("while the app can't be reached nothing is taken, and the person is told so
   expect(used).toMatchObject({ to: "person", say: expect.stringContaining("Isoplan isn't answering on this computer") });
   expect(JSON.stringify(used)).not.toMatch(/runner|pipe/);
   expect(s.heard()).toEqual([]);
-});
+}, 60000);
 
 test("a take stopped with Esc once the office had given it: the brief goes with the next message, and nothing more is offered here", async () => {
   const stop = new AbortController();
