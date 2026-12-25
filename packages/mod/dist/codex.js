@@ -15906,7 +15906,8 @@ function takePieces(thread) {
 				type: "link",
 				props: { href: link },
 				children: [together(SUMMARY_LABEL)]
-			}]
+			}],
+			isMust: true
 		}] : []
 	];
 }
