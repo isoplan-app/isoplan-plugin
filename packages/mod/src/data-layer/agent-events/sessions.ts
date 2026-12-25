@@ -16,7 +16,7 @@ import { isSessionName, savedStates } from "./saved-state.js";
 import { leadWorking, sessionFacts, viewMs } from "./session-facts.js";
 import { leadOf, newSession, type NotesState, type SessionState } from "./session-state.js";
 import { forgetOutOfView, takeEvent } from "./take-event.js";
-import { nameSeen, promptsMissed } from "./title.js";
+import { nameSeen } from "./title.js";
 
 export interface AgentSessionsIo extends WorkspaceIo {
   claudeDir: string;
@@ -60,6 +60,8 @@ export interface AgentSessions {
   state(session: string): Readonly<SessionState> | null;
   /** What the runner needs of the session's lead before it forks it; null while its folder isn't known. */
   lead(session: string): Promise<Lead | null>;
+  /** The model the session's lead last worked with; null while it isn't known. */
+  model(session: string): string | null;
   /** The files the session's lead changed, absolute, newest first: a handover is made from the checkout they are in (handoff/worked-in.ts). */
   editedFiles(session: string): string[];
   /** Whether a prompt has gone to the model; true unless it is known that none has. */
@@ -98,9 +100,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
     async load() {
       const { agentSessionKeepDays } = await loadConfig();
       for (const state of await saved.load(agentSessionKeepDays, Date.now())) {
-        if (states.has(state.id)) continue;
-        promptsMissed(state);
-        states.set(state.id, state);
+        if (!states.has(state.id)) states.set(state.id, state);
       }
     },
     async take(event, { goesOn = false } = {}) {
@@ -154,6 +154,10 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       if (!state?.folder) return null;
       const lead = leadOf(state);
       return { cwd: state.folder, working: leadWorking(state, Date.now(), config), compacted: lead.compacted, context: lead.tokens?.context ?? 0, lastActive: lead.lastAt };
+    },
+    model(session) {
+      const state = states.get(session);
+      return (state && leadOf(state).tokens?.model) ?? null;
     },
     editedFiles: (session) => [...(states.get(session)?.edited ?? [])].reverse(),
     hasTurns(session) {

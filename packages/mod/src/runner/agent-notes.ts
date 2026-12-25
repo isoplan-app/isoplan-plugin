@@ -12,8 +12,10 @@
 //   prompt, and the note follows as it comes back. The prompt coming back is the only sign it went in;
 //   that it could be queued says nothing.
 //
-// It queues only for a session that is open on a screen now, or the sentence would wait in the agent
-// and start a turn the next time the session is opened. After the person stops a turn it waits for them.
+// It queues only for a session that is open on a screen now: in one that was just closed the sentence
+// would start a turn that nobody sees, or wait in the agent and start one the next time the session is
+// opened. Only a footer read since the note came, and since the turn ended, shows that it is, so an idle
+// session is looked at as its footer is read. After the person stops a turn it waits for them.
 // A turn whose end was never told, since its last model call failed or its Stop was lost, is over once the
 // lead shows as idle, unless the footer says that it goes on.
 // A note is asked for once: one the agent was held for isn't queued for too.
@@ -49,7 +51,7 @@ export interface AgentNotes {
   answer(event: AgentEvent): Promise<AgentAnswerToGive>;
   /** The notes waiting for `agent`, for a tool of Isoplan's that it asks for them with. */
   take(session: string, agent: string): TakenNotes;
-  /** The session's lead has ended its turn, or has something new to be told: queued for, if it may be. */
+  /** The session's footer has been read: what waits for its lead is queued for, if it may be. */
   wake(session: string): Promise<void>;
 }
 
@@ -91,9 +93,9 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, now = D
     const isAsked = waitingFor(session, session).filter((n) => n.asked === null && !notQueued.has(n.id));
     if (!state || !isAsked.length || queueing.has(session)) return;
     const { turn } = leadOf(state);
-    const seenAt = Math.max(state.lastAt, sessions.footerAt(session) ?? 0);
+    const seenAt = sessions.footerAt(session);
     const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop";
-    if (!isOver || now() - seenAt > limits.footerFreshSeconds * 1000) return;
+    if (!isOver || seenAt === null || seenAt <= Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) || now() - seenAt > limits.footerFreshSeconds * 1000) return;
     queueing.add(session);
     try {
       const { line } = isAsked[0]!;
@@ -115,7 +117,6 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, now = D
       const { waiting, queued } = sessions.notes(session);
       if (waiting.some((n) => n.agent === agent && n.text === text)) return;
       await sessions.keepNotes(session, { waiting: [...waiting, { id: randomUUID(), agent, line, text, at: now(), asked: null }], queued });
-      if (agent === session) await wake(session);
     },
     async answer(event) {
       const { session, thread } = event;

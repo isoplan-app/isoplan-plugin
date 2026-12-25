@@ -4,7 +4,8 @@
 // office's other lines for the session's footer.
 //
 // A session's report outlives its connection, since its agent's MCP server starts again under it: a
-// new connection is given each office's last status line, which the report won't say again.
+// new connection is given each office's last status line, which the report won't say again. One that
+// isn't reported yet is told of the offices from here (offices-before-first-prompt.ts).
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,6 +14,8 @@ import { parseSessionId, type Source } from "@isoplan/protocol/session-id";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
 import { officesOf, type Config } from "../data-layer/config.js";
+import { machineHomeIo } from "../data-layer/home.js";
+import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
 import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, StatusLine } from "../lines.js";
@@ -21,6 +24,7 @@ import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
+import { officesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
 import type { PairLinks } from "./pair-links.js";
 import { fill } from "./prompts.js";
 import type { Reporting } from "./reporting.js";
@@ -114,7 +118,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           by: "hooks",
           appDir: o.appDir,
           env: connection(sessionId)?.env,
-          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source) },
+          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source), isOnScreen: () => sessions.footerAt(sessionId) !== null },
           // Its connection says that the agent has the plugin on.
           isOff: async () => false,
           emit(line) {
@@ -139,6 +143,16 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
   });
   sessions.onChange(reporting.rehook);
+
+  const tellOffices = async (session: string, to: Hooked) => {
+    const { shared } = o;
+    if (!shared) return;
+    const now = await config();
+    const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
+    const lines = await officesBeforeFirstPrompt({ source, cwd: to.cwd, config: now, approved: (office) => shared(office, now)?.approved ?? null, takes: o.officeTakes, io });
+    // A report that has begun meanwhile says it itself, and later.
+    if (connection(session) === to && !statuses.has(session)) for (const line of lines) to.send(line);
+  };
   const has = (session: string) => connected.has(session) || sessions.state(session) !== null;
 
   return {
@@ -149,8 +163,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (settled) connection(event.session)?.send({ type: "conflict-settled", report: settled });
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
-      const endsTurn = event.event === "Stop" && event.thread === event.session;
-      if (endsTurn && !answer.hold) void notes.wake(event.session).catch((err: Error) => log(`couldn't wake session ${event.session}: ${err.message}`));
       if (!answer.hold) return answer;
       return {
         ...answer,
@@ -163,7 +175,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
     async footer({ session, name, contextWindow, used, ready, at }) {
       await sessions.footer(session, { name, contextWindow, used, ready, at: Math.min(at, Date.now()) });
-      // One left waiting while Isoplan's app wasn't running, or while the session wasn't on a screen.
       if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
       return {};
     },
@@ -184,7 +195,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (now) connected.add(session);
       if (!has(session)) return false;
       reporting.rehook(session);
-      for (const line of statuses.get(session)?.values() ?? []) now?.send(line);
+      const last = statuses.get(session);
+      for (const line of last?.values() ?? []) now?.send(line);
+      if (now && !last) void tellOffices(session, now).catch((err: Error) => log(`couldn't tell session ${session} which offices take it: ${err.message}`));
       return true;
     },
   };

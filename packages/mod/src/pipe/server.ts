@@ -135,7 +135,10 @@ export interface PipeServer {
 }
 
 const SESSION = /^[\w-]{1,200}$/;
-const NOT_CONNECTED = "The earlier session can't be asked from here: this session isn't connected to Isoplan's runner. Carry on without the answer.";
+/** What a session that isn't registered is told, in the words of the agent that asks for it. */
+const runnerFor = (request: { source?: Source }) => agentWords(request.source ?? "claude-code").runner;
+const cantBeAsked = (request: PipeAsk) => `The earlier session can't be asked from here: this session isn't connected to ${runnerFor(request)}. Carry on without the answer.`;
+export const notConnectedYetText = (source: Source) => `This session isn't connected to ${agentWords(source).runner} yet: try again in a moment.`;
 
 /** Of two hooks modules for one session, the one that keeps it: a newer version's, then the later window's. */
 export function keeps(a: Pick<Hooked, "version" | "since">, b: Pick<Hooked, "version" | "since">): boolean {
@@ -151,18 +154,20 @@ function compareVersions(a: string, b: string): number {
 }
 
 const isSource = (source: unknown): source is Source => (SOURCES as readonly unknown[]).includes(source);
+/** Claude Code's scripts name no source. */
+const isMaybeSource = (source: unknown): source is Source | undefined => source === undefined || isSource(source);
 
 const isHello = (m: Partial<PipeHello>): m is PipeHello =>
-  m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && (m.source === undefined || isSource(m.source)) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
+  m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && isMaybeSource(m.source) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 
 const isNotices = (m: Partial<PipeNotices>): m is PipeNotices => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 
-const isTake = (m: Partial<PipeTake>): m is PipeTake => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
+const isTake = (m: Partial<PipeTake>): m is PipeTake => m.type === "take" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 
-const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
+const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 
 const isRemindLater = (m: Partial<PipeRemindLater>): m is PipeRemindLater =>
-  m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
+  m.type === "remind-later" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
 
 const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChange =>
   m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
@@ -172,7 +177,7 @@ export const KEYS_ONLY_TEXT = CLAUDE_CODE_WORDS.settingsByThePersonAlone;
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
-const isAsk = (m: Partial<PipeAsk>): m is PipeAsk => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+const isAsk = (m: Partial<PipeAsk>): m is PipeAsk => m.type === "ask" && isMaybeSource(m.source) && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 
 const isStartSession = (m: Partial<PipeStartSession>): m is PipeStartSession =>
   m.type === "start-session" &&
@@ -319,7 +324,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     const hooked = registered.get(request.session);
     const told: Told = hooked
       ? await o.ask({ ...request, cwd: hooked.cwd }).catch((err: unknown) => ({ text: `The earlier session couldn't be asked: ${String((err as Error)?.message ?? err)}. Carry on without the answer.`, failed: true as const }))
-      : { text: NOT_CONNECTED, failed: true };
+      : { text: cantBeAsked(request), failed: true };
     writeLine(socket, { type: "answer", ...told });
     socket.end();
   };
@@ -371,7 +376,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     o.log(`the band of ${request.session} asks to take the handover ${request.code}`);
     const told: Told = registered.has(request.session)
       ? await run(request.session, request.code).catch((err: unknown) => ({ text: `The handover couldn't be taken: ${String((err as Error)?.message ?? err)}`, failed: true as const }))
-      : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+      : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`take of ${request.code} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
@@ -379,14 +384,14 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
 
   const reject = (socket: Socket, request: PipeReject, run: NonNullable<PipeServerOptions["reject"]>) => {
     o.log(`the band of ${request.session} asks to reject the handover ${request.id}`);
-    const told: Told = registered.has(request.session) ? run(request.id) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    const told: Told = registered.has(request.session) ? run(request.id) : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`reject of ${request.id} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };
 
   const remindLater = (socket: Socket, request: PipeRemindLater, run: NonNullable<PipeServerOptions["remindLater"]>) => {
-    const told: Told = registered.has(request.session) ? run(request.ids, request.until) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    const told: Told = registered.has(request.session) ? run(request.ids, request.until) : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`remind-later of ${request.ids.join(", ")} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();

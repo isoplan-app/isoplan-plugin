@@ -109,3 +109,52 @@ test("with no branch and no name of its own, the session has no title", async ()
   await named(store, PROMPT);
   expect(await title(store)).toEqual([null, "branch"]);
 });
+
+test("a first prompt whose event was lost, with Isoplan's app running all along, isn't the title, in a next prompt's turn either", async () => {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  await takeAll(store, [s.start()]);
+  const lost = s.prompt("Refund Jane Doe");
+  await takeAll(store, [s.prompt("and the tests")]);
+  await named(store, "Refund Jane Doe");
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+  expect(JSON.stringify(await store.facts("s1"))).not.toMatch(/Jane/);
+  await named(store, "Customer refund");
+  expect(await title(store)).toEqual(["Customer refund", "source"]);
+  // Told after all: still a prompt, and what is a title stays one.
+  await takeAll(store, [lost]);
+  expect(await title(store)).toEqual(["Customer refund", "source"]);
+});
+
+test("a title Codex wrote before its footer was first read is used at once where the first prompt is known, and waits for a change where it isn't", async () => {
+  const known = (await prompted()).store;
+  await named(known, "Voucher cart total");
+  expect(await title(known)).toEqual(["Voucher cart total", "source"]);
+
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  // Its start was never told.
+  await takeAll(store, [s.prompt("and the tests")]);
+  await named(store, "Voucher cart total");
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+});
+
+test("a fork named by its own first prompt, as Codex could write no title, isn't titled by it when that prompt never reached Isoplan", async () => {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  await named(store, "Voucher cart total");
+  await takeAll(store, [s.start("fork")]);
+  s.prompt("Refund Jane Doe");
+  await takeAll(store, [s.prompt("and the tests")]);
+  await named(store, "Refund Jane Doe");
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+});
+
+test("a name that is cut off is a prompt, whatever came before it, and a session that is shown with no name for a moment keeps its title", async () => {
+  const { store } = await prompted("Please fix the cart total");
+  await named(store, "Refund Jane Doe for the order of the ninth of December, which…");
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+  await named(store, "Voucher cart total");
+  await named(store, null);
+  expect(await title(store)).toEqual(["Voucher cart total", "source"]);
+});

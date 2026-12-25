@@ -60,12 +60,12 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // that was killed part way (link-handler.lock, login-item.lock) and an install's (install.lock), the launchers and tasks of starts
 // outside the floor (starts/), owner messages waiting for their session (messages/), GitHub repos'
 // current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/),
-// the mark that the headless commands were introduced (introduced.json), what the other coding agents'
+// the marks that each agent's headless commands were introduced (introduced*.json), what the other coding agents'
 // hooks told of their sessions (agent-sessions/), and where Codex is (codex.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json", "agent-sessions", "codex.json"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
-const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json"];
+const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json", "introduced-codex.json"];
 
 /** What an agent other than Claude Code has in its own files, taken out: says what it changed. */
 export type OwnParts = Partial<Record<OtherAgent, (setUp: AgentSetUp) => Promise<string[]>>>;

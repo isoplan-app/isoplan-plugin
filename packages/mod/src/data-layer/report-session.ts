@@ -618,9 +618,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         if (line.type === "status") {
           run.connected = line.state === "connected";
           // The first session ever connected on this computer introduces the headless commands, once (introduced.ts).
-          if (run.connected && hasModule && !introduceAsked) {
+          if (run.connected && hooked && !introduceAsked && (o.source?.isOnScreen() ?? true)) {
             introduceAsked = true;
-            c.watch(introduceOnce(introducedPath(claudeDir)).then((first) => first && emit({ type: "introduce" })));
+            c.watch(introduceOnce(introducedPath(claudeDir, o.source?.source)).then((first) => first && emit({ type: "introduce" })));
           }
           downSince = runs.some((r) => r.connected) ? null : (downSince ?? Date.now());
           // A link that drops has the list of repos the office takes read again, in case that is why.

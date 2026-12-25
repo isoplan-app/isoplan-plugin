@@ -258,7 +258,8 @@ export interface ConnectionLine {
 
 /**
  * The first session this person's Claude Code reports to an office (data-layer/introduced.ts): its
- * status line says once how to hand work over and change the office's settings from a session.
+ * status line says once how to hand work over and change the office's settings from a session. The
+ * first of another coding agent's is told so too, for its footer.
  */
 export interface IntroduceLine {
   type: "introduce";

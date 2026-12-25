@@ -27,6 +27,12 @@ function notesOn(store: Store, { stored = true } = {}) {
     queued,
     /** Sets the clock to `ms`. */
     at: (ms: number) => void (now = ms),
+    /** The session's footer is read, a second later. */
+    async shows(ready?: boolean) {
+      now += 1000;
+      await store.sessions.footer("s1", { name: null, contextWindow: 1, used: true, ...(ready === undefined ? {} : { ready }), at: now });
+      await notes.wake("s1");
+    },
     /** The event's answer, with whether it was written. */
     async said(event: AgentEvent, written = true) {
       now = event.at;
@@ -79,90 +85,94 @@ test("the office saying the same again while the note waits doesn't tell the age
 });
 
 test("a turn that would end with a note waiting goes on once, with the one plain sentence; the note follows with the next tool result", async () => {
-  const { store, notes, said, queued, lead } = await editing();
+  const { store, notes, said, shows, queued, lead } = await editing();
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
   expect(await said(lead.stop())).toEqual({ hold: LINE });
   expect(isAtWork(store)).toBe(true);
   expect(await said(lead.done())).toEqual({ context: NOTE });
   expect(await said(lead.stop("Done.", true))).toEqual(NOTHING);
   expect(isAtWork(store)).toBe(false);
-  await notes.wake("s1");
+  await shows();
   expect(queued).toEqual([]);
 });
 
 test("an agent held once that didn't look isn't held or started again: it has the note with the person's next prompt", async () => {
-  const { notes, said, queued, lead } = await editing();
+  const { notes, said, shows, queued, lead } = await editing();
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
   await said(lead.stop());
   expect(await said(lead.stop("Done.", true))).toEqual(NOTHING);
-  await notes.wake("s1");
+  await shows();
   expect(queued).toEqual([]);
   expect(await said(lead.prompt("And the total"))).toEqual({ context: NOTE });
   expect(await said(lead.stop())).toEqual(NOTHING);
 });
 
 test("a hold that didn't get there didn't happen: the note is still to be told", async () => {
-  const { notes, said, queued, lead } = await editing();
+  const { notes, said, shows, queued, lead } = await editing();
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
   await said(lead.stop(), false);
   await said(lead.stop("Done.", true));
-  await notes.wake("s1");
+  await shows();
   expect(queued).toEqual([LINE]);
 });
 
 test("an idle session on a screen is started with the sentence alone, once, and has the note as it comes back", async () => {
-  const { notes, said, queued, lead } = await editing();
+  const { notes, said, shows, queued, lead } = await editing();
   await said(lead.stop());
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
-  await notes.wake("s1");
+  await shows();
+  await shows();
   expect(queued).toEqual([LINE]);
   expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
   expect(await said(lead.done())).toEqual(NOTHING);
 });
 
 test("a queued sentence that comes back after the note was given is told that nothing is left", async () => {
-  const { notes, said, lead } = await editing();
+  const { notes, said, shows, lead } = await editing();
   await said(lead.stop());
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  await shows();
   expect(await said(lead.prompt("And the total"))).toEqual({ context: NOTE });
   expect(await said(lead.prompt(LINE))).toEqual({ context: LATE });
   // Typed by the person, it is a prompt like any other.
   expect(await said(lead.prompt(LINE))).toEqual(NOTHING);
 });
 
-test("after the person stops a turn, or while the session isn't on a screen, nothing is started: the note waits for the next prompt", async () => {
-  const { store, notes, said, queued, at, lead } = await editing();
+test("after the person stops a turn, or until the session is seen on a screen again, nothing is started: the note waits for the next prompt", async () => {
+  const { notes, said, shows, queued, at, lead } = await editing();
   await said(lead.interrupt());
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  await shows();
   expect(queued).toEqual([]);
   expect(await said(lead.prompt("Go on"))).toEqual({ context: NOTE });
 
   await said(lead.stop());
-  at(lead.now() + 6000);
+  await shows();
+  // Its window may have been closed in the moment since.
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
-  expect(queued).toEqual([]);
-  // It is on a screen again.
-  await store.sessions.footer("s1", { name: null, contextWindow: null, used: true, at: lead.now() + 6000 });
+  at(lead.now() + 1500);
   await notes.wake("s1");
+  expect(queued).toEqual([]);
+  await shows();
   expect(queued).toEqual([LINE]);
 });
 
 test("a subagent's note never starts the session or holds its lead, and a subagent isn't held", async () => {
-  const { notes, said, queued, lead, sub } = await editing();
+  const { notes, said, shows, queued, lead, sub } = await editing();
   await notes.add("s1", "t2", { line: LINE, text: NOTE });
   expect(await said(sub.event("SubagentStop", { agent_id: "t2", agent_type: "default", agent_transcript_path: null, stop_hook_active: false, last_assistant_message: "Done." }))).toEqual(NOTHING);
   expect(await said(lead.stop())).toEqual(NOTHING);
-  await notes.wake("s1");
+  await shows();
   expect(queued).toEqual([]);
 });
 
 test("one that couldn't be queued isn't tried again and again, and stays for the next turn", async () => {
   const { store, lead } = await editing();
-  const { notes, said, queued } = notesOn(store, { stored: false });
+  const { notes, said, shows, queued } = notesOn(store, { stored: false });
   await said(lead.stop());
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
-  await notes.wake("s1");
-  await notes.wake("s1");
+  await shows();
+  await shows();
   expect(queued).toEqual([LINE]);
   expect(await said(lead.prompt("And the total"))).toEqual({ context: NOTE });
 });

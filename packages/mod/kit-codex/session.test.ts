@@ -55,7 +55,7 @@ test("a turn the person stops is over for the office too, and a session started 
   await codex.type("/new");
   await codex.until(/Where should the new conversation run/);
   await codex.press(KEYS.enter);
-  await codex.until(/Isoplan\s+ready/);
+  await codex.until(/Isoplan\s+Acme ready/);
   await codex.type("hello");
   await expect.poll(() => statuses().length, { timeout: 30_000 }).toBe(2);
 
@@ -88,4 +88,13 @@ test("a subagent's edit is counted as its own, in its lead's session, and a note
     if (all.includes(NOTE)) expect(all).not.toContain("RUN:lead");
   }
   await codex.until(/Done\./, { ms: 60_000 });
+});
+
+test("a session just opened names the office it will show in, and the office hears nothing of it until the first prompt", async () => {
+  const kit = await codexKit({}, {});
+  const codex = await kit.open();
+  await codex.until(/Isoplan\s+Acme ready/);
+  expect(kit.office.agents().size).toBe(0);
+  await codex.type("hello");
+  await codex.until(/Isoplan\s+Acme ✓/);
 });

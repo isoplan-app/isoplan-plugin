@@ -91,6 +91,7 @@ import { pairingEntry, pairingPath, pairingWriteLockPath, readPairing } from "..
 import { commandPairing } from "../repos/repos.js";
 import { changeAt } from "../settings/office.js";
 import { HOLD_OFF_MS, alive, holdOff, refreshLock, releaseLock, takeLock } from "../wake/lock.js";
+import { answererBySource } from "./answerer-by-source.js";
 import { askOnOfficeSave } from "./approved-list-cue.js";
 import { openLedger } from "./caps.js";
 import { createClaudeAnswerer, forkEnv, killPid } from "./claude.js";
@@ -126,9 +127,11 @@ import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type 
 import { watchSessions } from "./reporting.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
 import { createAgentSessionsHere } from "./agent-sessions.js";
+import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
+import { createCodexTakeDelivery } from "./codex-take-delivery.js";
 import { joinReporting } from "./joined-reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
@@ -165,7 +168,7 @@ import { createJobsStartedByHand, type JobsStartedByHand } from "./jobs-started-
 import { createMakeAnEmployee } from "./make-an-employee.js";
 import { createEmployeeCreationSuggestions, employeeDoesIt, type EmployeeCreationSuggestions } from "./employee-creation-suggestions.js";
 import { bindWhatEmployeesLearned, whatWasLearnedOfExpertsAndEmployees } from "./what-was-learned-of-employees.js";
-import { createPipeServer, type Hooked } from "../pipe/server.js";
+import { createPipeServer, notConnectedYetText, type Hooked } from "../pipe/server.js";
 import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
 import { startPlaces, startWhere, tidyStarts } from "./start-where.js";
@@ -297,7 +300,17 @@ async function worker(): Promise<number> {
     }
   };
   // Each office's pairing and list of repos, one of each for the machine (shared-offices.ts).
-  const shared = createSharedOffices({ claudeDir, account, emitFor, onEmail: (server, email) => status.email(server, email), log });
+  const shared = createSharedOffices({
+    claudeDir,
+    account,
+    emitFor,
+    onEmail: (server, email) => status.email(server, email),
+    shownIn: (server) => {
+      const waiting = pairLinks.waitingFor(server);
+      return agentWords(waiting.length && waiting.every((session) => codex.has(session)) ? "codex" : "claude-code").name;
+    },
+    log,
+  });
   for (const office of answering) shared(office, first);
   // Every session on the machine is reported from here (reporting.ts), started first, so a runner
   // started again has them on the floor again soon: those of hooks modules once they say hello, the
@@ -339,6 +352,7 @@ async function worker(): Promise<number> {
   const codexSessions = createAgentSessions("codex", { ...io, claudeDir, windows: process.platform === "win32", log }, config);
   await codexSessions.load().catch((err: Error) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
   let codexConnection = (_session: string): Hooked | null => null;
+  const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
   const codex = createAgentSessionsHere({
     source: "codex",
     sessions: codexSessions,
@@ -347,7 +361,11 @@ async function worker(): Promise<number> {
     config,
     hooked: (session) => codexConnection(session),
     officeTakes: sourcesOfficesTake.takes,
-    queue: createCodexQueue({ codex: () => readCodexRecord(claudeDir), log }),
+    queue: async (session, line) => {
+      const why = await queueInCodex(session, line);
+      if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
+      return !why;
+    },
     shared,
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
@@ -385,6 +403,7 @@ async function worker(): Promise<number> {
       if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
       return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
     },
+    deliveries: { codex: createCodexTakeDelivery({ sessions: codexSessions, config, queue: queueInCodex }) },
     log,
   });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
@@ -427,7 +446,7 @@ async function worker(): Promise<number> {
     // The band's Take it (isoplan-app#469): as Accept on the handover's page.
     take: async (session, code) => {
       const r = await takeInSession(session, code);
-      return "problem" in r ? { text: r.problem, failed: true } : "notHere" in r ? { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true } : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
+      return "problem" in r ? { text: r.problem, failed: true } : "notHere" in r ? { text: notConnectedYetText(pipe?.hooked(session)?.source ?? "claude-code"), failed: true } : { text: r.queued ? "Taking the handover once the running turn ends." : "Taking the handover." };
     },
     // The band's Reject (isoplan-app#469): through the office the handover waits in, which tells the person's runners their handovers again.
     reject: (id) => {
@@ -537,12 +556,21 @@ async function worker(): Promise<number> {
   const background = new Set<string>();
   const closedFromMenu = new Set<string>();
   const binary = () => claudeBinary(claudeDir, process.env, process.platform, os.homedir());
-  const answerer = createClaudeAnswerer({
-    claudeDir,
-    binary,
-    model: async () => (await settings()).claudeModel,
-    config,
-    track: registry.track,
+  const answerer = answererBySource({
+    "claude-code": createClaudeAnswerer({
+      claudeDir,
+      binary,
+      model: async () => (await settings()).claudeModel,
+      config,
+      track: registry.track,
+    }),
+    codex: createCodexAnswerer({
+      codex: () => readCodexRecord(claudeDir),
+      lead: codexSessions.lead,
+      model: codexSessions.model,
+      prompt: () => fs.readFile(path.join(appDir, "prompts", "instructions-codex.md"), "utf8"),
+      track: registry.track,
+    }),
   });
   // A session started from the floor is named from its first instruction (naming.ts).
   const namer = createNamer({ binary, settings, system: () => fs.readFile(path.join(appDir, "prompts", "naming.md"), "utf8"), log });

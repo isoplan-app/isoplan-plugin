@@ -113,10 +113,11 @@ test("runner worker: a Codex session goes to the office that takes them, and not
   const { folder, editedFiles, hasTurns } = await about();
   expect([path.relative(repo, folder!), editedFiles.map((f) => path.relative(repo, f)), hasTurns]).toEqual(["", ["cart.ts"], true]);
 
-  await w.say({ type: "agent-footer", source: "codex", session: "s1", name: "the person's own words", contextWindow: 258400, used: true, at: Date.now() });
   takes.say({ type: "conflict", v, agent: "codex:s1:lead", file: "cart.ts", text: "Possible conflict: cart.ts was also edited 1m ago by Kim" });
   const line = "Isoplan: check whether your change to cart.ts conflicts with someone else's.";
-  await expect.poll(() => (fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").trim().split("\n").map((l) => JSON.parse(l) as unknown) : []), { timeout: 15000 }).toEqual([["queue", "--thread", "s1", "--message", line]]);
+  // Its footer goes on being read while it is on a screen.
+  const footer = () => w.say({ type: "agent-footer", source: "codex", session: "s1", name: "the person's own words", contextWindow: 258400, used: true, at: Date.now() });
+  await expect.poll(async () => (await footer(), fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").trim().split("\n").map((l) => JSON.parse(l) as unknown) : []), { timeout: 15000 }).toEqual([["queue", "--thread", "s1", "--message", line]]);
   await w.stop();
 
   const again = await worker(claudeDir, home);

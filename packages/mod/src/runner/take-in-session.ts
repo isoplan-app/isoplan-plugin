@@ -78,6 +78,18 @@ export function createTakeInSession(o: TakeInSessionOptions): (session: string, 
     if (!hooked) return { notHere: true };
     const source = hooked.source ?? "claude-code";
     const words = agentWords(source);
+    if (source === "claude-code") return take(hooked, code);
+    // The runner's caller answers a failure in words for Claude Code's people.
+    return take(hooked, code).catch((err: unknown) => {
+      o.log(`couldn't take a handover in session ${session}: ${(err as Error)?.stack ?? String(err)}`);
+      return { problem: `Something went wrong in Isoplan on your computer: type ${words.takeCommand(code)} in the session.` };
+    });
+  };
+
+  async function take(hooked: Hooked, code: string): Promise<TakeInSessionResult> {
+    const { session } = hooked;
+    const source = hooked.source ?? "claude-code";
+    const words = agentWords(source);
     const why = notTaken(words);
     const command = words.takeCommand(code);
     const delivery = deliveries[source];
