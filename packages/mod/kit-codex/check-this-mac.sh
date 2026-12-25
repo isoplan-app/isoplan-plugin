@@ -40,6 +40,12 @@ running_from() {
   } | sort -un | grep -vx "$$"
 }
 
+# Whether process $1 is a check that runs: a bash, as after a restart another program may have the number.
+is_a_check() {
+  case "$(ps -o comm= -p "${1:-0}" 2>/dev/null)" in bash | */bash | -bash) return 0 ;; esac
+  return 1
+}
+
 # Ends what runs from the folder $1 and removes it: only ever a folder of this script's.
 remove_folder() {
   case "$1" in */isop.??????) ;; *) return ;; esac
@@ -167,7 +173,7 @@ main() {
   # What an earlier check left that was cut off, by a restart say.
   for old in "$FOLDER_IN"/isop.??????; do
     [ -O "$old" ] || continue
-    if kill -0 "$(cat "$old/pid" 2>/dev/null)" 2>/dev/null; then
+    if is_a_check "$(cat "$old/pid" 2>/dev/null)"; then
       say "This check is running already, in another window. Its result will be on the clipboard."
       exit 1
     fi
