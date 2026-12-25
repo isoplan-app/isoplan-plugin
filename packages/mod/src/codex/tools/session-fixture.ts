@@ -12,7 +12,6 @@ import { candidatesOf, machineHomeIo } from "../../data-layer/home.js";
 import { nodeIo } from "../../data-layer/io.js";
 import { git, remoteAndClone } from "../../handoff/fixture.js";
 import { connectedComputer, standInOffice } from "../../handoff/office-fixture.js";
-import type { FormAnswer, Form } from "../mcp/forms.js";
 import type { ToolCall } from "../mcp/tools.js";
 import type { CodexParts } from "../parts.js";
 import { readPluginFiles } from "../plugin-files.js";
@@ -78,13 +77,10 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   thread.shown.app = "up";
   const handover: WaitingHandover = { id: "h9", title: "Refund button", from: "Sam", code: "ABCD-EFGH", repo: "clone", here: true, rejectable: true, server: office.server };
   thread.shown.waiting = new Map([[office.server, [handover]]]);
-  thread.shown.remindChoices = [{ label: "1 hour", until: (now) => now + 3_600_000 }];
 
   const never = new AbortController().signal;
   /** A call of the model's, by the session's lead unless `more` says another. */
   const call = (more: Partial<ToolCall> = {}): ToolCall => ({ thread: THREAD, session: THREAD, callId: "call-1", signal: never, forms: { ask: async () => ({ did: "unseen" }) }, ...more });
-  const asked: Form[] = [];
-  /** What the person typed, with what they do at each menu. */
-  const prompt = (text: string, { signal = never, at = { did: "unseen" } }: { signal?: AbortSignal; at?: FormAnswer } = {}): PersonsPrompt => ({ text, thread, folder: clone, signal, forms: { ask: async (form) => (asked.push(form), at) } });
-  return { root, remote, clone, giver, office, app, told, parts, thread, handover, call, prompt, asked, heard: () => office.heard.map((m) => m.type), branch: () => git(clone, "branch", "--show-current") };
+  const prompt = (text: string, signal = never): PersonsPrompt => ({ text, thread, folder: clone, signal, forms: { ask: async () => ({ did: "unseen" }) } });
+  return { root, remote, clone, giver, office, app, told, parts, thread, handover, call, prompt, heard: () => office.heard.map((m) => m.type), branch: () => git(clone, "branch", "--show-current") };
 }
