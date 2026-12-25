@@ -29,5 +29,8 @@
   "noticesWaitSeconds": 10,
   "remindLaterMinutes": [15, 60, 240],
   "remindLaterTomorrowHour": 9,
-  "handoverAskableDays": 7
+  "handoverAskableDays": 7,
+  "codexHookAnswerSeconds": 8,
+  "codexFooterTellSeconds": 3,
+  "codexToolAnswerMaxBytes": 38000
 }

@@ -70,6 +70,12 @@ export interface Config {
   remindLaterTomorrowHour: number;
   /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
   handoverAskableDays: number;
+  /** How long a hook of Codex's is held for Isoplan's app to answer it; Codex itself gives most of them 10 s. */
+  codexHookAnswerSeconds: number;
+  /** How often Isoplan's app is told that a Codex session is still on a screen: more often than `footerFreshSeconds`. */
+  codexFooterTellSeconds: number;
+  /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
+  codexToolAnswerMaxBytes: number;
 }
 
 export interface ConfigIo {

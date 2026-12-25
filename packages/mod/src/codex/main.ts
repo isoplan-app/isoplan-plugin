@@ -1,0 +1,126 @@
+// dist/codex.js: Isoplan inside Codex, as the MCP server the plugin's codex/mcp.json names. Codex starts
+// one for each session's lead and each subagent, and through it come
+//
+// - each hook of the session (hook-tool/), a person's prompt first going through Isoplan's own steps (prompt/);
+// - each read of the footer (footer/);
+// - the model's calls of Isoplan's tools (tools/).
+//
+// It only passes on and draws: all that is known of a session is with Isoplan's app on this computer
+// (runner-link/), so a server that ends, or a second one, loses nothing. This file puts the parts
+// together; each has a folder.
+
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadConfig, officesOf } from "../data-layer/config.js";
+import { claudePaths } from "../data-layer/claude-paths.js";
+import { nodeIo } from "../data-layer/io.js";
+import { sessionLog } from "../data-layer/report-session.js";
+import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
+import { startRunner } from "../runner/start.js";
+import { drawFooter } from "./footer/draw.js";
+import { footerResource, footerTool } from "./footer/footer.js";
+import { agentEventTool } from "./hook-tool/agent-event-tool.js";
+import { connectCommand } from "./install/connect-command.js";
+import { installFromCodex, type Installed } from "./install/install.js";
+import type { CodexClient } from "./mcp/codex-client.js";
+import { createMcpServer } from "./mcp/server.js";
+import { neverStop, openStdio } from "./mcp/stdio.js";
+import { openListStep } from "./menus/open-list.js";
+import { checkRepos, openSettings } from "./menus/settings.js";
+import { readPluginFiles } from "./plugin-files.js";
+import { commandsStep } from "./prompt/commands.js";
+import { createAskApp } from "./runner-link/ask-app.js";
+import { createEvents } from "./runner-link/events.js";
+import { createFooterReads } from "./runner-link/footer-reads.js";
+import { createLink } from "./runner-link/link.js";
+import { createFindApp } from "./runner-link/takes-codex.js";
+import { takeCommand } from "./take/take-command.js";
+import { waitingHandoverStep } from "./take/waiting-handover.js";
+import { createThreads, type Thread } from "./thread/thread.js";
+import { heardForTools } from "./tools/heard.js";
+import { MODEL_TOOLS } from "./tools/tools.js";
+
+const plugin = readPluginFiles(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
+const { dir: claudeDir } = claudePaths(process.env, os.homedir());
+const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+const { say } = sessionLog(claudeDir, "codex");
+// Every session's server writes to it.
+const log = (text: string) => say(`[${process.pid}] ${text}`);
+neverStop(log);
+
+const io = plugin.over(nodeIo());
+const config = () => loadConfig(io, path.join(plugin.root, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
+const settings = await config();
+
+const installed: Partial<Installed> = {};
+const threads = createThreads(() => installed);
+const found = (part: Partial<Installed>) => {
+  Object.assign(installed, part);
+  for (const { shown } of threads.all()) Object.assign(shown, part);
+};
+const findApp = createFindApp(claudeDir);
+const askApp = createAskApp(async () => {
+  const app = await findApp();
+  return app === "too-old" ? null : app;
+});
+
+// Set once Codex has started this server for a session: before that, and in the copy that only lists the tools, nothing lasting is done.
+let inPlace: Promise<void> | null = null;
+const onSession = (codex: CodexClient) => {
+  inPlace ??= installFromCodex({ claudeDir, codexHome, plugin, codex, found, log });
+};
+
+const link = createLink({
+  claudeDir,
+  plugin,
+  findApp,
+  hasOffice: async () => officesOf(await config()).length > 0,
+  retryMs: async () => (await config()).runnerRetrySeconds * 1000,
+  remindLater: async () => {
+    const { remindLaterMinutes: minutes, remindLaterTomorrowHour: tomorrowHour } = await config();
+    return { minutes, tomorrowHour };
+  },
+  startApp: async () => {
+    await inPlace;
+    return startRunner({ claudeDir, spawn: startOutsideCaller, open: openAppOutsideCaller });
+  },
+  onLine: heardForTools,
+  say: log,
+});
+const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
+const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
+
+const seen = (thread: Thread) => {
+  if (inPlace) link.connect(thread);
+};
+const hookSeen = (thread: Thread) => {
+  // They run only once the person has let them.
+  if (installed.hooks !== "approved") found({ hooks: "approved" });
+  seen(thread);
+};
+const steps = [
+  openListStep,
+  waitingHandoverStep,
+  commandsStep({ settings: openSettings("settings"), menu: openSettings("settings"), people: openSettings("people"), repos: checkRepos, take: takeCommand, connect: connectCommand }),
+];
+
+const send = openStdio({
+  onMessage: (message) => server.take(message),
+  onEnd: () => {
+    server.stop();
+    events.stop();
+    link.stop();
+    process.exit(0);
+  },
+  log,
+});
+const server = createMcpServer({
+  version: plugin.version,
+  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool({ claudeDir, plugin, threads, askApp, log }))],
+  resources: [footerResource({ threads, draw: drawFooter, seen: (thread) => (seen(thread), void footerRead(thread)), log })],
+  answerMaxBytes: settings.codexToolAnswerMaxBytes,
+  send,
+  onSession,
+  log,
+});
