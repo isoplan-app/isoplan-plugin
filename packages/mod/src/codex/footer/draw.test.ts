@@ -1,7 +1,7 @@
 // What a session's footer says in each state: what the person must see or do first, and never a number
 // or a code that would do nothing.
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { Shown } from "../thread/shown.js";
 import { nothingShown, personHasRead } from "../thread/shown.js";
@@ -9,6 +9,8 @@ import { draw, isoplansWords, marksOf, OFFICE, session, wordsOf } from "./footer
 import { drawFooter } from "./draw.js";
 import { offeredHandover } from "./offered-handover.js";
 import { whyNotSendable } from "./sendable.js";
+
+vi.stubEnv("CLAUDE_CONFIG_DIR", "");
 
 const handover = (more: Partial<WaitingHandover> = {}): WaitingHandover => ({ id: "h1", title: "Cart rounding", from: "Sam", code: "K4P9-2QXA", repo: "app", here: true, link: "https://acme.example/handover?id=h1", rejectable: true, server: OFFICE, ...more });
 const waiting = (...all: WaitingHandover[]): Partial<Shown> => ({ waiting: new Map([[OFFICE, all]]), remindChoices: [{ label: "1 hour" } as never] });
@@ -20,7 +22,7 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ app: "connecting" }, "starting…"],
     [{ offices: new Map() }, "ready"],
     [{ app: "down" }, "this session isn't reaching the office until the Isoplan app is back; starting it"],
-    [{ app: "held-off" }, "this session isn't reaching the office: the Isoplan app is holding off for up to an hour (its log says why)"],
+    [{ app: "held-off" }, "this session isn't reaching the office: the Isoplan app is holding off for up to an hour (~/.claude/isoplan/logs/runner.log says why)"],
     [{ app: "not-installed" }, "this session isn't reaching the office: the Isoplan app isn't installed; close Codex and open it again"],
     [{ app: "too-old" }, "Isoplan on this computer needs updating before it takes this session: close Codex and open it again"],
     [{ app: "too-old-in-claude-code" }, "Isoplan in Claude Code needs updating before this session is taken: update it there with /plugin, then type /reload-plugins in its open sessions"],

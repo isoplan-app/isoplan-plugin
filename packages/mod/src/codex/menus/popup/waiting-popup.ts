@@ -14,7 +14,7 @@ import type { SessionNotice } from "../../../lines.js";
 import type { CodexRecord } from "../../../runner/codex-record.js";
 import { hasIsoplansFooter } from "../own-footer.js";
 import { WAITING_TOOL, type WaitingAnswer } from "../waiting-answer.js";
-import { isServerThere, openBackgroundServer, type BackgroundServer } from "./background-server.js";
+import { openBackgroundServer, serverSince, type BackgroundServer } from "./background-server.js";
 
 export interface WaitingPopupsOptions {
   /** Where Codex is on this computer; null when it isn't known, or has no Isoplan. */
@@ -28,6 +28,9 @@ export interface WaitingPopupsOptions {
   connect?: typeof openBackgroundServer;
 }
 
+/** With `codexPopupLookSeconds` at 4, a server that doesn't answer is tried every four minutes in the end. */
+const MAX_DOUBLINGS = 6;
+
 /** Looks from now on; the answer stops it. */
 export function openWaitingPopups({ codex, notices, isKnown, config, log, connect = openBackgroundServer }: WaitingPopupsOptions): () => void {
   // The handovers each window was asked about, by its thread.
@@ -35,6 +38,8 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
   // The windows with a menu open now, by their threads.
   const open = new Set<string>();
   let server: BackgroundServer | null = null;
+  // One that was cut off leaves its socket. Each try runs Codex, so the same one is tried ever less often.
+  let failed: { since: number; tries: number; until: number } | null = null;
   let isStopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let said = "";
@@ -46,12 +51,20 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
     // What is picked in an open menu comes back over the same connection.
     if (open.size && server?.isOpen()) return offerAll(server);
     const record = (await isAnyWaiting()) ? await codex() : null;
-    if (!record || !isServerThere(record) || (await hasIsoplansFooter(record.home))) {
+    const since = record && serverSince(record);
+    if (!record || since === null || (await hasIsoplansFooter(record.home))) {
       server?.close();
       server = null;
       return;
     }
-    if (!server?.isOpen()) server = await connect(record);
+    if (!server?.isOpen()) {
+      const before = failed?.since === since ? failed : null;
+      if (before && Date.now() < before.until) return;
+      const tries = (before?.tries ?? 0) + 1;
+      failed = { since, tries, until: Date.now() + (await config()).codexPopupLookSeconds * 1000 * 2 ** Math.min(tries, MAX_DOUBLINGS) };
+      server = await connect(record);
+      failed = null;
+    }
     await offerAll(server);
   }
 
@@ -84,7 +97,7 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
   const next = async () => {
     try {
       await look();
-      said = "";
+      if (!failed) said = "";
     } catch (err) {
       const why = String((err as Error)?.message ?? err);
       // It is tried again and again: said once.

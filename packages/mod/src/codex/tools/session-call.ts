@@ -33,13 +33,13 @@ type SessionCallParts = Pick<CodexParts, "claudeDir" | "plugin" | "config" | "as
 
 /** The app has just started, or the session has: it is asked again this often, for this long. */
 const AGAIN_MS = 500;
-const TAKES_MS = 8000;
+const APP_TAKES_SESSION_MS = 8000;
 
 const NOT_REACHED = `Isoplan isn't answering on this computer, so nothing was sent or changed. Try again in a moment; if it stays so, ${CODEX_WORDS.installRunner}.`;
 export const NO_SESSION = "Codex didn't say which session this is, so nothing was done.";
 const NO_FOLDER = "Isoplan doesn't know yet which folder this session is in, so nothing was sent or changed. Try again in a moment.";
 
-export async function callForSession(parts: SessionCallParts, { session, folder: knownFolder, signal }: OfSession, takesMs = TAKES_MS): Promise<SessionCall> {
+export async function callForSession(parts: SessionCallParts, { session, folder: knownFolder, signal }: OfSession, takesMs = APP_TAKES_SESSION_MS): Promise<SessionCall> {
   if (!officesOf(await parts.config()).length) return { not: notConnectedSentence(CODEX_WORDS) };
   let about = await aboutSession(parts.askApp, session);
   for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));

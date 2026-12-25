@@ -12,7 +12,7 @@ import { openWaitingPopups } from "./waiting-popup.js";
 
 const NEW: OpenSession = { folder: "/team/app", isUnused: true, isSubagents: false };
 
-function computer({ configToml = "", codes = ["ABCD-EFGH"] } = {}) {
+function computer({ configToml = "", codes = ["ABCD-EFGH"], isCutOff = false } = {}) {
   const home = tempRoot();
   fs.mkdirSync(path.join(home, "app-server-control"));
   fs.writeFileSync(path.join(home, "app-server-control", "app-server-control.sock"), "");
@@ -22,6 +22,9 @@ function computer({ configToml = "", codes = ["ABCD-EFGH"] } = {}) {
     sessions: {} as Record<string, OpenSession | null>,
     known: new Set<string>(),
     opened: 0,
+    /** Its socket is there, and nothing answers on it. */
+    isCutOff,
+    home,
     asked: [] as string[],
     prompts: [] as string[],
     /** What the person does with the menu. */
@@ -42,7 +45,11 @@ function computer({ configToml = "", codes = ["ABCD-EFGH"] } = {}) {
       isKnown: (session) => made.known.has(session),
       config: async () => ({ codexPopupLookSeconds: 0.01 }),
       log: () => {},
-      connect: async () => (made.opened++, server),
+      connect: async () => {
+        made.opened++;
+        if (made.isCutOff) throw new Error("it didn't answer");
+        return server;
+      },
     }),
   );
   return made;
@@ -56,6 +63,20 @@ test("a new window in the handover's repo is asked once, and a take picked there
   await expect.poll(() => here.prompts).toEqual(["a $isoplan:take ABCD-EFGH"]);
   await looks();
   expect(here.asked).toEqual(["a waiting_handover"]);
+});
+
+test("a background server that was cut off is tried ever less often, and one that starts in its place at once", async () => {
+  const here = computer({ isCutOff: true });
+  here.sessions.a = NEW;
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  // At each look, every 10 ms, it would have been dozens of times.
+  expect(here.opened).toBeGreaterThan(1);
+  expect(here.opened).toBeLessThan(8);
+  here.isCutOff = false;
+  const socket = path.join(here.home, "app-server-control", "app-server-control.sock");
+  fs.rmSync(socket);
+  fs.writeFileSync(socket, "");
+  await expect.poll(() => here.asked, { timeout: 200 }).toEqual(["a waiting_handover"]);
 });
 
 test("closed there, it isn't opened again but for another handover, and never two at once", async () => {

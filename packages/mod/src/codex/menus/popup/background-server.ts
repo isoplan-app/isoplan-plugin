@@ -33,14 +33,16 @@ export interface BackgroundServer {
 }
 
 /**
- * Whether the socket it listens on, by Codex's own source, is there: it is while the server runs, and
- * after one that was cut off. Looked up in its folder, as Windows lets nobody ask about a socket itself.
+ * Since when the socket it listens on, by Codex's own source, is there; null when it isn't. It is while
+ * the server runs, and after one that was cut off, until the next puts its own there. Looked up in its
+ * folder, as Windows lets nobody ask about a socket itself.
  */
-export function isServerThere({ home }: CodexRecord): boolean {
+export function serverSince({ home }: CodexRecord): number | null {
+  const folder = path.join(home, "app-server-control");
   try {
-    return fs.readdirSync(path.join(home, "app-server-control")).includes("app-server-control.sock");
+    return fs.readdirSync(folder).includes("app-server-control.sock") ? fs.statSync(folder).mtimeMs : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

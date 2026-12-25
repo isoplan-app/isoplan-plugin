@@ -11,6 +11,7 @@ import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
 import { fromText } from "./handover-line.js";
+import { appLogFile } from "./app-log.js";
 import { heldUpHandovers, takeableHandovers } from "./offered-handover.js";
 
 const must = (text: string): Piece => ({ text, isMust: true });
@@ -39,7 +40,7 @@ export function inTheWay(thread: Thread): Piece | null {
       return must(runnerDownText(CODEX_WORDS, undefined));
     case "held-off":
     case "not-installed":
-      return must(runnerDownText(CODEX_WORDS, shown.app));
+      return must(runnerDownText({ ...CODEX_WORDS, runnerLog: appLogFile() }, shown.app));
   }
   if (shown.isAppSilent) return must(APP_SILENT_TEXT);
   // The hooks are put in place once an office is connected, so before that there is nothing to approve.
