@@ -418,7 +418,7 @@ Log out of the Mac and in again. Open nothing. After a minute, run the `ps` line
 
 ## C16. Remove it
 
-1. Close Codex and run `codex plugin remove isoplan@isoplan`.
+1. With Codex still open, run `codex plugin remove isoplan@isoplan` in another terminal. Then close Codex.
 2. Wait two minutes, then:
 
    ```sh
@@ -433,7 +433,7 @@ Log out of the Mac and in again. Open nothing. After a minute, run the `ps` line
 **You should see**
 
 - the hook from C2 in `hooks.json` and none of Isoplan's; nothing from `grep`;
-- no `codex.json` in `~/.claude/isoplan`;
+- no `codex.json` and no `codex-files.json` in `~/.claude/isoplan`, and no file ending in `.before-isoplan` in the test folder;
 - with Isoplan in Claude Code, everything else still there and running, and a Claude Code session still on the floor. Without it, Isoplan stopped, and only files you wrote left;
 - Codex opening with no question about hooks, no "Status line unavailable" and no "Hook failed".
 
