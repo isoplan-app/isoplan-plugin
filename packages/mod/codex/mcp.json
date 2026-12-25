@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "isoplan": {
+      "command": "node",
+      "args": ["./dist/codex.js"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"],
+      "tool_timeout_sec": 660,
+      "tools": {
+        "agent_event": { "approval_mode": "approve" },
+        "footer": { "approval_mode": "approve" },
+        "prepare_handover": { "approval_mode": "approve" },
+        "hand_over": { "approval_mode": "approve" },
+        "take_handover": { "approval_mode": "approve" },
+        "check_conflict": { "approval_mode": "approve" },
+        "conflict_resolved": { "approval_mode": "approve" },
+        "ask_earlier_session": { "approval_mode": "approve" },
+        "connect_office": { "approval_mode": "approve" }
+      }
+    }
+  }
+}

@@ -4,3 +4,6 @@ packages/mod/dist/** text eol=lf
 
 # The runner sends the prompts byte for byte, so the lead's cached context is reused: LF on every checkout.
 packages/mod/prompts/*.md text eol=lf
+
+# Codex's skills are written by the build (packages/mod/build-codex-skills.mjs): LF, as dist is.
+packages/mod/codex/** text eol=lf

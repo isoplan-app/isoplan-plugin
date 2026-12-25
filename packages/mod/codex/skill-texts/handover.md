@@ -1,0 +1,10 @@
+{{description}}
+---
+Hand this session's work over, through Isoplan, to the person I named after `$isoplan:handover`, with any new task for it after a colon.
+
+1. {{step 1}}
+2. Call the Isoplan prepare_handover tool with the name as `to`, and the task, if there is one, as `task`, exactly as I gave it. It checks what would go and answers with a handoff id and how to write the brief.
+   If it says it can't hand over from here, tell me why and what it says to do, and stop. If it says more than one office takes this repo, ask me which of the offices it names to hand over in, then call it again with that one as `office`.
+3. Write the title, the summary and the brief it asks for, then call the Isoplan hand_over tool with them, the handoff id and the same name. It checks with the office first, then commits the tracked changes to the handoff's own branch, scans the brief and the commits for secrets, pushes that branch alone and sends the brief.
+4. Tell me what it answered, word for word, including how the person is told. Always give me the take command it names on a line of its own, so I can pass it on, or, for a handover to me, run it in a new session. If it names a file holding the link to join the office, tell me the file's path; never open that file or repeat the link.
+   If it says that something has to be put right first, do what it says. Where that is a decision, such as pushing something it thinks holds a secret, ask me, and never decide it yourself.
