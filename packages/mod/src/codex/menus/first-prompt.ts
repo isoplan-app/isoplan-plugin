@@ -6,6 +6,8 @@
 //   (popup/waiting-popup.ts), and one answered there isn't asked again. Closed, their prompt goes on as they typed it; taken, it goes on with the brief.
 //   Where Codex shows no menus, a line says how to take it, and their prompt isn't held up.
 // - a handover of theirs that was rejected, as a line beside any prompt, once.
+//
+// What else they have to know comes with instead-of-footer.ts.
 
 import { rejectionWords, type WaitingHandover } from "../../band/handover-rows.js";
 import { CODEX_WORDS } from "../../agent-words.js";
@@ -17,7 +19,7 @@ import { isFresh, type Thread } from "../thread/thread.js";
 import { notAsked } from "./already-asked.js";
 import { workAsForms } from "./as-forms.js";
 import { handoverMenu } from "./handover-menu.js";
-import { hasIsoplansFooter } from "./own-footer.js";
+import { hasNoFooter } from "./instead-of-footer.js";
 import { noticesCame } from "./notices-came.js";
 
 /** The command is early in it, so its code isn't broken over two rows, which nobody could copy. */
@@ -28,7 +30,7 @@ export const firstPromptStep =
   async (prompt) => {
     const { thread, text } = prompt;
     // What was typed for Isoplan is its own answer. A footer that was read is Isoplan's.
-    if (commandIn(text) || numberIn(text) !== null || thread.readAt !== null || (await prompt.typedBy()) !== "person" || (await hasIsoplansFooter(parts.codexHome))) return null;
+    if (commandIn(text) || numberIn(text) !== null || !(await hasNoFooter(parts, prompt))) return null;
     const used = isFresh(thread) ? await offerHandover(parts, prompt) : null;
     if (used && used.to !== "on") return used;
     const said = [...(used ? [used.say] : []), ...rejections(thread)];

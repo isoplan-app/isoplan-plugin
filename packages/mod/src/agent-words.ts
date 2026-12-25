@@ -125,11 +125,11 @@ export const CODEX_WORDS: AgentWords = {
   runnerLog: "its log",
   installRunner: "close Codex and open it again",
   askNotPaired:
-    "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+    "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows your person a link to pair it, under the prompt or with their next one; once they open it and approve it in the browser, ask again.",
   askPairingEnded:
-    "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+    "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows your person a link to pair it again, under the prompt or with their next one.",
   handoverNotPaired:
-    "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+    "This computer needs pairing with the office before it takes this: Isoplan shows your person a link to pair it, under the prompt or with their next one. Ask them to open it and approve it in the browser, then try this again.",
   receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
   receiverIsOffered: "a new session there also offers it beside the prompt",
   receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,

@@ -176,7 +176,7 @@ test("a computer that isn't connected, isn't paired, has an old list, or a repo 
     return told.text;
   };
   const with_ = (offices: Parameters<typeof connectedComputer>[1]) => s.callWith({ env: connectedComputer(tempRoot(), offices) });
-  expect(await said(s.call)).toMatch(/^Nothing was pushed\. This computer needs pairing with the office .* in its footer under the prompt\./);
+  expect(await said(s.call)).toMatch(/^Nothing was pushed\. This computer needs pairing with the office .* under the prompt or with their next one\./);
   expect(await said(await with_([]))).toContain("press Connect Codex");
   const shop = { label: "Shop", server: s.office.server };
   expect(await said(await with_([{ ...shop, repos: [s.project], old: true }]))).toContain("Isoplan reads it again within a few minutes.");

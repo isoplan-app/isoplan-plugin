@@ -2,9 +2,9 @@
 // reported only from that prompt on (hook-fed-reporting.ts), so until then no report says it, and its
 // footer couldn't name the office it is about to show in, as Claude Code's status line does.
 //
-// Nothing is sent to an office for this: its list of repos, which the runner keeps anyway, is held
-// against the session's folder. An office whose list isn't known is left out, since what is said here
-// stays until the first prompt.
+// No office is told of the session for this: its list of repos, which the runner keeps anyway, is held
+// against the session's folder. An office whose list can't be had is left out, and looked at again until
+// it can: it may be that this computer has to be paired first, which the person can do before they type.
 
 import type { Source } from "@isoplan/protocol/session-id";
 import type { Approved } from "../data-layer/approved.js";
@@ -17,23 +17,26 @@ export interface OfficesBeforeFirstPromptOptions {
   cwd: string;
   config: Config;
   /** The office's list of repos, one for the machine (shared-offices.ts), or null. */
-  approved: (office: Office) => Pick<Approved, "refresh" | "repos"> | null;
+  approved: (office: Office) => Pick<Approved, "refresh" | "repos" | "problem"> | null;
   /** Whether the office takes this agent's sessions; null while it hasn't said. */
   takes: (server: string, source: Source) => boolean | null;
   io: HomeIo;
 }
 
-export async function officesBeforeFirstPrompt({ source, cwd, config, approved, takes, io }: OfficesBeforeFirstPromptOptions): Promise<StatusLine[]> {
-  const lines = await Promise.all(
-    officesOf(config).filter((o) => !o.plainRefused).map(async (office): Promise<StatusLine[]> => {
+/** What each office says, and whether that is every office's last word before the prompt. */
+export async function officesBeforeFirstPrompt({ source, cwd, config, approved, takes, io }: OfficesBeforeFirstPromptOptions): Promise<{ lines: StatusLine[]; isAll: boolean }> {
+  const offices = officesOf(config).filter((o) => !o.plainRefused);
+  const each = await Promise.all(
+    offices.map(async (office): Promise<StatusLine[]> => {
       const { server, label } = office;
       const list = approved(office);
       await list?.refresh();
       const repos = list?.repos();
-      if (!repos) return [];
+      if (!repos) return list?.problem() === "pairing" ? [{ type: "status", server, label, state: "pairing" }] : [];
       const state = !(await approvedHome(cwd, io, repos)) ? "not-approved" : takes(server, source) === false ? "source-not-taken" : "waiting";
       return [{ type: "status", server, label, state }];
     }),
   );
-  return lines.flat();
+  const lines = each.flat();
+  return { lines, isAll: lines.filter(({ state }) => state !== "pairing").length === offices.length };
 }

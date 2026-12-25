@@ -13,7 +13,7 @@ import { nodeIo } from "../data-layer/io.js";
 import { CONFLICT_PROMPT } from "../hooks/conflict-notice.js";
 import { openPipe, readPipeInfo, writeLine } from "../pipe/pipe.js";
 import { createPipeServer, type PipeServer } from "../pipe/server.js";
-import { CONFLICT_CHECK_PROMPT, createAgentSessionsHere } from "./agent-sessions.js";
+import { CONFLICT_CHECK_PROMPT, createAgentSessionsHere, type AgentSessionsHereOptions } from "./agent-sessions.js";
 import { createPairLinks } from "./pair-links.js";
 
 vi.setConfig({ testTimeout: 30000 });
@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 /** The parts of a runner that Codex's sessions go through, on this computer's files; made again, a runner that started again. */
-async function runner(claudeDir: string) {
+async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions> = {}) {
   const log: string[] = [];
   const queued: string[] = [];
   const read: object[] = [];
@@ -47,6 +47,7 @@ async function runner(claudeDir: string) {
     titled: () => {},
     patterns: async () => [],
     log: (t) => void log.push(t),
+    ...over,
   });
   pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentWindow: codex.windowOpen, agentNotes: ({ session, thread }) => codex.notesFor(session, thread) });
   const server = pipe;
@@ -229,6 +230,28 @@ test("a rejected handover is told to the agent of the session that is shown it, 
   const lead = by("s1", repo, { start: Date.now() - 5_000 });
   expect((await r.event(lead.prompt("Fix the cart")))!.context).toBe('Isoplan: Kim rejected your handover in app: "I am away"\n\nIsoplan: Kim rejected your handover in app.');
   expect(await r.event(lead.done())).toEqual({ type: "agent-answer" });
+});
+
+test("before its first prompt a session on a computer that isn't paired is given the link, and the office's name once it is; no office hears of it", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  const pairLinks = createPairLinks();
+  let isPaired = false;
+  const approved = { refresh: async () => {}, repos: () => (isPaired ? new Set(["github.com/team/app"]) : null), problem: () => (isPaired ? null : "pairing") };
+  const r = await runner(claudeDir, {
+    config: async () => ({ ...defaults, servers: [{ label: "Acme", server: o.url }], runnerRetrySeconds: 0.05 }),
+    shared: (() => ({ approved })) as never,
+    pairLinks,
+  });
+  const { lines } = await r.connect("s1", repo);
+  const ofOffice = () => lines.filter(({ type }) => type === "status" || type === "pair").map(({ state, url }) => state ?? url);
+  await expect.poll(ofOffice, { timeout: 10000 }).toEqual(["pairing"]);
+  pairLinks.pair({ type: "pair", server: o.url, label: "Acme", url: "https://acme.example/pair/k1", expires: new Date(Date.now() + 60_000).toISOString() });
+  await expect.poll(ofOffice, { timeout: 10000 }).toEqual(["pairing", "https://acme.example/pair/k1"]);
+  isPaired = true;
+  await expect.poll(ofOffice, { timeout: 10000 }).toEqual(["pairing", "https://acme.example/pair/k1", "waiting"]);
+  expect(o.connections).toEqual([]);
 });
 
 test("a new connection of a session that is still reported is given each office's last status line", async () => {

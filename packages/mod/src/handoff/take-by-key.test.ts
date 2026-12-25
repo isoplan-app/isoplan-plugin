@@ -121,6 +121,6 @@ test("an update of the plugin that takes its folder away while the branch is fet
 test("a computer that isn't paired is told so as the person reads it, with nothing left for an agent to pass on", async () => {
   const s = await handoverWaiting({ refuses: "not-paired" });
   const told = await s.take();
-  expect(told).toEqual({ taken: false, line: expect.stringMatching(/^This computer needs pairing with the office first: .* in its footer under the prompt\. Open it, approve it/) });
+  expect(told).toEqual({ taken: false, line: expect.stringMatching(/^This computer needs pairing with the office first: .* under the prompt or with your next one\. Open it, approve it/) });
   expect(told.line).not.toContain("your person");
 }, 60000);

@@ -24,6 +24,7 @@ import type { Snapshot } from "../thread/snapshot.js";
 import { createThreads, type Thread } from "../thread/thread.js";
 import { openIsoplanMenu } from "./isoplan-menu.js";
 import { offerRepoStep } from "./offer-repo.js";
+import { withFootersNews } from "./instead-of-footer.js";
 import { openListStep } from "./open-list.js";
 import { checkRepos, openSettings } from "./settings.js";
 
@@ -128,9 +129,10 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
         // Codex reads the footer all the time.
         seen();
         const prompt: PersonsPrompt = { text, thread, folder: repo, signal, forms: shows, typedBy: async () => by };
-        const used = await runSteps(steps, prompt, (why) => {
+        const failed = (why: string) => {
           throw new Error(why);
-        });
+        };
+        const used = await withFootersNews(parts, (typed) => runSteps(steps, typed, failed))(prompt);
         if (used?.to !== "person") thread.isPrompted = true;
         seen();
         return used;

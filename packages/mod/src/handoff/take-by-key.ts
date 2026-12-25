@@ -46,7 +46,7 @@ const GONE = "This handover isn't waiting for you any more.";
 const LATE = "The handover wasn't taken: checking it took too long, so it still waits for you. Try again.";
 const GIVEN_UP = "The handover wasn't taken: it still waits for you.";
 // The agent's words for it ask it to pass this on; here the person reads it themselves.
-const PAIR_FIRST = "This computer needs pairing with the office first: Isoplan shows a link to pair it in its footer under the prompt. Open it, approve it in the browser, then take the handover again.";
+const PAIR_FIRST = "This computer needs pairing with the office first: Isoplan shows a link to pair it, under the prompt or with your next one. Open it, approve it in the browser, then take the handover again.";
 
 /** One line, with nothing in it that a terminal would act on. */
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();

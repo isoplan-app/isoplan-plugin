@@ -31,6 +31,7 @@ import { installFromCodex, type Installed } from "./install/install.js";
 import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
+import { withFootersNews } from "./menus/instead-of-footer.js";
 import { openListStep } from "./menus/open-list.js";
 import { openIsoplanMenu } from "./menus/isoplan-menu.js";
 import { offerRepoStep } from "./menus/offer-repo.js";
@@ -38,6 +39,7 @@ import { checkRepos, openSettings } from "./menus/settings.js";
 import { waitingHandoverTool } from "./menus/waiting-tool.js";
 import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
+import { runSteps } from "./prompt/chain.js";
 import { commandsStep } from "./prompt/commands.js";
 import { createAskApp } from "./runner-link/ask-app.js";
 import { createEvents } from "./runner-link/events.js";
@@ -134,7 +136,7 @@ const footerSeen = (thread: Thread) => {
   void hooks.look(thread);
 };
 const draw = drawFooter({ size: { rows: settings.codexFooterRows, columns: settings.codexFooterColumns }, folderInGit: createFolderInGit(createGit({ ...io, run: null })) });
-const steps = [
+const promptSteps = [
   openListStep(parts),
   waitingHandoverStep(parts),
   offerRepoStep(parts),
@@ -153,7 +155,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps, seen: hookSeen, typedIn: windows.typedIn, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw, seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

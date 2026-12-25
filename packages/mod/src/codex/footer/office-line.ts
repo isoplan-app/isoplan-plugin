@@ -15,16 +15,22 @@ import { takeableHandovers } from "./offered-handover.js";
 
 const must = (text: string): Piece => ({ text, isMust: true });
 
+/** What has to be updated before Isoplan takes this session; null when nothing has. */
+export function needsUpdating({ codexTooOld, app, isConnected }: Pick<Shown, "codexTooOld" | "app" | "isConnected">): string | null {
+  if (codexTooOld !== null) return `Codex ${codexTooOld} is too old for Isoplan: update Codex, then open it again`;
+  // Which app is here matters once an office is connected.
+  return app === "too-old" && isConnected !== false ? `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}` : null;
+}
+
 /** What keeps Isoplan from this session, which is then all there is to say of it but what was just done; null when nothing does. */
 export function inTheWay(thread: Thread): Piece | null {
   const { shown } = thread;
-  if (shown.codexTooOld !== null) return must(`Codex ${shown.codexTooOld} is too old for Isoplan: update Codex, then open it again`);
+  const update = needsUpdating(shown);
+  if (update !== null) return must(update);
   if (shown.isConnected === false) return must(notConnectedStatus(CODEX_WORDS));
   switch (shown.app) {
     case "elsewhere":
       return must(OTHER_WINDOW_TEXT);
-    case "too-old":
-      return must(`Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}`);
     case "down":
       return must(runnerDownText(CODEX_WORDS, undefined));
     case "held-off":

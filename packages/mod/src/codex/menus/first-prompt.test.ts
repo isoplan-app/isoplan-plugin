@@ -56,6 +56,24 @@ test("a rejected handover of theirs is said beside a prompt, once", async () => 
   expect(await session.type("Go on")).toBeNull();
 });
 
+test("the link to pair this computer, what needs updating and a newer plugin are each said once, beside whatever they sent", async () => {
+  const session = await testSession({ footer: false });
+  const { shown } = session.thread;
+  session.thread.isPrompted = true;
+  shown.offices.set(HANDOVER.server, { type: "status", server: HANDOVER.server, label: "Acme", state: "pairing" });
+  shown.pairings.set(HANDOVER.server, { type: "pair", server: HANDOVER.server, label: "Acme", url: "https://acme.example/pair/k1", expires: "2027-01-01T00:00:00.000Z" });
+  expect(await session.type("Go on", "program")).toBeNull();
+  expect(await session.type("Go on")).toEqual({ to: "on", say: "Acme: Pair this machine: https://acme.example/pair/k1" });
+  expect(await session.type("Go on")).toBeNull();
+  shown.hasNewerPlugin = true;
+  expect(await session.type("$isoplan:take")).toEqual({ to: "person", say: expect.stringMatching(/^Give the handover's take code[^]*\nclose Codex and open it again to update$/) });
+  shown.app = "too-old";
+  expect(await session.type("Go on")).toEqual({ to: "on", say: "Isoplan on this computer needs updating before it takes this session: close Codex and open it again" });
+  shown.codexTooOld = "0.170.0";
+  expect(await session.type("Go on")).toEqual({ to: "on", say: "Codex 0.170.0 is too old for Isoplan: update Codex, then open it again" });
+  expect(await session.type("Go on")).toBeNull();
+});
+
 test("whose footer it is, by each way Codex's settings can say it", () => {
   for (const ours of [
     '[tui]\nstatus_line_provider = { server = "isoplan", tool = "footer" }',

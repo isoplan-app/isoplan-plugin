@@ -187,11 +187,26 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   const tellOffices = async (session: string, to: Hooked) => {
     const { shared } = o;
     if (!shared) return;
-    const now = await config();
-    const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
-    const lines = await officesBeforeFirstPrompt({ source, cwd: to.cwd, config: now, approved: (office) => shared(office, now)?.approved ?? null, takes: o.officeTakes, io });
-    // A report that has begun meanwhile says it itself, and later.
-    if (connection(session) === to && !statuses.has(session)) for (const line of lines) to.send(line);
+    const said = new Map<string, StatusLine["state"]>();
+    const send = (line: DataLayerLine) => void to.send(line);
+    try {
+      for (;;) {
+        const now = await config();
+        const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
+        const { lines, isAll } = await officesBeforeFirstPrompt({ source, cwd: to.cwd, config: now, approved: (office) => shared(office, now)?.approved ?? null, takes: o.officeTakes, io });
+        // A report that has begun meanwhile says it itself, and later.
+        if (connection(session) !== to || statuses.has(session)) return;
+        for (const line of lines.filter(({ server, state }) => said.get(server) !== state)) {
+          said.set(line.server, line.state);
+          send(line);
+          o.pairLinks.sent(session, line, send);
+        }
+        if (isAll) return;
+        await new Promise<void>((resolve) => void setTimeout(resolve, now.runnerRetrySeconds * 1000).unref());
+      }
+    } finally {
+      o.pairLinks.ended(session, send);
+    }
   };
   const has = (session: string) => connected.has(session) || sessions.state(session) !== null;
 
