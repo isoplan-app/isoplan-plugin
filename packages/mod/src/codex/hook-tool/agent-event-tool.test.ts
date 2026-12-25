@@ -37,10 +37,39 @@ test("a prompt Isoplan uses never reaches the model, and the app isn't told a tu
   expect(threads.of("lead").isPrompted).toBe(true);
 });
 
+test("a first prompt stopped with Esc while Isoplan has it is no turn for the app; the end of one the model has is told, whatever stopped it", async () => {
+  let stop = () => {};
+  const { told, run } = hooks([({ text }) => (text === "1" ? new Promise((resolve) => (stop = () => resolve({ to: "person", say: "Not taken." }))) : null)]);
+  const taking = run("lead", prompt("1"));
+  const esc = { session_id: "lead", hook_event_name: "Interrupt", turn_id: "u1", cwd: "/repo" };
+  expect(await run("lead", esc)).toEqual({});
+  stop();
+  await taking;
+  expect(await run("lead", esc)).toEqual({});
+  expect(told).toEqual([]);
+  await run("lead", { ...prompt("Fix the login"), turn_id: "u2" });
+  // Typed while the agent works, it is of the same turn, which Esc ends.
+  const again = run("lead", { ...prompt("1"), turn_id: "u2" });
+  await run("lead", { ...esc, turn_id: "u2" });
+  stop();
+  await again;
+  expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit", "Interrupt"]);
+});
+
 test("a prompt that goes on with something for the model gives it to the model alone, and the line to the person alone", async () => {
   const { told, run } = hooks([() => ({ to: "model", context: "THE BRIEF", say: "Took Sam's handover." })]);
   expect(await run("lead", prompt("$isoplan:take ABCD-EFGH"))).toEqual({ systemMessage: "Took Sam's handover.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "THE BRIEF" } });
   expect(told).toEqual([]);
+});
+
+test("a line a tool of the model's left for the person goes with that tool's own hook, once, beside what the app says", async () => {
+  const { run, threads } = hooks([], () => ({ context: "Sam changed login.ts." }));
+  threads.of("lead").toSay.push("Conflict resolved with Sam's agent · Login · low");
+  const of = (hook_event_name: string) => run("lead", { session_id: "lead", hook_event_name, cwd: "/repo" });
+  // Codex shows no line with this one.
+  expect(await of("PreToolUse")).toEqual({});
+  expect(await of("PostToolUse")).toEqual({ systemMessage: "Conflict resolved with Sam's agent · Login · low", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
+  expect(await of("PostToolUse")).not.toHaveProperty("systemMessage");
 });
 
 test("what a model tells its subagent is never taken for the person's: it picks nothing and confirms nothing", async () => {

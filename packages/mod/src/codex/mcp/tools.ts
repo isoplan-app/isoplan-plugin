@@ -15,6 +15,8 @@ export interface ToolCall {
   thread: string | null;
   /** The session it belongs to: `thread` for the lead's own. Only a model's call says it. */
   session: string | null;
+  /** The model's name for this one call; null for Codex's own. */
+  callId: string | null;
   /** The turn or the hook that called was stopped: whatever runs for it ends too. */
   signal: AbortSignal;
   forms: Forms;

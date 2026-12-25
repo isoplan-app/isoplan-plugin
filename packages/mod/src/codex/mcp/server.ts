@@ -62,7 +62,7 @@ export function createMcpServer({ version, tools, resources, answerMaxBytes, sen
     if (tool.isCodexsOwn && "callId" in meta) return text({ text: NOT_YOURS, failed: true });
     const thread = said(meta.threadId);
     const answer = await tool
-      .run(isObject(params.arguments) ? params.arguments : {}, { thread, session: said(meta.sessionId) ?? thread, signal, forms: createForms({ requests, canShow: () => client.showsForms, signal }) })
+      .run(isObject(params.arguments) ? params.arguments : {}, { thread, session: said(meta.sessionId) ?? thread, callId: said(meta.callId), signal, forms: createForms({ requests, canShow: () => client.showsForms, signal }) })
       .catch((err: unknown): ToolAnswer => {
         log(`${tool.name} failed: ${String((err as Error)?.stack ?? err)}`);
         return { text: `Isoplan couldn't do this: ${String((err as Error)?.message ?? err)}`, failed: true };

@@ -34,4 +34,6 @@ export const prepareHandoverTool = (call: HandoverCall, { to, task, office }: { 
 export const handOverTool = (call: HandoverCall, { id, to, office, push_anyway: pushAnyway, ...written }: { id?: string; to?: string; office?: string | null; push_anyway?: readonly string[] | null } & WrittenText): Promise<Told> =>
   told(handOver(call, { id, to, office: office || null, pushAnyway: pushAnyway ?? [], written: writtenAsText(written) }).then((h) => h.text));
 
-export const takeHandoverTool = (call: HandoverCall, { code, office }: { code?: string; office?: string | null }): Promise<Told> => told(takeHere(call, { code: code ?? "", office: office || null }).then((taken) => takenText(call, taken)));
+/** `beforeCodeIsUsed` may stop the take there (take-here.ts TakeAsked). */
+export const takeHandoverTool = (call: HandoverCall, { code, office }: { code?: string; office?: string | null }, beforeCodeIsUsed?: () => void): Promise<Told> =>
+  told(takeHere(call, { code: code ?? "", office: office || null, beforeCodeIsUsed }).then((taken) => takenText(call, taken)));

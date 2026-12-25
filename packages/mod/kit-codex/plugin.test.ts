@@ -61,6 +61,6 @@ test.for<Approvals>(["on-request", "auto-review", "granular", "granular-without-
   const codex = await kit.open();
   await codex.type("RUN:tool");
   await codex.until(/Done\./, { ms: 40_000 });
-  expect(kit.model.toolOutputs().join()).toContain("isError");
+  expect(kit.model.toolOutputs().join()).toContain("This computer is connected to Isoplan at Acme");
   await expect.poll(() => kit.office.agents().size, { timeout: 30_000 }).toBe(1);
 });

@@ -13,7 +13,8 @@ import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
-import type { Thread, Threads } from "../thread/thread.js";
+import { personHasRead } from "../thread/shown.js";
+import { isFresh, type Thread, type Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
@@ -30,8 +31,17 @@ export interface AgentEventToolOptions {
 
 /** The events whose `cwd` is the session's folder; a tool call's is the folder it runs in. */
 const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]);
+/** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
+const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
-export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now }: AgentEventToolOptions): Tool {
+export function agentEventTool({ threads, steps, seen, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+  /** Tells the app, and answers with what it says and the lines that wait for the person. */
+  async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
+    const answer = await tellApp(thread, event);
+    if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
+    return { ...answer, notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n") };
+  }
+
   async function answer(args: Record<string, unknown>, call: ToolCall): Promise<string> {
     const event = readEvent(args, call.thread, now());
     if (!event) return NOTHING;
@@ -40,11 +50,12 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
     const isLeads = event.thread === event.session;
     const { cwd } = event.data;
     if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
+    // Esc on a prompt that Isoplan has, in a session nothing was asked of yet: the app would take it for the end of a turn, and none began.
+    if (event.event === "Interrupt" && isLeads && isFresh(thread)) return NOTHING;
     seen(thread);
     if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
 
-    // How the last thing went has been read by now.
-    thread.shown.said = null;
+    personHasRead(thread.shown);
     const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
     if (used?.to === "person") return usedUp(used.say);
     thread.isPrompted = true;
