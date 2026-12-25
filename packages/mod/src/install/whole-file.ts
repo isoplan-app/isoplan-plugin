@@ -36,19 +36,29 @@ export async function writeIfChanged(file: string, text: string): Promise<boolea
   return true;
 }
 
+const targetOf = (file: string) => fs.realpath(file).catch(() => file);
+
+export interface WriteWhole {
+  /** The mode of a file that isn't there yet. */
+  mode?: number;
+  /** Run right before each try to move the text over the target; when it throws, nothing is replaced. */
+  before?: () => Promise<void>;
+}
+
 /**
  * Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
  * so the link stays and the file it points at is replaced; the file's mode is kept.
  */
-export async function writeWhole(file: string, text: string): Promise<void> {
-  const target = await fs.realpath(file).catch(() => file);
-  const mode = (await fs.stat(target).catch(() => null))?.mode;
+export async function writeWhole(file: string, text: string, { mode: ofNew, before }: WriteWhole = {}): Promise<void> {
+  const target = await targetOf(file);
+  const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
   await fs.mkdir(path.dirname(target), { recursive: true });
   const temp = `${target}.isoplan-${process.pid}`;
   try {
-    await fs.writeFile(temp, text);
+    // No more people can read it than the target, from the start.
+    await fs.writeFile(temp, text, mode === undefined ? {} : { mode: mode & 0o777 });
     if (mode !== undefined) await fs.chmod(temp, mode & 0o7777);
-    await moveOver(temp, target);
+    await moveOver(temp, target, before);
   } catch (err) {
     await fs.rm(temp, { force: true }).catch(() => {});
     throw err;
@@ -59,13 +69,29 @@ export async function writeWhole(file: string, text: string): Promise<void> {
 const PASSING = ["EPERM", "EBUSY", "EACCES"];
 const TRIES = 5;
 
-async function moveOver(temp: string, target: string): Promise<void> {
+async function moveOver(temp: string, target: string, before?: () => Promise<void>): Promise<void> {
   for (let tries = 1; ; tries++) {
+    await before?.();
     try {
       return await fs.rename(temp, target);
     } catch (err) {
       if (tries >= TRIES || !PASSING.includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
       await new Promise((r) => setTimeout(r, 50 * tries));
     }
+  }
+}
+
+// Nobody takes this long to move one.
+const LEFT_MS = 60_000;
+
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
+export async function clearLeftCopies(file: string): Promise<void> {
+  const target = await targetOf(file);
+  const start = `${path.basename(target)}.isoplan-`;
+  for (const name of await fs.readdir(path.dirname(target)).catch(() => [] as string[])) {
+    if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
+    const left = path.join(path.dirname(target), name);
+    const age = await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0);
+    if (age > LEFT_MS) await fs.rm(left, { force: true }).catch(() => {});
   }
 }

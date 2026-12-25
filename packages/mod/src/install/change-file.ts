@@ -1,48 +1,67 @@
 // Changing a file that isn't Isoplan's alone, as Codex's hooks.json and config.toml: other tools, the
-// person and Codex itself write there too, whenever they like. So it is changed only when there is
-// something to change, from its text as it is that moment, with the file as it was kept beside it.
+// person and Codex itself write there too, whenever they like, and no lock is known to all of them. So
+// it is changed only when there is something to change, from its text once nobody is writing it
+// (quiet-file.ts), and only while it still has that text, looked at right before each try to replace it.
+//
+// What is left is the instant between that look and the replacing. On Windows a file that another
+// program has open isn't replaced at all. Elsewhere it is, and what that program writes into it goes with
+// the old one: its own change is lost then, never the rest of the file.
 
 import fs from "node:fs/promises";
-import { writeWhole } from "./whole-file.js";
+import path from "node:path";
+import { KEEPS_CHANGING, readPersonsFile, readQuietFile } from "./quiet-file.js";
+import { clearLeftCopies, writeWhole } from "./whole-file.js";
 
 // What Windows answers while another program has the file open, for a moment.
 const BUSY = ["EPERM", "EBUSY", "EACCES"];
 const TRIES = 5;
+/** In all, as whoever else puts Isoplan in place waits for this. */
+const GIVE_UP_MS = 10_000;
 
-/** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
-export async function readPersonsFile(file: string): Promise<string | null> {
-  let bytes: Buffer;
-  try {
-    bytes = await fs.readFile(file);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw err;
-  }
-  const text = bytes.toString("utf8");
-  if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("it isn't written in UTF-8");
-  return text;
+class ChangedMeanwhile extends Error {}
+
+export interface KeptBeside {
+  /** The file that keeps the text as it was. */
+  file: string;
+  /** Whether a text has something of Isoplan's in it already: it isn't the person's from before then, and isn't kept. */
+  hasOurs(text: string): boolean;
 }
 
 /**
  * Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
- * changed it. With `backup`, that file then holds what this one held. When another program writes the
+ * changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
  * file meanwhile, `change` is asked again.
  */
-export async function changeFile(file: string, change: (text: string | null) => string | null, backup?: string): Promise<boolean> {
+export async function changeFile(file: string, change: (text: string | null) => string | null, backup?: KeptBeside): Promise<boolean> {
+  const until = Date.now() + GIVE_UP_MS;
+  await clearLeftCopies(file);
   for (let tries = 1; ; tries++) {
     try {
-      const was = await readPersonsFile(file);
+      const was = await readQuietFile(file, until);
       const now = change(was);
       if (now === was) return false;
-      if (backup && was !== null) await fs.copyFile(file, backup);
-      if ((await readPersonsFile(file)) !== was) throw new Error("another program keeps changing it");
-      if (now === null) await fs.rm(file, { force: true });
-      else await writeWhole(file, now);
+      const isStill = async () => {
+        if ((await readPersonsFile(file).catch(() => undefined)) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
+      };
+      await notALinkToNothing(file);
+      // A copy of nothing would only take the place of a good one.
+      if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
+      if (now === null) {
+        await isStill();
+        await fs.rm(file, { force: true });
+      } else await writeWhole(file, now, { before: isStill });
       return true;
     } catch (err) {
-      const isPassing = BUSY.includes((err as NodeJS.ErrnoException).code ?? "") || String((err as Error).message).startsWith("another program");
-      if (!isPassing || tries >= TRIES) throw err;
+      const isPassing = err instanceof ChangedMeanwhile || BUSY.includes((err as NodeJS.ErrnoException).code ?? "");
+      if (!isPassing || tries >= TRIES || Date.now() > until) throw err;
       await new Promise((r) => setTimeout(r, 50 * tries));
     }
   }
+}
+
+/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
+async function notALinkToNothing(file: string): Promise<void> {
+  const isLink = await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false);
+  if (!isLink || (await fs.stat(file).then(() => true, () => false))) return;
+  throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
 }

@@ -17,8 +17,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setUpState, type AgentSetUp } from "../../install/agents-set-up.js";
-import { changeFile, readPersonsFile } from "../../install/change-file.js";
+import { changeFile, type KeptBeside } from "../../install/change-file.js";
 import { underInstallLock } from "../../install/install-lock.js";
+import { readPersonsFile } from "../../install/quiet-file.js";
 import { isNewEnough } from "../mcp/codex-client.js";
 import { readCodexFiles, recordCodexFiles, type CodexFiles } from "./files-record.js";
 import { footerIn, withFooter, withoutFooter } from "./footer-text.js";
@@ -27,6 +28,7 @@ import { isBare, ourPlaces, withOurHooks, withoutOurHooks } from "./hooks-text.j
 export const hooksPath = (home: string): string => path.join(home, "hooks.json");
 export const configPath = (home: string): string => path.join(home, "config.toml");
 const backupOf = (file: string) => `${file}.before-isoplan`;
+const kept = (file: string, hasOurs: (text: string) => boolean): KeptBeside => ({ file: backupOf(file), hasOurs });
 
 // Codex writes its settings whole too, from what it read a moment earlier, so as it opens it may write over a footer just put in.
 const LOOK_AGAIN_MS = 1000;
@@ -79,7 +81,7 @@ export async function putOwnPartsIn(claudeDir: string, setUp: AgentSetUp, { look
           isTableNew = added.isTableNew;
           return added.text;
         },
-        backupOf(configPath(home)),
+        kept(configPath(home), (text) => footerIn(text) === "isoplan"),
       );
       await recordCodexFiles(claudeDir, home, { ...known, isFooterSettled: true, ...(isTableNew && { madeTuiTable: true }) });
       return isChanged;
@@ -89,7 +91,7 @@ export async function putOwnPartsIn(claudeDir: string, setUp: AgentSetUp, { look
     if (!(await mayBe())) return;
     let isMade = false as boolean;
     try {
-      put.isNew = await changeFile(hooksPath(home), (text) => ((isMade = text === null), withOurHooks(text)), backupOf(hooksPath(home)));
+      put.isNew = await changeFile(hooksPath(home), (text) => ((isMade = text === null), withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
       put.hasHooks = true;
       if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
       if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, { ...(await readCodexFiles(claudeDir))[home]!, madeHooksFile: true });
