@@ -21,12 +21,12 @@
 
 import fs from "node:fs/promises";
 import { readWakeRecord } from "../wake/wake.js";
+import { agentStates } from "./agents-set-up.js";
 import { recordClaudeBinary } from "./claude-binary-record.js";
 import { checkWakeHooks, hasWakeHooks, putInWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
 import type { LoginItemPlace } from "./login-item.js";
 import { clearFailedUninstall, putMachineFiles, registerWithSystem, wakeScriptPath, type LinkHandlerPlace } from "./machine-part.js";
 import { pluginState, type Place } from "./state.js";
-import { isUsedByOthers } from "./uninstall.js";
 import { INSTALL_WAIT_MS, uninstallLockPath, uninstallLogPath, waitForUninstall } from "./uninstall-lock.js";
 
 export { recordedState } from "./agents-set-up.js";
@@ -88,12 +88,14 @@ export async function installWake(
 }
 
 // After an uninstall that leaves the opt-out, what it left: a wake.mjs no hook names, and its lock
-// and log. While another agent uses the computer's part, wake.mjs is that agent's too, and stays.
+// and log. While another agent is recorded here, wake.mjs is that agent's too, and stays: also once its
+// plugin was removed, as the login item runs it to finish that uninstall.
 async function finishOptOut(paths: Paths): Promise<string[]> {
   const { claudeDir } = paths;
   if ((await hasWakeHooks(paths)) || !(await waitForUninstall(claudeDir, 0))) return [];
   const changes: string[] = [];
-  const left = (await isUsedByOthers(paths, "claude-code")) ? [] : [wakeScriptPath(claudeDir)];
+  const others = Object.keys(await agentStates(paths)).filter((agent) => agent !== "claude-code");
+  const left = others.length ? [] : [wakeScriptPath(claudeDir)];
   for (const file of [...left, uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) {
     if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall`);
   }

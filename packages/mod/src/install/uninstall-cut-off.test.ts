@@ -6,6 +6,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { startFromOutside } from "../wake/outside.js";
+import { installWake } from "./install.js";
 import { autostartPath } from "./login-item.js";
 import { computerWith } from "./uninstall-fixture.js";
 
@@ -55,4 +56,14 @@ test.concurrent.each([[["removed"]], [["removed", "gone"]], [["gone", "removed"]
     if (from === 1) expect(wereCutOff).not.toContain(false);
     if (wereCutOff.includes(false)) return;
   }
+});
+
+test("Claude Code's plugin, left out by the install script, takes nothing that finishes another agent's uninstall", async () => {
+  const c = await computerWith("never", ["removed"]);
+  const script = path.join(c.isoplan, "wake.mjs");
+  fs.writeFileSync(path.join(c.isoplan, "wake.json"), JSON.stringify({ disabled: true, runner: "runner.mjs" }));
+  expect(await installWake(c.paths, "data-layer.js", script, { auto: true })).toEqual([]);
+  expect(fs.existsSync(script)).toBe(true);
+  await c.look();
+  expect(c.files()).toEqual(["config.json", "wake.json"]);
 });

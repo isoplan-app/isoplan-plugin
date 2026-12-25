@@ -12013,9 +12013,71 @@ async function isBehindDeadLink(folder) {
 	}
 }
 //#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Where an uninstall in the background says what stopped it. */
+const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
+/** The agent whose failed uninstall holds off a retry now, by a name this version may not know; null when none does. One that names none is of a version that knew Claude Code alone. */
+async function heldOffFor(claudeDir) {
+	const lock = await readLock(uninstallLockPath(claudeDir));
+	if (!lock?.until || lock.until <= Date.now()) return null;
+	return typeof lock.extra.agent === "string" ? lock.extra.agent : "claude-code";
+}
+/** How long an install waits for a running background uninstall, and for another install. */
+const INSTALL_WAIT_MS = 15e3;
+/** True once no background uninstall is running, waiting up to `waitMs`. A failed one's hold-off doesn't count: it isn't running. */
+async function waitForUninstall(claudeDir, waitMs) {
+	const file = uninstallLockPath(claudeDir);
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 250))) {
+		const pid = (await readLock(file))?.pid;
+		if (!pid || !alive(pid)) return true;
+		if (Date.now() >= until) return false;
+	}
+}
+//#endregion
+//#region src/install/install-lock.ts
+const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
+const FRESH_MS = 6e4;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const BUSY_MS = 2e3;
+const lines = /* @__PURE__ */ new Map();
+/**
+* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
+* it is still held then. Two changes of one process run one after the other, so `change` must never
+* wait for another itself.
+*/
+function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
+	const lock = installLockPath(claudeDir);
+	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
+	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
+	lines.set(lock, settled);
+	return mine;
+}
+async function holding(lock, change, waitMs) {
+	let busySince = null;
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
+		try {
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			busySince = null;
+		} catch (err) {
+			busySince ??= Date.now();
+			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+		}
+		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	}
+	try {
+		return await change();
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+//#endregion
 //#region src/install/agents-set-up.ts
-/** Whether the agent has the plugin, on or off, so that what the agents share stays. */
-const isHeld = (state) => state === "enabled" || state === "disabled";
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 /** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
 async function withItsDrive(claudeDir, { home, plugin }) {
@@ -12439,70 +12501,6 @@ const WORDS = {
 };
 /** The words for a session of `source`. */
 const agentWords = (source) => WORDS[source];
-//#endregion
-//#region src/install/uninstall-lock.ts
-/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
-const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
-/** Where an uninstall in the background says what stopped it. */
-const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
-/** The agent whose failed uninstall holds off a retry now, by a name this version may not know; null when none does. One that names none is of a version that knew Claude Code alone. */
-async function heldOffFor(claudeDir) {
-	const lock = await readLock(uninstallLockPath(claudeDir));
-	if (!lock?.until || lock.until <= Date.now()) return null;
-	return typeof lock.extra.agent === "string" ? lock.extra.agent : "claude-code";
-}
-/** How long an install waits for a running background uninstall, and for another install. */
-const INSTALL_WAIT_MS = 15e3;
-/** True once no background uninstall is running, waiting up to `waitMs`. A failed one's hold-off doesn't count: it isn't running. */
-async function waitForUninstall(claudeDir, waitMs) {
-	const file = uninstallLockPath(claudeDir);
-	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 250))) {
-		const pid = (await readLock(file))?.pid;
-		if (!pid || !alive(pid)) return true;
-		if (Date.now() >= until) return false;
-	}
-}
-//#endregion
-//#region src/install/install-lock.ts
-const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
-const FRESH_MS = 6e4;
-const BUSY = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const BUSY_MS = 2e3;
-const lines = /* @__PURE__ */ new Map();
-/**
-* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
-* it is still held then. Two changes of one process run one after the other, so `change` must never
-* wait for another itself.
-*/
-function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
-	const lock = installLockPath(claudeDir);
-	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
-	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
-	lines.set(lock, settled);
-	return mine;
-}
-async function holding(lock, change, waitMs) {
-	let busySince = null;
-	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
-		try {
-			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
-			busySince = null;
-		} catch (err) {
-			busySince ??= Date.now();
-			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
-		}
-		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
-	}
-	try {
-		return await change();
-	} finally {
-		await releaseLock(lock, process.pid).catch(() => {});
-	}
-}
 //#endregion
 //#region src/install/hidden-launch.ts
 /** wscript.exe, by its full path, so no other program of that name is found first. */
@@ -13181,12 +13179,6 @@ async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginIte
 }
 const exists = (file) => fs.stat(file).then(() => true, () => false);
 //#endregion
-//#region src/install/uninstall.ts
-/** Whether an agent other than `agent` still has the plugin here, so what they share stays. */
-async function isUsedByOthers(place, agent) {
-	return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && isHeld(state));
-}
-//#endregion
 //#region src/install/install.ts
 /**
 * Copies `wakeSource` (dist/wake.js) into place, records `dataLayer`, and adds or updates the hooks.
@@ -13236,7 +13228,7 @@ async function finishOptOut(paths) {
 	const { claudeDir } = paths;
 	if (await hasWakeHooks(paths) || !await waitForUninstall(claudeDir, 0)) return [];
 	const changes = [];
-	const left = await isUsedByOthers(paths, "claude-code") ? [] : [wakeScriptPath(claudeDir)];
+	const left = Object.keys(await agentStates(paths)).filter((agent) => agent !== "claude-code").length ? [] : [wakeScriptPath(claudeDir)];
 	for (const file of [
 		...left,
 		uninstallLogPath(claudeDir),

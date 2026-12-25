@@ -25,7 +25,8 @@
 //
 // That the plugin was uninstalled is told from what isn't there, and an uninstall takes more away as it
 // goes, as may the person. So it is written down before anything is taken out (recordUninstalled), and one
-// that was cut off is known by that.
+// that was cut off is known by that. Once the plugin is there again that is taken back
+// (recordInstalledAgain), or a rename long after would count as the uninstall it was once in.
 //
 // Kept free of zod so the wake hook starts fast.
 
@@ -40,6 +41,7 @@ import { wakeRecordIn, wakeRecordPath } from "../wake/wake.js";
 import { hasWakeHooks } from "./claude-wake-hooks.js";
 import { isOffInCodex } from "./codex-plugin-switch.js";
 import { isBehindDeadLink, isOnOtherDrive, isThere } from "./folder-gone.js";
+import { underInstallLock } from "./install-lock.js";
 import { normalPath, pluginState, type Place, type PluginState } from "./state.js";
 import { writeIfChanged } from "./whole-file.js";
 
@@ -116,6 +118,19 @@ export async function recordUninstalled(claudeDir: string, agent: OtherAgent): P
   for (const one of [entry, ...((await otherHomes(claudeDir, agent, entry)) ?? [])]) {
     if ((await setUpState(one)) === "uninstalled") return void (await writeEntry(claudeDir, agent, { ...one, isUninstalled: true }));
   }
+}
+
+/** Takes that back for each agent whose plugin is there again. It waits for the install's lock itself, and only when there is something to take back. */
+export async function recordInstalledAgain(claudeDir: string): Promise<void> {
+  const again = async () => {
+    const entries = Object.entries(await otherAgents(claudeDir)) as [OtherAgent, AgentSetUp][];
+    const areThere = await Promise.all(entries.map(async ([, { plugin, isUninstalled }]) => isUninstalled === true && (await isThere(plugin)) === true));
+    return entries.filter((_, i) => areThere[i]);
+  };
+  if (!(await again()).length) return;
+  await underInstallLock(claudeDir, async () => {
+    for (const [agent, { isUninstalled: _, ...setUp }] of await again()) await writeEntry(claudeDir, agent, setUp);
+  });
 }
 
 async function writeEntry(claudeDir: string, agent: OtherAgent, setUp: AgentSetUp | null): Promise<boolean> {

@@ -514,9 +514,215 @@ async function isBehindDeadLink(folder) {
 	}
 }
 //#endregion
+//#region src/wake/lock.ts
+async function readText(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+/** The pid the lock names, or null when there is none or it can't be read. */
+async function lockHolder(file) {
+	return (await readLock(file))?.pid ?? null;
+}
+const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
+async function isHeld$1(file, now = Date.now(), isAlive = alive, rule = {}) {
+	return held(await readLock(file), now, {
+		...rule,
+		isAlive
+	});
+}
+/**
+* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
+* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
+* written into the lock beside the pid.
+*
+* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
+* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
+* remove it, after reading it again to check it is still the lock it judged stale, by its text and
+* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
+* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
+* that crashed holding it, and is cleared.
+*
+* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
+* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
+* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
+* wait, then overwritten, so the plugin's data layer always gets it.
+*/
+async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const body = JSON.stringify({
+		pid,
+		...extra
+	});
+	for (let tries = 0; tries < 5; tries++) {
+		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
+		try {
+			await fs.writeFile(file, body, { flag: "wx" });
+			return true;
+		} catch (err) {
+			if (err.code !== "EEXIST") throw err;
+		}
+		const seen = await readText(file);
+		if (!seen) continue;
+		const lock = parseLock(seen.text, seen.mtimeMs);
+		if (!force && lock?.pid !== pid && held(lock, now, {
+			isAlive,
+			freshMs
+		})) return false;
+		if (!force) {
+			if (!await removeStale(file, seen)) return false;
+			continue;
+		}
+		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
+		try {
+			await fs.rename(file, aside);
+		} catch (err) {
+			if (["ENOENT", ...BUSY$2].includes(err.code ?? "")) continue;
+			throw err;
+		}
+		const moved = await fs.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
+			await fs.link(aside, file).catch(() => {});
+			await fs.rm(aside, { force: true });
+			continue;
+		}
+		await fs.rm(aside, { force: true });
+	}
+	if (!force) return false;
+	await fs.writeFile(file, body);
+	return true;
+}
+const TAKE_STALE_MS = 5e3;
+const BUSY$2 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+/**
+* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
+* another taker holds `.take`. Either way the caller looks again.
+*/
+async function removeStale(file, seen) {
+	const take = `${file}.take`;
+	try {
+		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+	} catch (err) {
+		if (err.code !== "EEXIST") throw err;
+		const st = await fs.stat(take).catch(() => null);
+		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
+		await fs.rm(take, { force: true });
+		return true;
+	}
+	try {
+		const now = await readText(file);
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+	} catch (err) {
+		if (!BUSY$2.includes(err.code ?? "")) throw err;
+	} finally {
+		await fs.rm(take, { force: true });
+	}
+	return true;
+}
+/** Removes the lock if it still names `pid`. */
+async function releaseLock(file, pid) {
+	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+}
+/** Turns the lock `pid` holds into a hold-off until `until`, with `extra` beside it; one another has taken is left. */
+async function holdOff(file, pid, until, extra = {}) {
+	if (await lockHolder(file) === pid) await fs.writeFile(file, JSON.stringify({
+		pid: 0,
+		until,
+		...extra
+	}));
+}
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
+//#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Where an uninstall in the background says what stopped it. */
+const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
+/** Whether a background uninstall is running, or holding off after one failed. */
+const isUninstalling = (claudeDir) => isHeld$1(uninstallLockPath(claudeDir));
+/** How long an install waits for a running background uninstall, and for another install. */
+const INSTALL_WAIT_MS = 15e3;
+//#endregion
+//#region src/install/install-lock.ts
+const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
+const FRESH_MS = 6e4;
+const BUSY$1 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const BUSY_MS = 2e3;
+const lines = /* @__PURE__ */ new Map();
+/**
+* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
+* it is still held then. Two changes of one process run one after the other, so `change` must never
+* wait for another itself.
+*/
+function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
+	const lock = installLockPath(claudeDir);
+	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
+	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
+	lines.set(lock, settled);
+	return mine;
+}
+async function holding(lock, change, waitMs) {
+	let busySince = null;
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
+		try {
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			busySince = null;
+		} catch (err) {
+			busySince ??= Date.now();
+			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+		}
+		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	}
+	try {
+		return await change();
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+//#endregion
 //#region src/install/agents-set-up.ts
 /** Whether the agent has the plugin, on or off, so that what the agents share stays. */
-const isHeld$1 = (state) => state === "enabled" || state === "disabled";
+const isHeld = (state) => state === "enabled" || state === "disabled";
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 /** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
 async function withItsDrive(claudeDir, { home, plugin }) {
@@ -562,6 +768,18 @@ async function recordUninstalled(claudeDir, agent) {
 		isUninstalled: true
 	});
 }
+/** Takes that back for each agent whose plugin is there again. It waits for the install's lock itself, and only when there is something to take back. */
+async function recordInstalledAgain(claudeDir) {
+	const again = async () => {
+		const entries = Object.entries(await otherAgents(claudeDir));
+		const areThere = await Promise.all(entries.map(async ([, { plugin, isUninstalled }]) => isUninstalled === true && await isThere(plugin) === true));
+		return entries.filter((_, i) => areThere[i]);
+	};
+	if (!(await again()).length) return;
+	await underInstallLock(claudeDir, async () => {
+		for (const [agent, { isUninstalled: _, ...setUp }] of await again()) await writeEntry(claudeDir, agent, setUp);
+	});
+}
 async function writeEntry(claudeDir, agent, setUp) {
 	const file = agentsSetUpPath(claudeDir);
 	const was = await readRecordFile(file);
@@ -586,7 +804,7 @@ async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
 	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
 /** Whether it still has the plugin, on or off, as far as can be told. */
-const hasPlugin = async (setUp) => isHeld$1(await setUpState(setUp));
+const hasPlugin = async (setUp) => isHeld(await setUpState(setUp));
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
 * there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
@@ -692,7 +910,7 @@ async function readQuietFile(file, until) {
 }
 //#endregion
 //#region src/install/change-file.ts
-const BUSY$2 = [
+const BUSY = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -725,7 +943,7 @@ async function changeFile(file, change, backup) {
 		} else await writeWhole(file, now, { before: isStill });
 		return true;
 	} catch (err) {
-		if (!(err instanceof ChangedMeanwhile || BUSY$2.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
 		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
@@ -739,212 +957,6 @@ async function notReadOnly(file) {
 	if (process.platform !== "win32") return;
 	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
 	if (mode !== null && !(mode & 128)) throw new Error("it is read-only");
-}
-//#endregion
-//#region src/wake/lock.ts
-async function readText(file) {
-	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
-		return {
-			text,
-			mtimeMs: st.mtimeMs
-		};
-	} catch {
-		return null;
-	}
-}
-function parseLock(text, mtimeMs) {
-	try {
-		const { pid, until, ...extra } = JSON.parse(text);
-		return {
-			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
-			until: typeof until === "number" ? until : null,
-			mtimeMs,
-			extra
-		};
-	} catch {
-		return null;
-	}
-}
-async function readLock(file) {
-	const r = await readText(file);
-	return r && parseLock(r.text, r.mtimeMs);
-}
-/** The pid the lock names, or null when there is none or it can't be read. */
-async function lockHolder(file) {
-	return (await readLock(file))?.pid ?? null;
-}
-const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
-/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
-async function isHeld(file, now = Date.now(), isAlive = alive, rule = {}) {
-	return held(await readLock(file), now, {
-		...rule,
-		isAlive
-	});
-}
-/**
-* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
-* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
-* written into the lock beside the pid.
-*
-* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
-* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
-* remove it, after reading it again to check it is still the lock it judged stale, by its text and
-* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
-* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
-* that crashed holding it, and is cleared.
-*
-* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
-* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
-* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
-* wait, then overwritten, so the plugin's data layer always gets it.
-*/
-async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const body = JSON.stringify({
-		pid,
-		...extra
-	});
-	for (let tries = 0; tries < 5; tries++) {
-		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
-		try {
-			await fs.writeFile(file, body, { flag: "wx" });
-			return true;
-		} catch (err) {
-			if (err.code !== "EEXIST") throw err;
-		}
-		const seen = await readText(file);
-		if (!seen) continue;
-		const lock = parseLock(seen.text, seen.mtimeMs);
-		if (!force && lock?.pid !== pid && held(lock, now, {
-			isAlive,
-			freshMs
-		})) return false;
-		if (!force) {
-			if (!await removeStale(file, seen)) return false;
-			continue;
-		}
-		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
-		try {
-			await fs.rename(file, aside);
-		} catch (err) {
-			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
-			throw err;
-		}
-		const moved = await fs.readFile(aside, "utf8").catch(() => null);
-		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
-		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
-			await fs.link(aside, file).catch(() => {});
-			await fs.rm(aside, { force: true });
-			continue;
-		}
-		await fs.rm(aside, { force: true });
-	}
-	if (!force) return false;
-	await fs.writeFile(file, body);
-	return true;
-}
-const TAKE_STALE_MS = 5e3;
-const BUSY$1 = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-/**
-* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
-* another taker holds `.take`. Either way the caller looks again.
-*/
-async function removeStale(file, seen) {
-	const take = `${file}.take`;
-	try {
-		await fs.writeFile(take, String(process.pid), { flag: "wx" });
-	} catch (err) {
-		if (err.code !== "EEXIST") throw err;
-		const st = await fs.stat(take).catch(() => null);
-		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
-		await fs.rm(take, { force: true });
-		return true;
-	}
-	try {
-		const now = await readText(file);
-		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
-	} catch (err) {
-		if (!BUSY$1.includes(err.code ?? "")) throw err;
-	} finally {
-		await fs.rm(take, { force: true });
-	}
-	return true;
-}
-/** Removes the lock if it still names `pid`. */
-async function releaseLock(file, pid) {
-	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
-}
-/** Turns the lock `pid` holds into a hold-off until `until`, with `extra` beside it; one another has taken is left. */
-async function holdOff(file, pid, until, extra = {}) {
-	if (await lockHolder(file) === pid) await fs.writeFile(file, JSON.stringify({
-		pid: 0,
-		until,
-		...extra
-	}));
-}
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err.code === "EPERM";
-	}
-}
-//#endregion
-//#region src/install/uninstall-lock.ts
-/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
-const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
-/** Where an uninstall in the background says what stopped it. */
-const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
-/** Whether a background uninstall is running, or holding off after one failed. */
-const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
-/** How long an install waits for a running background uninstall, and for another install. */
-const INSTALL_WAIT_MS = 15e3;
-//#endregion
-//#region src/install/install-lock.ts
-const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
-const FRESH_MS = 6e4;
-const BUSY = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const BUSY_MS = 2e3;
-const lines = /* @__PURE__ */ new Map();
-/**
-* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
-* it is still held then. Two changes of one process run one after the other, so `change` must never
-* wait for another itself.
-*/
-function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
-	const lock = installLockPath(claudeDir);
-	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
-	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
-	lines.set(lock, settled);
-	return mine;
-}
-async function holding(lock, change, waitMs) {
-	let busySince = null;
-	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
-		try {
-			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
-			busySince = null;
-		} catch (err) {
-			busySince ??= Date.now();
-			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
-		}
-		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
-	}
-	try {
-		return await change();
-	} finally {
-		await releaseLock(lock, process.pid).catch(() => {});
-	}
 }
 //#endregion
 //#region src/install/toml-edit.ts
@@ -1961,13 +1973,6 @@ const runnerScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copie
 /** The link handler's copy, which the operating system runs for an isoplan:// link. */
 const connectScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/connect.js"));
 //#endregion
-//#region src/data-layer/agent-events/saved-state.ts
-/** The folder the states of `source`'s sessions are in. */
-const agentSessionsDir = (claudeDir, source) => path.join(claudeDir, "isoplan", "agent-sessions", source);
-//#endregion
-//#region src/runner/codex-record.ts
-const codexRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex.json");
-//#endregion
 //#region src/install/stop-runner.ts
 /**
 * Ends the runner its lock names, and waits up to `waitMs` for it to exit; its worker and forks
@@ -2034,6 +2039,13 @@ async function processCommand(pid, platform = process.platform) {
 		return null;
 	}
 }
+//#endregion
+//#region src/data-layer/agent-events/saved-state.ts
+/** The folder the states of `source`'s sessions are in. */
+const agentSessionsDir = (claudeDir, source) => path.join(claudeDir, "isoplan", "agent-sessions", source);
+//#endregion
+//#region src/runner/codex-record.ts
+const codexRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex.json");
 //#endregion
 //#region src/install/uninstall.ts
 const WRITTEN = [
@@ -2111,7 +2123,7 @@ async function uninstall(paths, options = {}) {
 }
 /** Whether an agent other than `agent` still has the plugin here, so what they share stays. */
 async function isUsedByOthers(place, agent) {
-	return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && isHeld$1(state));
+	return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && isHeld(state));
 }
 const writeRecord = (claudeDir, record) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
 async function optOutClaude(claudeDir, runner) {
@@ -2179,6 +2191,15 @@ async function uninstallAll(paths, agent, { optOut = false, settleMs = 0, confir
 	const wake = await readWakeRecord(paths.claudeDir);
 	const hasClaude = agent === "claude-code" || wake.dataLayer !== null;
 	const keepsOptOut = optOut || agent !== "claude-code" && wake.disabled;
+	const takeOutLoginItem = async () => {
+		if (!loginItem) return;
+		const unregistered = unregisterLoginItem({
+			...loginItem,
+			claudeDir: paths.claudeDir,
+			script: wakeScriptPath(paths.claudeDir)
+		});
+		changes.push(...await unregistered.catch((err) => [`couldn't take out the runner's start at login: ${String(err?.message ?? err)}`]));
+	};
 	if (!await isStillGone()) return stopped(reinstalled);
 	for (const [other, setUp] of Object.entries(await otherAgents(paths.claudeDir))) changes.push(...await ownParts[other]?.(setUp) ?? []);
 	const appDir = await recordedAppDir(paths.claudeDir);
@@ -2199,6 +2220,7 @@ async function uninstallAll(paths, agent, { optOut = false, settleMs = 0, confir
 		});
 		changes.push(...await unregistered.catch((err) => [`couldn't take out the isoplan:// link handler: ${String(err?.message ?? err)}`]));
 	}
+	if (hasClaude) await takeOutLoginItem();
 	await remove(path.join(dir, "live"));
 	if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
 	for (const name of WRITTEN) {
@@ -2212,14 +2234,7 @@ async function uninstallAll(paths, agent, { optOut = false, settleMs = 0, confir
 	if (!await isStillGone()) return stopped(reinstalled);
 	if (keepsOptOut) changes.push(...await optOutClaude(paths.claudeDir));
 	if (hasClaude) changes.push(...await takeOutWakeHooks(paths));
-	if (loginItem) {
-		const unregistered = unregisterLoginItem({
-			...loginItem,
-			claudeDir: paths.claudeDir,
-			script: wakeScriptPath(paths.claudeDir)
-		});
-		changes.push(...await unregistered.catch((err) => [`couldn't take out the runner's start at login: ${String(err?.message ?? err)}`]));
-	}
+	if (!hasClaude) await takeOutLoginItem();
 	await remove(wakeScriptPath(paths.claudeDir));
 	if (!keepsOptOut) await remove(wakeRecordPath(paths.claudeDir));
 	await remove(agentsSetUpPath(paths.claudeDir));
@@ -2288,6 +2303,7 @@ async function uninstallInBackground(paths, { settleMs = 0, runner = {}, linkHan
 			const why = changes[changes.length - 1];
 			if (!why.includes("installed again")) await log(why);
 		}
+		await recordInstalledAgain(paths.claudeDir).catch(() => {});
 		await releaseLock(lock, process.pid);
 	} catch (err) {
 		await log(`couldn't finish uninstalling Isoplan's plugin: ${err.message}. Trying again in a day, or delete ${lock} to try on the next prompt.`);
@@ -2311,7 +2327,7 @@ async function startFromOutside({ paths, spawn, login, open, isAlive }) {
 	const states = Object.values(await agentStates(paths).catch(() => ({})));
 	if (states.includes("uninstalled")) {
 		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-		if (!states.some(isHeld$1)) return "uninstalling";
+		if (!states.some(isHeld)) return "uninstalling";
 	}
 	if (states.length && !states.includes("enabled")) {
 		for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);

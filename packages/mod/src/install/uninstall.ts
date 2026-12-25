@@ -36,7 +36,7 @@ import { codexRecordPath } from "../runner/codex-record.js";
 import { recordedAppDir } from "../runner/start.js";
 import { alive, holdOff, releaseLock, takeLock } from "../wake/lock.js";
 import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
-import { agentsWithPluginOn, agentsSetUpPath, agentStates, isHeld, otherAgents, recordAgent, recordUninstalled, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
+import { agentsWithPluginOn, agentsSetUpPath, agentStates, isHeld, otherAgents, recordAgent, recordInstalledAgain, recordUninstalled, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
 import { ownBinaryRecord } from "./claude-binary-record.js";
 import { takeOutWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
 import { underInstallLock } from "./install-lock.js";
@@ -197,6 +197,14 @@ async function uninstallAll(paths: Place & SettingsPlace, agent: Source, { optOu
   const hasClaude = agent === "claude-code" || wake.dataLayer !== null;
   const keepsOptOut = optOut || (agent !== "claude-code" && wake.disabled);
 
+  // It runs wake.mjs, which goes last; one that can't be taken out runs nothing once that has gone. Where
+  // Claude Code has no hooks it is what finishes an uninstall that was cut off, so there it goes last too.
+  const takeOutLoginItem = async () => {
+    if (!loginItem) return;
+    const unregistered = unregisterLoginItem({ ...loginItem, claudeDir: paths.claudeDir, script: wakeScriptPath(paths.claudeDir) });
+    changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the runner's start at login: ${String((err as Error)?.message ?? err)}`])));
+  };
+
   if (!(await isStillGone())) return stopped(reinstalled);
   // First, so one that fails leaves the runner and the login item to try again.
   for (const [other, setUp] of Object.entries(await otherAgents(paths.claudeDir))) changes.push(...((await ownParts[other as OtherAgent]?.(setUp)) ?? []));
@@ -220,6 +228,7 @@ async function uninstallAll(paths: Place & SettingsPlace, agent: Source, { optOu
     const unregistered = unregisterLinkHandler({ ...linkHandler, claudeDir: paths.claudeDir, script: connectScriptPath(paths.claudeDir) });
     changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the isoplan:// link handler: ${String((err as Error)?.message ?? err)}`])));
   }
+  if (hasClaude) await takeOutLoginItem();
   await remove(path.join(dir, "live"));
   if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
   for (const name of WRITTEN) {
@@ -237,12 +246,7 @@ async function uninstallAll(paths: Place & SettingsPlace, agent: Source, { optOu
   // putting them back; its data layer then finishes what is left (installWake).
   if (keepsOptOut) changes.push(...(await optOutClaude(paths.claudeDir)));
   if (hasClaude) changes.push(...(await takeOutWakeHooks(paths)));
-  // As late as the hooks: until here it is what finishes an uninstall that was cut off, where Claude Code
-  // has none. It runs wake.mjs, so one that can't be taken out runs nothing once that has gone.
-  if (loginItem) {
-    const unregistered = unregisterLoginItem({ ...loginItem, claudeDir: paths.claudeDir, script: wakeScriptPath(paths.claudeDir) });
-    changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the runner's start at login: ${String((err as Error)?.message ?? err)}`])));
-  }
+  if (!hasClaude) await takeOutLoginItem();
   await remove(wakeScriptPath(paths.claudeDir));
   if (!keepsOptOut) await remove(wakeRecordPath(paths.claudeDir));
   await remove(agentsSetUpPath(paths.claudeDir));
@@ -311,6 +315,8 @@ export async function uninstallInBackground(
       const why = changes[changes.length - 1]!;
       if (!why.includes("installed again")) await log(why);
     }
+    // Where it can't be written now, the runner does it (src/runner/uninstalled-plugins.ts).
+    await recordInstalledAgain(paths.claudeDir).catch(() => {});
     await releaseLock(lock, process.pid);
   } catch (err) {
     await log(`couldn't finish uninstalling Isoplan's plugin: ${(err as Error).message}. Trying again in a day, or delete ${lock} to try on the next prompt.`);

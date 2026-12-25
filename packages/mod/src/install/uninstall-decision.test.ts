@@ -10,7 +10,7 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { codexOwnParts } from "../codex/install/own-parts.js";
 import { startFromOutside } from "../wake/outside.js";
-import { agentStates, recordAgent } from "./agents-set-up.js";
+import { agentStates } from "./agents-set-up.js";
 import { CLAUDE, computerWith, HOME } from "./uninstall-fixture.js";
 import { uninstall, uninstallInBackground } from "./uninstall.js";
 
@@ -55,16 +55,27 @@ test("the folder deleted while its plugin's uninstall runs doesn't stop it", asy
   expect(c.files()).toEqual(["config.json"]);
 });
 
-test("the plugin added again after it was seen removed counts from then on, also once its folder is renamed", async () => {
+// Codex isn't opened in between, which would record it anew.
+test.each([
+  ["came back while its uninstall ran, as in a slow update", async (c: Awaited<ReturnType<typeof computerWith>>, addAgain: () => void) => {
+    await uninstallInBackground(c.paths, { recheckMs: 0, ownParts: { codex: async () => (addAgain(), []) } });
+  }],
+  ["was added again after its uninstall had failed", async (c: Awaited<ReturnType<typeof computerWith>>, addAgain: () => void) => {
+    await uninstallInBackground(c.paths, { recheckMs: 0, ownParts: { codex: () => Promise.reject(new Error("no")) } });
+    expect(await agentStates(c.paths)).toEqual({ codex: "uninstalled" });
+    addAgain();
+    await c.look();
+    fs.rmSync(path.join(c.isoplan, "uninstall.json"));
+  }],
+] as const)("a plugin that %s isn't taken for removed as its folder is renamed later", async (_, comesBack) => {
   const c = await computerWith("never", ["removed"]);
   const { home, plugin } = c.all[0]!;
-  await uninstallInBackground(c.paths, { recheckMs: 0, ownParts: { codex: () => Promise.reject(new Error("no")) } });
-  expect(await agentStates(c.paths)).toEqual({ codex: "uninstalled" });
-  c.write(path.join(plugin, "0.31.0", "plugin.json"), "{}");
+  await comesBack(c, () => c.write(path.join(plugin, "0.31.0", "plugin.json"), "{}"));
   expect(await agentStates(c.paths)).toEqual({ codex: "enabled" });
-  await recordAgent(c.claudeDir, "codex", { home, plugin });
   fs.renameSync(path.dirname(home), `${path.dirname(home)}-moved`);
   expect(await agentStates(c.paths)).toEqual({ codex: "gone" });
+  await c.look();
+  expect(c.files()).toContain("pairing.json");
 });
 
 test("the install script's uninstall isn't held up by a folder that isn't there any more", async () => {

@@ -14,7 +14,7 @@
 // it has in the files of one CODEX_HOME that no longer has the plugin, while another still does.
 
 import { takeOutWhereGone, takeOutWhereOff } from "../codex/install/own-parts.js";
-import { agentStates } from "../install/agents-set-up.js";
+import { agentStates, recordInstalledAgain } from "../install/agents-set-up.js";
 import { wakeScriptPath } from "../install/machine-part.js";
 import type { Place } from "../install/state.js";
 import { isUninstalling } from "../install/uninstall-lock.js";
@@ -29,6 +29,8 @@ const startWake = (args: string[], cwd: string) => startProgramOutsideCaller(mac
 
 /** Starts the background uninstall if an agent other than Claude Code no longer has the plugin, unless one is running or holding off. True when it did. */
 export async function uninstallIfGone(place: Place, start: (args: string[], cwd: string) => unknown = startWake): Promise<boolean> {
+  // Tried again at the next look; an uninstall doesn't wait for it.
+  await recordInstalledAgain(place.claudeDir).catch(() => {});
   const { "claude-code": claudeCode, ...others } = await agentStates(place);
   const states = Object.values(others);
   // One whose folder isn't there any more goes with Claude Code's, which may have no prompt to notice it by.
