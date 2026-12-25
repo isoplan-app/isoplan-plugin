@@ -1084,7 +1084,7 @@ function officeText(line, pair) {
 		case "source-not-taken": return `${label} needs updating before it takes this session`;
 		case "insecure": return `${label}: not reporting: ${line.server} is plain ws:// to another machine${line.unchecked ? " (whether its office takes this repo can't be checked)" : ""}; use wss://, or set "allowPlainWs": true in config.json`;
 		case "pairing": return pair ? pairText(pair) : `${label} waiting for this machine to be paired`;
-		case "disconnected": return `${label} can't be reached; retrying in ${Math.max(1, Math.round((line.retryInMs ?? 0) / 1e3))}s`;
+		case "disconnected": return `${label} can't be reached; ${line.retryInMs === void 0 ? "trying again" : `retrying in ${Math.max(1, Math.round(line.retryInMs / 1e3))}s`}`;
 	}
 }
 /** An office that wants this computer paired, with the link that does it. */

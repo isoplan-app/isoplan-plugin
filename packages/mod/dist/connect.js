@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createInterface } from "node:readline";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
 //#region ../protocol/src/session-id.ts
@@ -33,6 +32,99 @@ async function readRecordFile(file) {
 }
 /** Whether there is a record, but not what it says. */
 const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+/** Writes `text` unless the file holds it already; true when it wrote. */
+async function writeIfChanged(file, text) {
+	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
+	await writeWhole(file, text);
+	return true;
+}
+const targetOf = (file) => fs.realpath(file).catch(() => file);
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
+async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+	const target = await targetOf(file);
+	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.isoplan-${process.pid}`;
+	try {
+		await fs.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
+		await moveOver(temp, target, before);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES$1 = 5;
+async function moveOver(temp, target, before) {
+	for (let tries = 1;; tries++) {
+		await before?.();
+		try {
+			return await fs.rename(temp, target);
+		} catch (err) {
+			if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
+			await new Promise((r) => setTimeout(r, 50 * tries));
+		}
+	}
+}
+const LEFT_MS = 6e4;
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
+async function clearLeftCopies(file) {
+	const target = await targetOf(file);
+	const start = `${path.basename(target)}.isoplan-`;
+	for (const name of await fs.readdir(path.dirname(target)).catch(() => [])) {
+		if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
+		const left = path.join(path.dirname(target), name);
+		if (await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) > LEFT_MS) await fs.rm(left, { force: true }).catch(() => {});
+	}
+}
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
+async function recordCodexFiles(claudeDir, home, files) {
+	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
+	const now = files ? {
+		...others,
+		[home]: files
+	} : others;
+	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
+	else await fs.rm(codexFilesPath(claudeDir), { force: true });
+}
 //#endregion
 //#region src/wake/wake.ts
 const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
@@ -193,64 +285,6 @@ async function readJson$2(file) {
 		return isObject$2(value) ? value : null;
 	} catch {
 		return null;
-	}
-}
-//#endregion
-//#region src/install/whole-file.ts
-/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
-async function readSettings(file) {
-	let text;
-	try {
-		text = await fs.readFile(file, "utf8");
-	} catch (err) {
-		if (err.code === "ENOENT") return {};
-		throw err;
-	}
-	let value;
-	try {
-		value = JSON.parse(text.replace(/^\uFEFF/, ""));
-	} catch {
-		throw new Error(`${file} isn't valid JSON; left it alone`);
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
-	return value;
-}
-/** Writes `text` unless the file holds it already; true when it wrote. */
-async function writeIfChanged(file, text) {
-	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
-	return true;
-}
-/**
-* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
-* so the link stays and the file it points at is replaced; the file's mode is kept.
-*/
-async function writeWhole(file, text) {
-	const target = await fs.realpath(file).catch(() => file);
-	const mode = (await fs.stat(target).catch(() => null))?.mode;
-	await fs.mkdir(path.dirname(target), { recursive: true });
-	const temp = `${target}.isoplan-${process.pid}`;
-	try {
-		await fs.writeFile(temp, text);
-		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
-		await moveOver(temp, target);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const PASSING = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES$1 = 5;
-async function moveOver(temp, target) {
-	for (let tries = 1;; tries++) try {
-		return await fs.rename(temp, target);
-	} catch (err) {
-		if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
 //#endregion
@@ -487,12 +521,25 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
+const together = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
+async function otherCodexHomes(claudeDir, entry) {
+	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
+		home,
+		plugin
+	}]);
+}
+async function entryState(claudeDir, agent, entry) {
+	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+	return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
-	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
 	return states;
 }
 /** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
@@ -598,6 +645,21 @@ function whatIs(hooks) {
 	return ours.some((hook) => hook.enabled === false) ? "turned-off" : "approved";
 }
 //#endregion
+//#region src/codex/lines-of.ts
+function onLines(stream, line) {
+	let buffer = "";
+	stream.setEncoding("utf8");
+	stream.on("data", (piece) => {
+		buffer += piece;
+		let nl;
+		while ((nl = buffer.indexOf("\n")) >= 0) {
+			const text = buffer.slice(0, nl).trim();
+			buffer = buffer.slice(nl + 1);
+			if (text) line(text);
+		}
+	});
+}
+//#endregion
 //#region src/codex/mcp/json-rpc.ts
 const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
@@ -639,7 +701,7 @@ function ask$1([program, ...args], codexHome, folder, timeoutMs) {
 		child.on("error", reject);
 		child.on("exit", () => reject(/* @__PURE__ */ new Error("it ended, or took too long")));
 		child.stdin.on("error", () => {});
-		createInterface({ input: child.stdout }).on("line", (line) => {
+		onLines(child.stdout, (line) => {
 			const { id, result, error } = parsed(line);
 			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
 			if (id !== LIST) return;
@@ -678,13 +740,13 @@ function parsed(line) {
 	}
 }
 //#endregion
-//#region src/install/change-file.ts
-const BUSY$2 = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES = 5;
+//#region src/install/quiet-file.ts
+const QUIET_MS = 300;
+/** For a file with nothing in it, or none at all, which is seldom what its person means it to be. */
+const BLANK_MS = 2e3;
+const GONE_MS = 300;
+const KEEPS_CHANGING = "another program keeps changing it";
+var NotUtf8 = class extends Error {};
 /** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
 async function readPersonsFile(file) {
 	let bytes;
@@ -695,28 +757,79 @@ async function readPersonsFile(file) {
 		throw err;
 	}
 	const text = bytes.toString("utf8");
-	if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("it isn't written in UTF-8");
+	if (!Buffer.from(text, "utf8").equals(bytes)) throw new NotUtf8("it isn't written in UTF-8");
 	return text;
 }
+/** The same, once it has stayed as it is for a moment. Throws when that isn't before `until`. */
+async function readQuietFile(file, until) {
+	let seen = null;
+	let since = 0;
+	for (;;) {
+		const text = await readPersonsFile(file).catch((err) => {
+			if (err instanceof NotUtf8) return err;
+			throw err;
+		});
+		const changed = await fs.stat(file).then((stat) => stat.mtimeMs, () => null);
+		const now = Date.now();
+		if (seen === null || String(seen.text) !== String(text) || seen.changed !== changed) {
+			seen = {
+				text,
+				changed
+			};
+			since = now;
+		}
+		const quietMs = Math.max(now - since, changed === null ? 0 : now - changed);
+		const left = (text === null ? GONE_MS : typeof text === "string" && text.trim() === "" ? BLANK_MS : QUIET_MS) - quietMs;
+		if (left <= 0) {
+			if (text instanceof NotUtf8) throw text;
+			return text;
+		}
+		if (now > until) throw new Error(KEEPS_CHANGING);
+		await new Promise((r) => setTimeout(r, Math.min(left, 50)));
+	}
+}
+//#endregion
+//#region src/install/change-file.ts
+const BUSY$2 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+/** In all, as whoever else puts Isoplan in place waits for this. */
+const GIVE_UP_MS = 1e4;
+var ChangedMeanwhile = class extends Error {};
 /**
 * Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
-* changed it. With `backup`, that file then holds what this one held. When another program writes the
+* changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
 * file meanwhile, `change` is asked again.
 */
 async function changeFile(file, change, backup) {
+	const until = Date.now() + GIVE_UP_MS;
+	await clearLeftCopies(file);
 	for (let tries = 1;; tries++) try {
-		const was = await readPersonsFile(file);
+		const was = await readQuietFile(file, until);
 		const now = change(was);
 		if (now === was) return false;
-		if (backup && was !== null) await fs.copyFile(file, backup);
-		if (await readPersonsFile(file) !== was) throw new Error("another program keeps changing it");
-		if (now === null) await fs.rm(file, { force: true });
-		else await writeWhole(file, now);
+		const isStill = async () => {
+			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
+		};
+		await notALinkToNothing(file);
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
+		if (now === null) {
+			await isStill();
+			await fs.rm(file, { force: true });
+		} else await writeWhole(file, now, { before: isStill });
 		return true;
 	} catch (err) {
-		if (!(BUSY$2.includes(err.code ?? "") || String(err.message).startsWith("another program")) || tries >= TRIES) throw err;
+		if (!(err instanceof ChangedMeanwhile || BUSY$2.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
 		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
+}
+/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
+async function notALinkToNothing(file) {
+	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
+	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
 }
 //#endregion
 //#region src/wake/lock.ts
@@ -916,26 +1029,6 @@ async function holding(lock, change, waitMs) {
 }
 /** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
 const isNewEnough = ({ version }) => version !== null && compareVersions(version, "0.178.0") >= 0;
-//#endregion
-//#region src/codex/install/files-record.ts
-const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
-/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
-async function readCodexFiles(claudeDir) {
-	const file = await readRecordFile(codexFilesPath(claudeDir));
-	if (file.kind === "unreadable") throw file.err;
-	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
-	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
-}
-/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
-async function recordCodexFiles(claudeDir, home, files) {
-	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
-	const now = files ? {
-		...others,
-		[home]: files
-	} : others;
-	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
-	else await fs.rm(codexFilesPath(claudeDir), { force: true });
-}
 //#endregion
 //#region src/install/toml-edit.ts
 /** The setting at `name` and what is in it, in every way it may be written; none when there is none, or can't be read. */
@@ -1179,11 +1272,23 @@ function withOurHooks(file) {
 	}
 	return text;
 }
+/** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
+function ourPlaces(text) {
+	try {
+		return [...eventsOf(text).events].flatMap(([event, list]) => list.items.flatMap((group, i) => ourEntries(text, group).map((j) => `${event.replace(/(?<!^)[A-Z]/g, "_$&").toLowerCase()}:${i}:${j}`)));
+	} catch {
+		return [];
+	}
+}
 //#endregion
 //#region src/codex/install/own-parts.ts
 const hooksPath = (home) => path.join(home, "hooks.json");
 const configPath = (home) => path.join(home, "config.toml");
 const backupOf = (file) => `${file}.before-isoplan`;
+const kept = (file, hasOurs) => ({
+	file: backupOf(file),
+	hasOurs
+});
 const LOOK_AGAIN_MS = 1e3;
 const said = (err) => String(err?.message ?? err);
 /**
@@ -1218,7 +1323,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 			const added = withFooter(text ?? "");
 			isTableNew = added.isTableNew;
 			return added.text;
-		}, backupOf(configPath(home)));
+		}, kept(configPath(home), (text) => footerIn(text) === "isoplan"));
 		await recordCodexFiles(claudeDir, home, {
 			...known,
 			isFooterSettled: true,
@@ -1230,7 +1335,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 		if (!await mayBe()) return;
 		let isMade = false;
 		try {
-			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), backupOf(hooksPath(home)));
+			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
 			put.hasHooks = true;
 			if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
 			if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, {

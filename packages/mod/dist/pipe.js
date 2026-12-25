@@ -11462,6 +11462,80 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+/** Writes a JSON file whole, as two-space JSON. */
+const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
+/** Writes `text` unless the file holds it already; true when it wrote. */
+async function writeIfChanged(file, text) {
+	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
+	await writeWhole(file, text);
+	return true;
+}
+const targetOf = (file) => fs.realpath(file).catch(() => file);
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
+async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+	const target = await targetOf(file);
+	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.isoplan-${process.pid}`;
+	try {
+		await fs.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
+		await moveOver(temp, target, before);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+async function moveOver(temp, target, before) {
+	for (let tries = 1;; tries++) {
+		await before?.();
+		try {
+			return await fs.rename(temp, target);
+		} catch (err) {
+			if (tries >= TRIES || !PASSING.includes(err.code ?? "")) throw err;
+			await new Promise((r) => setTimeout(r, 50 * tries));
+		}
+	}
+}
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+//#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
 const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
@@ -11652,66 +11726,6 @@ async function readJson(file) {
 		return isObject(value) ? value : null;
 	} catch {
 		return null;
-	}
-}
-//#endregion
-//#region src/install/whole-file.ts
-/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
-async function readSettings(file) {
-	let text;
-	try {
-		text = await fs.readFile(file, "utf8");
-	} catch (err) {
-		if (err.code === "ENOENT") return {};
-		throw err;
-	}
-	let value;
-	try {
-		value = JSON.parse(text.replace(/^\uFEFF/, ""));
-	} catch {
-		throw new Error(`${file} isn't valid JSON; left it alone`);
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
-	return value;
-}
-/** Writes a JSON file whole, as two-space JSON. */
-const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
-/** Writes `text` unless the file holds it already; true when it wrote. */
-async function writeIfChanged(file, text) {
-	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
-	return true;
-}
-/**
-* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
-* so the link stays and the file it points at is replaced; the file's mode is kept.
-*/
-async function writeWhole(file, text) {
-	const target = await fs.realpath(file).catch(() => file);
-	const mode = (await fs.stat(target).catch(() => null))?.mode;
-	await fs.mkdir(path.dirname(target), { recursive: true });
-	const temp = `${target}.isoplan-${process.pid}`;
-	try {
-		await fs.writeFile(temp, text);
-		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
-		await moveOver(temp, target);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const PASSING = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES = 5;
-async function moveOver(temp, target) {
-	for (let tries = 1;; tries++) try {
-		return await fs.rename(temp, target);
-	} catch (err) {
-		if (tries >= TRIES || !PASSING.includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
 //#endregion
@@ -12022,12 +12036,25 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
+const together = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
+async function otherCodexHomes(claudeDir, entry) {
+	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
+		home,
+		plugin
+	}]);
+}
+async function entryState(claudeDir, agent, entry) {
+	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+	return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
-	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
 	return states;
 }
 //#endregion

@@ -9,7 +9,6 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import net from "node:net";
-import { createInterface } from "node:readline";
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
@@ -11502,6 +11501,8 @@ const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable
 //#region src/wake/wake.ts
 const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
 const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+const readWakeRecord = async (claudeDir) => wakeRecordIn(await readRecordFile(wakeRecordPath(claudeDir)));
 /** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
 function wakeRecordIn(file) {
 	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
@@ -11712,6 +11713,99 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+/** Writes `text` unless the file holds it already; true when it wrote. */
+async function writeIfChanged(file, text) {
+	if (await fs$1.readFile(file, "utf8").catch(() => null) === text) return false;
+	await writeWhole(file, text);
+	return true;
+}
+const targetOf = (file) => fs$1.realpath(file).catch(() => file);
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
+async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+	const target = await targetOf(file);
+	const mode = (await fs$1.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs$1.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.isoplan-${process.pid}`;
+	try {
+		await fs$1.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs$1.chmod(temp, mode & 4095);
+		await moveOver(temp, target, before);
+	} catch (err) {
+		await fs$1.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES$1 = 5;
+async function moveOver(temp, target, before) {
+	for (let tries = 1;; tries++) {
+		await before?.();
+		try {
+			return await fs$1.rename(temp, target);
+		} catch (err) {
+			if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
+			await new Promise((r) => setTimeout(r, 50 * tries));
+		}
+	}
+}
+const LEFT_MS = 6e4;
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
+async function clearLeftCopies(file) {
+	const target = await targetOf(file);
+	const start = `${path.basename(target)}.isoplan-`;
+	for (const name of await fs$1.readdir(path.dirname(target)).catch(() => [])) {
+		if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
+		const left = path.join(path.dirname(target), name);
+		if (await fs$1.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) > LEFT_MS) await fs$1.rm(left, { force: true }).catch(() => {});
+	}
+}
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
+async function recordCodexFiles(claudeDir, home, files) {
+	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
+	const now = files ? {
+		...others,
+		[home]: files
+	} : others;
+	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
+	else await fs$1.rm(codexFilesPath(claudeDir), { force: true });
+}
+//#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
 const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
@@ -11857,64 +11951,6 @@ async function readJson$1(file) {
 		return isObject$1(value) ? value : null;
 	} catch {
 		return null;
-	}
-}
-//#endregion
-//#region src/install/whole-file.ts
-/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
-async function readSettings(file) {
-	let text;
-	try {
-		text = await fs$1.readFile(file, "utf8");
-	} catch (err) {
-		if (err.code === "ENOENT") return {};
-		throw err;
-	}
-	let value;
-	try {
-		value = JSON.parse(text.replace(/^\uFEFF/, ""));
-	} catch {
-		throw new Error(`${file} isn't valid JSON; left it alone`);
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
-	return value;
-}
-/** Writes `text` unless the file holds it already; true when it wrote. */
-async function writeIfChanged(file, text) {
-	if (await fs$1.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
-	return true;
-}
-/**
-* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
-* so the link stays and the file it points at is replaced; the file's mode is kept.
-*/
-async function writeWhole(file, text) {
-	const target = await fs$1.realpath(file).catch(() => file);
-	const mode = (await fs$1.stat(target).catch(() => null))?.mode;
-	await fs$1.mkdir(path.dirname(target), { recursive: true });
-	const temp = `${target}.isoplan-${process.pid}`;
-	try {
-		await fs$1.writeFile(temp, text);
-		if (mode !== void 0) await fs$1.chmod(temp, mode & 4095);
-		await moveOver(temp, target);
-	} catch (err) {
-		await fs$1.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const PASSING = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES$1 = 5;
-async function moveOver(temp, target) {
-	for (let tries = 1;; tries++) try {
-		return await fs$1.rename(temp, target);
-	} catch (err) {
-		if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
 //#endregion
@@ -12180,12 +12216,25 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
+const together$1 = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
+async function otherCodexHomes(claudeDir, entry) {
+	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
+		home,
+		plugin
+	}]);
+}
+async function entryState(claudeDir, agent, entry) {
+	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+	return others ? together$1(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 async function agentStates(place, project) {
 	const states = {};
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
-	for (const [agent, setUp] of await readEntries$1(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
+	for (const [agent, setUp] of await readEntries$1(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
 	return states;
 }
 /** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
@@ -14992,6 +15041,7 @@ function openAppOutsideCaller(app, claudeDir, options) {
 //#region src/codex/thread/shown.ts
 const nothingShown = () => ({
 	app: "connecting",
+	isAppSilent: false,
 	isConnected: null,
 	offices: /* @__PURE__ */ new Map(),
 	pairings: /* @__PURE__ */ new Map(),
@@ -15849,8 +15899,13 @@ const HANDOVER_NUMBERS = {
 	remindLater: 2,
 	reject: 3
 };
+/** The handovers for this session's repo, while nothing was asked of it yet. */
+const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
+const isOfOldOffice = (shown, { server }) => shown.offices.get(server)?.state === "source-not-taken";
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
-const takeableHandovers = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
+const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isOfOldOffice(thread.shown, handover));
+/** Those it could take once their office is updated. */
+const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isOfOldOffice(thread.shown, handover));
 /** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
 function offeredHandover(thread) {
 	const { app, hooks, list, doing, remindChoices } = thread.shown;
@@ -15881,6 +15936,11 @@ const whatItIs = (w) => ({
 	text: [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, TITLE_COLUMNS)].filter(Boolean).join(" · "),
 	canBeCut: true
 });
+/** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
+const heldUpPieces = (thread) => heldUpHandovers(thread).map((handover) => ({
+	text: `${fromText(handover)}: ${theirs(thread.shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`,
+	isMust: true
+}));
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 function takePieces(thread) {
 	const offered = offeredHandover(thread);
@@ -15919,7 +15979,7 @@ function takePieces(thread) {
 function elsewherePieces(thread) {
 	const { shown } = thread;
 	const waiting = waitingHandovers(shown);
-	const isAllThereIs = !takeableHandovers(thread).length;
+	const isAllThereIs = !takeableHandovers(thread).length && !heldUpHandovers(thread).length;
 	const canOpenMenu = shown.hooks === "approved";
 	return bandRows({
 		known: true,
@@ -16040,7 +16100,7 @@ function officeText(line, pair) {
 		case "source-not-taken": return `${label} needs updating before it takes this session`;
 		case "insecure": return `${label}: not reporting: ${line.server} is plain ws:// to another machine${line.unchecked ? " (whether its office takes this repo can't be checked)" : ""}; use wss://, or set "allowPlainWs": true in config.json`;
 		case "pairing": return pair ? pairText(pair) : `${label} waiting for this machine to be paired`;
-		case "disconnected": return `${label} can't be reached; retrying in ${Math.max(1, Math.round((line.retryInMs ?? 0) / 1e3))}s`;
+		case "disconnected": return `${label} can't be reached; ${line.retryInMs === void 0 ? "trying again" : `retrying in ${Math.max(1, Math.round(line.retryInMs / 1e3))}s`}`;
 	}
 }
 /** An office that wants this computer paired, with the link that does it. */
@@ -16081,15 +16141,25 @@ const notConnectedSentence = (words) => `This computer isn't connected to an Iso
 notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
+//#region src/codex/footer/app-log.ts
+function appLogFile(env = process.env, home = os.homedir()) {
+	const file = path.join(claudePaths(env, home).dir, "isoplan", "logs", "runner.log");
+	const inHome = path.relative(home, file);
+	return inHome.startsWith("..") || path.isAbsolute(inHome) ? file : `~/${inHome.replaceAll("\\", "/")}`;
+}
+//#endregion
 //#region src/codex/footer/office-line.ts
 const must = (text) => ({
 	text,
 	isMust: true
 });
+const APP_SILENT_TEXT = `this session isn't reaching the office: ${CODEX_WORDS.runner} on this computer doesn't answer; trying again`;
 /** What has to be updated before Isoplan takes this session; null when nothing has. */
 function needsUpdating({ codexTooOld, app, isConnected }) {
 	if (codexTooOld !== null) return `Codex ${codexTooOld} is too old for Isoplan: update Codex, then open it again`;
-	return app === "too-old" && isConnected !== false ? `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}` : null;
+	if (isConnected === false) return null;
+	if (app === "too-old-in-claude-code") return "Isoplan in Claude Code needs updating before this session is taken: update it there with /plugin, then type /reload-plugins in its open sessions";
+	return app === "too-old" ? `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}` : null;
 }
 /** What keeps Isoplan from this session, which is then all there is to say of it but what was just done; null when nothing does. */
 function inTheWay(thread) {
@@ -16101,16 +16171,22 @@ function inTheWay(thread) {
 		case "elsewhere": return must(OTHER_WINDOW_TEXT$1);
 		case "down": return must(runnerDownText(CODEX_WORDS, void 0));
 		case "held-off":
-		case "not-installed": return must(runnerDownText(CODEX_WORDS, shown.app));
+		case "not-installed": return must(runnerDownText({
+			...CODEX_WORDS,
+			runnerLog: appLogFile()
+		}, shown.app));
 	}
+	if (shown.isAppSilent) return must(APP_SILENT_TEXT);
 	return shown.isConnected ? hooksPiece(thread) : null;
 }
 function hooksPiece(thread) {
 	switch (thread.shown.hooks) {
 		case "missing":
-		case "not-approved": {
+		case "not-approved":
+		case "partly-approved": {
 			const [handover] = takeableHandovers(thread);
-			return must(handover ? `${fromText(handover)}: to take it, ${CODEX_WORDS.approveHooks}` : `almost ready: ${CODEX_WORDS.approveHooks}`);
+			const what = handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
+			return must(`${what} ${CODEX_WORDS.approveHooks}`);
 		}
 		case "turned-off": return must("doesn't get all of this session, as a hook of its own is off: turn it on in /hooks");
 		default: return null;
@@ -16123,12 +16199,14 @@ const IS_WELL = /* @__PURE__ */ new Set([
 	"connecting",
 	"connected"
 ]);
-/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing. */
-function officePieces(shown, { alone }) {
+/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one that a handover's line is about (heldUpPieces). */
+function officePieces(thread, { alone }) {
+	const { shown } = thread;
 	if (shown.app === "connecting") return alone ? [{ text: STARTING_TEXT }] : [];
 	const offices = [...shown.offices.values()];
 	if (!offices.length) return alone ? [{ text: "ready" }] : [];
-	return offices.filter((line) => !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => ({ text: theirs(text, Infinity) }));
+	const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
+	return offices.filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => ({ text: theirs(text, Infinity) }));
 }
 /** Said on this computer once, in the first session an office shows (`Shown.isFirst`). */
 const introducePiece = () => must(introduceText(CODEX_WORDS));
@@ -16153,11 +16231,12 @@ function isoplanPieces(thread, size) {
 		...said,
 		...pairingPieces(shown),
 		...takePieces(thread),
+		...heldUpPieces(thread),
 		...elsewherePieces(thread),
 		...rejectedPieces(shown),
 		...shown.conflict ? conflictPieces(shown.conflict) : []
 	];
-	const offices = officePieces(shown, { alone: !pieces.length });
+	const offices = officePieces(thread, { alone: !pieces.length });
 	if (!pieces.length && !offices.length) return [];
 	const isUp = shown.app === "up";
 	return [
@@ -16167,7 +16246,12 @@ function isoplanPieces(thread, size) {
 		...isUp && shown.isFirst && !pieces.length ? [introducePiece()] : []
 	];
 }
-const canPick = (list, { shown }) => list !== null && (shown.hooks === "approved" || shown.hooks === "turned-off");
+const RUNS = /* @__PURE__ */ new Set([
+	"approved",
+	"partly-approved",
+	"turned-off"
+]);
+const canPick = (list, { shown }) => list !== null && RUNS.has(shown.hooks);
 const drawFooter = ({ size, folderInGit }) => (thread) => {
 	const { element, shown } = flow(isLead(thread) ? isoplanPieces(thread, size) : [], size);
 	for (const piece of shown) if ("rejection" in piece) piece.rejection.isSeen = true;
@@ -16390,14 +16474,20 @@ const HOOK_ENTRIES = Object.fromEntries(Object.entries(FIELDS).map(([event, fiel
 function createHooksApproval({ codexHome, listHooks, retryMs, now = Date.now }) {
 	const running = /* @__PURE__ */ new Map();
 	const proven = /* @__PURE__ */ new Set();
+	const complete = /* @__PURE__ */ new Set();
 	let openWithout = false;
 	let listed = null;
 	let failedAt = -Infinity;
 	let asking = false;
+	/** What a session has in which hooks run. */
+	const having = (thread) => {
+		if (listed && listed.is !== "not-approved") complete.add(thread.id);
+		return !listed || complete.has(thread.id) ? "approved" : "partly-approved";
+	};
 	const conclude = (thread) => {
 		if (!listed) return;
 		if (!running.has(thread.id)) running.set(thread.id, !openWithout && (listed.is === "approved" || listed.is === "turned-off"));
-		thread.shown.hooks = listed.is === "turned-off" ? "turned-off" : running.get(thread.id) ? "approved" : listed.is === "missing" ? "missing" : "not-approved";
+		thread.shown.hooks = listed.is === "turned-off" ? "turned-off" : running.get(thread.id) ? having(thread) : listed.is === "missing" ? "missing" : "not-approved";
 	};
 	return {
 		async look(thread) {
@@ -16418,7 +16508,7 @@ function createHooksApproval({ codexHome, listHooks, retryMs, now = Date.now }) 
 		came(thread) {
 			running.set(thread.id, true);
 			proven.add(thread.id);
-			if (thread.shown.hooks !== "turned-off") thread.shown.hooks = "approved";
+			if (thread.shown.hooks !== "turned-off") thread.shown.hooks = having(thread);
 		},
 		openedWithout(threads, is) {
 			openWithout = true;
@@ -16437,6 +16527,21 @@ function whatIs(hooks) {
 	if (!ours.some((hook) => hook.eventName === "userPromptSubmit")) return "missing";
 	if (ours.some((hook) => hook.trustStatus !== "trusted" && hook.trustStatus !== "managed")) return "not-approved";
 	return ours.some((hook) => hook.enabled === false) ? "turned-off" : "approved";
+}
+//#endregion
+//#region src/codex/lines-of.ts
+function onLines(stream, line) {
+	let buffer = "";
+	stream.setEncoding("utf8");
+	stream.on("data", (piece) => {
+		buffer += piece;
+		let nl;
+		while ((nl = buffer.indexOf("\n")) >= 0) {
+			const text = buffer.slice(0, nl).trim();
+			buffer = buffer.slice(nl + 1);
+			if (text) line(text);
+		}
+	});
 }
 //#endregion
 //#region src/codex/footer/list-hooks.ts
@@ -16477,7 +16582,7 @@ function ask$2([program, ...args], codexHome, folder, timeoutMs) {
 		child.on("error", reject);
 		child.on("exit", () => reject(/* @__PURE__ */ new Error("it ended, or took too long")));
 		child.stdin.on("error", () => {});
-		createInterface({ input: child.stdout }).on("line", (line) => {
+		onLines(child.stdout, (line) => {
 			const { id, result, error } = parsed(line);
 			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
 			if (id !== LIST) return;
@@ -16907,13 +17012,13 @@ function codexClient(params) {
 /** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
 const isNewEnough = ({ version }) => version !== null && compareVersions(version, "0.178.0") >= 0;
 //#endregion
-//#region src/install/change-file.ts
-const BUSY = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES = 5;
+//#region src/install/quiet-file.ts
+const QUIET_MS = 300;
+/** For a file with nothing in it, or none at all, which is seldom what its person means it to be. */
+const BLANK_MS = 2e3;
+const GONE_MS = 300;
+const KEEPS_CHANGING = "another program keeps changing it";
+var NotUtf8 = class extends Error {};
 /** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
 async function readPersonsFile(file) {
 	let bytes;
@@ -16924,48 +17029,79 @@ async function readPersonsFile(file) {
 		throw err;
 	}
 	const text = bytes.toString("utf8");
-	if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("it isn't written in UTF-8");
+	if (!Buffer.from(text, "utf8").equals(bytes)) throw new NotUtf8("it isn't written in UTF-8");
 	return text;
 }
-/**
-* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
-* changed it. With `backup`, that file then holds what this one held. When another program writes the
-* file meanwhile, `change` is asked again.
-*/
-async function changeFile(file, change, backup) {
-	for (let tries = 1;; tries++) try {
-		const was = await readPersonsFile(file);
-		const now = change(was);
-		if (now === was) return false;
-		if (backup && was !== null) await fs$1.copyFile(file, backup);
-		if (await readPersonsFile(file) !== was) throw new Error("another program keeps changing it");
-		if (now === null) await fs$1.rm(file, { force: true });
-		else await writeWhole(file, now);
-		return true;
-	} catch (err) {
-		if (!(BUSY.includes(err.code ?? "") || String(err.message).startsWith("another program")) || tries >= TRIES) throw err;
-		await new Promise((r) => setTimeout(r, 50 * tries));
+/** The same, once it has stayed as it is for a moment. Throws when that isn't before `until`. */
+async function readQuietFile(file, until) {
+	let seen = null;
+	let since = 0;
+	for (;;) {
+		const text = await readPersonsFile(file).catch((err) => {
+			if (err instanceof NotUtf8) return err;
+			throw err;
+		});
+		const changed = await fs$1.stat(file).then((stat) => stat.mtimeMs, () => null);
+		const now = Date.now();
+		if (seen === null || String(seen.text) !== String(text) || seen.changed !== changed) {
+			seen = {
+				text,
+				changed
+			};
+			since = now;
+		}
+		const quietMs = Math.max(now - since, changed === null ? 0 : now - changed);
+		const left = (text === null ? GONE_MS : typeof text === "string" && text.trim() === "" ? BLANK_MS : QUIET_MS) - quietMs;
+		if (left <= 0) {
+			if (text instanceof NotUtf8) throw text;
+			return text;
+		}
+		if (now > until) throw new Error(KEEPS_CHANGING);
+		await new Promise((r) => setTimeout(r, Math.min(left, 50)));
 	}
 }
 //#endregion
-//#region src/codex/install/files-record.ts
-const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
-/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
-async function readCodexFiles(claudeDir) {
-	const file = await readRecordFile(codexFilesPath(claudeDir));
-	if (file.kind === "unreadable") throw file.err;
-	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
-	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+//#region src/install/change-file.ts
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+/** In all, as whoever else puts Isoplan in place waits for this. */
+const GIVE_UP_MS = 1e4;
+var ChangedMeanwhile = class extends Error {};
+/**
+* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
+* changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
+* file meanwhile, `change` is asked again.
+*/
+async function changeFile(file, change, backup) {
+	const until = Date.now() + GIVE_UP_MS;
+	await clearLeftCopies(file);
+	for (let tries = 1;; tries++) try {
+		const was = await readQuietFile(file, until);
+		const now = change(was);
+		if (now === was) return false;
+		const isStill = async () => {
+			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
+		};
+		await notALinkToNothing(file);
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs$1.stat(file)).mode });
+		if (now === null) {
+			await isStill();
+			await fs$1.rm(file, { force: true });
+		} else await writeWhole(file, now, { before: isStill });
+		return true;
+	} catch (err) {
+		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
+	}
 }
-/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
-async function recordCodexFiles(claudeDir, home, files) {
-	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
-	const now = files ? {
-		...others,
-		[home]: files
-	} : others;
-	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
-	else await fs$1.rm(codexFilesPath(claudeDir), { force: true });
+/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
+async function notALinkToNothing(file) {
+	if (!await fs$1.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs$1.stat(file).then(() => true, () => false)) return;
+	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs$1.readlink(file))}, which isn't there now`);
 }
 //#endregion
 //#region src/install/toml-edit.ts
@@ -17207,11 +17343,23 @@ function withOurHooks(file) {
 	}
 	return text;
 }
+/** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
+function ourPlaces(text) {
+	try {
+		return [...eventsOf(text).events].flatMap(([event, list]) => list.items.flatMap((group, i) => ourEntries(text, group).map((j) => `${event.replace(/(?<!^)[A-Z]/g, "_$&").toLowerCase()}:${i}:${j}`)));
+	} catch {
+		return [];
+	}
+}
 //#endregion
 //#region src/codex/install/own-parts.ts
 const hooksPath = (home) => path.join(home, "hooks.json");
 const configPath = (home) => path.join(home, "config.toml");
 const backupOf = (file) => `${file}.before-isoplan`;
+const kept = (file, hasOurs) => ({
+	file: backupOf(file),
+	hasOurs
+});
 const LOOK_AGAIN_MS = 1e3;
 const said$3 = (err) => String(err?.message ?? err);
 /** Notes which Codex runs here, for whoever puts the parts in when none is open (src/connect). */
@@ -17256,7 +17404,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 			const added = withFooter(text ?? "");
 			isTableNew = added.isTableNew;
 			return added.text;
-		}, backupOf(configPath(home)));
+		}, kept(configPath(home), (text) => footerIn(text) === "isoplan"));
 		await recordCodexFiles(claudeDir, home, {
 			...known,
 			isFooterSettled: true,
@@ -17268,7 +17416,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 		if (!await mayBe()) return;
 		let isMade = false;
 		try {
-			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), backupOf(hooksPath(home)));
+			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
 			put.hasHooks = true;
 			if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
 			if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, {
@@ -17755,27 +17903,17 @@ function openStdio({ stdin = process.stdin, stdout = process.stdout, onMessage, 
 		isOpen = false;
 		onEnd();
 	};
-	let buffer = "";
-	stdin.setEncoding("utf8");
-	stdin.on("data", (piece) => {
-		buffer += piece;
-		let nl;
-		while ((nl = buffer.indexOf("\n")) >= 0) {
-			const line = buffer.slice(0, nl).trim();
-			buffer = buffer.slice(nl + 1);
-			if (!line) continue;
-			let message;
-			try {
-				message = JSON.parse(line);
-			} catch {
-				log(`Codex sent a line that isn't JSON: ${line.length} characters`);
-				continue;
-			}
-			try {
-				onMessage(message);
-			} catch (err) {
-				log(`a message from Codex couldn't be taken: ${String(err?.stack ?? err)}`);
-			}
+	onLines(stdin, (line) => {
+		let message;
+		try {
+			message = JSON.parse(line);
+		} catch {
+			return log(`Codex sent a line that isn't JSON: ${line.length} characters`);
+		}
+		try {
+			onMessage(message);
+		} catch (err) {
+			log(`a message from Codex couldn't be taken: ${String(err?.stack ?? err)}`);
 		}
 	});
 	stdin.on("end", end).on("close", end).on("error", end);
@@ -17812,7 +17950,7 @@ function unsaid(thread) {
 	const { shown } = thread;
 	const all = [
 		needsUpdating(shown),
-		...pairingPieces(shown).map(({ text }) => text),
+		...[...pairingPieces(shown), ...heldUpPieces(thread)].map(({ text }) => text),
 		shown.hasNewerPlugin ? updatedText(CODEX_WORDS) : null
 	];
 	const before = said$1.get(thread) ?? /* @__PURE__ */ new Set();
@@ -19646,11 +19784,11 @@ const waitingNotes = async (askApp, session, thread) => (await answered(askApp, 
 //#region src/codex/tools/session-call.ts
 /** The app has just started, or the session has: it is asked again this often, for this long. */
 const AGAIN_MS$2 = 500;
-const TAKES_MS$1 = 8e3;
+const APP_TAKES_SESSION_MS$1 = 8e3;
 const NOT_REACHED = `Isoplan isn't answering on this computer, so nothing was sent or changed. Try again in a moment; if it stays so, ${CODEX_WORDS.installRunner}.`;
 const NO_SESSION$1 = "Codex didn't say which session this is, so nothing was done.";
 const NO_FOLDER = "Isoplan doesn't know yet which folder this session is in, so nothing was sent or changed. Try again in a moment.";
-async function callForSession(parts, { session, folder: knownFolder, signal }, takesMs = TAKES_MS$1) {
+async function callForSession(parts, { session, folder: knownFolder, signal }, takesMs = APP_TAKES_SESSION_MS$1) {
 	if (!officesOf(await parts.config()).length) return { not: notConnectedSentence(CODEX_WORDS) };
 	let about = await aboutSession(parts.askApp, session);
 	for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$2));
@@ -20930,6 +21068,16 @@ function waitingHandoverTool(parts, connect) {
 	};
 }
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
 //#region src/codex/plugin-files.ts
 const MANIFEST = ".codex-plugin/plugin.json";
 function readPluginFiles(root) {
@@ -20983,20 +21131,52 @@ const commandsStep = (commands) => (prompt) => {
 	return command && command.name !== "handover" ? commands[command.name](prompt, command.args) : null;
 };
 //#endregion
+//#region src/codex/runner-link/app-silence.ts
+function createAppSilence({ afterMs, changed, log }) {
+	let isSilent = false;
+	const set = (is) => {
+		if (is === isSilent) return;
+		isSilent = is;
+		log(is ? "Isoplan's app isn't answering, though it is there: no hook waits for it until it does" : "Isoplan's app answers again");
+		changed(is);
+	};
+	return {
+		asked() {
+			let isLate = false;
+			const timer = setTimeout(() => set(isLate = true), afterMs).unref();
+			return (how) => {
+				clearTimeout(timer);
+				if (how === "answered" || how === "gone" && !isLate) set(false);
+			};
+		},
+		isSilent: () => isSilent
+	};
+}
+//#endregion
 //#region src/codex/runner-link/ask-app.ts
+/** The app answers these from what it knows, at once; the others may be work, or a question to someone. */
+const isAnsweredAtOnce = ({ type }) => type.startsWith("agent-");
 /** `find` says where the app is; null when it isn't there, or mustn't be sent anything (takes-codex.ts). */
-const createAskApp = (find) => async (message, answersWith, signal) => {
+const createAskApp = (find, silence) => async (message, answersWith, signal) => {
 	const info = await find();
 	if (signal?.aborted) return "called-off";
+	const heard = isAnsweredAtOnce(message) ? silence?.asked() : void 0;
 	let answer = null;
+	let answered = () => {};
 	const socket = info && await openPipe(info, (line) => {
-		if (line?.type === answersWith) answer = line;
+		if (line?.type !== answersWith) return;
+		answer = line;
+		answered();
 	});
-	if (!socket) return "unreachable";
+	if (!socket) {
+		heard?.("gone");
+		return "unreachable";
+	}
 	const callOff = () => socket.destroy();
 	if (signal?.aborted) callOff();
 	signal?.addEventListener("abort", callOff, { once: true });
 	await new Promise((resolve) => {
+		answered = resolve;
 		if (socket.closed) return resolve();
 		socket.on("close", () => resolve());
 		if (!socket.destroyed) writeLine(socket, {
@@ -21007,6 +21187,8 @@ const createAskApp = (find) => async (message, answersWith, signal) => {
 		});
 	});
 	signal?.removeEventListener("abort", callOff);
+	socket.destroy();
+	heard?.(answer ? "answered" : signal?.aborted ? "called-off" : "gone");
 	return answer ? { answer } : signal?.aborted ? "called-off" : "refused";
 };
 //#endregion
@@ -21038,28 +21220,86 @@ function fitEvent(event) {
 	};
 }
 //#endregion
+//#region src/codex/runner-link/untold.ts
+/** The most kept: some 170 tool calls with all their hooks, or as many more as fit without what is let go of first. */
+const MAX_UNTOLD = 500;
+/** From the first to be let go of; every other event goes only once none of these is left. */
+const LET_GO_FIRST = [
+	"PostToolUse",
+	"PostCompact",
+	"PostModelRequest"
+];
+function createUntold({ log }) {
+	const kept = [];
+	let isSaid = false;
+	const take = (item) => {
+		const at = kept.indexOf(item);
+		if (at >= 0) kept.splice(at, 1);
+	};
+	const oldestToLetGo = () => {
+		for (const name of LET_GO_FIRST) {
+			const item = kept.find((i) => i.event.event === name && !i.letGo);
+			if (item) return item;
+		}
+		if (!isSaid) log(`Isoplan's app has been away for more than is kept for it: the oldest of what the agent did isn't reported`);
+		isSaid = true;
+		return kept[0];
+	};
+	return {
+		/** The item as it is kept, which stands for it from then on. */
+		add({ thread, event, letGo }) {
+			const item = {
+				thread,
+				event: fitEvent(event),
+				letGo
+			};
+			kept.push(item);
+			if (kept.length > MAX_UNTOLD) {
+				const gone = oldestToLetGo();
+				take(gone);
+				gone.letGo?.({});
+			}
+			return item;
+		},
+		first: () => kept[0],
+		take(item) {
+			take(item);
+			if (!kept.length) isSaid = false;
+		},
+		all: () => kept
+	};
+}
+//#endregion
 //#region src/codex/runner-link/events.ts
 /** Codex gives an Interrupt hook a second in all (hook-tool/hook-entries.ts); nothing comes back for it. */
 const INTERRUPT_MS = 700;
 /** For an app that has just started to take the session. */
-const TAKES_MS = 3e3;
+const APP_TAKES_SESSION_MS = 3e3;
 /** Tried this often for a session that isn't this process's own to connect: a subagent's lead's. */
 const AGAIN_MS$1 = 250;
-/** The most events kept for an app that can't be reached. */
-const MAX_UNTOLD = 500;
+/** For an app that has stopped answering: more than one needs that is well again. */
+const SILENT_MS = 100;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref());
 /** What the agent is told with this event besides the app's own answer; only these can carry anything. */
 const carries = (event) => event.event === "PostToolUse" || event.event === "UserPromptSubmit";
-function createEvents({ askApp, connected, answerMs, retryMs, log }) {
-	const untold = [];
-	let line = Promise.resolve();
+/** The event as it is told once its hook has gone back. */
+const toldLate = (event) => event.event === "Stop" || event.event === "SubagentStop" ? {
+	...event,
+	data: {
+		...event.data,
+		stop_hook_active: true
+	}
+} : event;
+function createEvents({ askApp, silence, connected, answerMs, retryMs, log }) {
+	const untold = createUntold({ log });
+	let isTelling = false;
 	let isWaitedFor = true;
 	let again = null;
 	let isStopped = false;
-	const send = async (event) => {
+	const send = async ({ event, letGo }) => {
 		const said = await askApp({
 			type: "agent-event",
-			...fitEvent(event)
+			...letGo ? event : toldLate(event)
 		}, "agent-answer", AbortSignal.timeout(2 * answerMs));
 		if (said === "called-off") return {};
 		if (typeof said === "string" || said.answer.unregistered) return "untold";
@@ -21070,71 +21310,63 @@ function createEvents({ askApp, connected, answerMs, retryMs, log }) {
 			...hold && { hold }
 		};
 	};
-	async function told(thread, event) {
-		const first = await send(event);
-		if (first !== "untold" || !isWaitedFor) return first;
-		const until = Date.now() + TAKES_MS;
+	async function tellOne(item) {
+		const first = await send(item);
+		if (first !== "untold" || !isWaitedFor || !item.letGo) return first;
+		const { thread } = item;
+		const until = Date.now() + APP_TAKES_SESSION_MS;
 		let answer = first;
 		if (thread.session === thread.id) {
-			if (await connected(thread, TAKES_MS)) answer = await send(event);
+			if (await connected(thread, APP_TAKES_SESSION_MS)) answer = await send(item);
 		} else while (answer === "untold" && Date.now() < until && !isStopped) {
 			await pause(AGAIN_MS$1);
-			answer = await send(event);
+			answer = await send(item);
 		}
 		if (answer === "untold") isWaitedFor = false;
 		return answer;
 	}
-	/** Tells those that wait, oldest first: false when the app still can't be told. */
-	async function catchUp() {
-		while (untold.length) {
-			const { thread, event } = untold[0];
-			const answer = await send(event.event === "Stop" || event.event === "SubagentStop" ? {
-				...event,
-				data: {
-					...event.data,
-					stop_hook_active: true
+	/** Tells all that wait, oldest first, those that come meanwhile too; once one can't be told, no hook waits for its turn. */
+	async function tellAll() {
+		if (isTelling) return;
+		isTelling = true;
+		try {
+			for (let item = untold.first(); item && !isStopped; item = untold.first()) {
+				const answer = await tellOne(item).catch((err) => (log(`a hook couldn't be told to Isoplan's app: ${String(err?.stack ?? err)}`), {}));
+				if (answer === "untold") {
+					for (const waiting of untold.all()) letGo(waiting, {});
+					return tryAgain();
 				}
-			} : event);
-			if (answer === "untold") return false;
-			untold.shift();
-			isWaitedFor = true;
-			if (answer.context) thread.owed.push(answer.context);
+				untold.take(item);
+				isWaitedFor = true;
+				if (item.letGo) letGo(item, answer);
+				else if (answer.context) item.thread.owed.push(answer.context);
+			}
+		} finally {
+			isTelling = false;
 		}
-		return true;
 	}
-	const inTurn = (work) => {
-		const done = line.then(work);
-		line = done.catch((err) => log(`a hook couldn't be told to Isoplan's app: ${String(err?.stack ?? err)}`));
-		return done;
-	};
+	function letGo(item, answer) {
+		item.letGo?.(answer);
+		item.letGo = null;
+	}
 	function tryAgain() {
 		again ??= setTimeout(() => {
 			again = null;
-			if (!isStopped) inTurn(async () => await catchUp() || tryAgain()).catch(tryAgain);
+			if (!isStopped) tellAll();
 		}, retryMs).unref();
-	}
-	function keep(thread, event) {
-		untold.push({
-			thread,
-			event: fitEvent(event)
-		});
-		if (untold.length > MAX_UNTOLD) untold.shift();
-		tryAgain();
 	}
 	return {
 		async tell(thread, event) {
-			let isLate = false;
-			const answered = inTurn(async () => {
-				const answer = await catchUp() ? await told(thread, event) : "untold";
-				if (answer === "untold") {
-					keep(thread, event);
-					return {};
-				}
-				isWaitedFor = true;
-				if (isLate && answer.context) thread.owed.push(answer.context);
-				return answer;
-			}).catch(() => ({}));
-			const answer = await Promise.race([answered, pause(event.event === "Interrupt" ? INTERRUPT_MS : answerMs).then(() => (isLate = true, {}))]);
+			let item;
+			const answered = new Promise((resolve) => item = untold.add({
+				thread,
+				event,
+				letGo: resolve
+			}));
+			const holdMs = event.event === "Interrupt" ? INTERRUPT_MS : silence?.isSilent() ? SILENT_MS : answerMs;
+			tellAll();
+			pause(holdMs).then(() => letGo(item, {}));
+			const answer = await answered;
 			if (!carries(event) || !thread.owed.length) return answer;
 			const context = [...thread.owed.splice(0), ...answer.context ? [answer.context] : []].join("\n\n");
 			return {
@@ -21378,10 +21610,10 @@ function createLink(o) {
 	let isStopped = false;
 	async function run(thread) {
 		const since = Date.now();
-		let isTooOld = false;
+		let tooOld = null;
 		const out = (line) => {
 			takeLine(thread, line);
-			if (isTooOld && thread.shown.app === "down") thread.shown.app = "too-old";
+			if (tooOld && thread.shown.app === "down") thread.shown.app = tooOld;
 			for (const settle of waiting.get(thread.id) ?? []) settle();
 			waiting.delete(thread.id);
 			o.onLine(thread, line);
@@ -21389,8 +21621,8 @@ function createLink(o) {
 		const goOn = () => !isStopped;
 		const readInfo = async () => {
 			const app = await o.findApp();
-			isTooOld = app === "too-old";
-			if (isTooOld) thread.shown.app = "too-old";
+			tooOld = app !== "too-old" ? null : await o.isOlderInClaudeCode() ? "too-old-in-claude-code" : "too-old";
+			if (tooOld) thread.shown.app = tooOld;
 			return app === "too-old" ? null : app;
 		};
 		if (!await waitForOffice({
@@ -21465,19 +21697,36 @@ function createLink(o) {
 	};
 }
 //#endregion
+//#region src/codex/runner-link/older-in-claude-code.ts
+async function isOlderInClaudeCode(claudeDir, env = process.env) {
+	const { dataLayer } = await readWakeRecord(claudeDir);
+	if (!dataLayer) return false;
+	const root = path.dirname(path.dirname(dataLayer));
+	const [hasClaudeCodes, hasCodexs] = await Promise.all([".claude-plugin", ".codex-plugin"].map((kind) => fs$1.stat(path.join(root, kind, "plugin.json")).then(() => true, () => false)));
+	if (!hasClaudeCodes || hasCodexs) return false;
+	return await pluginState({
+		claudeDir,
+		plugins: pluginsDir(claudeDir, env),
+		managed: managedDir(process.platform),
+		pluginDirs: pluginDirsOf(env)
+	}, dataLayer) === "enabled";
+}
+//#endregion
 //#region src/codex/runner-link/takes-codex.ts
 /** No session's: only that it is answered at all matters. */
 const NO_SESSION = "isoplan-asks-if-codex-is-known";
-function createFindApp(claudeDir) {
+/** An app that is there and doesn't answer for this long can't be reached now. */
+const ANSWERS_MS = 8e3;
+function createFindApp(claudeDir, silence) {
 	let known = null;
 	return async () => {
 		const info = await readPipeInfo(claudeDir);
 		if (!info || info.token === known) return info;
-		const said = await createAskApp(async () => info)({
+		const said = await createAskApp(async () => info, silence)({
 			type: "agent-session",
 			source: "codex",
 			session: NO_SESSION
-		}, "agent-answer");
+		}, "agent-answer", AbortSignal.timeout(ANSWERS_MS));
 		if (said === "unreachable" || said === "called-off") return null;
 		if (said === "refused") return "too-old";
 		known = info.token;
@@ -22836,26 +23085,38 @@ function createWindowOpen({ parent = process.ppid, list = codexProcesses, keptFo
 //#region src/codex/main.ts
 const plugin = readPluginFiles(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const { dir: claudeDir } = claudePaths(process.env, os.homedir());
-const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+const codexHome = codexHomeOf(process.env, os.homedir());
 const { say } = sessionLog(claudeDir, "codex");
 const log = (text) => say(`[${process.pid}] ${text}`);
 neverStop(log);
 process.chdir(os.homedir());
+/** The app answers in a few milliseconds, on a busy computer in less than this, and a connection to it is given up after five seconds (pipe/pipe.ts). */
+const APP_SILENT_MS = 4e3;
 const io = plugin.over(nodeIo());
 const config = () => loadConfig(io, path.join(plugin.root, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
 const settings = await config();
 const installed = {};
-const threads = createThreads(() => installed);
+const silence = createAppSilence({
+	afterMs: APP_SILENT_MS,
+	changed(isAppSilent) {
+		for (const { shown } of threads.all()) shown.isAppSilent = isAppSilent;
+	},
+	log
+});
+const threads = createThreads(() => ({
+	...installed,
+	isAppSilent: silence.isSilent()
+}));
 const found = (part) => {
 	Object.assign(installed, part);
 	for (const { shown } of threads.all()) shown.codexTooOld = installed.codexTooOld ?? null;
 	if (part.hooks) hooks.openedWithout(threads.all(), part.hooks);
 };
-const findApp = createFindApp(claudeDir);
+const findApp = createFindApp(claudeDir, silence);
 const askApp = createAskApp(async () => {
 	const app = await findApp();
 	return app === "too-old" ? null : app;
-});
+}, silence);
 const parts = {
 	claudeDir,
 	codexHome,
@@ -22883,6 +23144,7 @@ const link = createLink({
 	claudeDir,
 	plugin,
 	findApp,
+	isOlderInClaudeCode: () => isOlderInClaudeCode(claudeDir),
 	hasOffice: async () => officesOf(await config()).length > 0,
 	retryMs: async () => (await config()).runnerRetrySeconds * 1e3,
 	remindLater: async () => {
@@ -22908,6 +23170,7 @@ const link = createLink({
 });
 const events = createEvents({
 	askApp,
+	silence,
 	connected: link.connected,
 	answerMs: settings.codexHookAnswerSeconds * 1e3,
 	retryMs: settings.runnerRetrySeconds * 1e3,
