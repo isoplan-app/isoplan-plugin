@@ -1,6 +1,11 @@
 // The processes on this machine, to find what a test's Codex started and whether any of it is still
 // there afterwards. Codex starts Isoplan's server with nothing of the test's in its command, so they are
 // found by who started whom, while that is still running.
+//
+// What is found is stopped, and this is a person's own computer: a process counts only when it started
+// after the test did, and after the one it says started it. Windows keeps the number of a parent that is
+// long gone, and gives that number to a new process: one of the test's then looks like the parent of a
+// program the person opened days ago.
 
 import { spawnSync } from "node:child_process";
 import { sleep } from "./screen.js";
@@ -9,10 +14,13 @@ export interface ProcessHere {
   pid: number;
   parent: number;
   command: string;
+  /** When it started, in ms; null where that isn't known, which is never one of the test's. A Mac gives an orphan another parent, so there it isn't asked. */
+  started: number | null;
 }
 
 const run = (file: string, args: string[]) => spawnSync(file, args, { windowsHide: true, encoding: "utf8", maxBuffer: 1 << 26 }).stdout;
-const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+// In UTF-8: the console's own set of characters has none for what another program's command may hold, such as an arrow, and gives a control character instead.
+const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`]);
 
 export function processesHere(): ProcessHere[] {
   if (process.platform !== "win32")
@@ -20,27 +28,32 @@ export function processesHere(): ProcessHere[] {
       .split("\n")
       .flatMap((line) => {
         const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
-        return pid ? [{ pid: Number(pid), parent: Number(parent), command: command! }] : [];
+        return pid ? [{ pid: Number(pid), parent: Number(parent), command: command!, started: Infinity }] : [];
       });
-  const all = JSON.parse(powershell("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress")) as { ProcessId: number; ParentProcessId: number; Name: string; CommandLine: string | null }[];
-  return all.map((p) => ({ pid: p.ProcessId, parent: p.ParentProcessId, command: p.CommandLine ?? p.Name }));
+  const all = JSON.parse(powershell("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n='Started';e={if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }}} | ConvertTo-Json -Compress")) as { ProcessId: number; ParentProcessId: number; Name: string; CommandLine: string | null; Started: number | null }[];
+  return all.map((p) => ({ pid: p.ProcessId, parent: p.ParentProcessId, command: p.CommandLine ?? p.Name, started: p.Started }));
 }
 
-/** `pids` that run, and everything they started. */
-export function withDescendants(pids: number[], all = processesHere()): ProcessHere[] {
-  const found = new Set(pids);
+/** Those of `pids` that started since `since` (ms) and run, and everything they started. */
+export function withDescendants(pids: number[], since: number, all = processesHere()): ProcessHere[] {
+  const found = new Map<number, ProcessHere>();
+  const later = all.filter(({ started }) => started !== null && started >= since);
+  for (const p of later) if (pids.includes(p.pid)) found.set(p.pid, p);
   for (let before = -1; before !== found.size; ) {
     before = found.size;
-    for (const { pid, parent } of all) if (found.has(parent)) found.add(pid);
+    for (const p of later) {
+      const parent = found.get(p.parent);
+      if (parent && p.started! >= parent.started!) found.set(p.pid, p);
+    }
   }
-  return all.filter(({ pid }) => found.has(pid));
+  return [...found.values()];
 }
 
-/** Waits for `processes` to end; those that haven't after `ms` are stopped, and answered. The same number with another command is another process. */
+/** Waits for `processes` to end; those that haven't after `ms` are stopped, and answered. The same number with another command or start is another process. */
 export async function stillRunning(processes: ProcessHere[], ms: number): Promise<ProcessHere[]> {
   const left = () => {
-    const now = new Map(processesHere().map((p) => [p.pid, p.command]));
-    return processes.filter(({ pid, command }) => now.get(pid) === command);
+    const now = new Map(processesHere().map((p) => [p.pid, p]));
+    return processes.filter(({ pid, command, started }) => now.get(pid)?.command === command && now.get(pid)?.started === started);
   };
   let running = left();
   for (const end = Date.now() + ms; running.length && Date.now() < end; running = left()) await sleep(500);
