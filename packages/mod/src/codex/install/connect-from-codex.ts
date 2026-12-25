@@ -3,6 +3,10 @@
 // /isoplan:connect does in Claude Code (src/connect/main.ts): the same program is started with the link,
 // the person confirms in the window it opens on their computer, and how that ended is read from its log.
 //
+// With no link it is the one answer to "why does nothing happen here": whether this Codex is new enough, the
+// computer connected, and Isoplan's hooks let run. The commands that Isoplan carries out itself only reach
+// the model when one of those is missing, and their texts have it call this (codex/skill-texts/shared).
+//
 // The program is the copy beside Isoplan's app, since Codex may have removed the plugin's own folder. It is
 // started where the end of this session doesn't end it, so an answer given late still counts, and the
 // link goes with its environment, never on a command line that other programs can read.
@@ -11,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { CODEX_WORDS } from "../../agent-words.js";
 import { connectLockPath } from "../../connect/connect.js";
 import { parseLink } from "../../connect/link.js";
 import { officesHere } from "../../connect/offices-here.js";
@@ -25,11 +30,16 @@ import { alive, lockHolder } from "../../wake/lock.js";
 import { OLDEST_CODEX } from "../mcp/codex-client.js";
 import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
+import { hooksInCodex } from "./as-connected.js";
 import { hasGit, NO_GIT } from "./git-here.js";
 import { putOwnPartsIn } from "./own-parts.js";
 
 // How long the program has to start and take its lock before it is taken to have failed.
 const STARTS_MS = 30000;
+
+const GUIDE = `The steps are at ${CODEX_WORDS.connectGuideUrl}.`;
+const HOOK_IS_OFF = "One of Isoplan's hooks is turned off in Codex, so Isoplan doesn't get all of a session: turn it on in /hooks.";
+const OPENED_BEFORE = `This session was open before Isoplan's hooks could run in it: ${CODEX_WORDS.reload}.`;
 
 export interface ConnectFromCodex {
   /** The isoplan://connect link, null to say which offices this computer is connected to. */
@@ -41,10 +51,11 @@ export interface ConnectFromCodex {
   /** For tests. */
   start?: (args: string[], cwd: string, env: Record<string, string>) => Promise<unknown>;
   isGitHere?: () => Promise<boolean>;
+  hooks?: typeof hooksInCodex;
 }
 
 /** Connects this computer, or says how it is connected: a sentence or two for the person. */
-export async function connectFromCodex(parts: CodexParts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit }: ConnectFromCodex): Promise<string> {
+export async function connectFromCodex(parts: CodexParts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }: ConnectFromCodex): Promise<string> {
   const { claudeDir, codexHome, plugin, config } = parts;
   if (thread.shown.codexTooOld) return `Isoplan needs Codex ${OLDEST_CODEX} or newer, and this is ${thread.shown.codexTooOld}: update Codex, then open it again.`;
   if (!(await isGitHere())) return NO_GIT;
@@ -52,15 +63,23 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, signal
   const place = { claudeDir, plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
   // This session's hooks say best whether the person let them run: only then has it had one.
   const words = connectWords(await agentsToName(place), thread.shown.hooks === "approved" ? ["codex"] : []);
-  const withHooks = async (said: string) => {
-    const { problems } = await putOwnPartsIn(claudeDir, codexSetUp(codexHome, plugin.root));
-    return [said, ...problems].join(" ");
+  const putHooksIn = async () => (await putOwnPartsIn(claudeDir, codexSetUp(codexHome, plugin.root))).problems;
+
+  const leftToDo = async (): Promise<string> => {
+    // One came in this session, so they run; else Codex says whether they will in the next.
+    if (thread.shown.hooks === "approved") return "";
+    const is = await hooks(claudeDir);
+    if (is === "turned-off") return HOOK_IS_OFF;
+    return is === "approved" ? OPENED_BEFORE : words.stillToDo.trim();
   };
 
   if (!link) {
     const offices = await officesHere(claudeDir, claudePaths(process.env, os.homedir()).json, await config());
     const said = statusSentence(offices, words);
-    return offices.some((o) => o.connected) ? withHooks(said + words.stillToDo) : said;
+    if (!offices.length) return `${said} ${GUIDE}`;
+    if (!offices.some((o) => o.connected)) return said;
+    const problems = await putHooksIn();
+    return [said, await leftToDo(), ...problems].filter(Boolean).join(" ");
   }
   const parsed = parseLink(link);
   if (typeof parsed === "string") return `Not connected, because ${parsed}; press ${words.connectButton} on the Isoplan page to try again.`;
@@ -81,5 +100,5 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, signal
   const stopped = new Promise<null>((resolve) => (signal.aborted ? resolve(null) : signal.addEventListener("abort", () => resolve(null), { once: true })));
   const result = await Promise.race([waitForResult(read, run, { alive: () => isOpen && !signal.aborted }), stopped]);
   const said = resultSentence(result, parsed.host, words);
-  return result?.kind === "connected" ? withHooks(said) : said;
+  return result?.kind === "connected" ? [said, ...(await putHooksIn())].join(" ") : said;
 }

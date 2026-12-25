@@ -36,7 +36,7 @@ export interface HooksApproval {
   openedWithout(threads: Thread[], is: "missing" | "not-approved"): void;
 }
 
-type Listed = "missing" | "not-approved" | "turned-off" | "approved";
+export type Listed = "missing" | "not-approved" | "turned-off" | "approved";
 
 export function createHooksApproval({ codexHome, listHooks, retryMs, now = Date.now }: HooksApprovalOptions): HooksApproval {
   // The sessions seen, and whether the hooks run in each.

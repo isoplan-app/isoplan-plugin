@@ -12,6 +12,7 @@ import type { CodexParts } from "../parts.js";
 import { readPluginFiles } from "../plugin-files.js";
 import { createThreads } from "../thread/thread.js";
 import { connectOffice } from "../tools/connect-office.js";
+import { hooksInCodex } from "./as-connected.js";
 import { connectCommand } from "./connect-command.js";
 import { connectFromCodex, type ConnectFromCodex } from "./connect-from-codex.js";
 import { hooksPath, recordCodex } from "./own-parts.js";
@@ -105,13 +106,34 @@ test("Esc stops the waiting, while the window goes on by itself", async () => {
   expect(await said).toContain("hasn't been answered yet");
 });
 
-test("with no link it says which offices this computer has, and what Codex still needs for them", async () => {
+test("with no office connected, with no link it says both ways to one", async () => {
   const c = await codexHere();
   const status = () => c.connect({ link: null });
-  expect(await status()).toContain("This computer isn't connected to an Isoplan office yet.");
+  expect(await status()).toBe(
+    "This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Codex. The steps are at https://docs.isoplan.app/guides/connect-codex.",
+  );
   c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server: "wss://office.team.com/data-layer" }] }));
   expect(await status()).toContain("This computer isn't connected to an Isoplan office yet.");
   expect(fs.existsSync(hooksPath(c.codexHome))).toBe(false);
+});
+
+test.each<[string, Awaited<ReturnType<typeof hooksInCodex>>, string]>([
+  ["aren't approved yet", "not-approved", ` ${APPROVE}`],
+  ["are approved, in a session that was open before", "approved", " This session was open before Isoplan's hooks could run in it: close Codex and open it again."],
+  ["have one that is turned off", "turned-off", " One of Isoplan's hooks is turned off in Codex, so Isoplan doesn't get all of a session: turn it on in /hooks."],
+  ["can't be asked about", null, ` ${APPROVE}`],
+])("connected, with no link it says what is left to do where the hooks %s, and nothing once they run", async (_, is, left) => {
+  const c = await codexHere();
+  const server = "wss://office.team.com/data-layer";
+  c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server }] }));
+  c.write(path.join(c.claudeDir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "acc-1" } }));
+  c.write(path.join(c.isoplan, "pairing.json"), JSON.stringify({ accounts: {}, offices: { [server]: { "claude:acc-1": { server, credential: "cred" } } } }));
+  const status = () => c.connect({ link: null, hooks: async () => is });
+  expect(await status()).toBe(`This computer is connected to Isoplan at Team (office.team.com).${left}`);
+  // They are put in where they were missing.
+  expect(fs.existsSync(hooksPath(c.codexHome))).toBe(true);
+  c.thread.shown.hooks = "approved";
+  expect(await status()).toBe("This computer is connected to Isoplan at Team (office.team.com).");
 });
 
 test("$isoplan:connect says while the window is open that it is, and the model's tool gives the same answer", async () => {

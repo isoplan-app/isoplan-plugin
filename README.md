@@ -95,7 +95,7 @@ Isoplan does in Codex what it does in Claude Code: your sessions and their subag
 3. On your office's page open **Settings → Connect agents** and press **Connect Codex**. The same dialog as for Claude Code asks whether to connect this computer (see [Install the plugin](#install-the-plugin)).
 4. Close Codex and open it again. It says **Hooks need review**, since Isoplan's hooks are new to it: choose **Trust all and continue**. Codex asks this once, and not again when Isoplan updates.
 
-Isoplan then shows under the prompt, and the session on the floor from its next message. A computer that is connected already, from Claude Code, needs no step 3. `$isoplan:connect` says which offices this computer is connected to, and `$isoplan:connect <link>` connects with a link from the floor where the browser can't open Isoplan.
+Isoplan then shows under the prompt, and the session on the floor from its next message. A computer that is connected already, from Claude Code, needs no step 3. `$isoplan:connect` says which offices this computer is connected to and what is still missing, and `$isoplan:connect <link>` connects with a link from the floor where the browser can't open Isoplan.
 
 Until the hooks are approved, Isoplan can't act on what you type. After **Continue without trusting**, Codex asks again the next time it opens.
 
@@ -171,6 +171,7 @@ While Claude Code has the plugin, everything the two share stays, and this compu
 
 - **Nothing happens when you press Connect Codex**: check `node --version`, then open Codex, wait a few seconds and press it again.
 - **Status line unavailable**: Codex couldn't start Isoplan, most often because it can't find Node.js. Install it, run `codex app-server daemon stop` in a terminal, so that Codex's background server sees the new `PATH`, and open Codex again.
+- **A command of Isoplan's only gets an answer from your agent**: something is still missing, which that answer names: a newer Codex, an office, or your approval of the hooks.
 - **Nothing under the prompt**: Isoplan's footer isn't the one in use. Pick it with `/statusline`.
 - Anything else: `~/.claude/isoplan/logs/codex.log` and `runner.log` beside it say what went wrong.
 

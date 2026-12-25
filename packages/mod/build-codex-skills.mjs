@@ -2,7 +2,8 @@
 // the skill, `---`, and what Codex's model is told when it is given the skill. A person changes the text
 // there, never in codex/skills. Each skill is one of Claude Code's commands (commands/<name>.md), and where
 // the two say the same, the text takes the command's words instead of having its own: `{{description}}` is
-// the command's description, and `{{step N}}` the step N of its numbered list.
+// the command's description, and `{{step N}}` the step N of its numbered list. What several skills say
+// is in codex/skill-texts/shared/<part>.md, and comes in with `{{shared <part>}}`; `{{name}}` is the skill's.
 //
 // They aren't in a folder named skills in the plugin's root, since Claude Code would load them from there.
 // build.mjs runs this, and plugin.test.ts checks that what is committed is what it writes.
@@ -27,11 +28,12 @@ function command(name) {
 export function codexSkills() {
   const files = {};
   const texts = path.join(mod, "codex", "skill-texts");
-  for (const file of fs.readdirSync(texts).sort()) {
+  const read = (file) => fs.readFileSync(path.join(texts, file), "utf8").replaceAll("\r\n", "\n");
+  const whole = (text) => text.replace(/\{\{shared ([\w-]+)\}\}/g, (_, part) => whole(read(`shared/${part}.md`).trim()));
+  for (const file of fs.readdirSync(texts).filter((file) => file.endsWith(".md")).sort()) {
     const name = path.basename(file, ".md");
-    const filled = fs
-      .readFileSync(path.join(texts, file), "utf8")
-      .replaceAll("\r\n", "\n")
+    const filled = whole(read(file))
+      .replaceAll("{{name}}", name)
       .replace(/\{\{(?:(description)|step (\d+))\}\}/g, (mark, description, n) => {
         const words = description ? command(name).description : command(name).step(n);
         if (!words) throw new Error(`codex/skill-texts/${file}: commands/${name}.md has no ${mark}`);

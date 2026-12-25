@@ -3,7 +3,7 @@
 
 import { otherAgents } from "../../install/agents-set-up.js";
 import { readCodexRecord } from "../../runner/codex-record.js";
-import { whatIs } from "../footer/hooks-approval.js";
+import { whatIs, type Listed } from "../footer/hooks-approval.js";
 import { createListHooks } from "../footer/list-hooks.js";
 import { putOwnPartsIn } from "./own-parts.js";
 
@@ -18,10 +18,13 @@ export async function putInAsConnected(claudeDir: string): Promise<string[]> {
   return [...changes, ...problems];
 }
 
-/** Whether the person has let Isoplan's hooks run in Codex already, so nothing is left for them to do. */
-export async function isCodexReady(claudeDir: string): Promise<boolean> {
+/** What Codex says of Isoplan's hooks now, for a session opened next; null when it can't be asked. */
+export async function hooksInCodex(claudeDir: string): Promise<Listed | null> {
   const [setUp, codex] = [(await otherAgents(claudeDir)).codex, await readCodexRecord(claudeDir)];
-  if (!setUp || codex?.home !== setUp.home) return false;
+  if (!setUp || codex?.home !== setUp.home) return null;
   const hooks = await createListHooks({ command: async () => codex.command, codexHome: codex.home, timeoutMs: ANSWER_MS, log: () => {} })(codex.home);
-  return hooks !== null && whatIs(hooks) === "approved";
+  return hooks && whatIs(hooks);
 }
+
+/** Whether the person has let Isoplan's hooks run in Codex already, so nothing is left for them to do. */
+export const isCodexReady = async (claudeDir: string): Promise<boolean> => (await hooksInCodex(claudeDir)) === "approved";

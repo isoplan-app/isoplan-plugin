@@ -401,10 +401,10 @@ In Codex, as an admin:
 1. Type `/statusline`, choose **Default status line**, close Codex and open it again.
 2. Make a handover to yourself from Claude Code, and open a new Codex session in this repo.
 3. Do steps 1 and 2 of C11 again with `SHAPE.md` ("The button is round.", "The button is square."), in a new Codex session in `../mac-codex-b`, and leave its window open with nothing typed after.
-4. Once more with `FONT.md`, but close that Codex window as soon as its agent has finished, before Claude Code pushes.
+4. Once more with `FONT.md`, but close that Codex window as soon as its agent has finished.
 5. Type `/statusline` and choose Isoplan's again.
 
-**You should see** that Isoplan stays away from the footer until you choose it, and that the waiting handover comes as a menu instead. In step 3 Codex starts again by itself for the note, within about a minute and a half. In step 4 nothing starts. If step 3 doesn't start, record what `ps -x -ww -o pid=,lstart=,command= | grep codex` prints.
+**You should see** that Isoplan stays away from the footer until you choose it, and that the waiting handover comes as a menu instead. In step 3 Codex starts again by itself for the note, within about a minute and a half. In step 4 nothing starts by itself once the window is closed. If step 3 doesn't start, record what `ps -x -ww -o pid=,lstart=,command= | grep codex` prints.
 
 ## C14. Without the background server (Mac)
 
