@@ -1,7 +1,8 @@
 // What the wake hook does for the machine, without a session: what the login item runs as this person
 // logs in (`wake.mjs --login`, src/install/login-item.ts), and what an isoplan://start-runner link
 // does (src/connect/main.ts), for the web app's "Restart Isoplan on this machine". As on every
-// prompt (main.ts): nothing while the plugin is disabled for the machine; once Claude Code lists it
+// prompt (main.ts): nothing while the plugin is disabled for the machine, but that what Isoplan has in
+// Codex's own files is taken out where it is off there; once Claude Code lists it
 // as uninstalled, the uninstall in the background, which takes the login item out too, so a machine
 // where no session runs again is still cleared. With another agent's plugin on the computer
 // (src/install/agents-set-up.ts), the runner is started while any of them has it on, and one that is
@@ -11,7 +12,8 @@
 // nothing.
 
 import path from "node:path";
-import { agentStates } from "../install/agents-set-up.js";
+import { takeOutWhereGone, takeOutWhereOff } from "../codex/install/own-parts.js";
+import { agentStates, isHeld } from "../install/agents-set-up.js";
 import { isUninstalling, runnerAppDir, wakeScriptPath, type Paths } from "../install/install.js";
 import { startsAtLogin, unregisterLoginItem, type LoginItemPlace } from "../install/login-item.js";
 import { startRunner, type Started, type StartOptions } from "../runner/start.js";
@@ -37,9 +39,13 @@ export async function startFromOutside({ paths, spawn, login, open, isAlive }: O
   if (states.includes("uninstalled")) {
     // Started in the config folder, never inside the isoplan folder it removes.
     if (!(await isUninstalling(claudeDir))) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-    if (states.every((state) => state === "uninstalled")) return "uninstalling";
+    if (!states.some(isHeld)) return "uninstalling";
   }
-  if (states.length && !states.includes("enabled")) return "disabled";
+  if (states.length && !states.includes("enabled")) {
+    // The runner does this while it runs (src/runner/uninstalled-plugins.ts); it wasn't as the plugin was turned off.
+    for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);
+    return "disabled";
+  }
   if (login && !(await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json")))) {
     await unregisterLoginItem({ ...login, claudeDir, script: wakeScriptPath(claudeDir) }).catch(() => []);
     return "off";

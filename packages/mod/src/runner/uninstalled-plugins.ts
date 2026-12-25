@@ -29,17 +29,20 @@ const startWake = (args: string[], cwd: string) => startProgramOutsideCaller(mac
 
 /** Starts the background uninstall if an agent other than Claude Code no longer has the plugin, unless one is running or holding off. True when it did. */
 export async function uninstallIfGone(place: Place, start: (args: string[], cwd: string) => unknown = startWake): Promise<boolean> {
-  const gone = Object.entries(await agentStates(place)).some(([agent, state]) => agent !== "claude-code" && state === "uninstalled");
-  if (!gone || (await isUninstalling(place.claudeDir))) return false;
+  const { "claude-code": claudeCode, ...others } = await agentStates(place);
+  const states = Object.values(others);
+  // One whose folder isn't there any more goes with Claude Code's, which may have no prompt to notice it by.
+  const hasGone = states.includes("uninstalled") || (states.includes("gone") && claudeCode === "uninstalled");
+  if (!hasGone || (await isUninstalling(place.claudeDir))) return false;
   // Started in the config folder, never inside the isoplan folder it removes.
   await start([wakeScriptPath(place.claudeDir), "--uninstall"], place.claudeDir);
   return true;
 }
 
-/** Starts what stops the runner if the plugin is off in an agent other than Claude Code, and on in none; one off in Claude Code alone is the wake hook's to notice. True when it did. */
+/** Starts what stops the runner if the plugin is off in an agent other than Claude Code, or that agent's folder isn't there any more, and it is on in none; one off in Claude Code alone is the wake hook's to notice. True when it did. */
 export async function stopIfAllOff(place: Place, start: (args: string[], cwd: string) => unknown = startWake): Promise<boolean> {
   const states = Object.entries(await agentStates(place));
-  if (states.some(([, state]) => state === "enabled") || !states.some(([agent, state]) => agent !== "claude-code" && state === "disabled")) return false;
+  if (states.some(([, state]) => state === "enabled") || !states.some(([agent, state]) => agent !== "claude-code" && (state === "disabled" || state === "gone"))) return false;
   await start([wakeScriptPath(place.claudeDir)], place.claudeDir);
   return true;
 }

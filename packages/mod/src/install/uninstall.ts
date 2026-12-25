@@ -36,7 +36,7 @@ import { codexRecordPath } from "../runner/codex-record.js";
 import { recordedAppDir } from "../runner/start.js";
 import { alive, holdOff, releaseLock, takeLock } from "../wake/lock.js";
 import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
-import { agentsWithPluginOn, agentsSetUpPath, agentStates, otherAgents, recordAgent, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
+import { agentsWithPluginOn, agentsSetUpPath, agentStates, isHeld, otherAgents, recordAgent, recordUninstalled, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
 import { ownBinaryRecord } from "./claude-binary-record.js";
 import { takeOutWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
 import { underInstallLock } from "./install-lock.js";
@@ -123,7 +123,7 @@ export async function uninstall(paths: Place & SettingsPlace, options: Uninstall
 
 /** Whether an agent other than `agent` still has the plugin here, so what they share stays. */
 export async function isUsedByOthers(place: Place, agent: Source): Promise<boolean> {
-  return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && state !== "uninstalled");
+  return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && isHeld(state));
 }
 
 const writeRecord = (claudeDir: string, record: WakeRecord) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
@@ -220,11 +220,6 @@ async function uninstallAll(paths: Place & SettingsPlace, agent: Source, { optOu
     const unregistered = unregisterLinkHandler({ ...linkHandler, claudeDir: paths.claudeDir, script: connectScriptPath(paths.claudeDir) });
     changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the isoplan:// link handler: ${String((err as Error)?.message ?? err)}`])));
   }
-  // The login item runs wake.mjs, which goes last; one that can't be taken out runs nothing once it has gone.
-  if (loginItem) {
-    const unregistered = unregisterLoginItem({ ...loginItem, claudeDir: paths.claudeDir, script: wakeScriptPath(paths.claudeDir) });
-    changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the runner's start at login: ${String((err as Error)?.message ?? err)}`])));
-  }
   await remove(path.join(dir, "live"));
   if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
   for (const name of WRITTEN) {
@@ -242,10 +237,15 @@ async function uninstallAll(paths: Place & SettingsPlace, agent: Source, { optOu
   // putting them back; its data layer then finishes what is left (installWake).
   if (keepsOptOut) changes.push(...(await optOutClaude(paths.claudeDir)));
   if (hasClaude) changes.push(...(await takeOutWakeHooks(paths)));
+  // As late as the hooks: until here it is what finishes an uninstall that was cut off, where Claude Code
+  // has none. It runs wake.mjs, so one that can't be taken out runs nothing once that has gone.
+  if (loginItem) {
+    const unregistered = unregisterLoginItem({ ...loginItem, claudeDir: paths.claudeDir, script: wakeScriptPath(paths.claudeDir) });
+    changes.push(...(await unregistered.catch((err: unknown) => [`couldn't take out the runner's start at login: ${String((err as Error)?.message ?? err)}`])));
+  }
   await remove(wakeScriptPath(paths.claudeDir));
-  // Last, as what says who had it: gone sooner, a stop part way would leave nothing to notice the rest by.
-  await remove(agentsSetUpPath(paths.claudeDir));
   if (!keepsOptOut) await remove(wakeRecordPath(paths.claudeDir));
+  await remove(agentsSetUpPath(paths.claudeDir));
   await remove(uninstallLogPath(paths.claudeDir));
   await remove(uninstallLockPath(paths.claudeDir));
   if (await fs.rmdir(dir).then(() => true, () => false)) changes.push(`removed ${dir}`);
@@ -305,6 +305,7 @@ export async function uninstallInBackground(
       // The last one takes the others' records with it, so each is asked for again.
       if (!(await isGone(agent))) continue;
       going = agent;
+      if (agent !== "claude-code") await underInstallLock(paths.claudeDir, () => recordUninstalled(paths.claudeDir, agent));
       const { changes, isDone } = await uninstall(paths, { agent, settleMs, runner, linkHandler, loginItem, ownParts, confirm: () => isGone(agent) });
       if (isDone) continue;
       const why = changes[changes.length - 1]!;

@@ -159,7 +159,7 @@ Codex looks for a new version of the plugin each time it opens, and installs it 
 
 ### Turn it off or remove it in Codex
 
-**Turn it off** in Codex (`enabled = false` under `[plugins."isoplan@isoplan"]` in its `config.toml`) and its sessions stop reporting. Within about a minute Isoplan takes its hooks and its footer out of Codex's files, and puts them in again once the plugin is on and Codex is opened. The app on this computer then stops, unless Claude Code has the plugin on.
+**Turn it off** in Codex (`enabled = false` under `[plugins."isoplan@isoplan"]` in its `config.toml`) and its sessions stop reporting. Within about a minute Isoplan takes its hooks and its footer out of Codex's files, and puts them in again once the plugin is on and Codex is opened. The app on this computer then stops, unless Claude Code has the plugin on. If the app wasn't running, they go when you next log in.
 
 **Remove it**, in a terminal:
 
@@ -169,7 +169,7 @@ codex plugin remove isoplan@isoplan
 
 Codex takes out the plugin and leaves the hooks and the footer setting, so Isoplan takes those out itself, within a minute or two: its own entries only, with `codex.json`, `codex-files.json` and `agent-sessions/codex/`. Open Codex before that and it may say **Status line unavailable** or **Hook failed**. Where another tool's hooks come after Isoplan's in `hooks.json`, an empty `{ "hooks": [] }` stays in their place: Codex remembers your approval of a hook by its position, and would ask about theirs again.
 
-Use that command also when you are about to delete a folder that is your `$CODEX_HOME`, or the project it is in. Isoplan can't tell a folder that was deleted from one that was renamed or moved, so on its own that takes nothing off this computer. If the folder has gone already, add the plugin to Codex again, open Codex once and remove it. A `$CODEX_HOME` on another drive than Isoplan's own folder counts as having the plugin for as long as it isn't there, as that drive may only be unplugged.
+Before you delete a folder that is your `$CODEX_HOME`, or the project it is in, remove the plugin with that command, and wait until Isoplan's entries have gone from the `hooks.json` in it. Isoplan can't tell a folder that was deleted from one that was renamed or moved, so on its own that takes nothing off this computer: its app only stops, unless another agent has the plugin on. If the folder has gone already, add the plugin to Codex again, open Codex once and remove it. A `$CODEX_HOME` on another drive than Isoplan's own folder counts as having the plugin for as long as it isn't there, as that drive may only be unplugged.
 
 It is the Isoplan app on this computer that does this. If it wasn't running as you removed the plugin, log out of the computer and in again, which starts it, or run `node ~/.claude/isoplan/wake.mjs --login`.
 

@@ -105,7 +105,7 @@ test("Codex's plugin goes first: its own part does, Claude Code's stays as it wa
   c.codex.uninstall();
   const gone: unknown[] = [];
   await c.inBackground({ ownParts: { codex: async (it) => (gone.push(it), []) } });
-  expect(gone).toEqual([setUp]);
+  expect(gone).toEqual([{ ...setUp, isUninstalled: true }]);
   expect(c.files()).toEqual(BOTH.filter((name) => !OF_CODEX.includes(name)));
   expect(c.wake()).toEqual(wake);
   expect(fs.readFileSync(c.paths.settings, "utf8")).toBe(hooks);
@@ -283,7 +283,7 @@ test("a config folder of Codex's that isn't there any more may have been moved, 
 test("Codex's config folder is gone with its project: that takes nothing off the computer, and keeps nothing on it once Claude Code's plugin goes", async () => {
   const c = await both();
   fs.rmSync(c.codexHome, { recursive: true });
-  expect(await agentStates(c.paths)).toEqual({ "claude-code": "enabled", codex: "enabled" });
+  expect(await agentStates(c.paths)).toEqual({ "claude-code": "enabled", codex: "gone" });
   await c.inBackground();
   expect(c.files()).toEqual(BOTH);
   c.claude.uninstall();

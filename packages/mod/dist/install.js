@@ -606,6 +606,8 @@ async function isBehindDeadLink(folder) {
 }
 //#endregion
 //#region src/install/agents-set-up.ts
+/** Whether the agent has the plugin, on or off, so that what the agents share stays. */
+const isHeld = (state) => state === "enabled" || state === "disabled";
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 /** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
 async function withItsDrive(claudeDir, { home, plugin }) {
@@ -621,11 +623,12 @@ async function readEntries(claudeDir) {
 	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
 	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
 		if (agent === "claude-code") return [];
-		const { home, plugin, otherDrive } = value ?? {};
+		const { home, plugin, otherDrive, isUninstalled } = value ?? {};
 		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
 			home,
 			plugin,
-			...otherDrive && { otherDrive }
+			...otherDrive && { otherDrive },
+			...isUninstalled && { isUninstalled }
 		} : null]];
 	});
 }
@@ -639,24 +642,25 @@ async function otherAgents(claudeDir) {
 * under the install's lock.
 */
 async function recordAgent(claudeDir, agent, setUp) {
+	return writeEntry(claudeDir, agent, setUp && await withItsDrive(claudeDir, setUp));
+}
+async function writeEntry(claudeDir, agent, setUp) {
 	const file = agentsSetUpPath(claudeDir);
 	const was = await readRecordFile(file);
 	if (was.kind === "unreadable") throw was.err;
 	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
 	const now = setUp ? {
 		...others,
-		[agent]: await withItsDrive(claudeDir, setUp)
+		[agent]: setUp
 	} : others;
 	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
 	await fs.rm(file, { force: true });
 	return before !== void 0 || was.kind === "damaged";
 }
-/**
-* Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
-* folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
-*/
-async function setUpState({ home, plugin, otherDrive }) {
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
+async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
 	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (isUninstalled) return "uninstalled";
 	const hasHome = await isThere(home);
 	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
 	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
@@ -664,7 +668,7 @@ async function setUpState({ home, plugin, otherDrive }) {
 	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
 /** Whether it still has the plugin, on or off, as far as can be told. */
-const hasPlugin = async (setUp) => ["enabled", "disabled"].includes(await setUpState(setUp));
+const hasPlugin = async (setUp) => isHeld(await setUpState(setUp));
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
 * there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
@@ -687,13 +691,14 @@ const together = (states) => [
 	"disabled",
 	"uninstalled"
 ].find((state) => states.includes(state)) ?? "gone";
-/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
-async function otherCodexHomes(claudeDir, entry) {
+/** The agent's config folders known here, but for the one its entry names: only Codex has more than one. Null when their record can't be read, so any may have the plugin. */
+async function otherHomes(claudeDir, agent, entry) {
+	if (agent !== "codex") return [];
 	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
 	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 async function entryState(claudeDir, agent, entry) {
-	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+	const others = await otherHomes(claudeDir, agent, entry).catch(() => null);
 	return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
 }
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
@@ -702,8 +707,7 @@ async function agentStates(place, project) {
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
 	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-	const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
-	return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
+	return states;
 }
 /** The agents that have the plugin on here now, of those this version knows, in SOURCES' order. */
 async function agentsWithPluginOn(place) {
@@ -3115,7 +3119,7 @@ async function uninstall$1(paths, options = {}) {
 }
 /** Whether an agent other than `agent` still has the plugin here, so what they share stays. */
 async function isUsedByOthers(place, agent) {
-	return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && state !== "uninstalled");
+	return Object.entries(await agentStates(place)).some(([other, state]) => other !== agent && isHeld(state));
 }
 const writeRecord = (claudeDir, record) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
 async function optOutClaude(claudeDir, runner) {
@@ -3203,14 +3207,6 @@ async function uninstallAll(paths, agent, { optOut = false, settleMs = 0, confir
 		});
 		changes.push(...await unregistered.catch((err) => [`couldn't take out the isoplan:// link handler: ${String(err?.message ?? err)}`]));
 	}
-	if (loginItem) {
-		const unregistered = unregisterLoginItem({
-			...loginItem,
-			claudeDir: paths.claudeDir,
-			script: wakeScriptPath(paths.claudeDir)
-		});
-		changes.push(...await unregistered.catch((err) => [`couldn't take out the runner's start at login: ${String(err?.message ?? err)}`]));
-	}
 	await remove(path.join(dir, "live"));
 	if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
 	for (const name of WRITTEN) {
@@ -3224,9 +3220,17 @@ async function uninstallAll(paths, agent, { optOut = false, settleMs = 0, confir
 	if (!await isStillGone()) return stopped(reinstalled);
 	if (keepsOptOut) changes.push(...await optOutClaude(paths.claudeDir));
 	if (hasClaude) changes.push(...await takeOutWakeHooks(paths));
+	if (loginItem) {
+		const unregistered = unregisterLoginItem({
+			...loginItem,
+			claudeDir: paths.claudeDir,
+			script: wakeScriptPath(paths.claudeDir)
+		});
+		changes.push(...await unregistered.catch((err) => [`couldn't take out the runner's start at login: ${String(err?.message ?? err)}`]));
+	}
 	await remove(wakeScriptPath(paths.claudeDir));
-	await remove(agentsSetUpPath(paths.claudeDir));
 	if (!keepsOptOut) await remove(wakeRecordPath(paths.claudeDir));
+	await remove(agentsSetUpPath(paths.claudeDir));
 	await remove(uninstallLogPath(paths.claudeDir));
 	await remove(uninstallLockPath(paths.claudeDir));
 	if (await fs.rmdir(dir).then(() => true, () => false)) changes.push(`removed ${dir}`);

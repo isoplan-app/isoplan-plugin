@@ -21,8 +21,11 @@
 // installed, and so is every agent that a record which can't be read may name.
 //
 // A CODEX_HOME that isn't there any more, with its project say, was deleted, or moved or renamed and is
-// as it was: it starts no uninstall, and keeps nothing here either once the plugin is known to be
-// uninstalled in another agent or folder.
+// as it was: "gone". It starts no uninstall and holds none up, and the runner doesn't run for it.
+//
+// That the plugin was uninstalled is told from what isn't there, and an uninstall takes more away as it
+// goes, as may the person. So it is written down before anything is taken out (recordUninstalled), and one
+// that was cut off is known by that.
 //
 // Kept free of zod so the wake hook starts fast.
 
@@ -50,7 +53,15 @@ export interface AgentSetUp {
   plugin: string;
   /** As it was recorded, one of them was on another drive than Isoplan's own folder: not there, it may only be away. */
   otherDrive?: true;
+  /** The plugin was seen to be uninstalled here, and Isoplan is being taken out: that stands, whatever becomes of the folder, until the plugin is there again. */
+  isUninstalled?: true;
 }
+
+/** What an agent says of the plugin; "gone" when its config folder isn't there any more. */
+export type AgentState = PluginState | "gone";
+
+/** Whether the agent has the plugin, on or off, so that what the agents share stays. */
+export const isHeld = (state: AgentState | undefined): boolean => state === "enabled" || state === "disabled";
 
 export const agentsSetUpPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 
@@ -79,8 +90,8 @@ async function readEntries(claudeDir: string): Promise<[OtherAgent, AgentSetUp |
   if (isUnknown(file)) return SOURCES.flatMap((agent): [OtherAgent, null][] => (agent === "claude-code" ? [] : [[agent, null]]));
   return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]): [OtherAgent, AgentSetUp | null][] => {
     if (agent === "claude-code") return [];
-    const { home, plugin, otherDrive } = (value ?? {}) as Partial<AgentSetUp>;
-    return [[agent as OtherAgent, typeof home === "string" && typeof plugin === "string" ? { home, plugin, ...(otherDrive && { otherDrive }) } : null]];
+    const { home, plugin, otherDrive, isUninstalled } = (value ?? {}) as Partial<AgentSetUp>;
+    return [[agent as OtherAgent, typeof home === "string" && typeof plugin === "string" ? { home, plugin, ...(otherDrive && { otherDrive }), ...(isUninstalled && { isUninstalled }) } : null]];
   });
 }
 
@@ -95,25 +106,37 @@ export async function otherAgents(claudeDir: string): Promise<Partial<Record<Oth
  * under the install's lock.
  */
 export async function recordAgent(claudeDir: string, agent: OtherAgent, setUp: AgentSetUp | null): Promise<boolean> {
+  return writeEntry(claudeDir, agent, setUp && (await withItsDrive(claudeDir, setUp)));
+}
+
+/** Writes down that `agent` is known to have the plugin no more, as the place where that was seen. Call it under the install's lock. */
+export async function recordUninstalled(claudeDir: string, agent: OtherAgent): Promise<void> {
+  const entry = (await otherAgents(claudeDir))[agent];
+  if (!entry || entry.isUninstalled) return;
+  for (const one of [entry, ...((await otherHomes(claudeDir, agent, entry)) ?? [])]) {
+    if ((await setUpState(one)) === "uninstalled") return void (await writeEntry(claudeDir, agent, { ...one, isUninstalled: true }));
+  }
+}
+
+async function writeEntry(claudeDir: string, agent: OtherAgent, setUp: AgentSetUp | null): Promise<boolean> {
   const file = agentsSetUpPath(claudeDir);
   const was = await readRecordFile(file);
   if (was.kind === "unreadable") throw was.err;
   const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
-  const now = setUp ? { ...others, [agent]: await withItsDrive(claudeDir, setUp) } : others;
+  const now = setUp ? { ...others, [agent]: setUp } : others;
   if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
   await fs.rm(file, { force: true });
   return before !== undefined || was.kind === "damaged";
 }
 
-/**
- * Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
- * folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
- */
-export async function setUpState({ home, plugin, otherDrive }: AgentSetUp): Promise<PluginState | "gone"> {
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
+export async function setUpState({ home, plugin, otherDrive, isUninstalled }: AgentSetUp): Promise<AgentState> {
   if ((await isThere(plugin)) !== false) return (await isOffInCodex(home, plugin)) ? "disabled" : "enabled";
+  if (isUninstalled) return "uninstalled";
   const hasHome = await isThere(home);
   if (hasHome === null || (await isBehindDeadLink(plugin))) return "enabled";
-  // With its config folder there, the drive that has the plugin in that folder is there as well.
+  // With its config folder there, the drive that has the plugin in that folder is there as well, but for
+  // one that is mounted right on that folder and leaves it behind, empty.
   if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
   if (otherDrive) return "enabled";
   // Where Codex always looks without a CODEX_HOME nothing was moved: it has no plugin there.
@@ -121,7 +144,7 @@ export async function setUpState({ home, plugin, otherDrive }: AgentSetUp): Prom
 }
 
 /** Whether it still has the plugin, on or off, as far as can be told. */
-export const hasPlugin = async (setUp: AgentSetUp) => ["enabled", "disabled"].includes(await setUpState(setUp));
+export const hasPlugin = async (setUp: AgentSetUp) => isHeld(await setUpState(setUp));
 
 /**
  * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
@@ -139,28 +162,27 @@ async function claudeCodeState(place: Place, project?: string): Promise<PluginSt
 }
 
 // What an agent's config folders say together: they share what Isoplan has on the computer, so one that has it on is enough.
-const together = (states: (PluginState | "gone")[]) => (["enabled", "disabled", "uninstalled"] as const).find((state) => states.includes(state)) ?? "gone";
+const together = (states: AgentState[]): AgentState => (["enabled", "disabled", "uninstalled"] as const).find((state) => states.includes(state)) ?? "gone";
 
-/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
-async function otherCodexHomes(claudeDir: string, entry: AgentSetUp): Promise<AgentSetUp[] | null> {
+/** The agent's config folders known here, but for the one its entry names: only Codex has more than one. Null when their record can't be read, so any may have the plugin. */
+async function otherHomes(claudeDir: string, agent: OtherAgent, entry: AgentSetUp): Promise<AgentSetUp[] | null> {
+  if (agent !== "codex") return [];
   if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
   return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 
-async function entryState(claudeDir: string, agent: OtherAgent, entry: AgentSetUp): Promise<PluginState | "gone"> {
-  const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+async function entryState(claudeDir: string, agent: OtherAgent, entry: AgentSetUp): Promise<AgentState> {
+  const others = await otherHomes(claudeDir, agent, entry).catch(() => null);
   return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
 }
 
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
-export async function agentStates(place: Place, project?: string): Promise<Partial<Record<Source, PluginState>>> {
-  const states: Partial<Record<Source, PluginState | "gone">> = {};
+export async function agentStates(place: Place, project?: string): Promise<Partial<Record<Source, AgentState>>> {
+  const states: Partial<Record<Source, AgentState>> = {};
   const claudeCode = await claudeCodeState(place, project);
   if (claudeCode) states["claude-code"] = claudeCode;
   for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-  // One that is gone goes with another agent's uninstall, and starts none.
-  const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
-  return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
+  return states;
 }
 
 /**
