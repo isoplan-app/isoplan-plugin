@@ -8,11 +8,14 @@
 // - its agent's connection to the runner is gone and hasn't come back within `agentGoneSeconds` (its
 //   MCP server ends with it, and also starts again under a session that goes on); or
 // - its footer, which had been read about once a second, hasn't been for `footerQuietSeconds`, and
-//   nothing has come from its hooks since: the connection can outlast the agent.
+//   nothing has come from its hooks since: the connection can outlast the agent. One that is at work may
+//   be out of sight while its person has another session open in the same window, where its footer isn't
+//   read, and a long command tells nothing meanwhile: so it counts as there for `idleMinutes`.
 // A session that moves to another folder is reported again from there, since the repo decides which
 // office it goes to. One whose report ended by itself is reported again at its next event.
 
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
+import { isAtWork } from "../data-layer/agent-events/turns.js";
 import type { Config } from "../data-layer/config.js";
 import type { Ended } from "../data-layer/report-session.js";
 import { STOP_WAIT_MS, type Reporting } from "./reporting.js";
@@ -29,7 +32,7 @@ export interface HookFedReportingOptions {
   sessions: Pick<AgentSessions, "state" | "footerAt" | "folders">;
   /** The session's connection to the runner, or null; a new one each time it connects. */
   connection: (sessionId: string) => object | null;
-  config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "streamSeconds">>;
+  config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "idleMinutes" | "failedCallSeconds" | "streamSeconds">>;
   report: (session: HookFedToReport) => Promise<Ended>;
   log: (text: string) => void;
   /** The secret patterns a report's error is checked against before `log` says it (scan.ts errorText). */
@@ -56,13 +59,14 @@ export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
   type Limits = Awaited<ReturnType<HookFedReportingOptions["config"]>>;
 
   /** Why the session isn't there any more; null while it is, or can't be told yet. */
-  const endedWhy = (id: string, s: Seen, { agentGoneSeconds, footerQuietSeconds }: Limits): string | null => {
-    if (!s.connection) return now() - s.since > agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null;
+  const endedWhy = (id: string, s: Seen, limits: Limits): string | null => {
+    if (!s.connection) return now() - s.since > limits.agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null;
     const footerAt = sessions.footerAt(id);
     // Only a footer read over this connection says that reads were coming.
     if (footerAt === null || footerAt < s.since) return null;
-    const heardAt = Math.max(footerAt, sessions.state(id)?.lastAt ?? 0);
-    return now() - heardAt > footerQuietSeconds * 1000 ? "its agent stopped showing it, and nothing has come from it since" : null;
+    const state = sessions.state(id);
+    if (state && isAtWork(state, now(), limits)) return null;
+    return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1000 ? "its agent stopped showing it, and nothing has come from it since" : null;
   };
 
   const start = (id: string, s: Seen, cwd: string) => {

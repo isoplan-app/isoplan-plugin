@@ -43,6 +43,10 @@ export function endedInFailure({ turn, lastAt }: AgentState, now: number, { fail
   return now - Math.max(lastAt, ready && !ready.is ? ready.at : 0) > failedCallSeconds * 1000;
 }
 
+/** Whether a turn of any of the session's agents is open, and has told of itself within `idleMinutes`. */
+export const isAtWork = (state: SessionState, now: number, config: Pick<Config, "failedCallSeconds" | "idleMinutes">): boolean =>
+  Object.values(state.agents).some((agent) => agent.turn.open && now - agent.lastAt <= config.idleMinutes * 60000 && !endedInFailure(agent, now, config, agent.id === state.id ? state.ready : null));
+
 /** The turn `id` ended. Returns false when it had ended already, or a newer turn is open. */
 export function turnEnds(turn: TurnState, id: string, at: number, by: "stop" | "interrupt"): boolean {
   const before = turn.ended.find((e) => e.id === id);

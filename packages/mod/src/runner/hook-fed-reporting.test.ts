@@ -27,7 +27,7 @@ async function watched(claudeDir?: string) {
   const reporting = watchHookFedSessions({
     sessions: store.sessions,
     connection: (id) => connections.get(id) ?? null,
-    config: async () => ({ agentGoneSeconds: 10, footerQuietSeconds: 30, streamSeconds: 1 }),
+    config: async () => ({ agentGoneSeconds: 10, footerQuietSeconds: 30, streamSeconds: 1, idleMinutes: 30, failedCallSeconds: 45 }),
     async report(session) {
       reports.push(session);
       started.push(`${session.sessionId} in ${session.cwd}`);
@@ -106,7 +106,7 @@ test("footer reads that stop for thirty seconds end it though it is still connec
   await w.take(w.s.prompt("Fix the cart"));
   await w.footer();
   await w.pass(25);
-  await w.take(w.s.tool("Bash", { command: "ls" }));
+  await w.take(w.s.tool("Bash", { command: "ls" }), w.s.stop());
   await w.pass(25);
   expect(w.ended).toEqual([]);
   await w.pass(8);
@@ -115,6 +115,34 @@ test("footer reads that stop for thirty seconds end it though it is still connec
   expect(w.started).toHaveLength(1);
   await w.take(w.s.prompt("And the total"));
   expect(w.started).toHaveLength(2);
+});
+
+test("one at work stays though another session is open in its window, until it is quiet for so long that it can't be", async () => {
+  const w = await watched();
+  await w.connect();
+  await w.take(w.s.prompt("Run every test"), w.s.tool("Bash", { command: "pnpm test" }));
+  await w.footer();
+  await w.pass(20 * 60);
+  expect(w.ended).toEqual([]);
+  // Its turn ends out of sight: it isn't there any more for all that can be told.
+  await w.take(w.s.stop());
+  await w.pass(33);
+  expect(w.ended).toHaveLength(1);
+
+  // A subagent at work counts as well, and a turn whose end is never told doesn't for ever.
+  const kid = by("s1", "/w/app", { thread: "kid" });
+  await w.take(w.s.prompt("And the total"), kid.event("SubagentStart", { agent_id: "kid", agent_type: "default" }), kid.tool("Bash", { command: "pnpm test" }), w.s.stop());
+  await w.footer();
+  await w.pass(20 * 60);
+  expect(w.ended).toHaveLength(1);
+  await w.pass(11 * 60);
+  expect(w.ended).toHaveLength(2);
+
+  // Nor does one that ended in a failed model call.
+  await w.take(w.s.prompt("Again"), w.s.model({ input: 0, output: 0 }, { status: "failed", token_usage: null }));
+  await w.footer();
+  await w.pass(50);
+  expect(w.ended).toHaveLength(3);
 });
 
 test("a session whose footer is never read, or hasn't been over this connection, isn't ended for that", async () => {
