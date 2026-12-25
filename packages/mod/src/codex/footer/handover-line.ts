@@ -8,7 +8,7 @@ import type { Shown } from "../thread/shown.js";
 import { waitingHandovers } from "../thread/shown.js";
 import { isFresh, type Thread } from "../thread/thread.js";
 import { theirs, together, type Piece } from "./flow.js";
-import { HANDOVER_NUMBERS, offeredHandover, takeableHandovers } from "./offered-handover.js";
+import { HANDOVER_NUMBERS, heldUpHandovers, offeredHandover, takeableHandovers } from "./offered-handover.js";
 
 const NAME_COLUMNS = 24;
 const TITLE_COLUMNS = 40;
@@ -16,6 +16,10 @@ const TITLE_COLUMNS = 40;
 const key = (number: number, label: string): Piece => ({ text: together(`${number} ${label}`), elements: [{ type: "text", props: { weight: "bold" }, children: [String(number)] }, together(` ${label}`)], isMust: true });
 export const fromText = (w: WaitingHandover) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
 const whatItIs = (w: WaitingHandover): Piece => ({ text: [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, TITLE_COLUMNS)].filter(Boolean).join(" · "), canBeCut: true });
+
+/** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
+export const heldUpPieces = (thread: Thread): Piece[] =>
+  heldUpHandovers(thread).map((handover) => ({ text: `${fromText(handover)}: ${theirs(thread.shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`, isMust: true }));
 
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 export function takePieces(thread: Thread): Piece[] {
@@ -45,7 +49,7 @@ export function takePieces(thread: Thread): Piece[] {
 export function elsewherePieces(thread: Thread): Piece[] {
   const { shown } = thread;
   const waiting = waitingHandovers(shown);
-  const isAllThereIs = !takeableHandovers(thread).length;
+  const isAllThereIs = !takeableHandovers(thread).length && !heldUpHandovers(thread).length;
   // The command comes through one of the hooks.
   const canOpenMenu = shown.hooks === "approved";
   return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] })

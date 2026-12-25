@@ -1,7 +1,8 @@
 // Whether Isoplan's hooks run in a session (`Shown.hooks`): the footer offers no number and no code before
 // that is known, since typing one would only tell the model a number.
 //
-// - A hook of the session's that came is proof.
+// - A hook of the session's that came is proof that this one runs. The person lets each run by itself, so while
+//   Codex lists another of Isoplan's that they haven't let run, the session is told of in part (`partly-approved`).
 // - Until one does, which is with the first prompt at the earliest, Codex is asked (list-hooks.ts), and
 //   again whenever its files say something may have changed.
 // - Codex reads its hooks as a session opens. A session opened before the person let them run goes on
@@ -43,15 +44,22 @@ export function createHooksApproval({ codexHome, listHooks, retryMs, now = Date.
   const running = new Map<string, boolean>();
   // Those a hook came of.
   const proven = new Set<string>();
+  // Those that had all of them, as far as Codex's list goes: what a session has isn't taken from it by a later change to the files.
+  const complete = new Set<string>();
   let openWithout = false;
   let listed: { is: Listed; files: string } | null = null;
   let failedAt = -Infinity;
   let asking = false;
 
+  /** What a session has in which hooks run. */
+  const having = (thread: Thread): HooksState => {
+    if (listed && listed.is !== "not-approved") complete.add(thread.id);
+    return !listed || complete.has(thread.id) ? "approved" : "partly-approved";
+  };
   const conclude = (thread: Thread) => {
     if (!listed) return;
     if (!running.has(thread.id)) running.set(thread.id, !openWithout && (listed.is === "approved" || listed.is === "turned-off"));
-    thread.shown.hooks = listed.is === "turned-off" ? "turned-off" : running.get(thread.id) ? "approved" : listed.is === "missing" ? "missing" : "not-approved";
+    thread.shown.hooks = listed.is === "turned-off" ? "turned-off" : running.get(thread.id) ? having(thread) : listed.is === "missing" ? "missing" : "not-approved";
   };
 
   return {
@@ -70,7 +78,7 @@ export function createHooksApproval({ codexHome, listHooks, retryMs, now = Date.
     came(thread) {
       running.set(thread.id, true);
       proven.add(thread.id);
-      if (thread.shown.hooks !== "turned-off") thread.shown.hooks = "approved" satisfies HooksState;
+      if (thread.shown.hooks !== "turned-off") thread.shown.hooks = having(thread);
     },
     openedWithout(threads, is) {
       openWithout = true;

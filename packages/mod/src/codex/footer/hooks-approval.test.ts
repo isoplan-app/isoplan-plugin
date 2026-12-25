@@ -73,6 +73,22 @@ test("a session opened before the person let the hooks run has them only once on
   expect(before.shown.hooks).toBe("turned-off");
 });
 
+test("a session in which the person let only some of the hooks run is never said to be all there, until they let the rest", async () => {
+  const some = [hook("trusted"), hook("untrusted", { eventName: "preToolUse" })];
+  const { look, came, change } = approval(some);
+  const thread = fresh();
+  await look(thread);
+  expect(thread.shown.hooks).toBe("not-approved");
+  // Their first prompt comes through the one they let.
+  came(thread);
+  expect(thread.shown.hooks).toBe("partly-approved");
+  await look(thread);
+  expect(thread.shown.hooks).toBe("partly-approved");
+  change([hook("trusted"), hook("trusted", { eventName: "preToolUse" })]);
+  await look(thread);
+  expect(thread.shown.hooks).toBe("approved");
+});
+
 test("a session that opened as the hooks were put in goes on without them, though Codex lists them as approved before", async () => {
   const { look, came, openedWithout } = approval([hook("trusted")]);
   const [quick, heard, later] = [fresh("quick"), fresh("heard"), fresh("later")];

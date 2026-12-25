@@ -28,6 +28,8 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ codexTooOld: "0.170.0" }, "Codex 0.170.0 is too old for Isoplan: update Codex, then open it again"],
     [{ hooks: "not-approved" }, `almost ready: ${APPROVE}`],
     [{ hooks: "missing" }, `almost ready: ${APPROVE}`],
+    [{ hooks: "partly-approved" }, `doesn't get all of this session, as some of its hooks aren't approved: ${APPROVE}`],
+    [{ isAppSilent: true }, "this session isn't reaching the office: the Isoplan app on this computer doesn't answer; trying again"],
     [{ hooks: "turned-off" }, "doesn't get all of this session, as a hook of its own is off: turn it on in /hooks"],
     [{ hasNewerPlugin: true }, "Acme ✓  close Codex and open it again to update"],
     [{ isFirst: true }, "Acme ✓  hand work over with $isoplan:handover, and change repos and people with $isoplan:settings"],
@@ -77,6 +79,16 @@ test("no number is shown while typing one would do nothing, and none is offered 
     expect(isoplansWords(thread), why).toMatch(said);
     expect(isoplansWords(thread), why).not.toMatch(/[123] (?:Take|Remind|Reject)/);
   }
+});
+
+test("a handover in an office from before Codex sessions says that the office comes first, and offers no number", () => {
+  const thread = session({ ...waiting(handover()), offices: new Map([[OFFICE, status("source-not-taken")]]) });
+  expect(offeredHandover(thread)).toBeNull();
+  expect(isoplansWords(thread)).toBe("Isoplan  Handover from Sam: Acme needs updating before Codex can take it");
+  // One of an office that takes them is offered all the same.
+  const OTHER = "wss://bond.example/data-layer";
+  thread.shown.waiting!.set(OTHER, [handover({ id: "h2", from: "Kim", server: OTHER })]);
+  expect(isoplansWords(thread)).toMatch(/^Isoplan {2}Handover from Kim {2}1 Take it .*Handover from Sam: Acme needs updating before Codex can take it/);
 });
 
 test("a handover that must be taken elsewhere says what opens it, once, where that can be typed", () => {
@@ -168,7 +180,7 @@ test("what other people wrote neither breaks the footer nor takes all of it", ()
 
 test("every state of a session, whatever else it is in, is a drawing Codex takes", () => {
   const some: Partial<Shown>[] = [{}, waiting(handover()), { said: "Done." }, { isFirst: true, hasNewerPlugin: true }, { rejected: [{ id: "h", by: "Kim", repo: "app" }] }];
-  for (const a of some) for (const b of some) for (const app of ["connecting", "up", "down", "held-off", "not-installed", "too-old", "elsewhere"] as const) for (const hooks of ["unknown", "missing", "not-approved", "turned-off", "approved"] as const) expect(whyNotSendable(draw(session({ ...a, ...b, app, hooks })))).toBeNull();
+  for (const a of some) for (const b of some) for (const app of ["connecting", "up", "down", "held-off", "not-installed", "too-old", "elsewhere"] as const) for (const hooks of ["unknown", "missing", "not-approved", "partly-approved", "turned-off", "approved"] as const) expect(whyNotSendable(draw(session({ ...a, ...b, app, hooks })))).toBeNull();
   const thread = session();
   thread.shown = nothingShown();
   expect(whyNotSendable(draw(thread))).toBeNull();

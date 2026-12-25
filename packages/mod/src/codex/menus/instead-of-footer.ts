@@ -3,12 +3,14 @@
 //
 // - the link to pair this computer with an office;
 // - that Codex, or Isoplan on this computer, needs updating;
+// - that the office of a handover waiting for them there needs updating;
 // - that a newer version of the plugin is here.
 //
 // A handover that waits, or was rejected, comes with first-prompt.ts.
 
 import { CODEX_WORDS } from "../../agent-words.js";
 import { updatedText } from "../../band/status-text.js";
+import { heldUpPieces } from "../footer/handover-line.js";
 import { needsUpdating, pairingPieces } from "../footer/office-line.js";
 import type { CodexParts } from "../parts.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
@@ -19,7 +21,7 @@ const said = new WeakMap<Thread, Set<string>>();
 
 function unsaid(thread: Thread): string[] {
   const { shown } = thread;
-  const all = [needsUpdating(shown), ...pairingPieces(shown).map(({ text }) => text), shown.hasNewerPlugin ? updatedText(CODEX_WORDS) : null];
+  const all = [needsUpdating(shown), ...[...pairingPieces(shown), ...heldUpPieces(thread)].map(({ text }) => text), shown.hasNewerPlugin ? updatedText(CODEX_WORDS) : null];
   const before = said.get(thread) ?? new Set();
   said.set(thread, before);
   return all.filter((text): text is string => text !== null && !before.has(text)).map((text) => (before.add(text), text));
