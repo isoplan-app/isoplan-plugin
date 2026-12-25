@@ -41,6 +41,7 @@ import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { runSteps } from "./prompt/chain.js";
 import { commandsStep } from "./prompt/commands.js";
+import { createAppSilence } from "./runner-link/app-silence.js";
 import { createAskApp } from "./runner-link/ask-app.js";
 import { createEvents } from "./runner-link/events.js";
 import { createFooterReads } from "./runner-link/footer-reads.js";
@@ -66,22 +67,32 @@ neverStop(log);
 // program is in: `codex plugin remove` failed while a session was open.
 process.chdir(os.homedir());
 
+/** The app answers in a few milliseconds, on a busy computer in less than this, and a connection to it is given up after five seconds (pipe/pipe.ts). */
+const APP_SILENT_MS = 4000;
+
 const io = plugin.over(nodeIo());
 const config = () => loadConfig(io, path.join(plugin.root, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
 const settings = await config();
 
 const installed: Partial<Installed> = {};
-const threads = createThreads(() => installed);
+const silence = createAppSilence({
+  afterMs: APP_SILENT_MS,
+  changed(isAppSilent) {
+    for (const { shown } of threads.all()) shown.isAppSilent = isAppSilent;
+  },
+  log,
+});
+const threads = createThreads(() => ({ ...installed, isAppSilent: silence.isSilent() }));
 const found = (part: Partial<Installed>) => {
   Object.assign(installed, part);
   for (const { shown } of threads.all()) shown.codexTooOld = installed.codexTooOld ?? null;
   if (part.hooks) hooks.openedWithout(threads.all(), part.hooks);
 };
-const findApp = createFindApp(claudeDir);
+const findApp = createFindApp(claudeDir, silence);
 const askApp = createAskApp(async () => {
   const app = await findApp();
   return app === "too-old" ? null : app;
-});
+}, silence);
 
 const parts: CodexParts = { claudeDir, codexHome, plugin, config, threads, askApp, log };
 
@@ -117,7 +128,7 @@ const link = createLink({
   },
   say: log,
 });
-const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
+const events = createEvents({ askApp, silence, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
 const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
 
 const checkMs = settings.codexHooksCheckSeconds * 1000;

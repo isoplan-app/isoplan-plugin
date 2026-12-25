@@ -19,9 +19,10 @@ export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed
 
 /**
  * Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing
- * typed reaches Isoplan. `turned-off`: they let them, and turned one off in Codex's /hooks since.
+ * typed reaches Isoplan. `partly-approved`: they let some of them, so Isoplan hears a part of the session.
+ * `turned-off`: they let them, and turned one off in Codex's /hooks since.
  */
-export type HooksState = "unknown" | "missing" | "not-approved" | "turned-off" | "approved";
+export type HooksState = "unknown" | "missing" | "not-approved" | "partly-approved" | "turned-off" | "approved";
 
 /** A menu shown as a numbered list, where Codex can't show one worked with arrows. */
 export interface ShownList {
@@ -35,6 +36,8 @@ export interface ShownList {
 export interface Shown {
   // From Isoplan's app, by runner-link/lines.ts.
   app: AppLink;
+  /** The app is there and doesn't answer (runner-link/app-silence.ts), whatever `app` last was. */
+  isAppSilent: boolean;
   /** Whether this computer is connected to an office at all; null until that is known. */
   isConnected: boolean | null;
   /** Each office's last word on this session, by its server, and its link to pair this computer where it waits for that. */
@@ -70,6 +73,7 @@ export interface Shown {
 
 export const nothingShown = (): Shown => ({
   app: "connecting",
+  isAppSilent: false,
   isConnected: null,
   offices: new Map(),
   pairings: new Map(),

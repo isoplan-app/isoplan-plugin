@@ -11,9 +11,11 @@ import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
 import { fromText } from "./handover-line.js";
-import { takeableHandovers } from "./offered-handover.js";
+import { heldUpHandovers, takeableHandovers } from "./offered-handover.js";
 
 const must = (text: string): Piece => ({ text, isMust: true });
+
+const APP_SILENT_TEXT = `this session isn't reaching the office: ${CODEX_WORDS.runner} on this computer doesn't answer; trying again`;
 
 /** What has to be updated before Isoplan takes this session; null when nothing has. */
 export function needsUpdating({ codexTooOld, app, isConnected }: Pick<Shown, "codexTooOld" | "app" | "isConnected">): string | null {
@@ -37,6 +39,7 @@ export function inTheWay(thread: Thread): Piece | null {
     case "not-installed":
       return must(runnerDownText(CODEX_WORDS, shown.app));
   }
+  if (shown.isAppSilent) return must(APP_SILENT_TEXT);
   // The hooks are put in place once an office is connected, so before that there is nothing to approve.
   return shown.isConnected ? hooksPiece(thread) : null;
 }
@@ -48,6 +51,8 @@ function hooksPiece(thread: Thread): Piece | null {
       const [handover] = takeableHandovers(thread);
       return must(handover ? `${fromText(handover)}: to take it, ${CODEX_WORDS.approveHooks}` : `almost ready: ${CODEX_WORDS.approveHooks}`);
     }
+    case "partly-approved":
+      return must(`doesn't get all of this session, as some of its hooks aren't approved: ${CODEX_WORDS.approveHooks}`);
     case "turned-off":
       return must("doesn't get all of this session, as a hook of its own is off: turn it on in /hooks");
     default:
@@ -61,14 +66,16 @@ export const pairingPieces = (shown: Shown): Piece[] => [...shown.offices.values
 // All is well: said only where there is nothing else to say.
 const IS_WELL = new Set<StatusLine["state"]>(["waiting", "connecting", "connected"]);
 
-/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing. */
-export function officePieces(shown: Shown, { alone }: { alone: boolean }): Piece[] {
+/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one that a handover's line is about (heldUpPieces). */
+export function officePieces(thread: Thread, { alone }: { alone: boolean }): Piece[] {
+  const { shown } = thread;
   if (shown.app === "connecting") return alone ? [{ text: STARTING_TEXT }] : [];
   const offices = [...shown.offices.values()];
   // The app says nothing of any office until the session's first prompt.
   if (!offices.length) return alone ? [{ text: "ready" }] : [];
+  const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
   return offices
-    .filter((line) => !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
+    .filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
     .flatMap((line) => officeText(line, undefined) ?? [])
     .map((text) => ({ text: theirs(text, Infinity) }));
 }
