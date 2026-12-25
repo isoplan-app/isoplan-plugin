@@ -2,15 +2,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
-import { createWriteStream, statSync } from "node:fs";
-import fs from "node:fs/promises";
+import fs, { createWriteStream, statSync } from "node:fs";
+import fs$1 from "node:fs/promises";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import net from "node:net";
 //#region src/runner/claude-binary.ts
 const claudeBinaryPath = (claudeDir) => path.join(claudeDir, "isoplan", "claude-binary.json");
-const isFile = (p) => fs.stat(p).then((s) => s.isFile(), () => false);
+const isFile = (p) => fs$1.stat(p).then((s) => s.isFile(), () => false);
 /**
 * The `claude` binary's path: PATH first, then where Claude Code's installers put it. On Windows
 * an npm install leaves only a claude.cmd shim, which can't be run without a shell, so its cli.js
@@ -141,7 +141,7 @@ function nodeIo({ run = runCommand } = {}) {
 		run,
 		async listDir(dir) {
 			try {
-				return (await fs.readdir(dir, { withFileTypes: true })).map((e) => ({
+				return (await fs$1.readdir(dir, { withFileTypes: true })).map((e) => ({
 					name: e.name,
 					isDir: e.isDirectory()
 				}));
@@ -151,7 +151,7 @@ function nodeIo({ run = runCommand } = {}) {
 		},
 		async stat(p) {
 			try {
-				const s = await fs.stat(p);
+				const s = await fs$1.stat(p);
 				return {
 					isDir: s.isDirectory(),
 					mtimeMs: s.mtimeMs,
@@ -161,7 +161,7 @@ function nodeIo({ run = runCommand } = {}) {
 				return null;
 			}
 		},
-		realpath: (p) => fs.realpath(p),
+		realpath: (p) => fs$1.realpath(p),
 		isDirSync: (p) => {
 			try {
 				return statSync(p).isDirectory();
@@ -170,8 +170,8 @@ function nodeIo({ run = runCommand } = {}) {
 			}
 		},
 		async read(p, start, end) {
-			if (start === void 0 || end === void 0) return fs.readFile(p, "utf8");
-			const fh = await fs.open(p, "r");
+			if (start === void 0 || end === void 0) return fs$1.readFile(p, "utf8");
+			const fh = await fs$1.open(p, "r");
 			try {
 				const buf = Buffer.alloc(Math.max(0, end - start));
 				const { bytesRead } = await fh.read(buf, 0, buf.length, start);
@@ -201,7 +201,7 @@ function runCommand([cmd, ...args], { cwd }) {
 //#region src/wake/lock.ts
 async function readText(file) {
 	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		const [text, st] = await Promise.all([fs$1.readFile(file, "utf8"), fs$1.stat(file)]);
 		return {
 			text,
 			mtimeMs: st.mtimeMs
@@ -250,7 +250,7 @@ const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until 
 * wait, then overwritten, so the plugin's data layer always gets it.
 */
 async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	const body = JSON.stringify({
 		pid,
 		...extra
@@ -258,7 +258,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	for (let tries = 0; tries < 5; tries++) {
 		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
 		try {
-			await fs.writeFile(file, body, { flag: "wx" });
+			await fs$1.writeFile(file, body, { flag: "wx" });
 			return true;
 		} catch (err) {
 			if (err.code !== "EEXIST") throw err;
@@ -276,22 +276,22 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		}
 		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
 		try {
-			await fs.rename(file, aside);
+			await fs$1.rename(file, aside);
 		} catch (err) {
 			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
 			throw err;
 		}
-		const moved = await fs.readFile(aside, "utf8").catch(() => null);
-		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		const moved = await fs$1.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs$1.stat(aside).catch(() => null))?.mtimeMs;
 		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
-			await fs.link(aside, file).catch(() => {});
-			await fs.rm(aside, { force: true });
+			await fs$1.link(aside, file).catch(() => {});
+			await fs$1.rm(aside, { force: true });
 			continue;
 		}
-		await fs.rm(aside, { force: true });
+		await fs$1.rm(aside, { force: true });
 	}
 	if (!force) return false;
-	await fs.writeFile(file, body);
+	await fs$1.writeFile(file, body);
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
@@ -307,31 +307,31 @@ const BUSY$1 = [
 async function removeStale(file, seen) {
 	const take = `${file}.take`;
 	try {
-		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+		await fs$1.writeFile(take, String(process.pid), { flag: "wx" });
 	} catch (err) {
 		if (err.code !== "EEXIST") throw err;
-		const st = await fs.stat(take).catch(() => null);
+		const st = await fs$1.stat(take).catch(() => null);
 		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
-		await fs.rm(take, { force: true });
+		await fs$1.rm(take, { force: true });
 		return true;
 	}
 	try {
 		const now = await readText(file);
-		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs$1.rm(file, { force: true });
 	} catch (err) {
 		if (!BUSY$1.includes(err.code ?? "")) throw err;
 	} finally {
-		await fs.rm(take, { force: true });
+		await fs$1.rm(take, { force: true });
 	}
 	return true;
 }
 /** Removes the lock if it still names `pid`. */
 async function releaseLock(file, pid) {
-	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+	if (await lockHolder(file) === pid) await fs$1.rm(file, { force: true });
 }
 /** Turns the lock `pid` holds into a hold-off until `until`, with `extra` beside it; one another has taken is left. */
 async function holdOff(file, pid, until, extra = {}) {
-	if (await lockHolder(file) === pid) await fs.writeFile(file, JSON.stringify({
+	if (await lockHolder(file) === pid) await fs$1.writeFile(file, JSON.stringify({
 		pid: 0,
 		until,
 		...extra
@@ -350,7 +350,7 @@ function alive(pid) {
 async function readRecordFile(file) {
 	let text;
 	try {
-		text = await fs.readFile(file, "utf8");
+		text = await fs$1.readFile(file, "utf8");
 	} catch (err) {
 		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
 			kind: "unreadable",
@@ -390,7 +390,7 @@ const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "
 /** The recorded environment, or null when there is none, or it doesn't parse, so the starter's is used. */
 async function recordedEnv(claudeDir) {
 	try {
-		const { env } = JSON.parse(await fs.readFile(runnerEnvPath(claudeDir), "utf8"));
+		const { env } = JSON.parse(await fs$1.readFile(runnerEnvPath(claudeDir), "utf8"));
 		if (!env || typeof env !== "object" || Array.isArray(env)) return null;
 		return Object.fromEntries(Object.entries(env).filter((e) => typeof e[1] === "string"));
 	} catch {
@@ -403,7 +403,7 @@ async function recordedEnv(claudeDir) {
 const runnerLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "lock.json");
 /** What names a runner.js's code: its size and write time. Null when it is gone. */
 async function runnerCode(file) {
-	const st = await fs.stat(file).catch(() => null);
+	const st = await fs$1.stat(file).catch(() => null);
 	return st && st.isFile() ? `${st.size}-${Math.round(st.mtimeMs)}` : null;
 }
 /** The live runner's lock: a hold-off that hasn't ended, or a live pid that keeps it fresh. */
@@ -424,9 +424,9 @@ const desktopAppPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", 
 /** The desktop app install recorded, if it is in use (not switched off) and its program is still there. */
 async function recordedApp(claudeDir) {
 	try {
-		const app = JSON.parse(await fs.readFile(desktopAppPath(claudeDir), "utf8"));
+		const app = JSON.parse(await fs$1.readFile(desktopAppPath(claudeDir), "utf8"));
 		if (typeof app.version !== "string" || typeof app.dir !== "string" || typeof app.launch !== "string" || app.off === true) return null;
-		return (await fs.stat(app.launch).catch(() => null))?.isFile() ? {
+		return (await fs$1.stat(app.launch).catch(() => null))?.isFile() ? {
 			version: app.version,
 			dir: app.dir,
 			launch: app.launch
@@ -488,7 +488,7 @@ function openApp(app, claudeDir) {
 async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => process.kill(pid), now = Date.now, open = openApp }) {
 	let runner;
 	try {
-		runner = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8")).runner;
+		runner = JSON.parse(await fs$1.readFile(wakeRecordPath(claudeDir), "utf8")).runner;
 	} catch {
 		return "not-installed";
 	}
@@ -503,7 +503,7 @@ async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => 
 	const app = recorded && settings && !await appFailing(claudeDir, recorded, live, code, now(), settings) ? recorded : null;
 	if (live?.isHoldOff) {
 		if (live.extra.reason !== "gave-up" || live.extra.code === code && !(recorded && !app && isAppLock(live.extra))) return "held-off";
-		if ((await readLock(lockFile))?.until === live.until) await fs.rm(lockFile, { force: true });
+		if ((await readLock(lockFile))?.until === live.until) await fs$1.rm(lockFile, { force: true });
 	} else if (live) {
 		if (live.extra.code === code && !app) return "running";
 		await stopRunner(claudeDir, {
@@ -519,7 +519,7 @@ async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => 
 	if (app) {
 		const opened = await readAppOpen(claudeDir);
 		if (opened?.version === app.version && opened.openedAt !== void 0 && !opened.failed && now() - opened.openedAt < settings.appStartSeconds * 1e3) return "started";
-		await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
+		await fs$1.writeFile(appOpenPath(claudeDir), JSON.stringify({
 			version: app.version,
 			openedAt: now()
 		}) + "\n");
@@ -537,7 +537,7 @@ async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => 
 }
 async function readAppOpen(claudeDir) {
 	try {
-		return JSON.parse(await fs.readFile(appOpenPath(claudeDir), "utf8"));
+		return JSON.parse(await fs$1.readFile(appOpenPath(claudeDir), "utf8"));
 	} catch {
 		return null;
 	}
@@ -554,7 +554,7 @@ async function appFailing(claudeDir, app, live, code, now, settings) {
 	else if (!live?.isHoldOff && opened?.version === app.version && !opened.failed && opened.openedAt !== void 0 && now - opened.openedAt >= settings.appStartSeconds * 1e3) why = `it didn't start being the runner within ${settings.appStartSeconds} seconds of being opened (was it blocked, or did it crash?)`;
 	if (!why) return false;
 	const until = now + settings.appRetryHours * 36e5;
-	await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
+	await fs$1.writeFile(appOpenPath(claudeDir), JSON.stringify({
 		version: app.version,
 		failed: why,
 		until
@@ -564,8 +564,8 @@ async function appFailing(claudeDir, app, live, code, now, settings) {
 }
 async function logLine(claudeDir, text, now) {
 	const file = path.join(claudeDir, "isoplan", "logs", "runner.log");
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.appendFile(file, `${new Date(now).toISOString()} ${text}\n`);
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.appendFile(file, `${new Date(now).toISOString()} ${text}\n`);
 }
 /**
 * Ends the running runner, for uninstall and updates: its worker and forks follow once its
@@ -588,12 +588,22 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 /** The coding agents whose sessions an office shows (SourceSchema). */
 const SOURCES = ["claude-code", "codex"];
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
 //#region src/install/whole-file.ts
 /** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
 async function readSettings(file) {
 	let text;
 	try {
-		text = await fs.readFile(file, "utf8");
+		text = await fs$1.readFile(file, "utf8");
 	} catch (err) {
 		if (err.code === "ENOENT") return {};
 		throw err;
@@ -611,26 +621,26 @@ async function readSettings(file) {
 const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
 /** Writes `text` unless the file holds it already; true when it wrote. */
 async function writeIfChanged(file, text) {
-	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
+	if (await fs$1.readFile(file, "utf8").catch(() => null) === text) return false;
 	await writeWhole(file, text);
 	return true;
 }
-const targetOf = (file) => fs.realpath(file).catch(() => file);
+const targetOf = (file) => fs$1.realpath(file).catch(() => file);
 /**
 * Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
 * so the link stays and the file it points at is replaced; the file's mode is kept.
 */
 async function writeWhole(file, text, { mode: ofNew, before } = {}) {
 	const target = await targetOf(file);
-	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
-	await fs.mkdir(path.dirname(target), { recursive: true });
+	const mode = (await fs$1.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs$1.mkdir(path.dirname(target), { recursive: true });
 	const temp = `${target}.isoplan-${process.pid}`;
 	try {
-		await fs.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
-		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
+		await fs$1.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs$1.chmod(temp, mode & 4095);
 		await moveOver(temp, target, before);
 	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
+		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
 	}
 }
@@ -644,7 +654,7 @@ async function moveOver(temp, target, before) {
 	for (let tries = 1;; tries++) {
 		await before?.();
 		try {
-			return await fs.rename(temp, target);
+			return await fs$1.rename(temp, target);
 		} catch (err) {
 			if (tries >= TRIES || !PASSING.includes(err.code ?? "")) throw err;
 			await new Promise((r) => setTimeout(r, 50 * tries));
@@ -661,6 +671,12 @@ async function readCodexFiles(claudeDir) {
 	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
 	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
 }
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
 //#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
@@ -685,10 +701,10 @@ function cacheParts(cache, file) {
 	return parts.length >= 4 && parts[0] !== ".." ? parts : null;
 }
 async function realCacheParts(plugins, file) {
-	const cache = await fs.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
+	const cache = await fs$1.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
 	return {
 		cache,
-		parts: cacheParts(cache, await fs.realpath(file).catch(() => file))
+		parts: cacheParts(cache, await fs$1.realpath(file).catch(() => file))
 	};
 }
 const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
@@ -761,11 +777,11 @@ function compareVersions(a, b) {
 	return x && y ? compareSemver(x, y) : 0;
 }
 async function isComplete(install) {
-	for (const file of KEY_FILES) if (!await fs.stat(path.join(install.installPath, ...file)).then((s) => s.isFile(), () => false)) return false;
+	for (const file of KEY_FILES) if (!await fs$1.stat(path.join(install.installPath, ...file)).then((s) => s.isFile(), () => false)) return false;
 	const manifest = await readJson(path.join(install.installPath, ".claude-plugin", "plugin.json"));
 	return !!manifest && (typeof manifest.version !== "string" || manifest.version === install.version);
 }
-const realPath = async (p) => normalPath(await fs.realpath(p).catch(() => p));
+const realPath = async (p) => normalPath(await fs$1.realpath(p).catch(() => p));
 const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
 /** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
 async function installs(plugins) {
@@ -826,7 +842,7 @@ async function isInPluginDirs(dirs, name) {
 	return false;
 }
 async function managedFiles(managed) {
-	const dropIns = await fs.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
+	const dropIns = await fs$1.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
 	return [path.join(managed, "managed-settings.json"), ...dropIns];
 }
 async function ownFiles({ claudeDir }, project) {
@@ -841,14 +857,14 @@ async function ownFiles({ claudeDir }, project) {
 }
 async function gitRoot(dir) {
 	for (let at = path.resolve(dir);; at = path.dirname(at)) {
-		if (await fs.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
+		if (await fs$1.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
 		if (path.dirname(at) === at) return null;
 	}
 }
 const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 async function readJson(file) {
 	try {
-		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+		const value = JSON.parse((await fs$1.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 		return isObject$1(value) ? value : null;
 	} catch {
 		return null;
@@ -1099,7 +1115,7 @@ function tomlFlag(text, wanted) {
 async function isOffInCodex(home, plugin) {
 	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
 	if (!marketplace) return false;
-	const text = await fs.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	const text = await fs$1.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
 	return [[
 		"plugins",
 		`${name}@${marketplace}`,
@@ -1109,38 +1125,41 @@ async function isOffInCodex(home, plugin) {
 //#endregion
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
-const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether `folder` is known to have been removed. */
-async function isGone(folder, platform = process.platform) {
-	let missing = path.resolve(folder);
-	if (await isThere(missing) !== false) return false;
-	for (;;) {
-		const holder = path.dirname(missing);
-		if (holder === missing) return false;
-		const has = await isThere(holder);
-		if (has === null) return false;
-		if (has) return !await isPlaceOfADrive(missing, holder, platform);
-		missing = holder;
-	}
+const isThere = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
+async function isOnOtherDrive(own, folder) {
+	const [a, b] = await Promise.all([own, folder].map((at) => fs$1.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
+	return a === null || a !== b;
 }
-async function isPlaceOfADrive(missing, holder, platform) {
-	if (await fs.lstat(missing).then(() => true, (err) => err.code !== "ENOENT")) return true;
-	if (platform === "win32") return false;
-	if (platform === "darwin" && holder === "/Volumes") return true;
-	return fs.readdir(holder).then((names) => names.length === 0, () => true);
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (path.dirname(at) === at) return false;
+	}
 }
 //#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+/** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
+async function withItsDrive(claudeDir, { home, plugin }) {
+	const own = path.dirname(agentsSetUpPath(claudeDir));
+	return {
+		home,
+		plugin,
+		...(await Promise.all([home, plugin].map((at) => isOnOtherDrive(own, at)))).includes(true) && { otherDrive: true }
+	};
+}
 async function readEntries(claudeDir) {
 	const file = await readRecordFile(agentsSetUpPath(claudeDir));
 	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
 	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
 		if (agent === "claude-code") return [];
-		const { home, plugin } = value ?? {};
+		const { home, plugin, otherDrive } = value ?? {};
 		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
 			home,
-			plugin
+			plugin,
+			...otherDrive && { otherDrive }
 		} : null]];
 	});
 }
@@ -1156,16 +1175,23 @@ async function recordAgent(claudeDir, agent, setUp) {
 	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
 	const now = setUp ? {
 		...others,
-		[agent]: setUp
+		[agent]: await withItsDrive(claudeDir, setUp)
 	} : others;
 	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
-	await fs.rm(file, { force: true });
+	await fs$1.rm(file, { force: true });
 	return before !== void 0 || was.kind === "damaged";
 }
-/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
-async function setUpState({ home, plugin }) {
+/**
+* Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
+* folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
+*/
+async function setUpState({ home, plugin, otherDrive }) {
 	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
-	return await isThere(home) || await isGone(home) ? "uninstalled" : "enabled";
+	const hasHome = await isThere(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
@@ -1184,14 +1210,15 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
-const together = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+const together = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
 /** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
 async function otherCodexHomes(claudeDir, entry) {
 	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
-	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
-		home,
-		plugin
-	}]);
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 async function entryState(claudeDir, agent, entry) {
 	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
@@ -1203,7 +1230,8 @@ async function agentStates(place, project) {
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
 	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-	return states;
+	const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
+	return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
 }
 //#endregion
 //#region src/connect/dialog.ts
@@ -1270,7 +1298,7 @@ function appPlace(platform, home, env) {
 /** The program that starts the app: Electrobun's launcher on Windows, the bundle's executable on macOS. */
 async function launchOf(dir, platform) {
 	if (platform === "win32") return path.join(dir, "bin", "launcher.exe");
-	const plist = await fs.readFile(path.join(dir, "Contents", "Info.plist"), "utf8");
+	const plist = await fs$1.readFile(path.join(dir, "Contents", "Info.plist"), "utf8");
 	const name = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1];
 	if (!name) throw new Error("its Info.plist names no executable");
 	return path.join(dir, "Contents", "MacOS", name);
@@ -1301,7 +1329,7 @@ async function installApp(o) {
 			installed: false
 		};
 		await stopApp(o, isAlive, now);
-		await fs.writeFile(desktopAppPath(claudeDir), JSON.stringify({
+		await fs$1.writeFile(desktopAppPath(claudeDir), JSON.stringify({
 			...recorded,
 			off: true
 		}, null, 2) + "\n");
@@ -1314,7 +1342,7 @@ async function installApp(o) {
 		changes: [],
 		installed: false
 	};
-	const release = JSON.parse(await fs.readFile(path.join(o.from, "app-release.json"), "utf8"));
+	const release = JSON.parse(await fs$1.readFile(path.join(o.from, "app-release.json"), "utf8"));
 	if (recorded?.version === release.version && recorded.dir === place.dir) return {
 		changes: [],
 		installed: false
@@ -1323,7 +1351,7 @@ async function installApp(o) {
 	const downloadMs = settings.appDownloadSeconds * 1e3;
 	const retryAt = () => now() + settings.appRetryHours * 36e5;
 	const held = await readLock(lock);
-	if (held?.until && held.until > now() && held.extra.version !== release.version) await fs.rm(lock, { force: true });
+	if (held?.until && held.until > now() && held.extra.version !== release.version) await fs$1.rm(lock, { force: true });
 	if (!await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: 2 * downloadMs + 6e4 })) return {
 		changes: [],
 		installed: false
@@ -1339,11 +1367,11 @@ async function installApp(o) {
 		}
 		if (!got.ok) throw new Error(`its manifest couldn't be read (${got.status} from ${manifestUrl})`);
 		const asset = await got.json();
-		await fs.rm(staging, {
+		await fs$1.rm(staging, {
 			recursive: true,
 			force: true
 		});
-		await fs.mkdir(staging, { recursive: true });
+		await fs$1.mkdir(staging, { recursive: true });
 		const archive = path.join(staging, asset.file);
 		await download(o.fetch ?? fetch, new URL(asset.file, manifestUrl).href, archive, asset, downloadMs);
 		const unpacked = await (o.run ?? exec)(systemTar(platform, o.env), [
@@ -1355,7 +1383,7 @@ async function installApp(o) {
 		if (unpacked.code !== 0) throw new Error(`tar couldn't unpack ${asset.file} (${unpacked.code})`);
 		const fresh = path.join(staging, place.top);
 		const launch = await launchOf(fresh, platform);
-		if (!(await fs.stat(launch).catch(() => null))?.isFile()) throw new Error(`${asset.file} holds no ${path.basename(launch)}`);
+		if (!(await fs$1.stat(launch).catch(() => null))?.isFile()) throw new Error(`${asset.file} holds no ${path.basename(launch)}`);
 		await stopApp(o, isAlive, now);
 		await swapIn(fresh, place.dir);
 		const app = {
@@ -1363,7 +1391,7 @@ async function installApp(o) {
 			dir: place.dir,
 			launch: await launchOf(place.dir, platform)
 		};
-		await fs.writeFile(desktopAppPath(claudeDir), JSON.stringify(app, null, 2) + "\n");
+		await fs$1.writeFile(desktopAppPath(claudeDir), JSON.stringify(app, null, 2) + "\n");
 		await releaseLock(lock, process.pid);
 		return {
 			changes: [`installed Isoplan's desktop app ${release.version} in ${place.dir}`],
@@ -1373,7 +1401,7 @@ async function installApp(o) {
 		await holdOff(lock, process.pid, retryAt(), { version: release.version }).catch(() => {});
 		return stay(`couldn't install the desktop app: ${err.message}; trying again in ${settings.appRetryHours} hours`);
 	} finally {
-		await fs.rm(staging, {
+		await fs$1.rm(staging, {
 			recursive: true,
 			force: true,
 			maxRetries: 5
@@ -1382,9 +1410,9 @@ async function installApp(o) {
 }
 async function removeLeftovers(dir, isAlive) {
 	const prefix = `${path.basename(dir)}.`;
-	for (const name of await fs.readdir(path.dirname(dir)).catch(() => [])) {
+	for (const name of await fs$1.readdir(path.dirname(dir)).catch(() => [])) {
 		const pid = name.startsWith(prefix) ? /^(?:isoplan|old)-(\d+)$/.exec(name.slice(prefix.length))?.[1] : void 0;
-		if (pid && !isAlive(Number(pid))) await fs.rm(path.join(path.dirname(dir), name), {
+		if (pid && !isAlive(Number(pid))) await fs$1.rm(path.join(path.dirname(dir), name), {
 			recursive: true,
 			force: true,
 			maxRetries: 5
@@ -1410,7 +1438,7 @@ async function swapIn(fresh, dir) {
 	const old = `${dir}.old-${process.pid}`;
 	let had = false;
 	for (let tries = 0;; tries++) {
-		const moved = await fs.rename(dir, old).then(() => null, (err) => err);
+		const moved = await fs$1.rename(dir, old).then(() => null, (err) => err);
 		if (!moved) had = true;
 		else if (moved.code !== "ENOENT" && tries < 40) {
 			await new Promise((r) => setTimeout(r, 250));
@@ -1419,13 +1447,13 @@ async function swapIn(fresh, dir) {
 		break;
 	}
 	try {
-		await fs.mkdir(path.dirname(dir), { recursive: true });
-		await fs.rename(fresh, dir);
+		await fs$1.mkdir(path.dirname(dir), { recursive: true });
+		await fs$1.rename(fresh, dir);
 	} catch (err) {
-		if (had) await fs.rename(old, dir).catch(() => {});
+		if (had) await fs$1.rename(old, dir).catch(() => {});
 		throw err;
 	}
-	if (had) await fs.rm(old, {
+	if (had) await fs$1.rm(old, {
 		recursive: true,
 		force: true,
 		maxRetries: 5
@@ -1459,7 +1487,7 @@ async function recordClaudeBinary(claudeDir, findClaude) {
 async function binaryRecord(file) {
 	let text;
 	try {
-		text = await fs.readFile(file, "utf8");
+		text = await fs$1.readFile(file, "utf8");
 	} catch {
 		return "none";
 	}
@@ -1678,8 +1706,8 @@ function stableNodeCandidates(env, platform) {
 }
 /** The path to register for `node`: the first candidate that leads to the same binary, else its real path. */
 async function stableNode(node, env, platform) {
-	const real = await fs.realpath(node).catch(() => node);
-	for (const candidate of stableNodeCandidates(env, platform)) if (await fs.realpath(candidate).catch(() => null) === real) return candidate;
+	const real = await fs$1.realpath(node).catch(() => node);
+	for (const candidate of stableNodeCandidates(env, platform)) if (await fs$1.realpath(candidate).catch(() => null) === real) return candidate;
 	return real;
 }
 //#endregion
@@ -1708,7 +1736,7 @@ const macScript = (node, script) => [
 	"end open location",
 	""
 ].join("\n");
-const exists$1 = (file) => fs.stat(file).then(() => true, () => false);
+const exists$1 = (file) => fs$1.stat(file).then(() => true, () => false);
 /** Whether a registration naming this node and this handler still works: both are there. */
 const works = async (paths) => !!paths && typeof paths.node === "string" && typeof paths.script === "string" && await exists$1(paths.node) && await exists$1(paths.script);
 /** A desktop entry's Exec argument, quoted as the Desktop Entry spec asks, then escaped as its strings are. */
@@ -1766,11 +1794,11 @@ async function register$1(given) {
 		const off = await scriptHostOff(run);
 		if (off && await works(headlessPaths(current))) return [];
 		const launcher = launcherOf(current);
-		if (!off && launcher && await works(launcherPaths(await fs.readFile(launcher, "utf8").catch(() => null)))) return [];
+		if (!off && launcher && await works(launcherPaths(await fs$1.readFile(launcher, "utf8").catch(() => null)))) return [];
 		const file = linkLauncherPath(h.claudeDir);
 		if (!off) {
-			await fs.mkdir(path.dirname(file), { recursive: true });
-			await fs.writeFile(file, hiddenLauncher(h.node, h.script, { link: true }));
+			await fs$1.mkdir(path.dirname(file), { recursive: true });
+			await fs$1.writeFile(file, hiddenLauncher(h.node, h.script, { link: true }));
 		}
 		await must("reg", [
 			"add",
@@ -1814,15 +1842,15 @@ async function register$1(given) {
 			node: h.node,
 			script: h.script
 		});
-		const registered = await fs.readFile(macMarker(app), "utf8").then((t) => JSON.parse(t), () => null);
+		const registered = await fs$1.readFile(macMarker(app), "utf8").then((t) => JSON.parse(t), () => null);
 		if (await works(registered)) return [];
 		const source = path.join(h.claudeDir, "isoplan", "connect.applescript");
-		await fs.rm(app, {
+		await fs$1.rm(app, {
 			recursive: true,
 			force: true
 		});
-		await fs.mkdir(path.dirname(source), { recursive: true });
-		await fs.writeFile(source, macScript(h.node, h.script));
+		await fs$1.mkdir(path.dirname(source), { recursive: true });
+		await fs$1.writeFile(source, macScript(h.node, h.script));
 		try {
 			await must("osacompile", [
 				"-o",
@@ -1830,7 +1858,7 @@ async function register$1(given) {
 				source
 			]);
 		} finally {
-			await fs.rm(source, { force: true });
+			await fs$1.rm(source, { force: true });
 		}
 		const plist = path.join(app, "Contents", "Info.plist");
 		await must("plutil", [
@@ -1864,7 +1892,7 @@ async function register$1(given) {
 			"-",
 			app
 		]);
-		await fs.writeFile(macMarker(app), marker);
+		await fs$1.writeFile(macMarker(app), marker);
 		await must(LSREGISTER, ["-f", app]);
 		return [`registered isoplan:// links to open ${h.script}, through ${app}`];
 	}
@@ -1875,9 +1903,9 @@ async function register$1(given) {
 			"query",
 			"default",
 			"x-scheme-handler/isoplan"
-		])).stdout.trim() === DESKTOP && await works(desktopPaths(await fs.readFile(file, "utf8").catch(() => null)))) return [];
-		await fs.mkdir(path.dirname(file), { recursive: true });
-		await fs.writeFile(file, want);
+		])).stdout.trim() === DESKTOP && await works(desktopPaths(await fs$1.readFile(file, "utf8").catch(() => null)))) return [];
+		await fs$1.mkdir(path.dirname(file), { recursive: true });
+		await fs$1.writeFile(file, want);
 		await must("xdg-mime", [
 			"default",
 			DESKTOP,
@@ -1962,7 +1990,7 @@ const autostartPaths = (entry) => {
 		return null;
 	}
 };
-const read = (file) => fs.readFile(file, "utf8").catch(() => null);
+const read = (file) => fs$1.readFile(file, "utf8").catch(() => null);
 /** Whether runner.json (`defaultsPath`, overridden by the person's `userPath`) has the runner start at login; on unless it says false. */
 async function startsAtLogin(defaultsPath, userPath) {
 	return (await loadSettings(nodeIo(), defaultsPath, userPath).catch(() => null))?.startAtLogin !== false;
@@ -2000,7 +2028,7 @@ async function register(given) {
 		if (off) {
 			const want = headlessCommand(h.node, h.script, LOGIN_ARG);
 			if (current?.toLowerCase() === want.toLowerCase() && await works(headlessPaths(current))) return [];
-			await fs.rm(launcher, { force: true });
+			await fs$1.rm(launcher, { force: true });
 			await must("reg", [
 				"add",
 				RUN_KEY,
@@ -2014,8 +2042,8 @@ async function register(given) {
 		}
 		const want = windowsLoginCommand(h.claudeDir);
 		if (current?.toLowerCase() === want.toLowerCase() && await works(launcherPaths(await read(launcher)))) return [];
-		await fs.mkdir(path.dirname(launcher), { recursive: true });
-		await fs.writeFile(launcher, hiddenLauncher(h.node, h.script, { args: LOGIN_ARG }));
+		await fs$1.mkdir(path.dirname(launcher), { recursive: true });
+		await fs$1.writeFile(launcher, hiddenLauncher(h.node, h.script, { args: LOGIN_ARG }));
 		await must("reg", [
 			"add",
 			RUN_KEY,
@@ -2032,8 +2060,8 @@ async function register(given) {
 		const label = launchAgentLabel(h.claudeDir);
 		if (await works(plistPaths(await read(file)))) return [];
 		await run("launchctl", ["bootout", `gui/${h.uid}/${label}`]);
-		await fs.mkdir(path.dirname(file), { recursive: true });
-		await fs.writeFile(file, launchAgentPlist(label, h.node, h.script));
+		await fs$1.mkdir(path.dirname(file), { recursive: true });
+		await fs$1.writeFile(file, launchAgentPlist(label, h.node, h.script));
 		await must("launchctl", [
 			"bootstrap",
 			`gui/${h.uid}`,
@@ -2044,8 +2072,8 @@ async function register(given) {
 	if (h.platform === "linux") {
 		const file = autostartPath(h);
 		if (await works(autostartPaths(await read(file)))) return [];
-		await fs.mkdir(path.dirname(file), { recursive: true });
-		await fs.writeFile(file, autostartEntry(h.node, h.script));
+		await fs$1.mkdir(path.dirname(file), { recursive: true });
+		await fs$1.writeFile(file, autostartEntry(h.node, h.script));
 		return [`set the runner to start at login, through ${file}`];
 	}
 	return [];
@@ -2070,21 +2098,21 @@ async function unregisterLoginItem(h) {
 			"/f"
 		]);
 		const launcher = loginLauncherPath(h.claudeDir);
-		const hadLauncher = !!await fs.stat(launcher).catch(() => null);
-		await fs.rm(launcher, { force: true });
+		const hadLauncher = !!await fs$1.stat(launcher).catch(() => null);
+		await fs$1.rm(launcher, { force: true });
 		return had || hadLauncher ? removed(`${RUN_KEY}\\${name}`) : [];
 	}
 	if (h.platform === "darwin") {
 		const file = launchAgentPath(h.home, h.claudeDir);
-		if (!await fs.stat(file).catch(() => null)) return [];
-		await fs.rm(file, { force: true });
+		if (!await fs$1.stat(file).catch(() => null)) return [];
+		await fs$1.rm(file, { force: true });
 		await run("launchctl", ["bootout", `gui/${h.uid}/${launchAgentLabel(h.claudeDir)}`]);
 		return removed(file);
 	}
 	if (h.platform === "linux") {
 		const file = autostartPath(h);
-		if (!await fs.stat(file).catch(() => null)) return [];
-		await fs.rm(file, { force: true });
+		if (!await fs$1.stat(file).catch(() => null)) return [];
+		await fs$1.rm(file, { force: true });
 		return removed(file);
 	}
 	return [];
@@ -2156,7 +2184,7 @@ const copiedFromPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", 
 /** The agent's copy of the plugin in the folder `root`. Each agent reads a plugin.json of its own there; Codex takes Claude Code's when it has none. */
 async function pluginCopy(agent, root) {
 	for (const folder of agent === "codex" ? [".codex-plugin", ".claude-plugin"] : [".claude-plugin"]) {
-		const version = await fs.readFile(path.join(root, folder, "plugin.json"), "utf8").then((text) => JSON.parse(text).version).catch(() => null);
+		const version = await fs$1.readFile(path.join(root, folder, "plugin.json"), "utf8").then((text) => JSON.parse(text).version).catch(() => null);
 		if (typeof version === "string") return {
 			agent,
 			version
@@ -2170,7 +2198,7 @@ async function pluginCopy(agent, root) {
 /** The copy of the plugin the runner in place came from; null when none is there, or an earlier version put it there. */
 async function runnerCopiedFrom(claudeDir) {
 	try {
-		const { agent, version, code } = JSON.parse(await fs.readFile(copiedFromPath(claudeDir), "utf8"));
+		const { agent, version, code } = JSON.parse(await fs$1.readFile(copiedFromPath(claudeDir), "utf8"));
 		if (typeof agent !== "string" || typeof code !== "string" || code !== await runnerCode(runnerScriptPath(claudeDir))) return null;
 		return {
 			agent,
@@ -2198,7 +2226,7 @@ function replaces(mine, there) {
 * the plugin, though a session is still running from it, and half a copy would be left.
 */
 async function copyRunner(claudeDir, root, mine) {
-	const texts = await Promise.all(RUNNER_FILES.map((file) => fs.readFile(path.join(root, file), "utf8")));
+	const texts = await Promise.all(RUNNER_FILES.map((file) => fs$1.readFile(path.join(root, file), "utf8")));
 	let copied = false;
 	for (const [i, file] of RUNNER_FILES.entries()) if (await writeIfChanged(path.join(runnerAppDir(claudeDir), copiedAs(file)), texts[i])) copied = true;
 	await writeIfChanged(copiedFromPath(claudeDir), JSON.stringify({
@@ -2221,7 +2249,7 @@ async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs =
 		const mine = runnerFrom ? await pluginCopy(by.agent, runnerFrom) : null;
 		const isOurs = !mine || replaces(mine, await runnerCopiedFrom(claudeDir));
 		if (runnerFrom && mine && isOurs && await copyRunner(claudeDir, runnerFrom, mine)) changes.push(`copied the runner to ${runnerAppDir(claudeDir)}`);
-		if ((isOurs || !await exists(script)) && await writeIfChanged(script, await fs.readFile(wakeSource, "utf8"))) changes.push(`copied the wake hook to ${script}`);
+		if ((isOurs || !await exists(script)) && await writeIfChanged(script, await fs$1.readFile(wakeSource, "utf8"))) changes.push(`copied the wake hook to ${script}`);
 		const runner = runnerFrom ? runnerScriptPath(claudeDir) : void 0;
 		if (by.agent === "claude-code") {
 			const record = {
@@ -2251,7 +2279,7 @@ async function clearFailedUninstall(claudeDir, agent) {
 	const failed = await heldOffFor(claudeDir);
 	if (failed && failed !== agent) return [];
 	const changes = [];
-	for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
+	for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) if (await fs$1.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
 	return changes;
 }
 /** Registers the link handler and the login item with the operating system, where each is given its place; says what it changed. The files they run are in place by now. */
@@ -2273,7 +2301,7 @@ async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginIte
 	}
 	return changes;
 }
-const exists = (file) => fs.stat(file).then(() => true, () => false);
+const exists = (file) => fs$1.stat(file).then(() => true, () => false);
 //#endregion
 //#region src/install/uninstall.ts
 /** Whether an agent other than `agent` still has the plugin here, so what they share stays. */
@@ -2335,7 +2363,7 @@ async function finishOptOut(paths) {
 		...left,
 		uninstallLogPath(claudeDir),
 		uninstallLockPath(claudeDir)
-	]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall`);
+	]) if (await fs$1.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall`);
 	return changes;
 }
 //#endregion
@@ -13281,7 +13309,7 @@ const SESSION_ENV = [
 const sessionEnv = (env) => Object.fromEntries(SESSION_ENV.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));
 async function readPipeInfo(claudeDir) {
 	try {
-		const { address, token } = JSON.parse(await fs.readFile(pipeInfoPath(claudeDir), "utf8"));
+		const { address, token } = JSON.parse(await fs$1.readFile(pipeInfoPath(claudeDir), "utf8"));
 		return typeof address === "string" && typeof token === "string" ? {
 			address,
 			token
@@ -13468,10 +13496,10 @@ function sessionLog(claudeDir, sessionId) {
 /** A pair line as the log says it. */
 const pairNote = (line) => `to report to ${line.server}, pair this machine: click ${line.url} on this computer and approve it in the office (it works until ${line.expires})`;
 async function writeLog(file, text) {
-	const size = (await fs.stat(file).catch(() => null))?.size ?? 0;
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	if (size > LOG_CAP_BYTES) await fs.writeFile(file, text);
-	else await fs.appendFile(file, text);
+	const size = (await fs$1.stat(file).catch(() => null))?.size ?? 0;
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	if (size > LOG_CAP_BYTES) await fs$1.writeFile(file, text);
+	else await fs$1.appendFile(file, text);
 }
 //#endregion
 //#region src/pipe/client.ts
@@ -13685,7 +13713,7 @@ async function pipeMain(argv, appDir) {
 		text: `couldn't ask for the session's notices: ${String(err?.message ?? err)}`
 	}));
 	await started;
-	const version = await fs.readFile(path.join(appDir, ".claude-plugin", "plugin.json"), "utf8").then((text) => String(JSON.parse(text).version ?? "0.0.0")).catch(() => "0.0.0");
+	const version = await fs$1.readFile(path.join(appDir, ".claude-plugin", "plugin.json"), "utf8").then((text) => String(JSON.parse(text).version ?? "0.0.0")).catch(() => "0.0.0");
 	const said = sessionLog(claudeDir, session);
 	await relay({
 		claudeDir,

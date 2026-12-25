@@ -4,11 +4,21 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { statSync } from "node:fs";
+import fs$1, { statSync } from "node:fs";
 import { promisify } from "node:util";
 //#region ../protocol/src/session-id.ts
 /** The coding agents whose sessions an office shows (SourceSchema). */
 const SOURCES = ["claude-code", "codex"];
+//#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs$1.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
 //#endregion
 //#region src/wake/record-file.ts
 async function readRecordFile(file) {
@@ -95,14 +105,14 @@ async function moveOver(temp, target, before) {
 	}
 }
 const LEFT_MS = 6e4;
-/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
-async function clearLeftCopies(file) {
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. With `olderThanMs` 0, for whoever knows that nobody writes one now, each of them. */
+async function clearLeftCopies(file, olderThanMs = LEFT_MS) {
 	const target = await targetOf(file);
 	const start = `${path.basename(target)}.isoplan-`;
 	for (const name of await fs.readdir(path.dirname(target)).catch(() => [])) {
 		if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
 		const left = path.join(path.dirname(target), name);
-		if (await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) > LEFT_MS) await fs.rm(left, { force: true }).catch(() => {});
+		if (await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) >= olderThanMs) await fs.rm(left, { force: true }).catch(() => {});
 	}
 }
 //#endregion
@@ -115,6 +125,12 @@ async function readCodexFiles(claudeDir) {
 	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
 	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
 }
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
 /** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
 async function recordCodexFiles(claudeDir, home, files) {
 	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
@@ -483,24 +499,12 @@ async function isOffInCodex(home, plugin) {
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
 const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether `folder` is known to have been removed. */
-async function isGone(folder, platform = process.platform) {
-	let missing = path.resolve(folder);
-	if (await isThere(missing) !== false) return false;
-	for (;;) {
-		const holder = path.dirname(missing);
-		if (holder === missing) return false;
-		const has = await isThere(holder);
-		if (has === null) return false;
-		if (has) return !await isPlaceOfADrive(missing, holder, platform);
-		missing = holder;
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (path.dirname(at) === at) return false;
 	}
-}
-async function isPlaceOfADrive(missing, holder, platform) {
-	if (await fs.lstat(missing).then(() => true, (err) => err.code !== "ENOENT")) return true;
-	if (platform === "win32") return false;
-	if (platform === "darwin" && holder === "/Volumes") return true;
-	return fs.readdir(holder).then((names) => names.length === 0, () => true);
 }
 //#endregion
 //#region src/install/agents-set-up.ts
@@ -510,10 +514,11 @@ async function readEntries(claudeDir) {
 	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
 	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
 		if (agent === "claude-code") return [];
-		const { home, plugin } = value ?? {};
+		const { home, plugin, otherDrive } = value ?? {};
 		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
 			home,
-			plugin
+			plugin,
+			...otherDrive && { otherDrive }
 		} : null]];
 	});
 }
@@ -521,10 +526,17 @@ async function readEntries(claudeDir) {
 async function otherAgents(claudeDir) {
 	return Object.fromEntries((await readEntries(claudeDir)).filter(([, setUp]) => setUp));
 }
-/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
-async function setUpState({ home, plugin }) {
+/**
+* Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
+* folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
+*/
+async function setUpState({ home, plugin, otherDrive }) {
 	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
-	return await isThere(home) || await isGone(home) ? "uninstalled" : "enabled";
+	const hasHome = await isThere(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
@@ -543,14 +555,15 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
-const together = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+const together = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
 /** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
 async function otherCodexHomes(claudeDir, entry) {
 	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
-	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
-		home,
-		plugin
-	}]);
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 async function entryState(claudeDir, agent, entry) {
 	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
@@ -562,7 +575,8 @@ async function agentStates(place, project) {
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
 	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-	return states;
+	const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
+	return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
 }
 /** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
 async function agentsToName(place) {
@@ -837,7 +851,7 @@ async function changeFile(file, change, backup) {
 			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
 		};
 		await notALinkToNothing(file);
-		await notReadOnly(file);
+		if (now !== null) await notReadOnly(file);
 		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
 		if (now === null) {
 			await isStill();
@@ -854,7 +868,7 @@ async function notALinkToNothing(file) {
 	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
 	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
 }
-/** Windows never has a read-only file replaced, however often it is tried. Elsewhere that is the folder's to say. */
+/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
 async function notReadOnly(file) {
 	if (process.platform !== "win32") return;
 	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
@@ -1322,7 +1336,8 @@ const LOOK_AGAIN_MS = 1e3;
 const said = (err) => String(err?.message ?? err);
 /**
 * Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
-* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off.
+* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
+* whose folder isn't there now: made anew it would be one without the plugin.
 * A file that can't be changed is left as it is, and `problems` says what the person can do.
 */
 async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } = {}) {
@@ -1333,7 +1348,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 		hasHooks: false,
 		isNew: false
 	};
-	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await setUpState(setUp) === "enabled";
+	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere(home) === true && await setUpState(setUp) === "enabled";
 	if (!await mayBe()) return put;
 	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
 		text,

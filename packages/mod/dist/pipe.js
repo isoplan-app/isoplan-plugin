@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
-import { createWriteStream, statSync } from "node:fs";
+import fs$1, { createWriteStream, statSync } from "node:fs";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -11462,6 +11462,16 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs$1.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
 //#region src/install/whole-file.ts
 /** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
 async function readSettings(file) {
@@ -11535,6 +11545,12 @@ async function readCodexFiles(claudeDir) {
 	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
 	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
 }
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
 //#endregion
 //#region src/install/state.ts
 /** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
@@ -11984,37 +12000,40 @@ async function isOffInCodex(home, plugin) {
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
 const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether `folder` is known to have been removed. */
-async function isGone(folder, platform = process.platform) {
-	let missing = path.resolve(folder);
-	if (await isThere(missing) !== false) return false;
-	for (;;) {
-		const holder = path.dirname(missing);
-		if (holder === missing) return false;
-		const has = await isThere(holder);
-		if (has === null) return false;
-		if (has) return !await isPlaceOfADrive(missing, holder, platform);
-		missing = holder;
-	}
+/** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
+async function isOnOtherDrive(own, folder) {
+	const [a, b] = await Promise.all([own, folder].map((at) => fs.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
+	return a === null || a !== b;
 }
-async function isPlaceOfADrive(missing, holder, platform) {
-	if (await fs.lstat(missing).then(() => true, (err) => err.code !== "ENOENT")) return true;
-	if (platform === "win32") return false;
-	if (platform === "darwin" && holder === "/Volumes") return true;
-	return fs.readdir(holder).then((names) => names.length === 0, () => true);
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (path.dirname(at) === at) return false;
+	}
 }
 //#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+/** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
+async function withItsDrive(claudeDir, { home, plugin }) {
+	const own = path.dirname(agentsSetUpPath(claudeDir));
+	return {
+		home,
+		plugin,
+		...(await Promise.all([home, plugin].map((at) => isOnOtherDrive(own, at)))).includes(true) && { otherDrive: true }
+	};
+}
 async function readEntries(claudeDir) {
 	const file = await readRecordFile(agentsSetUpPath(claudeDir));
 	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
 	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
 		if (agent === "claude-code") return [];
-		const { home, plugin } = value ?? {};
+		const { home, plugin, otherDrive } = value ?? {};
 		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
 			home,
-			plugin
+			plugin,
+			...otherDrive && { otherDrive }
 		} : null]];
 	});
 }
@@ -12030,16 +12049,23 @@ async function recordAgent(claudeDir, agent, setUp) {
 	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
 	const now = setUp ? {
 		...others,
-		[agent]: setUp
+		[agent]: await withItsDrive(claudeDir, setUp)
 	} : others;
 	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
 	await fs.rm(file, { force: true });
 	return before !== void 0 || was.kind === "damaged";
 }
-/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
-async function setUpState({ home, plugin }) {
+/**
+* Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
+* folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
+*/
+async function setUpState({ home, plugin, otherDrive }) {
 	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
-	return await isThere(home) || await isGone(home) ? "uninstalled" : "enabled";
+	const hasHome = await isThere(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
@@ -12058,14 +12084,15 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
-const together = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+const together = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
 /** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
 async function otherCodexHomes(claudeDir, entry) {
 	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
-	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
-		home,
-		plugin
-	}]);
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 async function entryState(claudeDir, agent, entry) {
 	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
@@ -12077,7 +12104,8 @@ async function agentStates(place, project) {
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
 	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-	return states;
+	const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
+	return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
 }
 //#endregion
 //#region src/connect/dialog.ts

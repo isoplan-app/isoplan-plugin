@@ -11713,6 +11713,16 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
 //#region src/install/whole-file.ts
 /** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
 async function readSettings(file) {
@@ -11775,14 +11785,14 @@ async function moveOver(temp, target, before) {
 	}
 }
 const LEFT_MS = 6e4;
-/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. */
-async function clearLeftCopies(file) {
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. With `olderThanMs` 0, for whoever knows that nobody writes one now, each of them. */
+async function clearLeftCopies(file, olderThanMs = LEFT_MS) {
 	const target = await targetOf(file);
 	const start = `${path.basename(target)}.isoplan-`;
 	for (const name of await fs$1.readdir(path.dirname(target)).catch(() => [])) {
 		if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
 		const left = path.join(path.dirname(target), name);
-		if (await fs$1.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) > LEFT_MS) await fs$1.rm(left, { force: true }).catch(() => {});
+		if (await fs$1.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) >= olderThanMs) await fs$1.rm(left, { force: true }).catch(() => {});
 	}
 }
 //#endregion
@@ -11795,6 +11805,12 @@ async function readCodexFiles(claudeDir) {
 	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
 	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
 }
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
 /** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
 async function recordCodexFiles(claudeDir, home, files) {
 	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
@@ -12149,24 +12165,17 @@ async function isOffInCodex(home, plugin) {
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
 const isThere$1 = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
-/** Whether `folder` is known to have been removed. */
-async function isGone(folder, platform = process.platform) {
-	let missing = path.resolve(folder);
-	if (await isThere$1(missing) !== false) return false;
-	for (;;) {
-		const holder = path.dirname(missing);
-		if (holder === missing) return false;
-		const has = await isThere$1(holder);
-		if (has === null) return false;
-		if (has) return !await isPlaceOfADrive(missing, holder, platform);
-		missing = holder;
-	}
+/** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
+async function isOnOtherDrive(own, folder) {
+	const [a, b] = await Promise.all([own, folder].map((at) => fs$1.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
+	return a === null || a !== b;
 }
-async function isPlaceOfADrive(missing, holder, platform) {
-	if (await fs$1.lstat(missing).then(() => true, (err) => err.code !== "ENOENT")) return true;
-	if (platform === "win32") return false;
-	if (platform === "darwin" && holder === "/Volumes") return true;
-	return fs$1.readdir(holder).then((names) => names.length === 0, () => true);
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere$1(at) === false;
+		if (path.dirname(at) === at) return false;
+	}
 }
 //#endregion
 //#region src/install/agents-set-up.ts
@@ -12182,15 +12191,25 @@ function codexSetUp(home, root) {
 		plugin: /[\\/]plugins[\\/]cache[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+$/.test(path.resolve(root)) ? path.dirname(path.resolve(root)) : root
 	};
 }
+/** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
+async function withItsDrive(claudeDir, { home, plugin }) {
+	const own = path.dirname(agentsSetUpPath(claudeDir));
+	return {
+		home,
+		plugin,
+		...(await Promise.all([home, plugin].map((at) => isOnOtherDrive(own, at)))).includes(true) && { otherDrive: true }
+	};
+}
 async function readEntries$1(claudeDir) {
 	const file = await readRecordFile(agentsSetUpPath(claudeDir));
 	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
 	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
 		if (agent === "claude-code") return [];
-		const { home, plugin } = value ?? {};
+		const { home, plugin, otherDrive } = value ?? {};
 		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
 			home,
-			plugin
+			plugin,
+			...otherDrive && { otherDrive }
 		} : null]];
 	});
 }
@@ -12210,17 +12229,26 @@ async function recordAgent(claudeDir, agent, setUp) {
 	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
 	const now = setUp ? {
 		...others,
-		[agent]: setUp
+		[agent]: await withItsDrive(claudeDir, setUp)
 	} : others;
 	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
 	await fs$1.rm(file, { force: true });
 	return before !== void 0 || was.kind === "damaged";
 }
-/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
-async function setUpState({ home, plugin }) {
+/**
+* Whether an agent other than Claude Code still has the plugin, and has it on; "gone" when its config
+* folder isn't there any more. Each keeps its switch in a way of its own; Codex's is the one known.
+*/
+async function setUpState({ home, plugin, otherDrive }) {
 	if (await isThere$1(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
-	return await isThere$1(home) || await isGone(home) ? "uninstalled" : "enabled";
+	const hasHome = await isThere$1(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
 }
+/** Whether it still has the plugin, on or off, as far as can be told. */
+const hasPlugin = async (setUp) => ["enabled", "disabled"].includes(await setUpState(setUp));
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
 * there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
@@ -12238,14 +12266,15 @@ async function claudeCodeState(place, project) {
 	});
 	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
 }
-const together$1 = (states) => ["enabled", "disabled"].find((state) => states.includes(state)) ?? "uninstalled";
+const together$1 = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
 /** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
 async function otherCodexHomes(claudeDir, entry) {
 	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
-	return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => home === entry.home ? [] : [{
-		home,
-		plugin
-	}]);
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
 }
 async function entryState(claudeDir, agent, entry) {
 	const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
@@ -12257,7 +12286,8 @@ async function agentStates(place, project) {
 	const claudeCode = await claudeCodeState(place, project);
 	if (claudeCode) states["claude-code"] = claudeCode;
 	for (const [agent, setUp] of await readEntries$1(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
-	return states;
+	const ofGone = Object.values(states).includes("uninstalled") ? "uninstalled" : "enabled";
+	return Object.fromEntries(Object.entries(states).map(([agent, state]) => [agent, state === "gone" ? ofGone : state]));
 }
 /** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
 async function agentsToName(place) {
@@ -13316,7 +13346,7 @@ async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginIte
 * still running after `waitMs`: the next start tries again.
 */
 async function installMachinePart({ claudeDir, agent, setUp, root, waitMs = INSTALL_WAIT_MS, linkHandler, loginItem }) {
-	if (await setUpState(setUp) === "uninstalled" || !await waitForUninstall(claudeDir, waitMs)) return [];
+	if (!await hasPlugin(setUp) || !await waitForUninstall(claudeDir, waitMs)) return [];
 	return [
 		...await putMachineFiles({
 			claudeDir,
@@ -17109,7 +17139,7 @@ async function changeFile(file, change, backup) {
 			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
 		};
 		await notALinkToNothing(file);
-		await notReadOnly(file);
+		if (now !== null) await notReadOnly(file);
 		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs$1.stat(file)).mode });
 		if (now === null) {
 			await isStill();
@@ -17126,7 +17156,7 @@ async function notALinkToNothing(file) {
 	if (!await fs$1.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs$1.stat(file).then(() => true, () => false)) return;
 	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs$1.readlink(file))}, which isn't there now`);
 }
-/** Windows never has a read-only file replaced, however often it is tried. Elsewhere that is the folder's to say. */
+/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
 async function notReadOnly(file) {
 	if (process.platform !== "win32") return;
 	const mode = await fs$1.stat(file).then((stat) => stat.mode, () => null);
@@ -17392,18 +17422,25 @@ const kept = (file, hasOurs) => ({
 const LOOK_AGAIN_MS = 1e3;
 const said$3 = (err) => String(err?.message ?? err);
 /** Notes which Codex runs here, for whoever puts the parts in when none is open (src/connect). */
-async function recordCodex(claudeDir, { home, plugin }, codex) {
+async function recordCodex(claudeDir, setUp, codex) {
+	const { home, plugin } = setUp;
 	const known = (await readCodexFiles(claudeDir))[home];
-	if (known?.plugin === plugin && known.codex === codex) return;
-	await underInstallLock(claudeDir, async () => recordCodexFiles(claudeDir, home, {
-		...(await readCodexFiles(claudeDir))[home] ?? {},
-		plugin,
-		codex
-	}));
+	if (known?.plugin === plugin && known.codex === codex && known.otherDrive === (await withItsDrive(claudeDir, setUp)).otherDrive) return;
+	await underInstallLock(claudeDir, async () => {
+		const { otherDrive: _, ...was } = (await readCodexFiles(claudeDir))[home] ?? {};
+		const { otherDrive } = await withItsDrive(claudeDir, setUp);
+		await recordCodexFiles(claudeDir, home, {
+			...was,
+			plugin,
+			codex,
+			...otherDrive && { otherDrive }
+		});
+	});
 }
 /**
 * Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
-* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off.
+* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
+* whose folder isn't there now: made anew it would be one without the plugin.
 * A file that can't be changed is left as it is, and `problems` says what the person can do.
 */
 async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } = {}) {
@@ -17414,7 +17451,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 		hasHooks: false,
 		isNew: false
 	};
-	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await setUpState(setUp) === "enabled";
+	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere$1(home) === true && await setUpState(setUp) === "enabled";
 	if (!await mayBe()) return put;
 	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
 		text,
@@ -21095,16 +21132,6 @@ function waitingHandoverTool(parts, connect) {
 			return say();
 		}
 	};
-}
-//#endregion
-//#region src/codex/codex-home.ts
-function codexHomeOf(env, home) {
-	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
-	try {
-		return fs.realpathSync.native(dir);
-	} catch {
-		return dir;
-	}
 }
 //#endregion
 //#region src/codex/plugin-files.ts
