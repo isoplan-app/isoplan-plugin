@@ -39,6 +39,7 @@ async function office(says: object | null) {
     onSharing: (m) => sources.heard(server, m),
     onDrive: (m) => sources.heard(server, m),
     onClose: () => (dropped++, sources.closed(server)),
+    onNotWanted: () => sources.stopped(server),
   });
   cleanups.push(() => new Promise((resolve) => wss.close(resolve)), () => link.close());
   return { o, server, sources, logged, dropped: () => dropped, codex: () => sources.takes(server, "codex") };
@@ -64,14 +65,16 @@ test.each([
 });
 
 test("an office put back to an earlier version is sent no Codex session once its link comes back, nor while it is down", async () => {
-  const { o, codex, dropped, logged, server } = await office(NEW);
+  const { o, codex, dropped, logged, server, sources } = await office(NEW);
   await expect.poll(codex).toBe(true);
   o.says = FROM_BEFORE_SOURCES;
   o.link!.terminate();
   await expect.poll(dropped).toBe(1);
   expect(codex()).toBeNull();
+  expect(sources.isAway(server)).toBe(true);
   await expect.poll(codex).toBe(false);
   expect(o.connections).toBe(2);
+  expect(sources.isAway(server)).toBe(false);
   expect(logged).toEqual([`${server} takes sessions of claude-code, codex`, `${server} takes sessions of claude-code`]);
 });
 

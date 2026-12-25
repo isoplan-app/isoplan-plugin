@@ -7,7 +7,7 @@ import { createSourceSessionGate } from "./source-session-gate.js";
 const APP: Project = { id: "github.com/team/app", name: "app" } as Project;
 
 function gated() {
-  const state = { takesRepo: true, takes: null as boolean | null, connected: false, opened: 0, link: null as Link | null };
+  const state = { takesRepo: true, takes: null as boolean | null, isAway: false, connected: false, opened: 0, link: null as Link | null };
   const inner: SessionGate = {
     home: async () => (state.takesRepo ? { home: APP, dormancy: null } : { home: null, dormancy: "not-approved" }),
     link: () => (state.link ??= (state.opened++, {} as Link)),
@@ -16,12 +16,15 @@ function gated() {
     notWanted: () => {},
     mayConnect: async () => state.takesRepo,
   };
-  return { state, gate: createSourceSessionGate(inner, { takes: () => state.takes, connected: () => state.connected }) };
+  return { state, gate: createSourceSessionGate(inner, { takes: () => state.takes, isAway: () => state.isAway, connected: () => state.connected }) };
 }
 
 test("no link opens until the office has said yes, and what it says is asked again before each connect", async () => {
   const { state, gate } = gated();
   expect(await gate.home([APP])).toEqual({ home: null, dormancy: "source-not-said" });
+  expect([gate.link(), await gate.mayConnect()]).toEqual([null, false]);
+  state.isAway = true;
+  expect(await gate.home([APP])).toEqual({ home: null, dormancy: "office-away" });
   expect([gate.link(), await gate.mayConnect()]).toEqual([null, false]);
   state.takes = false;
   expect(await gate.home([APP])).toEqual({ home: null, dormancy: "source-not-taken" });

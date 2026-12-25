@@ -361,6 +361,7 @@ async function worker(): Promise<number> {
     config,
     hooked: (session) => codexConnection(session),
     officeTakes: sourcesOfficesTake.takes,
+    isOfficeAway: sourcesOfficesTake.isAway,
     queue: async (session, line) => {
       const why = await queueInCodex(session, line);
       if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
@@ -1280,9 +1281,9 @@ async function worker(): Promise<number> {
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
         onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
-        onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
+        onNotWanted: () => (status.stopped(office.server, "not-wanted"), sourcesOfficesTake.stopped(office.server), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
-        onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
+        onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.stopped(office.server), said.unpaired()),
         hello: () => ({
           type: "runner",
           v: PROTOCOL_VERSION,

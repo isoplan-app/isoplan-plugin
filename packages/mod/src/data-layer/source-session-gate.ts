@@ -11,11 +11,13 @@ import type { SessionGate } from "./approved.js";
 export interface SourceGateOptions {
   /** Whether the office takes the agent's sessions; null while it hasn't said, on the runner's link as it is now. */
   takes: () => boolean | null;
+  /** The office can't be reached on that link, so it hasn't said. */
+  isAway: () => boolean;
   /** The session's link is connected. */
   connected: () => boolean;
 }
 
-export function createSourceSessionGate(gate: SessionGate, { takes, connected }: SourceGateOptions): SessionGate {
+export function createSourceSessionGate(gate: SessionGate, { takes, isAway, connected }: SourceGateOptions): SessionGate {
   let isOpen = false;
   return {
     async home(candidates) {
@@ -30,7 +32,7 @@ export function createSourceSessionGate(gate: SessionGate, { takes, connected }:
       isOpen = said === true || (said === null && connected());
       if (isOpen) return answer;
       gate.drop();
-      return { home: null, dormancy: said === null ? "source-not-said" : "source-not-taken" };
+      return { home: null, dormancy: said !== null ? "source-not-taken" : isAway() ? "office-away" : "source-not-said" };
     },
     link: () => (isOpen ? gate.link() : null),
     current: () => gate.current(),

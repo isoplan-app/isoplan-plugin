@@ -12,6 +12,8 @@ export interface HookFedSource {
   read(input: ReadInput): Promise<SourceRead>;
   /** Whether the office at `server` takes this agent's sessions; null while it hasn't said (runner/sources-offices-take.ts). Until it has, nothing at all is sent to it. */
   officeTakes(server: string): boolean | null;
+  /** The office that hasn't said can't be reached (runner/sources-offices-take.ts). */
+  isOfficeAway(server: string): boolean;
   /** Whether the person can read what Isoplan shows in the session. */
   isOnScreen(): boolean;
 }

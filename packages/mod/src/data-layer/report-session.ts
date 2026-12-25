@@ -656,7 +656,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       }
       const open = (home: Project, mayConnect: () => Promise<boolean>) => openLink(run, home, o.source ? () => run.gate.mayConnect() : mayConnect);
       run.gate = builder ? createEmployeeBuilderSessionGate({ ours: server === builder.server, open }) : createSessionGate({ approved: run.approved, open });
-      if (o.source) run.gate = createSourceSessionGate(run.gate, { takes: () => o.source!.officeTakes(server), connected: () => run.connected });
+      if (o.source) run.gate = createSourceSessionGate(run.gate, { takes: () => o.source!.officeTakes(server), isAway: () => o.source!.isOfficeAway(server), connected: () => run.connected });
       return run;
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
@@ -683,7 +683,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     const { server, label } = run.office;
     if (dormancy !== run.dormant || !run.known) {
       // An office shows only once it takes the repo, or waits to be paired; outside it, nothing.
-      run.emit({ type: "status", server, label, state: !dormancy || dormancy === "source-not-said" ? "waiting" : dormancy, ...(workspace && dormancy && { workspace: true as const }) });
+      const state = !dormancy || dormancy === "source-not-said" ? "waiting" : dormancy === "office-away" ? "disconnected" : dormancy;
+      run.emit({ type: "status", server, label, state, ...(workspace && dormancy && { workspace: true as const }) });
       const what = workspace ? "none of the repos in this folder is" : `${projects[0]?.id ?? cwd} isn't`;
       if (dormancy === "not-approved") emit({ type: "log", text: `${what} one the office at ${server} takes, so nothing of this session is sent to it` });
       if (dormancy === "source-not-taken") emit({ type: "log", text: `the office at ${server} is from before ${o.source?.source} sessions, so nothing of this one is sent to it until it is updated` });
@@ -766,7 +767,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
     const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-    pending = runs.some((r) => !r.known || r.dormant === "source-not-said");
+    pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away");
     dormant = taking.length ? null : pending ? "no-list" : (runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved");
     if (!taking.length) {
       // Without a hooks module it holds off, as for not-wanted, until the runner finds a list takes one of

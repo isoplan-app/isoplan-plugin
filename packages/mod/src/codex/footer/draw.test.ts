@@ -35,6 +35,7 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ isFirst: true }, "Acme ✓  hand work over with $isoplan:handover, and change repos and people with $isoplan:settings"],
     [{ offices: new Map([[OFFICE, status("source-not-taken")]]) }, "Acme needs updating before it takes this session"],
     [{ offices: new Map([[OFFICE, status("disconnected", { retryInMs: 4000 })]]) }, "Acme can't be reached; retrying in 4s"],
+    [{ offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
   ];
   for (const [shown, said] of says) expect(isoplansWords(session(shown)), JSON.stringify(shown)).toBe(`Isoplan  ${said}`);
 });

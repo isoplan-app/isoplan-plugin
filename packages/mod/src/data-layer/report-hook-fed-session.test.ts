@@ -30,7 +30,7 @@ async function office() {
 }
 
 /** Codex session s1 in a repo of the office's, one edit in, reported as the runner reports it. */
-async function codexSession(url: string, takes: () => boolean | null, { isOnScreen = (): boolean => true } = {}) {
+async function codexSession(url: string, takes: () => boolean | null, { isOnScreen = (): boolean => true, isOfficeAway = (): boolean => false } = {}) {
   const { claudeDir, repo } = computerWithRepo(url);
   vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
 
@@ -42,7 +42,7 @@ async function codexSession(url: string, takes: () => boolean | null, { isOnScre
   const lines: DataLayerLine[] = [];
   let stop = () => {};
   const closed = new Promise<void>((resolve) => (stop = resolve));
-  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, isOff: async () => false, source: { source: "codex", read: sessions.read, officeTakes: takes, isOnScreen } });
+  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, isOff: async () => false, source: { source: "codex", read: sessions.read, officeTakes: takes, isOfficeAway, isOnScreen } });
   closing.push(async () => (stop(), await ended));
   const states = () => lines.flatMap((l) => (l.type === "status" ? [l.state] : [])).filter((state, i, all) => state !== all[i - 1]);
   return { claudeDir, repo, sessions, s, lines, states, logged: () => lines.flatMap((l) => (l.type === "log" ? [l.text] : [])).join("\n") };
@@ -62,11 +62,17 @@ test("an office that didn't say it takes codex receives nothing at all, not even
 test("while the office hasn't said yet, nothing is sent; once it says it does, the session is there within seconds, and it stops once it says it doesn't", async () => {
   const o = await office();
   let takes: boolean | null = null;
-  const c = await codexSession(o.url, () => takes);
+  let isAway = false;
+  const c = await codexSession(o.url, () => takes, { isOfficeAway: () => isAway });
   await expect.poll(c.states, { timeout: 15000 }).toContain("waiting");
   await wait(2500);
   expect(o.connections).toEqual([]);
   expect(c.states()).toEqual(["waiting"]);
+  // Nobody is told an office is ready that can't be reached.
+  isAway = true;
+  await expect.poll(c.states, { timeout: 10000 }).toEqual(["waiting", "disconnected"]);
+  isAway = false;
+  expect(o.connections).toEqual([]);
 
   takes = true;
   await expect.poll(() => o.connections.at(-1)?.map((m) => m.type), { timeout: 10000 }).toEqual(expect.arrayContaining(["hello", "full"]));

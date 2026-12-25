@@ -26,7 +26,7 @@ import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
-import { officesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
+import { officesBeforeFirstPrompt, onLink } from "./offices-before-first-prompt.js";
 import type { PairLinks } from "./pair-links.js";
 import { fill } from "./prompts.js";
 import type { Reporting } from "./reporting.js";
@@ -54,6 +54,7 @@ export interface AgentSessionsHereOptions {
   /** The session's connection to the runner's pipe, whichever agent's it is, or null. */
   hooked: (session: string) => Hooked | null;
   officeTakes: (server: string, source: Source) => boolean | null;
+  isOfficeAway: (server: string) => boolean;
   /** Queues a line as the session's next prompt; false when it couldn't be. */
   queue: (session: string, line: string) => Promise<boolean>;
   /** Tells an office that the session's agent has the reply to its question (ask/machine.ts). */
@@ -157,7 +158,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           by: "hooks",
           appDir: o.appDir,
           env: connection(sessionId)?.env,
-          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source), isOnScreen: () => sessions.footerAt(sessionId) !== null },
+          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source), isOfficeAway: o.isOfficeAway, isOnScreen: () => sessions.footerAt(sessionId) !== null },
           // Its connection says that the agent has the plugin on.
           isOff: async () => false,
           emit(line) {
@@ -189,11 +190,17 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     if (!shared) return;
     const said = new Map<string, StatusLine["state"]>();
     const send = (line: DataLayerLine) => void to.send(line);
+    const link = { source, takes: o.officeTakes, isAway: o.isOfficeAway };
+    let lines: StatusLine[] = [];
+    let isAll = false;
     try {
       for (;;) {
         const now = await config();
-        const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
-        const { lines, isAll } = await officesBeforeFirstPrompt({ source, cwd: to.cwd, config: now, approved: (office) => shared(office, now)?.approved ?? null, takes: o.officeTakes, io });
+        if (isAll) lines = lines.map((line) => (line.state === "not-approved" ? line : { ...line, state: onLink(line.server, link) }));
+        else {
+          const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
+          ({ lines, isAll } = await officesBeforeFirstPrompt({ ...link, cwd: to.cwd, config: now, approved: (office) => shared(office, now)?.approved ?? null, io }));
+        }
         // A report that has begun meanwhile says it itself, and later.
         if (connection(session) !== to || statuses.has(session)) return;
         for (const line of lines.filter(({ server, state }) => said.get(server) !== state)) {
@@ -201,7 +208,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           send(line);
           o.pairLinks.sent(session, line, send);
         }
-        if (isAll) return;
         await new Promise<void>((resolve) => void setTimeout(resolve, now.runnerRetrySeconds * 1000).unref());
       }
     } finally {

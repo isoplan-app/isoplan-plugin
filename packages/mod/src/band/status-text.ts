@@ -51,7 +51,8 @@ export function officeText(line: StatusLine, pair: PairLine | undefined): string
     case "pairing":
       return pair ? pairText(pair) : `${label} waiting for this machine to be paired`;
     case "disconnected":
-      return `${label} can't be reached; retrying in ${Math.max(1, Math.round((line.retryInMs ?? 0) / 1000))}s`;
+      // The session's own link says when it tries again; without one, the runner's link does the trying.
+      return `${label} can't be reached; ${line.retryInMs === undefined ? "trying again" : `retrying in ${Math.max(1, Math.round(line.retryInMs / 1000))}s`}`;
   }
 }
 

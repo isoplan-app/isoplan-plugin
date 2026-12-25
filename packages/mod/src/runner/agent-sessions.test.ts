@@ -40,6 +40,7 @@ async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions>
     config: async () => defaults,
     hooked: (session) => pipe?.hooked(session) ?? null,
     officeTakes: () => true,
+    isOfficeAway: () => false,
     queue: async (_session, line) => (queued.push(line), true),
     replyRead: async (reply) => void read.push(reply),
     shared: undefined,
@@ -238,11 +239,14 @@ test("before its first prompt a session on a computer that isn't paired is given
   const { claudeDir, repo } = computerWithRepo(o.url);
   const pairLinks = createPairLinks();
   let isPaired = false;
+  let isAway = false;
   const approved = { refresh: async () => {}, repos: () => (isPaired ? new Set(["github.com/team/app"]) : null), problem: () => (isPaired ? null : "pairing") };
   const r = await runner(claudeDir, {
     config: async () => ({ ...defaults, servers: [{ label: "Acme", server: o.url }], runnerRetrySeconds: 0.05 }),
     shared: (() => ({ approved })) as never,
     pairLinks,
+    officeTakes: () => (isAway ? null : true),
+    isOfficeAway: () => isAway,
   });
   const { lines } = await r.connect("s1", repo);
   const ofOffice = () => lines.filter(({ type }) => type === "status" || type === "pair").map(({ state, url }) => state ?? url);
@@ -251,6 +255,11 @@ test("before its first prompt a session on a computer that isn't paired is given
   await expect.poll(ofOffice, { timeout: 10000 }).toEqual(["pairing", "https://acme.example/pair/k1"]);
   isPaired = true;
   await expect.poll(ofOffice, { timeout: 10000 }).toEqual(["pairing", "https://acme.example/pair/k1", "waiting"]);
+  // The office goes away and comes back while nobody types: it is never said to be ready meanwhile.
+  isAway = true;
+  await expect.poll(() => ofOffice().at(-1), { timeout: 10000 }).toBe("disconnected");
+  isAway = false;
+  await expect.poll(() => ofOffice().at(-1), { timeout: 10000 }).toBe("waiting");
   expect(o.connections).toEqual([]);
 });
 
