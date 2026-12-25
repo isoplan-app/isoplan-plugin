@@ -128,6 +128,7 @@ import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
 import { createAgentSessionsHere } from "./agent-sessions.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
+import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
 import { joinReporting } from "./joined-reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
@@ -446,6 +447,8 @@ async function worker(): Promise<number> {
     remindLater: (ids, until) => (sharing.remindLater(ids, until) ? { text: `Isoplan will remind you at ${new Date(until).toLocaleString()}.` } : { text: "These handovers aren't waiting for you any more.", failed: true }),
   }).catch((err: Error) => (log(`the runner couldn't open its pipe for the sessions' hooks modules: ${err.message}`), null));
   codexConnection = (session) => pipe?.hooked(session) ?? null;
+  // A waiting handover's menu in a new Codex window whose person has a footer of their own (isoplan-app#490).
+  const stopWaitingPopups = openWaitingPopups({ codex: () => readCodexRecord(claudeDir), notices: sharing.notices, isKnown: (session) => codexSessions.state(session) !== null, config, log });
   // The experts this machine hosts (experts.ts), made once git is; declared here because the first
   // look below runs before that, and must not read a const declared after it. Their trunks are
   // never reported: each one's folder is under expertsDir, or experts/ of a folder clonesFolder has
@@ -1282,6 +1285,7 @@ async function worker(): Promise<number> {
   for (const link of employeeLinks.values()) link.stop();
   for (const link of builderEmployeeLinks.values()) link.stop();
   connectedTools.stop();
+  stopWaitingPopups();
   employeesOnThisComputer.close();
   builderEmployeeRuns.close();
   await employeeTools.stop();

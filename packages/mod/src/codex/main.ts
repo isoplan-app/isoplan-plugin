@@ -27,7 +27,10 @@ import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
 import { openListStep } from "./menus/open-list.js";
+import { openIsoplanMenu } from "./menus/isoplan-menu.js";
+import { offerRepoStep } from "./menus/offer-repo.js";
 import { checkRepos, openSettings } from "./menus/settings.js";
+import { waitingHandoverTool } from "./menus/waiting-tool.js";
 import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { commandsStep } from "./prompt/commands.js";
@@ -102,11 +105,11 @@ const hookSeen = (thread: Thread) => {
   if (installed.hooks !== "approved") found({ hooks: "approved" });
   link.connect(thread);
 };
-const settingsMenu = openSettings(parts, "settings");
 const steps = [
   openListStep(parts),
   waitingHandoverStep(parts),
-  commandsStep({ settings: settingsMenu, menu: settingsMenu, people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts) }),
+  offerRepoStep(parts),
+  commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts) }),
 ];
 
 const send = openStdio({
@@ -121,7 +124,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw: drawFooter(parts), seen: (thread) => (link.connect(thread), void footerRead(thread)), log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

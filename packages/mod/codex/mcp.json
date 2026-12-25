@@ -9,6 +9,7 @@
       "tools": {
         "agent_event": { "approval_mode": "approve" },
         "footer": { "approval_mode": "approve" },
+        "waiting_handover": { "approval_mode": "approve" },
         "prepare_handover": { "approval_mode": "approve" },
         "hand_over": { "approval_mode": "approve" },
         "take_handover": { "approval_mode": "approve" },
