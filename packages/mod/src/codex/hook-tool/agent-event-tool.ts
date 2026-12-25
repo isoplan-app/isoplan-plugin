@@ -35,6 +35,9 @@ const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]
 const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
 export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now }: AgentEventToolOptions): Tool {
+  // The turn of each session's prompt that Isoplan has, or used up. Stopped with Esc, it ends with an Interrupt like any other, which says of the session that a turn began: none did.
+  const isoplans = new WeakMap<Thread, string>();
+
   async function told(thread: Thread, event: AgentEvent): Promise<string> {
     const answer = await tell(thread, event);
     if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return hookAnswer(event.event, answer);
@@ -50,11 +53,14 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
     const { cwd } = event.data;
     if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
     seen(thread);
+    if (event.event === "Interrupt" && event.data.turn_id === isoplans.get(thread)) return NOTHING;
     if (event.event !== "UserPromptSubmit" || !isLeads) return told(thread, event);
 
+    isoplans.set(thread, event.data.turn_id);
     personHasRead(thread.shown);
     const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
     if (used?.to === "person") return usedUp(used.say);
+    isoplans.delete(thread);
     thread.isPrompted = true;
     if (used) return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
     return told(thread, event);

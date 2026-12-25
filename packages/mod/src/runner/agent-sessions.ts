@@ -19,6 +19,7 @@ import type { DataLayerLine, StatusLine } from "../lines.js";
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
+import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
 import type { PairLinks } from "./pair-links.js";
 import { fill } from "./prompts.js";
@@ -144,6 +145,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     reporting,
     has,
     async event(event) {
+      const settled = settledBySubagent(event);
+      if (settled) connection(event.session)?.send({ type: "conflict-settled", report: settled });
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
       const endsTurn = event.event === "Stop" && event.thread === event.session;

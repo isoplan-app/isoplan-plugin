@@ -1,6 +1,7 @@
 // What the tools have to do about a line from Isoplan's app, after it was taken into what is known of the
 // thread (runner-link/lines.ts): an answer from the earlier session that came after ask_earlier_session
-// stopped waiting for it goes to the agent with its next hook (`Thread.owed`).
+// stopped waiting for it goes to the agent with its next hook (`Thread.owed`), and a conflict a subagent
+// settled is shown to the session's person, whose screen the subagent's own process can't reach.
 //
 // The office is told it was read only as it goes to the agent, and says it again to a session that opens
 // before that, so an answer is never lost with this process, nor told twice.
@@ -10,6 +11,7 @@ import type { DataLayerLine } from "../../lines.js";
 import type { PipeAnswer } from "../../pipe/pipe.js";
 import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
+import { settled } from "./settled-conflict.js";
 
 export const heardForTools = (parts: Pick<CodexParts, "askApp" | "log">) => {
   const waiting = new Set<string>();
@@ -22,6 +24,7 @@ export const heardForTools = (parts: Pick<CodexParts, "askApp" | "log">) => {
   }
 
   return (thread: Thread, line: DataLayerLine): void => {
+    if (line.type === "conflict-settled") return settled(thread, line.report);
     // An expert's answers and a lead's are for Claude Code alone.
     if (line.type !== "asked" || line.expert || line.lead || (line.state !== "answered" && line.state !== "dropped")) return;
     const { question, server } = line;
