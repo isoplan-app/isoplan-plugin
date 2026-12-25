@@ -146,8 +146,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     async event(event) {
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
-      const endsTurn = event.event === "Stop" && event.thread === event.session;
-      if (endsTurn && !answer.hold) void notes.wake(event.session).catch((err: Error) => log(`couldn't wake session ${event.session}: ${err.message}`));
       if (!answer.hold) return answer;
       return {
         ...answer,
@@ -160,7 +158,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
     async footer({ session, name, contextWindow, used, ready, at }) {
       await sessions.footer(session, { name, contextWindow, used, ready, at: Math.min(at, Date.now()) });
-      // One left waiting while Isoplan's app wasn't running, or while the session wasn't on a screen.
       if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
       return {};
     },

@@ -141,8 +141,11 @@ test("an idle session's agent is started with one plain sentence that names the 
   for (const e of [lead.prompt("Fix the cart"), lead.patch("src/cart.ts"), lead.stop()]) await r.event(e);
   const facts = () => JSON.stringify(o.connections.flat());
   await expect.poll(facts, { timeout: 15000 }).toContain("cart.ts");
-  expect(await r.say({ type: "agent-footer", source: "codex", session: "s1", name: null, contextWindow: 258400, used: true, at: Date.now() })).toEqual([{ type: "agent-answer" }]);
   o.say({ type: "conflict", v: 1, agent: "codex:s1:lead", file: "cart.ts", text: "Possible conflict: src/cart.ts was also edited 1m ago by Kim" });
+  await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
+  expect(r.queued).toEqual([]);
+  // Its footer is read: it is on a screen.
+  expect(await r.say({ type: "agent-footer", source: "codex", session: "s1", name: null, contextWindow: 258400, used: true, at: Date.now() })).toEqual([{ type: "agent-answer" }]);
   await expect.poll(() => r.queued, { timeout: 10000 }).toEqual(["Isoplan: check whether your change to cart.ts conflicts with someone else's."]);
   // The tool it asks for the note with has it, and then nothing does.
   const [note] = await r.say({ type: "agent-notes", source: "codex", session: "s1", thread: "s1" });

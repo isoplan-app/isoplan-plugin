@@ -14,7 +14,12 @@ async function open({ onQueue = async (_: { shows: (ready: boolean) => Promise<v
   const store = await storeIn(madeUpRepo(REPO));
   const s = by("s1", REPO);
   let at = Date.parse("2026-12-24T12:00:00Z");
-  const shows = (ready: boolean) => store.sessions.footer("s1", { name: null, contextWindow: null, used: false, ready, at });
+  let isOpen = true;
+  let isReady = true;
+  const shows = async (ready: boolean) => {
+    isReady = ready;
+    if (isOpen) await store.sessions.footer("s1", { name: null, contextWindow: null, used: false, ready, at });
+  };
   await shows(true);
   await before({ shows, s, store });
   const queued: string[][] = [];
@@ -24,9 +29,10 @@ async function open({ onQueue = async (_: { shows: (ready: boolean) => Promise<v
     queue: async (...line) => (queued.push(line), (await onQueue({ shows })) ?? null),
     waitMs: 2000,
     now: () => at,
-    sleep: async (ms) => void (at += ms),
+    // Its footer goes on being read while its window is open.
+    sleep: async (ms) => ((at += ms), await shows(isReady)),
   });
-  return { delivery, queued, later: (ms: number) => void (at += ms) };
+  return { delivery, queued, close: () => void (isOpen = false) };
 }
 
 test("the take is queued as the person would type it, and is in the session once that begins on something", async () => {
@@ -52,7 +58,7 @@ test("a line Codex won't store leaves the person to type it, with why for the lo
 
 test("nothing is queued where it would wait and run later: in a window that was closed, or after the person stopped a turn", async () => {
   const closed = await open();
-  closed.later(6000);
+  closed.close();
   expect(await closed.delivery.give(hooked, TAKE)).toEqual({ taken: false, reason: "ended" });
   const stopped = await open({ before: async ({ s, store }) => void (await store.sessions.take(s.interrupt())) });
   expect(await stopped.delivery.give(hooked, TAKE)).toMatchObject({ taken: false, reason: "no-submit" });
