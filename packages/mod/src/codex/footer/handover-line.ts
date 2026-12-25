@@ -1,6 +1,7 @@
 // The handovers in the footer: the one this session can take, with the number to type for each thing to
 // do with it, those that wait for a new session elsewhere, and those of the person's own that were rejected.
 
+import { CODEX_WORDS } from "../../agent-words.js";
 import { REJECT_LABEL, REMIND_LATER_LABEL, SUMMARY_LABEL, TAKE_LABEL } from "../../band/handover-menu-text.js";
 import { bandRows, elsewhereText, rejectionWords, summaryLink, type WaitingHandover } from "../../band/handover-rows.js";
 import type { Shown } from "../thread/shown.js";
@@ -35,16 +36,28 @@ export function takePieces(thread: Thread): Piece[] {
   ];
 }
 
-/** Those this session can't take: for each person and repo, where they can be. */
+/**
+ * Those this session can't take: for each person and repo, where they can be. The first says what opens
+ * the menu they are all in, with their summary and what else can be done about them; and where the
+ * session can take none itself, it is what the person has to act on, so never cut.
+ */
 export function elsewherePieces(thread: Thread): Piece[] {
-  const waiting = waitingHandovers(thread.shown);
-  return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] }).flatMap((row): Piece[] => {
-    if (row.kind !== "elsewhere") return [];
-    const untitled = { ...row, from: theirs(row.from, NAME_COLUMNS), repo: theirs(row.repo, TITLE_COLUMNS), title: undefined };
-    // The title goes before the end does, which says what to do.
-    return [{ text: elsewhereText({ ...untitled, ...(row.title && { title: theirs(row.title, TITLE_COLUMNS) }) }), shorter: elsewhereText(untitled), canBeCut: true }];
-  });
+  const { shown } = thread;
+  const waiting = waitingHandovers(shown);
+  const isAllThereIs = !takeableHandovers(thread).length;
+  // The command comes through one of the hooks.
+  const canOpenMenu = shown.hooks === "approved";
+  return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] })
+    .filter((row) => row.kind === "elsewhere")
+    .flatMap((row, i): Piece[] => {
+      const untitled = { ...row, from: theirs(row.from, NAME_COLUMNS), repo: theirs(row.repo, TITLE_COLUMNS), title: undefined };
+      const shorter = elsewhereText(untitled);
+      // The title goes before the end does, which says what to do.
+      const said = { text: elsewhereText({ ...untitled, ...(row.title && { title: theirs(row.title, TITLE_COLUMNS) }) }), shorter };
+      if (i > 0 || !isAllThereIs) return [{ ...said, canBeCut: true, keeps: shorter.slice(0, shorter.indexOf(":")) }];
+      return [{ ...said, isMust: true }, ...(canOpenMenu ? [{ text: together(`${CODEX_WORDS.menuCommand} opens ${row.count === 1 ? "it" : "them"}`), isMust: true, goesWithLast: true }] : [])];
+    });
 }
 
 /** Each with what it says of whose it was, so the footer can mark the ones it showed. */
-export const rejectedPieces = (shown: Shown): (Piece & { rejection: Shown["rejected"][number] })[] => shown.rejected.map((rejection) => ({ text: theirs(rejectionWords(rejection), Infinity), canBeCut: true, rejection }));
+export const rejectedPieces = (shown: Shown): (Piece & { rejection: Shown["rejected"][number] })[] => shown.rejected.map((rejection) => ({ text: theirs(rejectionWords(rejection), Infinity), canBeCut: true, keeps: theirs(rejectionWords({ ...rejection, reason: undefined }), Infinity), rejection }));

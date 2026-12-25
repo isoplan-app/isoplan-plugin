@@ -15,7 +15,8 @@
 // the person sees (one-time-code.ts): one try, for a short time, for that change alone.
 
 import type { MenuItem, MenuScreen } from "../../band/menu-screen.js";
-import { MORE_NUMBER } from "../../band/numbered-list.js";
+import { MORE_NUMBER, shortestTitle } from "../../band/numbered-list.js";
+import { textWidth } from "../../band/text-width.js";
 import type { CodexParts } from "../parts.js";
 import { commandIn, numberIn } from "../prompt/for-isoplan.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
@@ -140,14 +141,17 @@ async function answer(parts: CodexParts, prompt: PersonsPrompt, list: OpenList, 
   const { list: shown } = prompt.thread.shown;
   const person = (lines: string[]): Used => ({ to: "person", say: lines.join("\n") });
   if (!shown) return person(said.length ? said : [list.menu.leftText]);
-  if (isFooterOnScreen(prompt.thread, await parts.config())) {
-    const { screen } = shown;
+  const config = await parts.config();
+  if (isFooterOnScreen(prompt.thread, config)) {
+    const { screen, confirm } = shown;
     const beside = [saidOn(screen), ...screen.detail, screen.link].filter((line) => line !== null);
     const isNew = (line: string) => !list.told.includes(line);
     // Said here, so the footer has room for the choices, until the menu changes.
     shown.screen = { ...screen, said: null, detail: [], link: null };
     const hasOwnLine = said.length > 0 || saidOn(screen) !== null || whereText !== undefined;
-    const lines = [...(hasOwnLine ? said : [screen.title]), ...beside.filter(isNew), ...(whereText ? [whereText] : [])];
+    // The footer may cut a long one short.
+    const saysTitle = !hasOwnLine || (!confirm && textWidth(screen.title) > shortestTitle(config.codexFooterColumns));
+    const lines = [...(hasOwnLine ? said : []), ...(saysTitle ? [screen.title] : []), ...beside.filter(isNew), ...(whereText ? [whereText] : [])];
     if (beside.length) list.told = beside;
     return person(lines.length ? lines : [screen.title]);
   }

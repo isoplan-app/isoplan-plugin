@@ -16,9 +16,21 @@ test("a long list goes on over pages: each has the choices' own numbers, the way
   const repos = Array.from({ length: 12 }, (_, i) => `team/service-${i + 1}`);
   const pages = numberedPages(screen("Repos", [...repos, "Add repo", "Back"]), { rows: 3, columns: 60, taken: 10 });
   expect(texts(pages)).toEqual([
-    "Repos  1. team/service-1  2. team/service-2\n3. team/service-3  4. team/service-4  5. team/service-5\n6. team/service-6  14. Back  0. More (1/2)",
-    "Repos  7. team/service-7  8. team/service-8\n9. team/service-9  10. team/service-10  11. team/service-11\n12. team/service-12  13. Add repo  14. Back  0. More (2/2)",
+    "Repos  1. team/service-1  2. team/service-2\n3. team/service-3  4. team/service-4  5. team/service-5\n6. team/service-6  7. team/service-7  0. More (1/2)",
+    "Repos  8. team/service-8  9. team/service-9\n10. team/service-10  11. team/service-11\n12. team/service-12  13. Add repo  14. Back  0. More (2/2)",
   ]);
+});
+
+test("the first page has as many choices as fit: for one more the title is cut, and the way out and the count of pages wait for the next", () => {
+  const actions = ["Take it", "Remind me later", "Reject", "Open summary", "Settings", "Close"];
+  const size = { rows: 2, columns: 48, taken: 9 };
+  const [first, second, ...others] = texts(numberedPages(screen("Refund button — from Kim · app", actions), size));
+  expect([first, others]).toEqual(["Refund button — from Kim ·…  1. Take it\n2. Remind me later  3. Reject  0. More (1/2)", []]);
+  expect(second).toMatch(/4\. Open summary[^]*6\. Close {2}0\. More \(2\/2\)$/);
+  // Three choices never go for a title, however long, and one that needn't be cut isn't.
+  expect(texts(numberedPages(screen("A".repeat(300), actions), size))[0]).toBe(`${"A".repeat(26)}…  1. Take it\n2. Remind me later  3. Reject  0. More (1/2)`);
+  // Without the count, one more fits.
+  expect(texts(numberedPages(screen("Kim's", actions), size))[0]).toBe("Kim's  1. Take it  2. Remind me later\n3. Reject  4. Open summary  5. Settings  0. More");
 });
 
 test("what came of the last pick comes right after the title, and an invite's link is never cut", () => {
@@ -62,15 +74,15 @@ test("at any size every page keeps to its rows and columns, every choice is on a
     }
 });
 
-test("from 40 columns, every page of several says there is more, and in a footer's three rows it has the way out too", () => {
+test("from 40 columns, every page of several says there is more, and in a footer's three rows all but the first have the way out too", () => {
   for (const s of SCREENS)
     for (const size of SIZES.filter((size) => size.columns >= 40)) {
       const pages = numberedPages(s, size);
       if (pages.length === 1) continue;
       for (const page of pages) {
         const at = `${s.title} at ${JSON.stringify(size)}, page ${page.at}`;
-        expect(page.rows.flat().at(-1), at).toEqual({ kind: "more", number: MORE_NUMBER, text: `0. More (${page.at}/${page.of})` });
-        if (size.rows >= 3) expect(page.choices.at(-1)!.item, at).toBe(s.items.at(-1));
+        expect(page.rows.flat().at(-1), at).toEqual({ kind: "more", number: MORE_NUMBER, text: page.at === 1 ? expect.stringMatching(/^0\. More( \(1\/\d+\))?$/) : `0. More (${page.at}/${page.of})` });
+        if (size.rows >= 3 && page.at > 1) expect(page.choices.at(-1)!.item, at).toBe(s.items.at(-1));
       }
     }
 });

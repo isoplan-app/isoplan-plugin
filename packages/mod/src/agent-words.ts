@@ -23,6 +23,8 @@ export interface AgentWords {
   settingsCommand: string;
   peopleCommand: string;
   reposCommand: string;
+  /** Opens the waiting handovers' own menu, or the settings with none. */
+  menuCommand: string;
   /** Takes the handover with take code `code`, in a session of this agent. */
   takeCommand(code: string): string;
 
@@ -77,6 +79,7 @@ export const CLAUDE_CODE_WORDS: AgentWords = {
   settingsCommand: "/isoplan:settings",
   peopleCommand: "/isoplan:people",
   reposCommand: "/isoplan:repos",
+  menuCommand: "/isoplan:menu",
   takeCommand: (code) => `/isoplan:take ${code}`,
   menuPlace: "in the Isoplan band above the prompt",
   settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
@@ -111,6 +114,7 @@ export const CODEX_WORDS: AgentWords = {
   settingsCommand: "$isoplan:settings",
   peopleCommand: "$isoplan:people",
   reposCommand: "$isoplan:repos",
+  menuCommand: "$isoplan:menu",
   takeCommand: (code) => `$isoplan:take ${code}`,
   menuPlace: "in Isoplan's footer under the prompt",
   settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",

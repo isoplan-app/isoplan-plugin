@@ -24,7 +24,7 @@ test("the handover is offered before their first prompt goes on, once, and closi
 
 test("where Codex shows no menu, their prompt goes on with a line on how to take it", async () => {
   const session = await ownFooter();
-  expect(await session.type("Fix the login")).toMatchObject({ to: "on", say: expect.stringMatching(/Sam[^]*\$isoplan:take ABCD-EFGH/) });
+  expect(await session.type("Fix the login")).toMatchObject({ to: "on", say: "Handover from Sam waiting: type $isoplan:take ABCD-EFGH to take it here · Fix the login · app" });
 });
 
 test("what the app says a moment later is waited for, a short time, and a session without a handover isn't held up", async () => {

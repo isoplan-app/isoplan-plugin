@@ -75,5 +75,5 @@ test("what the menu says beside its choices is above the prompt: the footer has 
   const { screen } = session.thread.shown.list!;
   expect(screen).toMatchObject({ title: expect.stringContaining("Sam"), said: null, detail: [], link: null });
   expect(screen.items[0]!.label).toMatch(/^Take it/);
-  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Take it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
+  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Fix the login — from Sam · app\nTake it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
 });

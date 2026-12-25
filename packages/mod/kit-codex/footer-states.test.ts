@@ -21,7 +21,7 @@ const NUMBERS = ["1 Take it", "2 Remind me later", "3 Reject"];
 const MODEL = "GPT-6 Sol medium";
 
 /** Never parted by the end of a row, unlike a sentence. */
-const TOGETHER = [...NUMBERS, "▮▮▯ medium", "1. This repo (team/app)", "6. Back", "0. More (1/3)", MODEL];
+const TOGETHER = [...NUMBERS, "$isoplan:menu opens it", "▮▮▯ medium", "1. This repo (team/app)", "6. Back", "0. More (1/3)", MODEL];
 
 /** Each state, with what must be read of it: what a window with room for one row must still show, and the rest. */
 const STATES: [string, Partial<Shown>, first: string[], then?: string[]][] = [
@@ -30,7 +30,7 @@ const STATES: [string, Partial<Shown>, first: string[], then?: string[]][] = [
   ["the first time", { ...base, isFirst: true }, ["Acme ✓", "$isoplan:handover"], ["$isoplan:settings"]],
   ["a handover to take", { ...base, ...waiting() }, ["Handover from Sam", ...NUMBERS]],
   ["a handover, and hooks not approved", { ...base, ...waiting(), hooks: "not-approved" }, ["Handover from Sam", "close Codex"], ['choose "Trust all and continue"']],
-  ["a handover of another repo", { ...base, ...waiting({ here: false }) }, ["Handover from Sam waiting"], ["start a new session in app to take it"]],
+  ["a handover of another repo", { ...base, ...waiting({ here: false }) }, ["Handover from Sam waiting"], ["start a new session in app to take it", "$isoplan:menu opens it"]],
   ["a rejected handover", { ...base, rejected: [{ id: "h", by: "Kim", repo: "app", reason: "I am away this week" }] }, ["Kim rejected your handover in app"], ["I am away this week"]],
   ["a conflict", { ...base, conflict: { title: "Cart rounding", severity: "medium", summary: "Kept both.", with: "Sam", file: "cart.ts" } }, ["Conflict with Sam", "▮▮▯ medium"], ["Kept both."]],
   ["a list", { ...base, list }, ["1. This repo (team/app)", "6. Back", "0. More (1/3)"]],
@@ -58,6 +58,18 @@ test("every state is read whole in a wide window, a narrow one and one 16 rows h
     }
   }
 }, 400_000);
+
+test("a handover waiting elsewhere is whole beside a conflict's notice, which gives way first, and an open list shows its first three choices at once, also in a narrow window", async () => {
+  const { rows } = await footerStates();
+  const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both.", with: "Kim", file: "cart.ts" } as const;
+  const menu: ShownList = { screen: { title: "Refund button — from Kim · app", said: null, detail: [], link: null, field: null, items: ["Take it", "Remind me later", "Reject", "Open summary", "Settings", "Close"].map((label) => ({ label, settingChange: null })) }, page: 0, confirm: null };
+  for (const cols of [80, 50]) {
+    const beside = (await rows({ ...base, ...waiting({ here: false }), conflict }, { cols, rows: 30 })).join(" ");
+    for (const text of ["Handover from Sam waiting: ", "start a new session in app to take it", "$isoplan:menu opens it", "Conflict with Kim", ...(cols === 80 ? ["▮▮▯ medium"] : [])]) expect(beside, `${cols}: ${text}`).toContain(text);
+    const open = (await rows({ ...base, list: menu }, { cols, rows: 30 })).join(" ");
+    expect(open, String(cols)).toMatch(/^Isoplan {2}Refund button — from Kim[^]*1\. Take it\s+2\. Remind me later\s+3\. Reject\s+0\. More/);
+  }
+}, 120_000);
 
 test("colour is Isoplan's name and a conflict's meter, by how bad it is; the words need none", async () => {
   const { codex, rows } = await footerStates();

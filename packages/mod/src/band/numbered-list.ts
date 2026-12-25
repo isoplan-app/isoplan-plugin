@@ -11,6 +11,8 @@
 //   single choice too long for a whole page is cut short.
 // - With several pages, each also has the screen's last choice, its way out, and 0, but where a page is
 //   too small to hold them beside anything else.
+// - The first page is the one everybody reads, so it has as many choices as fit: for one more, its title is
+//   cut short, down to half a row, and the way out and the count of pages are left to the later ones.
 // - It reads without colour: the words, numbers and gaps are in the text itself. `kind` says what each
 //   part is, for an agent that dims or colours them.
 
@@ -46,6 +48,8 @@ export interface NumberedPage<Item extends MenuItem = MenuItem> {
 /** Turns to the next page, and from the last back to the first. */
 export const MORE_NUMBER = 0;
 export const MORE_LABEL = "More";
+/** The least of a long title that the first page gives up a choice for, in columns; whoever shows the list says a longer one whole elsewhere. */
+export const shortestTitle = (columns: number) => Math.floor(columns / 2);
 /** Between two parts of a row. */
 export const PART_GAP = "  ";
 
@@ -81,7 +85,7 @@ function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>
     const pages: PagePart[][] = [];
     const add = (wayOut: PagePart[]) => {
       const more: PagePart = { kind: "more", number: MORE_NUMBER, text: `${MORE_NUMBER}. ${MORE_LABEL} (${pages.length + 1}/${of})` };
-      pages.push(nextPage(left, wayOut, more, pages.length ? texts[0]! : null, fit));
+      pages.push((pages.length ? null : firstPage(left, texts.length, wayOut, more, fit)) ?? nextPage(left, wayOut, more, pages.length ? texts[0]! : null, fit));
     };
     while (left.length) add(choices.slice(-1));
     // Pages too small to have the way out beside the rest: it gets its own.
@@ -96,6 +100,28 @@ function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>
     const of = String(pagesSaying("9".repeat(digits)).length);
     if (of.length <= digits) return pagesSaying(of);
   }
+}
+
+// The first page, with the most of the choices in `left` that fit after its `texts` words: of the ways to have as
+// many, the one that leaves out the least, and cuts the title least. Null where none fits, however short the title.
+function firstPage(left: PagePart[], texts: number, wayOut: PagePart[], more: PagePart, fit: Required<PageSize>): PagePart[] | null {
+  const [title, ...notes] = left.slice(0, texts) as [PagePart, ...PagePart[]];
+  const choices = left.slice(texts);
+  const whole = textWidth(title.text);
+  const least = Math.min(whole, shortestTitle(fit.columns));
+  const withTitle = (width: number, count: number, after: PagePart[]) => [{ ...title, text: cutTo(title.text, width) }, ...notes, ...choices.slice(0, count), ...after];
+  const fits = (width: number, count: number, after: PagePart[]) => rowsOf(withTitle(width, count, after), fit) !== null;
+  let best: { count: number; after: PagePart[] } | null = null;
+  for (const after of [[...wayOut, more], [more], [{ ...more, text: `${MORE_NUMBER}. ${MORE_LABEL}` }]]) {
+    const count = most(choices.length, (n) => fits(least, n, after));
+    if (count > (best?.count ?? 0)) best = { count, after };
+  }
+  if (!best) return null;
+  const { count, after } = best;
+  let width = whole;
+  while (width > least && !fits(width, count, after)) width--;
+  left.splice(0, texts + count);
+  return withTitle(width, count, after);
 }
 
 // One page's parts, with as much of `left`, taken from its front, as fits beside the way out and 0. A later

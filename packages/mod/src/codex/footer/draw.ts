@@ -28,13 +28,14 @@ function isoplanPieces(thread: Thread, size: Size): Piece[] {
   const said: Piece[] = shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }];
   const blocked = inTheWay(thread);
   if (blocked) return [...said, blocked];
+  // What the person has to act on goes before a notice of what is done.
   const pieces = [
     ...said,
     ...pairingPieces(shown),
     ...takePieces(thread),
-    ...(shown.conflict ? conflictPieces(shown.conflict) : []),
-    ...rejectedPieces(shown),
     ...elsewherePieces(thread),
+    ...rejectedPieces(shown),
+    ...(shown.conflict ? conflictPieces(shown.conflict) : []),
   ];
   const offices = officePieces(shown, { alone: !pieces.length });
   if (!pieces.length && !offices.length) return [];

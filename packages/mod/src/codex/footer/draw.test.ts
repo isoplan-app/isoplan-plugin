@@ -6,6 +6,7 @@ import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { Shown } from "../thread/shown.js";
 import { nothingShown, personHasRead } from "../thread/shown.js";
 import { draw, isoplansWords, marksOf, OFFICE, session, wordsOf } from "./footer-fixture.js";
+import { drawFooter } from "./draw.js";
 import { offeredHandover } from "./offered-handover.js";
 import { whyNotSendable } from "./sendable.js";
 
@@ -58,8 +59,8 @@ test("no number is shown while typing one would do nothing, and none is offered 
     ["hooks not approved", session({ ...could, hooks: "not-approved" }), new RegExp(`^Isoplan  Handover from Sam: to take it, ${APPROVE}$`)],
     ["the app isn't there", session({ ...could, app: "connecting" }), /Handover from Sam/],
     ["one is being taken", session({ ...could, doing: "Taking Sam's handover…" }), /^Isoplan  Taking Sam's handover…$/],
-    ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it$/],
-    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: start a new session in shop to take it$/],
+    ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it  \$isoplan:menu opens it$/],
+    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in shop to take it  \$isoplan:menu opens it$/],
     ["a subagent's thread", Object.assign(session(could), { session: "lead" }), /^$/],
   ];
   for (const [why, thread, said] of cases) {
@@ -67,6 +68,35 @@ test("no number is shown while typing one would do nothing, and none is offered 
     expect(isoplansWords(thread), why).toMatch(said);
     expect(isoplansWords(thread), why).not.toMatch(/[123] (?:Take|Remind|Reject)/);
   }
+});
+
+test("a handover that must be taken elsewhere says what opens it, once, where that can be typed", () => {
+  const elsewhere = (...all: WaitingHandover[]) => waiting(...all.map((one) => ({ ...one, here: false })));
+  expect(isoplansWords(session({ ...elsewhere(handover({ title: undefined })), hooks: "unknown" }))).toBe("Isoplan  Handover from Sam waiting: start a new session in app to take it");
+  expect(isoplansWords(session(elsewhere(handover(), handover({ id: "h2" }))))).toBe("Isoplan  2 handovers from Sam waiting: start a new session in app to take one  $isoplan:menu opens them");
+  const several = isoplansWords(session(elsewhere(handover(), handover({ id: "h2", from: "Kim" }))));
+  expect(several.match(/\$isoplan:menu/g)).toHaveLength(1);
+});
+
+test("what the person has to act on keeps its place before a notice does: who it is from and what to do, however narrow the window", () => {
+  const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both roundings.", with: "Kim", file: "cart.ts" } as const;
+  const rejection = () => [{ id: "h9", by: "Valentina", repo: "shop", reason: "I am away this week, so ask Sam to take it instead" }];
+  const atWork = { usage: { context: {}, total: { total_input_tokens: 1 } } };
+  expect(isoplansWords(session({ ...waiting(handover()), conflict, rejected: rejection() }, atWork))).toBe(
+    "Isoplan  Handover from Sam waiting: start a new session in app to take it  $isoplan:menu opens it  Conflict with Kim · Cart rounding ▮▮▯ medium",
+  );
+  // A rejection is cut in its reason and never in who and what: with no room for those it waits, unseen.
+  const said = (columns: number) => {
+    const thread = session({ conflict, rejected: rejection() }, atWork);
+    return { words: wordsOf(drawFooter({ size: { rows: 1, columns }, folderInGit: () => null })({ ...thread, snapshot: { ...thread.snapshot!, items: ["none"] } })), isSeen: thread.shown.rejected[0]!.isSeen };
+  };
+  expect(said(60)).toEqual({ words: expect.stringMatching(/^Isoplan  Valentina rejected your handover in shop: "I am aw…  Conflict with Kim/), isSeen: true });
+  expect(said(50)).toEqual({ words: expect.stringMatching(/^Isoplan  Valentina rejected your handover in shop…  Conflict with Kim/), isSeen: true });
+  expect(said(49)).toEqual({ words: "Isoplan  Conflict with Kim · Cart rounding ▮▮▯ medium", isSeen: undefined });
+  // Beside one this session can take, those elsewhere are named only where there is room for whose they are.
+  const both = isoplansWords(session(waiting(handover({ title: "T".repeat(40) }), handover({ id: "h2", from: "Bo", repo: "shop", here: false }))));
+  expect(both).toMatch(/^Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject/);
+  expect(both).not.toMatch(/Handover from Bo?…/);
 });
 
 test("an open list has the footer to itself, a page at a time, and the code to confirm a change is first on it", () => {

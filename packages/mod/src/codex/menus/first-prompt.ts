@@ -7,7 +7,7 @@
 //   Where Codex shows no menus, a line says how to take it, and their prompt isn't held up.
 // - a handover of theirs that was rejected, as a line beside any prompt, once.
 
-import { elsewhereText, rejectionWords, type WaitingHandover } from "../../band/handover-rows.js";
+import { rejectionWords, type WaitingHandover } from "../../band/handover-rows.js";
 import { CODEX_WORDS } from "../../agent-words.js";
 import { takeableHandovers } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
@@ -20,8 +20,8 @@ import { handoverMenu } from "./handover-menu.js";
 import { hasIsoplansFooter } from "./own-footer.js";
 import { noticesCame } from "./notices-came.js";
 
-export const waitsText = (w: WaitingHandover): string =>
-  `${elsewhereText({ kind: "elsewhere", from: w.from, repo: w.repo, count: 1, ...(w.title && { title: w.title }), ids: [] })}: type ${CODEX_WORDS.takeCommand(w.code)}`;
+/** The command is early in it, so its code isn't broken over two rows, which nobody could copy. */
+const waitsText = (w: WaitingHandover): string => [`Handover from ${w.from} waiting: type ${CODEX_WORDS.takeCommand(w.code)} to take it here`, w.title, w.repo].filter(Boolean).join(" · ");
 
 export const firstPromptStep =
   (parts: CodexParts): PromptStep =>

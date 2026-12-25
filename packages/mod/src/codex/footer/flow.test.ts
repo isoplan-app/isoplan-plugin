@@ -40,6 +40,14 @@ test("what the person must see is whole whatever is before it, and with nothing 
   expect(flow([], size).element).toBeNull();
 });
 
+test("a piece keeps its start, or its place goes to the next one; one that goes with another goes with it", () => {
+  const long: Piece = { text: "Handover from Kim waiting: start a new session in shop to take it", canBeCut: true, keeps: "Handover from Kim waiting" };
+  const words = (pieces: Piece[], columns: number) => wordsOf(flow(pieces, { rows: 1, columns }).element);
+  expect(words([long, { text: "x" }], 40)).toBe("Isoplan  Handover from Kim waiting: sta…");
+  expect(words([long, { text: "with it", goesWithLast: true }, { text: "x" }], 32)).toBe("Isoplan  x");
+  expect(words([{ ...long, isMust: true, shorter: "Handover from Kim" }, { text: "with it", goesWithLast: true, isMust: true }], 30)).toBe("Isoplan  Handover from Kim  with it");
+});
+
 test("an address in a text is a link that shows it, without the sentence around it", () => {
   expect(withLinks("start at https://a.example/start?plan=free, or open http://b.example/x.")).toEqual([
     "start at ",

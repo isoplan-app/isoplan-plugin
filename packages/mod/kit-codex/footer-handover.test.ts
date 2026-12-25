@@ -39,16 +39,19 @@ test.for<Approvals>(["never", "on-request"])("a waiting handover has its numbers
   expect(kit.model.requests).toHaveLength(0);
   await codex.type("hello");
   await codex.until(/Done\./);
-  await codex.until(/Handover from Kim waiting[^]*start a new session in app\s+to take it/);
+  await codex.until(/Handover from Kim waiting[^]*start a new session in app\s+to take it\s+\$isoplan:menu opens it/);
   expect(codex.footer()).not.toMatch(/1 Take it/);
 });
 
-test("a handover of another repo says where to take it, with no number", async () => {
+test("a handover of another repo says where to take it and what opens it, with no number", async () => {
   const kit = await opened();
   wait(kit, "github.com/team/shop");
   const codex = await kit.open();
-  await codex.until(/Handover from Kim waiting: Refund button · start a new session in shop to take it/);
+  await codex.until(/Handover from Kim waiting: Refund button · start a new session in shop to take it\s+\$isoplan:menu opens it/);
   expect(codex.footer()).not.toMatch(/1 Take it/);
+  // Typed in this very session, it does.
+  await codex.type("$isoplan:menu");
+  await codex.until(/Isoplan\s+Refund button — from Kim · shop\s+1\. Remind me later\s+2\. Reject\s+0\. More/);
 });
 
 test("a session opened without letting Isoplan's hooks run says what to do, also after they were let run in another; a new session in it has the numbers", async () => {
