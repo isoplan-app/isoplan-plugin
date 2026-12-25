@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { killTree } from "../src/install/stop-runner.js";
 import { runnerLockPath } from "../src/runner/start.js";
 import type { Computer } from "./made-up-computer.js";
 import { processesHere } from "./processes.js";
@@ -13,14 +14,6 @@ import { sleep } from "./screen.js";
 
 // A lock not written for 90 seconds counts as nobody's.
 const REFRESH_MS = 20_000;
-
-function stop(pid: number): void {
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {
-    // Gone already.
-  }
-}
 
 /** Keeps the plugin from starting an app of its own; gives back what ends that. */
 export function holdRunnersPlace({ claudeDir }: Computer): () => void {
@@ -40,8 +33,8 @@ export async function stopInstalledApp({ claudeDir }: Computer): Promise<void> {
   // One that Windows was asked to start a moment ago may still come.
   for (let quiet = 0; quiet < 3; await sleep(500)) {
     const ours = processesHere().filter(({ command }) => command.toLowerCase().replaceAll("\\", "/").includes(`${claudeDir.toLowerCase().replaceAll("\\", "/")}/isoplan/`));
-    // Each by itself, not as a tree: Windows gives a number out again, and the tests' own start may have had it.
-    for (const { pid } of ours) stop(pid);
+    // Its own folder is in the command of each. What they started goes with them; taskkill leaves a stranger whose long gone parent had the same number (tested).
+    for (const { pid } of ours) killTree(pid);
     quiet = ours.length ? 0 : quiet + 1;
   }
 }
