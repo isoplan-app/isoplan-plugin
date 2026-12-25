@@ -33,11 +33,11 @@ export const HANDOVER_BRANCH = `isoplan/handoff/${ID}`;
 export function handoverOffice(answer = "For the audit."): HandoverOffice {
   let waiting: KimsHandover | null = null;
   let code = CODE;
-  let toApp: Office["sayToApp"] | null = null;
+  let office: Office | null = null;
   const on: HandoverOffice["on"] = {};
   const project = "github.com/team/app";
   const tell = (took: object[] = []) =>
-    toApp?.({ type: "handovers", v, waiting: waiting ? [{ id: ID, from: "Kim", code, project, linkSecret: "s".repeat(32), task: false, title: waiting.title, repos: waiting.repos.map(({ path, remote }) => ({ path, remote })) }] : [], given: [], took });
+    office?.sayToApp({ type: "handovers", v, waiting: waiting ? [{ id: ID, from: "Kim", code, project, linkSecret: "s".repeat(32), task: false, title: waiting.title, repos: waiting.repos.map(({ path, remote }) => ({ path, remote })) }] : [], given: [], took });
   const reply: Record<string, (message: Message) => Message | undefined> = {
     "hand-over-check": ({ handoff }) => ({ type: "hand-over-ready", handoff, to: { id: "claude:acc-2", name: "Kim" } }),
     "hand-over": ({ handoff }) => ({ type: "handed-over", handoff: (handoff as { id: string }).id, to: { id: "claude:acc-2", name: "Kim" }, code: GIVEN_CODE }),
@@ -45,8 +45,7 @@ export function handoverOffice(answer = "For the audit."): HandoverOffice {
     "ask-room": ({ question, key }) => ({ type: "asked", question: "q1", text: question, state: "answered", answer, owner: "Kim", ...(key ? { key } : {}) }),
   };
   let session: unknown;
-  const heard = (type: string) => async (message: Message) => {
-    await on[type]?.();
+  const answered = (type: string, message: Message) => {
     if (type === "hello") session = message.session;
     if (type === "taken" && (message.failures as { repo?: string }[]).some(({ repo }) => !repo)) {
       // Nothing was checked out: it waits again, under a new code.
@@ -59,6 +58,16 @@ export function handoverOffice(answer = "For the audit."): HandoverOffice {
     }
     return reply[type]?.(message);
   };
+  const heard = (type: string) => (message: Message) => {
+    const first = on[type]?.();
+    if (!first) return answered(type, message);
+    void first.then(() => {
+      const later = answered(type, message);
+      // The newest link is the one that asked.
+      if (later) office?.say({ v, ...later } as Message);
+    });
+    return undefined;
+  };
   return {
     on,
     options: {
@@ -69,9 +78,9 @@ export function handoverOffice(answer = "For the audit."): HandoverOffice {
         return waiting ? { body: { project, repos: waiting.repos.map(({ path: at, remote }) => ({ path: at, remote })) } } : { status: 404, body: { error: "that take code is wrong" } };
       },
     },
-    wait(office, handover) {
+    wait(here, handover) {
       waiting = handover;
-      toApp = office.sayToApp;
+      office = here;
       tell();
     },
   };

@@ -71,6 +71,15 @@ test("the command takes it in a session with other work in it, where 1 is the mo
   expect(kit.office.sent.find(({ type }) => type === "ask-room")).toMatchObject({ question: "Why a table?", key: expect.any(String) });
 });
 
+test("the model takes it with the code it was given in other words, without a question", async () => {
+  const { kit, codex, branch } = await opened({ approvals: "on-request", sandbox: "workspace-write" }, { take: [isoplanToolStep("take_handover", { code: CODE })] });
+  await codex.type("RUN:take");
+  await expect.poll(() => kit.model.toolOutputs().join(), { timeout: 60_000 }).toContain(BRIEF);
+  await codex.until(/Done\./);
+  expect(branch()).toBe(HANDOVER_BRANCH);
+  expect(codex.text(true)).not.toContain("half built in refund.ts");
+});
+
 test("two repos are both checked out, and all of a brief too long for a hook reaches the model", async () => {
   const brief = `${BRIEF}\n\n${Array.from({ length: 1500 }, (_, i) => `${i}. A finding of the earlier session, in a line of its own.`).join("\n")}\n\nThe very last line.`;
   const { kit, codex, refund } = await opened({ approvals: "on-request", sandbox: "workspace-write" }, {}, { brief, api: true });

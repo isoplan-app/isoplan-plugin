@@ -14,7 +14,7 @@ export interface OfficeOptions {
   /** Answers a request of the runner's or a tool's; undefined leaves it to the office's own answers. */
   answer?(request: { method: string; path: string; body: string }): { status?: number; body: unknown } | undefined;
   /** What it answers a message of a session's or a tool's with, by the message's type. */
-  replies?: Record<string, (message: Message) => Promise<Message | undefined>>;
+  replies?: Record<string, (message: Message) => Message | undefined>;
 }
 
 export interface Office {
@@ -60,7 +60,8 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
         sessions.add(socket);
         socket.send(JSON.stringify({ type: "welcome", v, projects: ["github.com/team/app"], fileKeys: true }));
       }
-      void replies?.[message.type]?.(message).then((reply) => reply && socket.send(JSON.stringify({ v, ...reply })));
+      const reply = replies?.[message.type]?.(message);
+      if (reply) socket.send(JSON.stringify({ v, ...reply }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

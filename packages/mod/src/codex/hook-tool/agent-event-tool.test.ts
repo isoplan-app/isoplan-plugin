@@ -37,7 +37,7 @@ test("a prompt Isoplan uses never reaches the model, and the app isn't told a tu
   expect(threads.of("lead").isPrompted).toBe(true);
 });
 
-test("a prompt stopped with Esc while Isoplan has it is no turn for the app; one the model has is", async () => {
+test("a first prompt stopped with Esc while Isoplan has it is no turn for the app; the end of one the model has is told, whatever stopped it", async () => {
   let stop = () => {};
   const { told, run } = hooks([({ text }) => (text === "1" ? new Promise((resolve) => (stop = () => resolve({ to: "person", say: "Not taken." }))) : null)]);
   const taking = run("lead", prompt("1"));
@@ -48,7 +48,11 @@ test("a prompt stopped with Esc while Isoplan has it is no turn for the app; one
   expect(await run("lead", esc)).toEqual({});
   expect(told).toEqual([]);
   await run("lead", { ...prompt("Fix the login"), turn_id: "u2" });
+  // Typed while the agent works, it is of the same turn, which Esc ends.
+  const again = run("lead", { ...prompt("1"), turn_id: "u2" });
   await run("lead", { ...esc, turn_id: "u2" });
+  stop();
+  await again;
   expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit", "Interrupt"]);
 });
 
