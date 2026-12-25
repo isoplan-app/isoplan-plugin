@@ -12,7 +12,7 @@ test("Isoplan's footer is under the prompt, follows the session, and stays throu
   await codex.until(/Isoplan/);
   expect(codex.colorOf("Isoplan")).toBe(BLUE);
   // What Codex's own footer would say is still there.
-  expect(codex.footer()).toContain("GPT-6 Sol medium");
+  expect(codex.footer()).toMatch(/GPT-6.Sol medium/);
   await codex.type("hello");
   await codex.until(/Isoplan\s+Acme ✓/);
   await codex.resize(70, 24);

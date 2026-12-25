@@ -7,9 +7,10 @@ import { openPipe, writeLine, type PipeInfo } from "../../pipe/pipe.js";
 export type ToApp = { type: string; [field: string]: unknown };
 
 /**
- * What became of it. `unreachable`: nothing was sent, as the app isn't running or is from before Codex sessions. `refused`: it closed the
- * connection with no answer, which is what an app from before that kind of message does, or one that
- * stopped just then. `called-off`: `signal` was aborted; the app may have done it all the same.
+ * What became of it. `unreachable`: nothing was sent, as the app isn't running or is from before Codex
+ * sessions. `refused`: it closed the connection with no answer, which is what an app from before that
+ * kind of message does, or one that stopped just then. `called-off`: `signal` was aborted; the app may
+ * have done it all the same.
  */
 export type FromApp<Answer> = { answer: Answer } | "unreachable" | "refused" | "called-off";
 
