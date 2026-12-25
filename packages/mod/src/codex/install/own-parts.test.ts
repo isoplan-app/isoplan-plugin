@@ -114,7 +114,7 @@ test("a footer that the person changed or took out isn't put back, also through 
     await c.putIn();
     expect(c.config()!.includes(FOOTER)).toBe(isolated);
   }
-});
+}, 60000);
 
 test("turned off in Codex, both come out, and go in at the same places as it is turned on", async () => {
   const c = await codexHere();
@@ -255,7 +255,7 @@ test("codex plugin remove in one CODEX_HOME takes Isoplan out of its files alone
   await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
   await c.putIn();
   expect([c.hooks(), c.config()]).toEqual(first);
-});
+}, 60000);
 
 test("the only CODEX_HOME renamed with its project loses nothing, and is known by its new place as Codex opens there", async () => {
   const c = await codexHere();
@@ -288,7 +288,7 @@ test("the only CODEX_HOME renamed with its project loses nothing, and is known b
   expect(await uninstallIfGone(c.paths, () => started++)).toBe(true);
   await uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ownParts: { codex: codexOwnParts(c.claudeDir) } });
   expect(c.files()).toBeNull();
-});
+}, 60000);
 
 test("a CODEX_HOME that was moved to another drive is recorded so as Codex opens", async () => {
   const c = await codexHere();

@@ -1,7 +1,7 @@
 // A computer for the tests of Claude Code's and Codex's plugins side by side: a config folder for
 // each, neither there until something makes it, and copies of the plugin each agent has installed.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll } from "vitest";
@@ -13,15 +13,17 @@ import { codexSetUp } from "./agents-set-up.js";
 import { startMachine, startMachineFor } from "./machine-start.js";
 import { RUNNER_FILES, runnerScriptPath } from "./runner-copy.js";
 
-// Processes that stand in for runners: they hold the runner's lock until they are ended.
-const runners: number[] = [];
+// Processes that stand in for runners: they hold the runner's lock until they are ended. Those a test
+// hasn't ended are ended through the child itself, never by number: Windows gives an ended one's number
+// to a new process, which with other tests at work is likely one of theirs.
+const runners: ChildProcess[] = [];
 afterAll(() => {
-  for (const pid of runners) if (alive(pid)) process.kill(pid);
+  for (const runner of runners) runner.kill();
 });
 function standInRunner(): number {
-  const { pid } = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore", windowsHide: true });
-  runners.push(pid!);
-  return pid!;
+  const runner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore", windowsHide: true });
+  runners.push(runner);
+  return runner.pid!;
 }
 
 export function computer() {
