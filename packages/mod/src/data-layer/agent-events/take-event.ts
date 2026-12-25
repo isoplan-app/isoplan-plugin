@@ -10,7 +10,7 @@ import type { AgentEvent } from "./event.js";
 import { inFolder } from "./folders.js";
 import { firstTime, newAgent, type AgentState, type SessionState } from "./session-state.js";
 import { spawnAnswered, spawnCalled, stoppedBy, threadOfTranscript } from "./subagents.js";
-import { rememberPrompt } from "./title.js";
+import { rememberPrompt, startSeen } from "./title.js";
 import { addTokens } from "./tokens.js";
 import { PATCH_TOOL, startsAgent, toolFiles, type ToolMachine } from "./tool-files.js";
 import { callFailed, turnEnds, turnGoesOn } from "./turns.js";
@@ -38,12 +38,15 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
     case "SessionStart":
       if (event.data.source === "compact") agent.compacted = true;
       // A session resumed, or forked from another, had prompts this record doesn't hold.
-      else if (lead && !state.prompted) state.fromStart = event.data.source === "startup" || event.data.source === "clear";
+      else if (lead && !state.prompted) {
+        state.fromStart = event.data.source === "startup" || event.data.source === "clear";
+        startSeen(state.name, at);
+      }
       if (lead) inFolder(state, event.data.cwd, at);
       break;
     case "UserPromptSubmit":
       // What one agent tells another comes as a prompt too, and could be named after as well.
-      rememberPrompt(state.name, event.data.prompt);
+      rememberPrompt(state.name, event.data.prompt, lead ? at : null);
       if (lead) inFolder(state, event.data.cwd, at);
       working(agent, event.data.turn_id, at);
       break;

@@ -30,7 +30,7 @@ async function office() {
 }
 
 /** Codex session s1 in a repo of the office's, one edit in, reported as the runner reports it. */
-async function codexSession(url: string, takes: () => boolean | null, { isOnScreen = () => true } = {}) {
+async function codexSession(url: string, takes: () => boolean | null, { isOnScreen = (): boolean => true } = {}) {
   const { claudeDir, repo } = computerWithRepo(url);
   vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
 

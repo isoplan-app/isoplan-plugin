@@ -98,8 +98,11 @@ export interface NameState {
   current: string | null;
   /** When that was first seen. */
   at: number;
-  /** The name as first seen while the prompts so far weren't all known: it may be one of them. */
-  unsure: string | null;
+  /** Another name was seen before it. */
+  isReplacement: boolean;
+  /** When the agent told of the session's start, and when its lead was first sent a prompt that is known here; null until they are. */
+  startedAt: number | null;
+  firstPromptAt: number | null;
   /** The start of each prompt, for telling whether a name is one (prompt-names.ts). Never sent. */
   prompts: PromptStart[];
 }
@@ -130,7 +133,7 @@ export interface SessionState {
   source: Source;
   /** Its bare id. */
   id: string;
-  /** Its start was seen here and so was all since, so every prompt of it is known. */
+  /** Its start was seen here, and it began with nothing in it: it wasn't resumed or forked from another. */
   fromStart: boolean;
   /** A person's prompt has been accepted: from then on it is reported. */
   prompted: boolean;
@@ -164,7 +167,7 @@ export const newSession = (source: Source, id: string, at: number): SessionState
   folderAt: 0,
   left: [],
   lastAt: at,
-  name: { current: null, at: 0, unsure: null, prompts: [] },
+  name: { current: null, at: 0, isReplacement: false, startedAt: null, firstPromptAt: null, prompts: [] },
   contextWindow: null,
   used: null,
   ready: null,
