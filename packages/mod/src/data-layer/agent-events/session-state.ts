@@ -20,6 +20,8 @@ export interface TurnState {
   closedAt: number;
   /** What closed it: the agent finished, or the person stopped it. */
   closedBy: "stop" | "interrupt" | null;
+  /** When a model call of the open turn failed that nothing has followed since; null otherwise. */
+  failedAt: number | null;
   /** The turns that ended lately, oldest first, so a late or repeated event of one doesn't open it again. */
   ended: { id: string; at: number; by: "stop" | "interrupt" }[];
 }
@@ -138,6 +140,8 @@ export interface SessionState {
   contextWindow: number | null;
   /** Whether the agent shows tokens used in it, which it does from the first answer on; null until it is known. */
   used: boolean | null;
+  /** Whether its footer said that it takes a prompt now, no turn of its lead running, and when it was last read; null until it does. */
+  ready: { is: boolean; at: number } | null;
   agents: Record<string, AgentState>;
   spawns: Spawn[];
   /** The files its lead changed with the agent's own editing tool, absolute, newest last: a handover is made from where the newest is. */
@@ -156,6 +160,7 @@ export const newSession = (source: Source, id: string, at: number): SessionState
   name: { current: null, unsure: null, prompts: [] },
   contextWindow: null,
   used: null,
+  ready: null,
   agents: { [id]: newAgent(id, at) },
   spawns: [],
   edited: [],
@@ -168,7 +173,7 @@ export const newAgent = (id: string, at: number): AgentState => ({
   lastAt: at,
   agentType: null,
   parent: null,
-  turn: { id: null, open: false, openedAt: at, closedAt: 0, closedBy: null, ended: [] },
+  turn: { id: null, open: false, openedAt: at, closedAt: 0, closedBy: null, failedAt: null, ended: [] },
   lastCall: null,
   edits: [],
   reads: [],

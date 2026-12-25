@@ -14,18 +14,21 @@
 //
 // It queues only for a session that is open on a screen now, or the sentence would wait in the agent
 // and start a turn the next time the session is opened. After the person stops a turn it waits for them.
+// A turn whose end was never told, since its last model call failed or its Stop was lost, is over once the
+// lead shows as idle, unless the footer says that it goes on.
 // A note is asked for once: one the agent was held for isn't queued for too.
 
 import { randomUUID } from "node:crypto";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
+import { leadWorking } from "../data-layer/agent-events/session-facts.js";
 import { leadOf, type WaitingNote } from "../data-layer/agent-events/session-state.js";
 import type { Config } from "../data-layer/config.js";
 import type { AgentAnswerToGive } from "../pipe/pipe.js";
 
 export interface AgentNotesOptions {
   sessions: Pick<AgentSessions, "state" | "notes" | "keepNotes" | "footerAt">;
-  config: () => Promise<Pick<Config, "footerFreshSeconds" | "lightsOffHours">>;
+  config: () => Promise<Pick<Config, "footerFreshSeconds" | "lightsOffHours" | "stalledMinutes" | "failedCallSeconds">>;
   /** Queues `line` as the session's next prompt; false when it couldn't be. */
   queue(session: string, line: string): Promise<boolean>;
   /** What the agent is told when a queued line comes back with no note left to give. */
@@ -83,13 +86,14 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, now = D
 
   async function wake(session: string): Promise<void> {
     if (queueing.has(session)) return;
-    const { footerFreshSeconds } = await config();
+    const limits = await config();
     const state = sessions.state(session);
     const isAsked = waitingFor(session, session).filter((n) => n.asked === null && !notQueued.has(n.id));
     if (!state || !isAsked.length || queueing.has(session)) return;
     const { turn } = leadOf(state);
     const seenAt = Math.max(state.lastAt, sessions.footerAt(session) ?? 0);
-    if (turn.open || turn.closedBy !== "stop" || now() - seenAt > footerFreshSeconds * 1000) return;
+    const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop";
+    if (!isOver || now() - seenAt > limits.footerFreshSeconds * 1000) return;
     queueing.add(session);
     try {
       const { line } = isAsked[0]!;

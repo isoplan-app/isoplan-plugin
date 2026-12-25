@@ -231,6 +231,7 @@ const isAgentFooter = (m: { [K in keyof PipeAgentFooter]?: unknown }): m is Pipe
   (m.name === null || typeof m.name === "string") &&
   (m.contextWindow === null || typeof m.contextWindow === "number") &&
   typeof m.used === "boolean" &&
+  (m.ready === undefined || typeof m.ready === "boolean") &&
   typeof m.at === "number" &&
   Number.isFinite(m.at);
 

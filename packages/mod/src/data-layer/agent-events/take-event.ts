@@ -13,7 +13,7 @@ import { spawnAnswered, spawnCalled, threadOfTranscript } from "./subagents.js";
 import { rememberPrompt } from "./title.js";
 import { addTokens } from "./tokens.js";
 import { PATCH_TOOL, startsAgent, toolFiles, type ToolMachine } from "./tool-files.js";
-import { turnEnds, turnGoesOn } from "./turns.js";
+import { callFailed, turnEnds, turnGoesOn } from "./turns.js";
 
 // More than enough to find the newest that is still in the session's repo.
 const MAX_EDITED = 200;
@@ -53,12 +53,15 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       break;
     case "PostToolUse":
       if (startsAgent(event.data.tool_name)) spawnAnswered(state, event.data.tool_use_id, event.data.tool_response);
-      working(agent, event.data.turn_id, at);
+      // One still running as a model call failed says nothing of what became of the turn.
+      if (agent.turn.failedAt === null) working(agent, event.data.turn_id, at);
       break;
     case "PostModelRequest":
       addTokens(agent, event.data, at);
       // A compaction the person asks for is a model call of its own, with no end told after it.
-      if (event.data.kind !== "foreground_compaction") working(agent, event.data.turn_id, at);
+      if (event.data.kind === "foreground_compaction") break;
+      working(agent, event.data.turn_id, at);
+      if (event.data.status === "failed") callFailed(agent.turn, event.data.turn_id, at);
       break;
     case "SubagentStart":
       agent.agentType = typeOf(event.data.agent_type);

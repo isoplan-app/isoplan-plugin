@@ -17,7 +17,7 @@ function notesOn(store: Store, { stored = true } = {}) {
   const queued: string[] = [];
   const notes = createAgentNotes({
     sessions: store.sessions,
-    config: async () => ({ footerFreshSeconds: 5, lightsOffHours: 12 }),
+    config: async () => ({ footerFreshSeconds: 5, lightsOffHours: 12, stalledMinutes: 5, failedCallSeconds: 45 }),
     queue: async (_session, line) => (queued.push(line), stored),
     nothingLeft: async () => LATE,
     now: () => now,
@@ -198,4 +198,27 @@ test("a note from a session closed long ago isn't given once it is opened again"
   lead.wait(13 * 3600000);
   expect(await said(lead.prompt("Go on"))).toEqual(NOTHING);
   expect(await said(lead.done())).toEqual(NOTHING);
+});
+
+test("a turn whose end was never told is over once its lead shows as idle, and a note starts it then", async () => {
+  // The Stop was lost, or the model call failed and nothing followed.
+  for (const [quietMs, last] of [[6 * 60_000, null], [60_000, "failed"]] as const) {
+    const { store, notes, said, at, queued, lead } = await editing();
+    if (last) await said(lead.model({ input: 0, output: 0 }, { status: last, token_usage: null }));
+    const footer = async (ready?: boolean) => (at(lead.now()), await store.sessions.footer("s1", { name: null, contextWindow: 1, used: true, ...(ready === undefined ? {} : { ready }), at: lead.now() }));
+    lead.wait(10_000);
+    await footer();
+    await notes.add("s1", "s1", { line: LINE, text: NOTE });
+    expect(queued).toEqual([]);
+    lead.wait(quietMs);
+    // One that goes on without a word, a long command say, isn't.
+    await footer(false);
+    await notes.wake("s1");
+    expect(queued).toEqual([]);
+    lead.wait(60_000);
+    await footer(true);
+    await notes.wake("s1");
+    expect(queued).toEqual([LINE]);
+    expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
+  }
 });

@@ -20,6 +20,7 @@
   "agentGoneSeconds": 10,
   "footerQuietSeconds": 30,
   "footerFreshSeconds": 5,
+  "failedCallSeconds": 45,
   "approvedRefreshMinutes": 5,
   "approvedMaxAgeMinutes": 15,
   "updateCheckHours": 6,

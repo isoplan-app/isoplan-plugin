@@ -34,6 +34,8 @@ export interface FooterRead {
   contextWindow: number | null;
   /** It shows tokens used, which it does from the session's first answer on. */
   used: boolean;
+  /** It takes a prompt now, since no turn of the session's lead runs; absent when the agent doesn't say. */
+  ready?: boolean;
   /** When it was read, in ms. */
   at: number;
 }
@@ -108,13 +110,14 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       changed(event.session);
       await saved.save(state);
     },
-    async footer(session, { name, contextWindow, used, at }) {
+    async footer(session, { name, contextWindow, used, ready, at }) {
       footers.set(session, Math.max(at, footers.get(session) ?? 0));
       const state = of(session, at);
-      const shown = () => JSON.stringify([state.name, state.contextWindow, state.used]);
+      const shown = () => JSON.stringify([state.name, state.contextWindow, state.used, state.ready?.is]);
       const before = shown();
       nameSeen(state, name);
       state.used = used;
+      if (ready !== undefined && at >= (state.ready?.at ?? 0)) state.ready = { is: ready, at };
       if (contextWindow !== null && Number.isSafeInteger(contextWindow) && contextWindow > 0) state.contextWindow = contextWindow;
       if (shown() === before) return;
       changed(session);

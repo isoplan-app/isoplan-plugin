@@ -40,6 +40,8 @@ export interface Config {
   agentGoneSeconds: number;
   /** It has ended too once its footer, which its agent draws about once a second while the session is open, hasn't been for this long. */
   footerQuietSeconds: number;
+  /** An agent of it whose model call failed has ended its turn once nothing has followed for this long (agent-events/turns.ts). Codex makes the call again within seconds, unless it has no network or its server asks for a longer wait. */
+  failedCallSeconds: number;
   /** The session is open on a screen now when its footer was drawn, or its agent did something, within this long. */
   footerFreshSeconds: number;
   /** How often the list of repos the office takes is checked again (approved.ts). */

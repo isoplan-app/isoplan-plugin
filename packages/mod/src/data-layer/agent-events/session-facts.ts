@@ -18,16 +18,17 @@ import { matchSpawns } from "./subagents.js";
 import { titleOf } from "./title.js";
 import { usageOf } from "./tokens.js";
 import { PATCH_TOOL } from "./tool-files.js";
+import { endedInFailure } from "./turns.js";
 
-export type FactsConfig = Pick<Config, "activeMinutes" | "idleMinutes" | "lightsOffHours" | "stalledMinutes" | "touchedWindowMinutes" | "shellTools">;
+export type FactsConfig = Pick<Config, "activeMinutes" | "idleMinutes" | "lightsOffHours" | "stalledMinutes" | "failedCallSeconds" | "touchedWindowMinutes" | "shellTools">;
 
 /** How long a subagent stays in view after it was last heard of: while it is idle, or its edits still count towards a conflict. */
 export const viewMs = (config: Pick<Config, "idleMinutes" | "touchedWindowMinutes">): number => Math.max(config.idleMinutes, config.touchedWindowMinutes) * 60000;
 
 /** Whether the lead's turn is open now. One quiet past `stalledMinutes` isn't: its end may never be told. */
-export const leadWorking = (state: SessionState, now: number, config: Pick<Config, "stalledMinutes">): boolean => {
-  const { turn, lastAt } = leadOf(state);
-  return turn.open && now - lastAt <= config.stalledMinutes * 60000;
+export const leadWorking = (state: SessionState, now: number, config: Pick<Config, "stalledMinutes" | "failedCallSeconds">): boolean => {
+  const lead = leadOf(state);
+  return lead.turn.open && now - lead.lastAt <= config.stalledMinutes * 60000 && !endedInFailure(lead, now, config, state.ready);
 };
 
 /** The facts, or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
@@ -108,14 +109,15 @@ type Status = { status: AgentFact["status"]; since: number };
 function leadStatus(state: SessionState, now: number, config: FactsConfig): Status {
   const { turn, lastAt } = leadOf(state);
   if (leadWorking(state, now, config)) return { status: "working", since: turn.openedAt };
-  return { status: "idle", since: turn.open ? lastAt : turn.closedAt || lastAt };
+  return { status: "idle", since: turn.open ? (turn.failedAt ?? lastAt) : turn.closedAt || lastAt };
 }
 
-// A subagent is done at the end of its turn, and at work again if it is given more. It has stalled once
+// A subagent is done at the end of its turn, or has failed, and at work again if it is given more. It has stalled once
 // both it and whoever started it have been quiet for `stalledMinutes`.
 function subagentStatus(agent: AgentState, starter: AgentState, now: number, config: FactsConfig): Status {
   const { turn, lastAt } = agent;
   if (!turn.open) return { status: turn.closedBy === "interrupt" ? "stopped" : "done", since: turn.closedAt || lastAt };
+  if (endedInFailure(agent, now, config)) return { status: "failed", since: turn.failedAt ?? lastAt };
   const stalledMs = config.stalledMinutes * 60000;
   const quietSince = Math.max(lastAt, starter.lastAt);
   return now - quietSince > stalledMs ? { status: "stalled", since: quietSince + stalledMs } : { status: "working", since: turn.openedAt };

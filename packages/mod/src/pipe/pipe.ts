@@ -258,6 +258,12 @@ export interface PipeAgentFooter {
   contextWindow: number | null;
   /** It shows tokens used, which it does from the session's first answer on. */
   used: boolean;
+  /**
+   * The session takes a prompt now: no turn of its lead runs. A model call that fails for good ends a
+   * turn without a hook, and this is the one sign of that (agent-events/turns.ts). Absent when the agent
+   * doesn't say.
+   */
+  ready?: boolean;
   /** When it was read, in ms. */
   at: number;
 }

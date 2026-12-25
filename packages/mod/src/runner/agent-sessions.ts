@@ -158,8 +158,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         },
       };
     },
-    async footer({ session, name, contextWindow, used, at }) {
-      await sessions.footer(session, { name, contextWindow, used, at: Math.min(at, Date.now()) });
+    async footer({ session, name, contextWindow, used, ready, at }) {
+      await sessions.footer(session, { name, contextWindow, used, ready, at: Math.min(at, Date.now()) });
       // One left waiting while Isoplan's app wasn't running, or while the session wasn't on a screen.
       if (sessions.notes(session).waiting.length) void notes.wake(session).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
       return {};
