@@ -65,10 +65,13 @@ const askApp = createAskApp(async () => {
   return app === "too-old" ? null : app;
 });
 
-// Set once Codex has started this server for a session: before that, and in the copy that only lists the tools, nothing lasting is done.
-let inPlace: Promise<void> | null = null;
+// Settles once what lasts is in place, which begins with a session: never in the copy that only lists the tools.
+let nowInPlace = () => {};
+const inPlace = new Promise<void>((resolve) => (nowInPlace = resolve));
 const onSession = (codex: CodexClient) => {
-  inPlace ??= installFromCodex({ claudeDir, codexHome, plugin, codex, found, log });
+  void installFromCodex({ claudeDir, codexHome, plugin, codex, found, log })
+    .catch((err: unknown) => log(`Isoplan couldn't be put in place: ${String((err as Error)?.stack ?? err)}`))
+    .then(nowInPlace);
 };
 
 const link = createLink({
@@ -91,13 +94,10 @@ const link = createLink({
 const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
 const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
 
-const seen = (thread: Thread) => {
-  if (inPlace) link.connect(thread);
-};
 const hookSeen = (thread: Thread) => {
   // They run only once the person has let them.
   if (installed.hooks !== "approved") found({ hooks: "approved" });
-  seen(thread);
+  link.connect(thread);
 };
 const steps = [
   openListStep,
@@ -118,7 +118,7 @@ const send = openStdio({
 const server = createMcpServer({
   version: plugin.version,
   tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool({ claudeDir, plugin, threads, askApp, log }))],
-  resources: [footerResource({ threads, draw: drawFooter, seen: (thread) => (seen(thread), void footerRead(thread)), log })],
+  resources: [footerResource({ threads, draw: drawFooter, seen: (thread) => (link.connect(thread), void footerRead(thread)), log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,
   onSession,

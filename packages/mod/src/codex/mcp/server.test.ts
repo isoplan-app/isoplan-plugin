@@ -31,17 +31,25 @@ function server(tools: Tool[] = [], capabilities: object = LEASE) {
   return { sent, onSession, take, answerTo, stop: s.stop };
 }
 
-test("Codex is answered before anything that lasts is begun, and the copy that only lists the tools begins nothing", () => {
+test("Codex is answered before anything that lasts is begun, and the copy that only lists the tools begins nothing", async () => {
   const s = server();
   expect(s.sent).toMatchObject([{ id: 1, result: { protocolVersion: "2025-06-18", serverInfo: { name: "isoplan" } } }]);
   expect(s.onSession).not.toHaveBeenCalled();
   s.take({ method: "notifications/initialized" });
   expect(s.onSession).toHaveBeenCalledWith({ version: "0.180.0", isSessions: true, showsForms: true });
 
+  // A second window's server on Codex's background server has no lease either: it is known by what it is asked.
+  const second = server([], { elicitation: { form: {} } });
+  second.take({ method: "notifications/initialized" });
+  second.take({ id: 2, method: "resources/read", params: { uri: "ui://isoplan/footer" } });
+  second.take({ id: 3, method: "resources/read", params: { uri: "ui://isoplan/footer" } });
+  await vi.waitFor(() => expect(second.onSession).toHaveBeenCalledTimes(1));
+
   const spare = server([], { elicitation: { form: {} } });
   spare.take({ method: "notifications/initialized" });
   spare.take({ id: 2, method: "tools/list" });
   expect(spare.sent.at(-1)).toMatchObject({ id: 2, result: { tools: [] } });
+  await new Promise((resolve) => setImmediate(resolve));
   expect(spare.onSession).not.toHaveBeenCalled();
 });
 

@@ -3,7 +3,8 @@
 //
 // Beside the one it keeps, Codex starts a second copy of the server for a few milliseconds with each
 // session, only to list its tools. That copy must do nothing that lasts, or two of them would install
-// and connect at once: it is known by having no `codex/connection-lease`.
+// and connect at once. It has no `codex/connection-lease`; but nor has every copy that is kept, as a
+// second window's on Codex's background server, so one without it is only known by what it is asked.
 
 import { compareVersions } from "../../install/state.js";
 import { isObject } from "./json-rpc.js";
@@ -14,7 +15,7 @@ export const OLDEST_CODEX = "0.178.0";
 export interface CodexClient {
   /** `0.180.0`; null when it didn't say. */
   version: string | null;
-  /** The session's own copy, not the one that only lists the tools. */
+  /** Said to be a session's own copy; false when it may be the one that only lists the tools. */
   isSessions: boolean;
   /** It can show a form, though the person's approval setting may still keep it from them (forms.ts). */
   showsForms: boolean;

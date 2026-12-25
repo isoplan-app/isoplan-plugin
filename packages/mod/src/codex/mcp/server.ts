@@ -25,7 +25,7 @@ export interface McpServerOptions {
   /** The most a tool answers the model with, in bytes. */
   answerMaxBytes: number;
   send(message: object): void;
-  /** Codex has started this server for a session, and has been answered: the time for what lasts. Not called for the copy that only lists the tools. */
+  /** This server is a session's own, and Codex has been answered: the time for what lasts. Called once, and not for the copy that only lists the tools (codex-client.ts). */
   onSession(client: CodexClient): void;
   log(text: string): void;
 }
@@ -48,6 +48,12 @@ export function createMcpServer({ version, tools, resources, answerMaxBytes, sen
   const requests = createRequests(send);
   const running = new Map<RpcId, AbortController>();
   let client: CodexClient = { version: null, isSessions: false, showsForms: false };
+  let isBegun = false;
+  const begin = () => {
+    if (isBegun) return;
+    isBegun = true;
+    onSession(client);
+  };
 
   async function callTool(params: Record<string, unknown>, signal: AbortSignal): Promise<object> {
     const tool = tools.find((t) => t.name === params.name);
@@ -114,10 +120,15 @@ export function createMcpServer({ version, tools, resources, answerMaxBytes, sen
     take(message) {
       const read = incoming(message);
       if (!read) return;
-      if (read.kind === "request") return void answer(read);
+      if (read.kind === "request") {
+        void answer(read);
+        // Only a session's own is ever asked for either.
+        if (read.method === "tools/call" || read.method === "resources/read") setImmediate(begin);
+        return;
+      }
       if (read.kind === "response") return requests.answer(read);
       if (read.method === "notifications/cancelled") return running.get(read.params.requestId as RpcId)?.abort();
-      if (read.method === "notifications/initialized" && client.isSessions) onSession(client);
+      if (read.method === "notifications/initialized" && client.isSessions) begin();
     },
     stop() {
       for (const stop of running.values()) stop.abort();

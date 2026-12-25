@@ -17,6 +17,8 @@ function status(shown: Shown): string | null {
   const offices = [...shown.offices.values()].flatMap((line) => officeText(line, shown.pairings.get(line.server)) ?? []);
   switch (shown.app) {
     case "up":
+      // The app says nothing of any office until the session's first prompt.
+      if (!shown.offices.size) return "ready";
       return [...offices, ...(shown.hasNewerPlugin ? [updatedText(CODEX_WORDS)] : [])].join(" · ") || null;
     case "connecting":
       return "starting…";

@@ -11746,7 +11746,9 @@ function status(shown) {
 	if (shown.isConnected === false) return notConnectedStatus(CODEX_WORDS);
 	const offices = [...shown.offices.values()].flatMap((line) => officeText(line, shown.pairings.get(line.server)) ?? []);
 	switch (shown.app) {
-		case "up": return [...offices, ...shown.hasNewerPlugin ? [updatedText(CODEX_WORDS)] : []].join(" · ") || null;
+		case "up":
+			if (!shown.offices.size) return "ready";
+			return [...offices, ...shown.hasNewerPlugin ? [updatedText(CODEX_WORDS)] : []].join(" · ") || null;
 		case "connecting": return "starting…";
 		case "elsewhere": return OTHER_WINDOW_TEXT;
 		case "too-old": return `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}`;
@@ -12320,6 +12322,12 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 		isSessions: false,
 		showsForms: false
 	};
+	let isBegun = false;
+	const begin = () => {
+		if (isBegun) return;
+		isBegun = true;
+		onSession(client);
+	};
 	async function callTool(params, signal) {
 		const tool = tools.find((t) => t.name === params.name);
 		if (!tool) throw new RpcFailure(INVALID_PARAMS, `Isoplan has no tool named ${String(params.name)}`);
@@ -12412,10 +12420,14 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 		take(message) {
 			const read = incoming(message);
 			if (!read) return;
-			if (read.kind === "request") return void answer(read);
+			if (read.kind === "request") {
+				answer(read);
+				if (read.method === "tools/call" || read.method === "resources/read") setImmediate(begin);
+				return;
+			}
 			if (read.kind === "response") return requests.answer(read);
 			if (read.method === "notifications/cancelled") return running.get(read.params.requestId)?.abort();
-			if (read.method === "notifications/initialized" && client.isSessions) onSession(client);
+			if (read.method === "notifications/initialized" && client.isSessions) begin();
 		},
 		stop() {
 			for (const stop of running.values()) stop.abort();
@@ -13305,16 +13317,17 @@ const askApp = createAskApp(async () => {
 	const app = await findApp();
 	return app === "too-old" ? null : app;
 });
-let inPlace = null;
+let nowInPlace = () => {};
+const inPlace = new Promise((resolve) => nowInPlace = resolve);
 const onSession = (codex) => {
-	inPlace ??= /* @__PURE__ */ installFromCodex({
+	(/* @__PURE__ */ installFromCodex({
 		claudeDir,
 		codexHome,
 		plugin,
 		codex,
 		found,
 		log
-	});
+	})).catch((err) => log(`Isoplan couldn't be put in place: ${String(err?.stack ?? err)}`)).then(nowInPlace);
 };
 const link = createLink({
 	claudeDir,
@@ -13351,12 +13364,9 @@ const footerRead = createFooterReads({
 	askApp,
 	everyMs: settings.codexFooterTellSeconds * 1e3
 });
-const seen = (thread) => {
-	if (inPlace) link.connect(thread);
-};
 const hookSeen = (thread) => {
 	if (installed.hooks !== "approved") found({ hooks: "approved" });
-	seen(thread);
+	link.connect(thread);
 };
 const steps = [
 	openListStep,
@@ -13402,7 +13412,7 @@ const server = createMcpServer({
 	resources: [footerResource({
 		threads,
 		draw: drawFooter,
-		seen: (thread) => (seen(thread), void footerRead(thread)),
+		seen: (thread) => (link.connect(thread), void footerRead(thread)),
 		log
 	})],
 	answerMaxBytes: settings.codexToolAnswerMaxBytes,
