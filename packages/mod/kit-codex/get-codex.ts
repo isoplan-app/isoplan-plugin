@@ -1,7 +1,8 @@
 // The Codex the kit runs, and what drives and reads its screen: a pseudo-terminal (node-pty) and a
 // terminal emulator (@xterm/headless). They are in no package.json, being 300 MB that nothing else needs: the
 // first run fetches the versions tested-with.json names from npm into a cache folder of the kit's own,
-// outside the repo, and later runs find them there.
+// outside the repo, and later runs find them there. The folder gets its name once all is in it, so runs
+// at the same time never use half of it.
 //
 // CODEX_BIN names another Codex to run instead. The person's own on PATH is never used.
 
@@ -19,18 +20,32 @@ const cache = (): string => {
   return process.platform === "darwin" ? path.join(os.homedir(), "Library", "Caches", "isoplan-codex-kit") : path.join(xdg ?? path.join(os.homedir(), ".cache"), "isoplan-codex-kit");
 };
 
-/** Where the packages are, fetched if they aren't. No package's own scripts are run. */
+/** Where the packages are, fetched if they aren't. No package's own scripts are run, but for node-pty's on Linux, which has to be built there. */
 function packages(): string {
   const folder = path.join(cache(), Object.values(versions).join("_"));
-  const done = path.join(folder, "fetched");
-  if (fs.existsSync(done)) return folder;
-  fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ private: true, dependencies: { "@openai/codex": versions.codex, "node-pty": versions["node-pty"], "@xterm/headless": versions["@xterm/headless"] } }));
+  const isThere = () => fs.existsSync(path.join(folder, "fetched"));
+  if (isThere()) return folder;
+  const making = `${folder}.${process.pid}`;
+  const npm = (command: string) => {
+    const { status, stderr } = spawnSync(`npm ${command}`, { cwd: making, shell: true, windowsHide: true, encoding: "utf8" });
+    if (status !== 0) throw new Error(`npm couldn't fetch Codex: ${stderr}`);
+  };
+  fs.rmSync(making, { recursive: true, force: true });
+  fs.mkdirSync(making, { recursive: true });
+  fs.writeFileSync(path.join(making, "package.json"), JSON.stringify({ private: true, dependencies: { "@openai/codex": versions.codex, "node-pty": versions["node-pty"], "@xterm/headless": versions["@xterm/headless"] } }));
   console.log(`Fetching Codex ${versions.codex} into ${folder}, once…`);
-  const { status, stderr } = spawnSync("npm install --ignore-scripts --no-audit --no-fund --no-package-lock", { cwd: folder, shell: true, windowsHide: true, encoding: "utf8" });
-  if (status !== 0) throw new Error(`npm couldn't fetch Codex: ${stderr}`);
-  if (process.platform === "darwin") for (const file of fs.globSync("node_modules/node-pty/prebuilds/*/spawn-helper", { cwd: folder })) fs.chmodSync(path.join(folder, file), 0o755);
-  fs.writeFileSync(done, "");
+  npm("install --ignore-scripts --no-audit --no-fund --no-package-lock");
+  if (process.platform === "linux") npm("rebuild node-pty");
+  if (process.platform === "darwin") for (const file of fs.globSync("node_modules/node-pty/prebuilds/*/spawn-helper", { cwd: making })) fs.chmodSync(path.join(making, file), 0o755);
+  fs.writeFileSync(path.join(making, "fetched"), "");
+  // Another run may have fetched it meanwhile; without its mark, it is what one that was stopped left.
+  if (!isThere()) fs.rmSync(folder, { recursive: true, force: true });
+  try {
+    fs.renameSync(making, folder);
+  } catch (err) {
+    if (!isThere()) throw err;
+    fs.rmSync(making, { recursive: true, force: true });
+  }
   return folder;
 }
 
