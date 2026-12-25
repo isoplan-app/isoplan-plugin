@@ -1,90 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { addSetting, settingsAt, takeOutSetting } from "./toml-edit.js";
+import { after, before, FOOTER_VALUE as VALUE, TOML_FILES } from "./toml-files-fixture.js";
 
-const VALUE = '{ server = "isoplan", tool = "footer" }';
 const NAME = ["tui", "status_line_provider"];
 const add = (text: string) => addSetting(text, "tui", "status_line_provider", VALUE);
 const out = (text: string, isTableNew = false) => takeOutSetting(text, NAME, isTableNew ? { emptyTable: "tui" } : {});
 
-// Files as Codex, other tools and people leave them, with where the setting goes: each line that starts with + is what is added.
-const FILES: Record<string, string> = {
-  "what Codex writes itself": `model = "gpt-5.5"
-model_reasoning_effort = "high"
-
-[projects.'c:\\users\\sam\\shop']
-trust_level = "trusted"
-
-[tui]
-theme = "dracula"
-+status_line_provider = ${VALUE}
-
-[tui.model_availability_nux]
-"gpt-5.5" = 4
-
-[marketplaces.isoplan]
-last_updated = "2026-12-20T09:00:00Z"
-source_type = "git"
-source = "https://github.com/isoplan-app/isoplan-plugin.git"
-
-[plugins."isoplan@isoplan"]
-enabled = true
-
-[hooks.state."C:\\\\Users\\\\sam\\\\.codex\\\\hooks.json:stop:0:0"]
-trusted_hash = "sha256:adc3ebb585f761af401c34f203e44029ab99c94c84e96127adc08fb0a4149da7"
-`,
-  "only a table inside it": `[tui.keymap.global]
-open_editor = "ctrl-g" # mine
-+
-+[tui]
-+status_line_provider = ${VALUE}
-`,
-  "comments, in it and after it": `# my settings
-[tui] # how it looks
-# keep this one
-  notifications = [
-    "agent-turn-complete", # done
-    "approval-requested",
-  ] # both
-+  status_line_provider = ${VALUE}
-  # status_line_provider = "default"
-
-# servers
-[mcp_servers.docs]
-command = "npx"
-args = ["-y", "@acme/docs"]
-env = { TOKEN = "a # b", "x.y" = "1" }
-`,
-  "an empty one": `[tui]
-+status_line_provider = ${VALUE}
-[features]
-hooks = true
-`,
-  "a name in quotes": `[ "tui" ]
-animations = false
-+status_line_provider = ${VALUE}
-`,
-  "dots, above every table": `tui.theme = "x"
-tui.notifications = true
-+tui.status_line_provider = ${VALUE}
-model = "gpt-5.5"
-
-[features]
-`,
-  "long strings that look like it": `notes = """
-[tui]
-theme = "no"
-"""
-other = '''
-status_line_provider = "default"'''
-+
-+[tui]
-+status_line_provider = ${VALUE}
-`,
-};
-const before = (file: string) => file.replace(/^\+.*\n/gm, "");
-const after = (file: string) => file.replace(/^\+/gm, "");
-
-describe.each(Object.entries(FILES))("into %s", (_, file) => {
+describe.each(Object.entries(TOML_FILES))("into %s", (_, file) => {
   test.each([
     ["\\n", (text: string) => text],
     ["\\r\\n", (text: string) => text.replaceAll("\n", "\r\n")],

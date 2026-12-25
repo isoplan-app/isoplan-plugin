@@ -18,6 +18,7 @@ import { connectComputer, isoplanApp, type IsoplanApp } from "./isoplan-app.js";
 import { makeComputer, type Computer } from "./made-up-computer.js";
 import { startOffice, type Office, type OfficeOptions } from "./office.js";
 import { processesHere, stillRunning, withDescendants, type ProcessHere } from "./processes.js";
+import { holdRunnersPlace, stopInstalledApp } from "./runners-place.js";
 import { KEYS, openScreen, sleep, type Screen } from "./screen.js";
 import { startModel, type ScriptedModel, type Step } from "./scripted-model.js";
 
@@ -27,10 +28,16 @@ export { KEYS, sleep } from "./screen.js";
 export interface KitOptions extends CodexHomeOptions {
   /** Codex's windows share its background server, as they do for a person by default; without it each has its own. */
   background?: boolean;
+  /** What CODEX_HOME is called. */
+  codexFolder?: string;
   /** False: the computer is connected to no office. */
   office?: OfficeOptions | false;
+  /** False: the office is there, and the computer isn't connected to it yet. */
+  isConnected?: boolean;
   /** False: Isoplan's app doesn't run until the test starts it (`kit.app.start()`). */
   app?: boolean;
+  /** The plugin installs and starts Isoplan's app itself, as on a person's computer, instead of the kit. */
+  installs?: boolean;
 }
 
 export interface CodexKit {
@@ -47,17 +54,19 @@ export interface CodexKit {
 }
 
 export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[]> = {}): Promise<CodexKit> {
-  const computer = makeComputer();
+  const since = Date.now();
+  const computer = makeComputer(o);
   const model = await startModel(scripts);
   const office = await startOffice(o.office || {});
   const screens: Screen[] = [];
+  const letGo = o.installs ? () => stopInstalledApp(computer) : holdRunnersPlace(computer);
   let app: IsoplanApp | null = null;
 
   const processes = () => {
     const all = processesHere();
     // Codex's background server outlives the window that started it, and runs from a copy in this test's own Codex home.
     const background = all.filter(({ command }) => command.toLowerCase().includes(computer.codexHome.toLowerCase()));
-    return withDescendants([...screens, ...background].map(({ pid }) => pid), all);
+    return withDescendants([...screens, ...background].map(({ pid }) => pid), since, all);
   };
 
   onTestFinished(async () => {
@@ -67,6 +76,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
     for (const screen of screens) quit.push(await screen.quit());
     if (o.background) stopBackgroundServer(computer);
     await app?.stop();
+    await letGo();
     const left = await stillRunning(started, 10_000);
     await office.close();
     await model.close();
@@ -79,8 +89,9 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
   const { plugin } = await makeCodexHome(computer, model.url, o);
   if (o.background) prepareBackgroundServer(computer);
   app = isoplanApp(computer, plugin);
-  if (o.office !== false) connectComputer(computer, [office]);
-  if (o.office !== false && o.app !== false) await app.start();
+  const isConnected = o.office !== false && o.isConnected !== false;
+  if (isConnected) connectComputer(computer, [office]);
+  if (isConnected && o.app !== false && !o.installs) await app.start();
 
   return {
     computer,

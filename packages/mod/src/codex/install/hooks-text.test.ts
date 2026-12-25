@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { HOOK_ENTRIES, SERVER } from "../hook-tool/hook-entries.js";
+import { HOOKS_FILES as FILES } from "./hooks-files-fixture.js";
 import { isBare, ourPlaces, withOurHooks, withoutOurHooks } from "./hooks-text.js";
 
 type Group = { matcher?: string | null; hooks?: unknown[] };
@@ -8,61 +9,6 @@ const parsed = (text: string) => JSON.parse(text) as File;
 const EVENTS = Object.keys(HOOK_ENTRIES);
 const ours = (event: string) => ({ hooks: [HOOK_ENTRIES[event as keyof typeof HOOK_ENTRIES]] });
 const isOurs = (group: Group) => JSON.stringify(group).includes(`"server":"${SERVER}"`);
-
-// hooks.json as other tools, people and their editors leave it.
-const FILES: Record<string, string> = {
-  "two tools', by hand": `{
-  "description": "my hooks \\u2013 don't touch",
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "^Bash$",
-        "hooks": [
-          { "type": "command", "command": "python3 \\"$HOME/.codex/guard.py\\"", "timeout": 5e0, "statusMessage": "Guard" }
-        ]
-      },
-      { "hooks": [{ "type": "command", "command": "~/bin/log.sh", "async": true }] }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "afplay /System/Library/Sounds/Glass.aiff"
-          },
-          {
-            "type": "mcp_tool",
-            "server": "tracker",
-            "tool": "stopped",
-            "input": { "id": "\${session_id}" }
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "true" }] }]
-  }
-}
-`,
-  "four spaces, and no line end at the end": `{
-    "hooks": {
-        "SessionStart": [
-            {
-                "matcher": "startup|resume",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "node C:\\\\tools\\\\start.js"
-                    }
-                ]
-            }
-        ]
-    }
-}`,
-  tabs: `{\n\t"hooks": {\n\t\t"Stop": [\n\t\t\t{\n\t\t\t\t"hooks": [\n\t\t\t\t\t{\n\t\t\t\t\t\t"type": "command",\n\t\t\t\t\t\t"command": "x"\n\t\t\t\t\t}\n\t\t\t\t]\n\t\t\t}\n\t\t]\n\t}\n}\n`,
-  "one line, no spaces": `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"notify"}]}],"Notification":[]}}`,
-  "one line, with spaces": `{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo: a, b"}]}]}}\n`,
-  "no hooks yet": `{\n  "description": "nothing here"\n}\n`,
-};
 
 describe.each(Object.entries(FILES))("%s", (_, unix) => {
   describe.each([
