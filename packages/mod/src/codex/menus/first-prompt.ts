@@ -3,7 +3,7 @@
 //
 // - before a session's first prompt goes to the model, the handover that waits for them there, as a menu:
 //   Codex tells Isoplan nothing of such a session any sooner, but where its background server is asked
-//   (waiting-popup.ts). Closed, their prompt goes on as they typed it; taken, it goes on with the brief.
+//   (popup/waiting-popup.ts), and one answered there isn't asked again. Closed, their prompt goes on as they typed it; taken, it goes on with the brief.
 //   Where Codex shows no menus, a line says how to take it, and their prompt isn't held up.
 // - a handover of theirs that was rejected, as a line beside any prompt, once.
 
@@ -13,6 +13,7 @@ import type { CodexParts } from "../parts.js";
 import { commandIn, numberIn } from "../prompt/for-isoplan.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
 import { isFresh, type Thread } from "../thread/thread.js";
+import { notAsked } from "./already-asked.js";
 import { workAsForms } from "./as-forms.js";
 import { handoverMenu } from "./handover-menu.js";
 import { takeableHandovers } from "./offered.js";
@@ -37,7 +38,7 @@ export const firstPromptStep =
 async function offerHandover(parts: CodexParts, prompt: PersonsPrompt): Promise<Used | null> {
   const { codexFirstPromptWaitSeconds } = await parts.config();
   await noticesCame(prompt.thread, codexFirstPromptWaitSeconds * 1000, prompt.signal);
-  const [handover] = takeableHandovers(prompt.thread);
+  const [handover] = notAsked(prompt.thread, takeableHandovers(prompt.thread));
   if (!handover) return null;
   const menu = handoverMenu(parts, prompt.thread);
   const done = await workAsForms(menu, prompt);

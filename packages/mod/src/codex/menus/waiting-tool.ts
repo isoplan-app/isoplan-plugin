@@ -6,6 +6,7 @@
 import type { Tool } from "../mcp/tools.js";
 import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
+import { nowAsked } from "./already-asked.js";
 import { workAsForms } from "./as-forms.js";
 import { handoverMenu } from "./handover-menu.js";
 import { noticesCame } from "./notices-came.js";
@@ -30,9 +31,12 @@ export function waitingHandoverTool(parts: CodexParts, connect: (thread: Thread)
       connect(thread);
       await noticesCame(thread, (await parts.config()).noticesWaitSeconds * 1000, signal);
       // Its footer has been read meanwhile, or somebody typed.
-      if (thread.readAt !== null || !takeableHandovers(thread).length) return say();
+      const handovers = takeableHandovers(thread);
+      if (thread.readAt !== null || !handovers.length) return say();
       const menu = handoverMenu(parts, thread, { take: ({ code }) => void (answer.take = code) });
-      await workAsForms(menu, { text: "", thread, folder: thread.folder, signal, forms, typedBy: async () => "person" });
+      const done = await workAsForms(menu, { text: "", thread, folder: thread.folder, signal, forms, typedBy: async () => "person" });
+      // Called off, or not shown: their first prompt asks.
+      if (done !== "unseen" && !signal.aborted) nowAsked(thread, handovers);
       return say();
     },
   };

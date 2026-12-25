@@ -7,7 +7,7 @@ import { HANDOVER, picking, testSession } from "./session-fixture.js";
 import { waitingHandoverTool } from "./waiting-tool.js";
 
 async function called(picks: (string | null)[], { waits = true } = {}) {
-  const session = await testSession({ footer: false });
+  const session = await testSession({ footer: false, approvals: "on-request", arrows: () => ({ did: "closed" }) });
   const { thread } = session;
   if (waits) thread.shown.waiting = new Map([[HANDOVER.server, [HANDOVER]]]);
   const connected: string[] = [];
@@ -32,6 +32,16 @@ test("reminding and rejecting are done there, and Esc does nothing", async () =>
   const closed = await called([null]);
   expect(closed.answer).toEqual({});
   expect(closed.session.asked).toEqual([]);
+});
+
+test("what was closed there isn't asked again by the first prompt; another handover is", async () => {
+  const { session } = await called([null]);
+  expect(await session.type("Fix the login")).toBeNull();
+  expect(session.forms).toHaveLength(1);
+  const other = await called([null]);
+  other.session.thread.shown.waiting!.get(HANDOVER.server)!.push({ ...HANDOVER, id: "h2", code: "JKLM-NPQR" });
+  await other.session.type("Fix the login");
+  expect(other.session.forms).toHaveLength(2);
 });
 
 test("with nothing to take, no menu opens, and it never leads to a setting", async () => {
