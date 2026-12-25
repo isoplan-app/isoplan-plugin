@@ -1,0 +1,68 @@
+// `agent_event`: the tool each of Codex's hooks calls (hook-entries.ts), and through which all that
+// happens in a session reaches Isoplan. A prompt of the person's is offered to Isoplan's own steps first
+// (prompt/chain.ts); what goes on to the model, and everything else, is told to Isoplan's app.
+//
+// - It is the person's own prompt only when it was typed in the session's own thread. A prompt in a
+//   subagent's thread is its lead's model talking to it, and goes straight on.
+// - It never fails: Codex would show the person a failed hook, for each thing the agent does.
+// - A stopped call gets no answer (mcp/server.ts), but a prompt that had already reached the model is told
+//   to the app all the same.
+
+import type { AgentEvent } from "../../data-layer/agent-events/event.js";
+import type { AgentAnswer } from "../../pipe/pipe.js";
+import type { Tool, ToolCall } from "../mcp/tools.js";
+import { runSteps } from "../prompt/chain.js";
+import type { PromptStep, Used } from "../prompt/step.js";
+import type { Thread, Threads } from "../thread/thread.js";
+import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
+import { HOOK_TOOL } from "./hook-entries.js";
+import { readEvent } from "./read-event.js";
+
+export interface AgentEventToolOptions {
+  threads: Threads;
+  steps: readonly PromptStep[];
+  /** A hook of the thread's came, with the session it is of and, on some, the session's folder: its link is made if it has none (runner-link/link.ts). */
+  seen(thread: Thread): void;
+  tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
+  log(text: string): void;
+  now?: () => number;
+}
+
+/** The events whose `cwd` is the session's folder; a tool call's is the folder it runs in. */
+const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]);
+
+export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now }: AgentEventToolOptions): Tool {
+  async function answer(args: Record<string, unknown>, call: ToolCall): Promise<string> {
+    const event = readEvent(args, call.thread, now());
+    if (!event) return NOTHING;
+    const thread = threads.of(event.thread);
+    thread.session = event.session;
+    const isLeads = event.thread === event.session;
+    const { cwd } = event.data;
+    if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
+    seen(thread);
+    if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
+
+    // How the last thing went has been read by now.
+    thread.shown.said = null;
+    const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
+    if (used?.to === "person") return usedUp(used.say);
+    thread.isPrompted = true;
+    if (used) return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
+    return hookAnswer(event.event, await tell(thread, event));
+  }
+  return {
+    name: HOOK_TOOL,
+    title: "Isoplan",
+    description: "Called by Codex's own hooks, never by you.",
+    inputSchema: { type: "object", additionalProperties: true },
+    isCodexsOwn: true,
+    isReadOnly: true,
+    run: async (args, call) => ({
+      text: await answer(args, call).catch((err: unknown) => {
+        log(`a hook failed: ${String((err as Error)?.stack ?? err)}`);
+        return NOTHING;
+      }),
+    }),
+  };
+}

@@ -1,0 +1,25 @@
+// What a hook answers Codex, as the JSON Codex reads in the tool's text:
+//
+// - `additionalContext` goes to the model alone, with the prompt or the tool's result.
+// - `systemMessage` is a line for the person alone, under the hook's name.
+// - `decision: "block"` ends a prompt with no turn, showing the person its reason. On a Stop it is the
+//   other way round: the turn goes on, with the reason as what the model is told, and the person sees it too.
+
+import type { AgentEventName } from "../../data-layer/agent-events/event.js";
+import type { AgentAnswer } from "../../pipe/pipe.js";
+
+/** Nothing to say: what every hook answers when Isoplan can't be reached, or something went wrong. */
+export const NOTHING = "{}";
+
+/** The person's prompt is used up. */
+export const usedUp = (say: string): string => JSON.stringify({ decision: "block", reason: say });
+
+/** What Isoplan's app had to say back to `event`. */
+export function hookAnswer(event: AgentEventName, { context, notice, hold }: AgentAnswer): string {
+  if (event === "Stop" && hold) return JSON.stringify({ decision: "block", reason: hold, ...(notice && { systemMessage: notice }) });
+  return JSON.stringify({
+    ...(notice && { systemMessage: notice }),
+    // Codex has a place for it on these two.
+    ...(context && (event === "UserPromptSubmit" || event === "PostToolUse") && { hookSpecificOutput: { hookEventName: event, additionalContext: context } }),
+  });
+}
