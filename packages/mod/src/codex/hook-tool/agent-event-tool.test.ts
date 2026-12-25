@@ -58,7 +58,7 @@ test("a first prompt stopped with Esc while Isoplan has it is no turn for the ap
 
 test("a prompt that goes on with something for the model gives it to the model alone, and the line to the person alone", async () => {
   const { told, run } = hooks([() => ({ to: "model", context: "THE BRIEF", say: "Took Sam's handover." })]);
-  expect(await run("lead", prompt("$isoplan:take ABCD-EFGH"))).toEqual({ systemMessage: "Took Sam's handover.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "THE BRIEF" } });
+  expect(await run("lead", prompt("$isoplan:take ABCD-EFGH"))).toEqual({ systemMessage: "Isoplan · Took Sam's handover.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "THE BRIEF" } });
   expect(told).toEqual([]);
 });
 
@@ -75,9 +75,9 @@ test("a prompt used up while the agent works ends its turn, as Codex does then: 
   expect(told).toHaveLength(2);
 });
 
-test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it", async () => {
-  const { told, run, threads } = hooks([() => ({ to: "on", say: "Sam handed you work." })], () => ({ context: "Kim changed login.ts.", notice: "1 conflict" }));
-  expect(await run("lead", prompt("Fix the login"))).toEqual({ systemMessage: "Sam handed you work.\n1 conflict", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Kim changed login.ts." } });
+test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it, each line naming Isoplan once", async () => {
+  const { told, run, threads } = hooks([() => ({ to: "on", say: "Sam handed you work." })], () => ({ context: "Kim changed login.ts.", notice: "Isoplan will remind you." }));
+  expect(await run("lead", prompt("Fix the login"))).toEqual({ systemMessage: "Isoplan · Sam handed you work.\nIsoplan will remind you.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Kim changed login.ts." } });
   expect(told).toMatchObject([{ event: "UserPromptSubmit" }]);
   expect(threads.of("lead").isPrompted).toBe(true);
 });
@@ -88,7 +88,7 @@ test("a line a tool of the model's left for the person goes with that tool's own
   const of = (hook_event_name: string) => run("lead", { session_id: "lead", hook_event_name, cwd: "/repo" });
   // Codex shows no line with this one.
   expect(await of("PreToolUse")).toEqual({});
-  expect(await of("PostToolUse")).toEqual({ systemMessage: "Conflict resolved with Sam's agent · Login · low", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
+  expect(await of("PostToolUse")).toEqual({ systemMessage: "Isoplan · Conflict resolved with Sam's agent · Login · low", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
   expect(await of("PostToolUse")).not.toHaveProperty("systemMessage");
 });
 
@@ -104,7 +104,7 @@ test("the app's note goes to the model, its hold keeps the turn going, and neith
   const { run } = hooks([], ({ event }) => (event === "Stop" ? { hold: "Sam changed login.ts.", notice: "1 conflict" } : { context: "Sam changed login.ts." }));
   const of = (hook_event_name: string) => run("lead", { session_id: "lead", hook_event_name, cwd: "/repo" });
   expect(await of("PostToolUse")).toEqual({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
-  expect(await of("Stop")).toEqual({ decision: "block", reason: "Sam changed login.ts.", systemMessage: "1 conflict" });
+  expect(await of("Stop")).toEqual({ decision: "block", reason: "Sam changed login.ts.", systemMessage: "Isoplan · 1 conflict" });
   expect(await of("PreToolUse")).toEqual({});
 });
 

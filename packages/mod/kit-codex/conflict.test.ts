@@ -10,7 +10,7 @@ import type { Step } from "./scripted-model.js";
 import { shareRepo } from "./shared-repos.js";
 
 const NOTE = "Possible conflict: cart.ts was also edited 1m ago by Kim on branch kim-cart";
-const RESOLVED = "Conflict resolved with Kim's agent · Cart total · medium";
+const RESOLVED = "↳ Hook · Isoplan · Conflict resolved with Kim's agent · Cart total · medium";
 const EDIT = editStep("*** Update File: cart.ts\n@@\n-export const total = 1;\n+export const total = 2;");
 const FIT = editStep("*** Update File: cart.ts\n@@\n-export const total = 2;\n+export const total = 5; // both");
 const REPORT = isoplanToolStep("conflict_resolved", { title: "Cart total", severity: "medium", summary: "Kept both totals.", with: "Kim", file: "cart.ts" });

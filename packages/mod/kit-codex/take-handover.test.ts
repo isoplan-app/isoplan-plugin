@@ -12,7 +12,7 @@ import type { Step } from "./scripted-model.js";
 import { shareRepo } from "./shared-repos.js";
 
 const BRIEF = "Goal: the refund button. It is half built in refund.ts.";
-const TAKEN = /Took over Kim's handover · Refund button/;
+const TAKEN = /↳ Hook · Isoplan · Took over Kim's handover · Refund button/;
 /** In the footer. Until it is there, a number is the person's own prompt. */
 const OFFERED = /Handover from Kim[^]*1 Take it/;
 
