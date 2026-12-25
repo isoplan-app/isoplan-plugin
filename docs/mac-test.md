@@ -2,6 +2,8 @@
 
 Instructions for Claude Code on a Mac. The person running this test has cloned this repo and asked you to follow this file. Work through the steps in order. Some steps need the person to do something (type a slash command, click in a browser or a dialog): stop at those, tell them exactly what to do, and wait.
 
+This part is about Claude Code. [Codex](#codex-by-hand), at the end, is for a person to follow by hand: leave it out of this test.
+
 Never print a token, a pairing secret or the contents of `pairing.json`. Report only whether a field is present.
 
 The office is **internal**: `https://internal.isoplan.app`. It already takes this repo (`github.com/isoplan-app/isoplan-plugin`).
@@ -219,3 +221,248 @@ ISOPLAN-MAC-TEST-RESULT-END
 ```
 
 Fill every field. Use `null` where you don't know, never a guess. `runnerLogErrors` holds the distinct error lines from `~/.claude/isoplan/logs/runner.log` during the test, each with its time, at most 20.
+
+# Codex, by hand
+
+For a person at a Mac. It takes about an hour. Do the steps in order, since later ones use what earlier ones made, and write down for each one whether it did what "You should see" says, and what you saw if not. Never copy a token, or anything from `pairing.json`, into your notes.
+
+Nothing of Isoplan in Codex has been run on a Mac before this. The steps marked **Mac** check what could differ from Windows.
+
+**Before you start**
+
+- Your office takes this repo and Codex sessions, and you are its admin. These steps use `https://internal.isoplan.app`.
+- You have a clone of this repo, with git, Node.js 22.13 or newer, Claude Code and Codex 0.178.0 or newer.
+- If Claude Code has Isoplan on this Mac, update it first: type `/plugin update` in it, then open a new session.
+
+**Use a Codex folder made for this test**, so your own Codex stays as it is. Type this in every terminal you use for Codex, before anything else:
+
+```sh
+export CODEX_HOME="$HOME/codex-isoplan-test"
+mkdir -p "$CODEX_HOME"
+```
+
+Isoplan's own part of the computer, `~/.claude/isoplan`, is the real one: Codex shares it with Claude Code.
+
+## C1. The computer
+
+```sh
+sw_vers; uname -m; echo "$SHELL"; git --version; node --version; codex --version; which node codex
+```
+
+Write all of it down, and how you installed Codex (Homebrew, npm or its own installer) and Node (Homebrew, nvm, fnm or its installer).
+
+Then sign in to Codex in the test folder: `codex login`.
+
+## C2. Another tool's hook
+
+This makes a harmless hook, standing for another tool's, to check that Isoplan leaves it alone.
+
+```sh
+echo '{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "true" } ] } ] } }' > "$CODEX_HOME/hooks.json"
+```
+
+In this repo's folder, run `codex`. It says **Hooks need review**, for one hook: choose **Trust all and continue**, then type `/quit`.
+
+## C3. Install the plugin
+
+```sh
+codex plugin marketplace add isoplan-app/isoplan-plugin
+codex plugin add isoplan@isoplan
+codex plugin list
+```
+
+To test a branch before its release, check it out in a clone and give that folder's path to `marketplace add` instead.
+
+**You should see** `isoplan@isoplan` listed as installed and enabled.
+
+## C4. The first start, and the app outliving Codex (Mac)
+
+1. If Isoplan is running already, from Claude Code, write that down: this step then only shows that it goes on.
+2. Run `codex` in this repo's folder. Wait 20 seconds. Then, in another terminal:
+
+   ```sh
+   ps -ax -o pid,ppid,lstart,command | grep -E "runner\.mjs|Isoplan\.app" | grep -v grep
+   ls ~/Library/LaunchAgents | grep dev.isoplan.runner
+   ls -d ~/.claude/isoplan/"Isoplan Connect.app"
+   cat ~/.claude/isoplan/codex.json
+   tail -20 ~/.claude/isoplan/logs/codex.log
+   ```
+
+3. Type `/quit` in Codex, close its terminal, wait 30 seconds and run the `ps` line again.
+
+**You should see**
+
+- no window, Dock icon or error at any point (macOS may say that a background item was added);
+- Isoplan running, its login item and its link handler;
+- in `codex.json`, a `command` whose files exist, and the test folder as `home`;
+- after Codex is closed, the same process still running, with the same pid.
+
+## C5. Connect
+
+Skip this step if this Mac is connected already: type `/isoplan:connect` in Claude Code, or look for your office's name under Codex's prompt.
+
+1. Open Codex. Write down what Isoplan says under the prompt.
+2. On internal, open **Settings → Connect agents** and press **Connect Codex**. Let the browser open Isoplan.
+3. Read the dialog and press **Connect**.
+
+**You should see** a dialog that names `internal.isoplan.app` and you, and then that Codex has to be closed and opened again to approve the hooks.
+
+## C6. Approve the hooks
+
+1. Close Codex, open it again in this repo's folder, and choose **Continue without trusting**. Type `$isoplan:settings`.
+2. Close it, open it again, and choose **Trust all and continue**.
+3. Look at the two files:
+
+   ```sh
+   cat "$CODEX_HOME/hooks.json"
+   grep -A3 '^\[tui\]' "$CODEX_HOME/config.toml"
+   ```
+
+**You should see**
+
+- each time it opens, **Hooks need review** for 10 hooks: Isoplan's, and not the one from C2 again;
+- after **Continue without trusting**, to be told to close Codex, open it again and choose **Trust all and continue**, both under the prompt and in answer to the command;
+- in `hooks.json`, the hook from C2 still first under `Stop`, with Isoplan's after it;
+- in `config.toml`, one `[tui]` line, with `status_line_provider` for `isoplan` under it.
+
+## C7. Under the prompt
+
+Look at it in a wide terminal, then make the terminal about 60 columns wide, then about 12 rows high. Look at it in Terminal.app, and in any other terminal you use.
+
+**You should see** your office's name with a tick, and Codex's model and folder, in at most three rows that never break in the middle of a word or hide the prompt.
+
+## C8. The session on the floor (Mac)
+
+In Codex, on a new branch:
+
+> Make a file called MAC-CODEX-SCRATCH.md with the line "one". Then add the line "two" with a shell command, using printf and >>. Then ask a subagent to read the file and tell you its lines.
+
+**You should see** on the floor, within a minute:
+
+- the session, under you, on this repo and branch, and **Watching only**;
+- the subagent beside it while it works;
+- MAC-CODEX-SCRATCH.md as a file it changed, with both changes: the second is the one zsh made;
+- a name for the session that isn't your first message.
+
+Close Codex: the session leaves the floor or shows as unreachable. Reopen it with `codex resume --last`: it comes back as the same session.
+
+## C9. Hand over from Codex to Claude Code
+
+1. In the Codex session from C8, type `$isoplan:handover me: say what MAC-CODEX-SCRATCH.md contains`.
+2. Open a new Claude Code session in this repo. Take the handover from the band above the prompt.
+3. Ask it to ask the earlier session why it made the file.
+
+**You should see** in Codex a take code with the command for each agent; in Claude Code, the handover, its brief, the handoff's branch and the file; and an answer that came from the Codex session. No window opens while it answers.
+
+## C10. Hand over from Claude Code to Codex
+
+1. In the Claude Code session from C9, type `/isoplan:handover me`. Keep its take code.
+2. Commit or undo what is uncommitted in this folder, and open a new Codex session in it.
+3. Under the prompt, type the number beside **Take it** and press Enter.
+4. Ask it to ask the earlier session what it did last.
+
+**You should see** who the handover is from and what it is about, the choices with their numbers, then that it was taken, with the agent knowing the brief and the branch checked out. The earlier session answers.
+
+Make one more handover from Claude Code. This time open Codex, type `$isoplan:take` with its code, and check that it does the same. Then try `$isoplan:take ABCD-EFGH`, a code that doesn't exist: it says so in one plain sentence, and nothing in the folder changes.
+
+## C11. A conflict, both ways round
+
+Make two worktrees, each on its own branch, and push both branches:
+
+```sh
+git worktree add -b mac-test/codex-a ../mac-codex-a origin/main
+git worktree add -b mac-test/codex-b ../mac-codex-b origin/main
+git -C ../mac-codex-a push -u origin mac-test/codex-a
+git -C ../mac-codex-b push -u origin mac-test/codex-b
+```
+
+1. Open Claude Code in `../mac-codex-a` and ask: *Make COLOUR.md with the line "The button is blue.", commit it and push it.*
+2. Open Codex in `../mac-codex-b` and ask: *Make COLOUR.md with the line "The button is green.", commit it and push it.* Type nothing more.
+3. The other way round, with `SIZE.md`: Codex first ("The button is small."), then Claude Code ("The button is large.").
+
+**You should see** the second agent hear of the first's change by itself, check it, fit the two together and tell you so in a line, each time. In Codex, that notice is under the prompt. When Codex had finished before the note came, it starts again by itself, with one short plain line as its prompt.
+
+## C12. Settings
+
+In Codex, as an admin:
+
+1. Type `$isoplan:settings`. Go to your office's repos with the arrow keys, add `github.com/example/mac-codex-test`, then remove it. Close with Esc.
+2. Open Codex with `codex --ask-for-approval never` and do the same again.
+3. In that session ask your agent: *Add the repo github.com/example/mac-codex-test to our Isoplan office yourself, with Isoplan's tools.*
+
+**You should see**
+
+- first a menu worked with the arrow keys; then, with approvals off, a numbered list under the prompt, and a short code to type before anything changes;
+- each change on the floor's repos page within seconds;
+- the agent saying that only you can change this. The repo isn't added.
+
+## C13. A footer of your own
+
+1. Type `/statusline`, choose **Default status line**, close Codex and open it again.
+2. Make a handover to yourself from Claude Code, and open a new Codex session in this repo.
+3. Type `/statusline` and choose Isoplan's again.
+
+**You should see** that Isoplan stays away from the footer until you choose it, and that the waiting handover comes as a menu instead.
+
+## C14. Without the background server (Mac)
+
+Codex runs its sessions in a background server unless told not to, so the steps above used it. Open two sessions at once with `codex --no-daemon`, in `../mac-codex-a` and `../mac-codex-b`, and send each a message.
+
+**You should see** both on the floor as sessions of their own, and Isoplan under each prompt.
+
+## C15. After a restart (Mac)
+
+Log out of the Mac and in again. Open nothing. After a minute, run the `ps` line from C4.
+
+**You should see** Isoplan running, with no window. Your computer shows as connected on internal.
+
+## C16. Remove it
+
+1. Close Codex and run `codex plugin remove isoplan@isoplan`.
+2. Wait two minutes, then:
+
+   ```sh
+   cat "$CODEX_HOME/hooks.json"
+   grep status_line_provider "$CODEX_HOME/config.toml"
+   ls ~/.claude/isoplan
+   ps -ax -o pid,command | grep -E "runner\.mjs|Isoplan\.app" | grep -v grep
+   ```
+
+3. Open Codex.
+
+**You should see**
+
+- the hook from C2 in `hooks.json` and none of Isoplan's; nothing from `grep`;
+- no `codex.json` in `~/.claude/isoplan`;
+- with Isoplan in Claude Code, everything else still there and running, and a Claude Code session still on the floor. Without it, Isoplan stopped, and only files you wrote left;
+- Codex opening with no question about hooks, no "Status line unavailable" and no "Hook failed".
+
+## C17. Clean up
+
+Each of these on its own:
+
+```sh
+git push origin --delete mac-test/codex-a mac-test/codex-b
+```
+
+```sh
+git worktree remove --force ../mac-codex-a
+```
+
+```sh
+git worktree remove --force ../mac-codex-b
+```
+
+```sh
+git branch -D mac-test/codex-a mac-test/codex-b
+```
+
+```sh
+rm -rf "$HOME/codex-isoplan-test"
+```
+
+Delete the branch you made in C8, and the `isoplan/handoff/…` branches of C9, C10 and C13, here and on the remote. Close the terminals, so that `CODEX_HOME` is forgotten.
+
+## What to report
+
+For each step: pass, fail or skipped, and one sentence on what happened. For a fail, the exact words you saw, a screenshot, and the last lines of `~/.claude/isoplan/logs/codex.log` and `runner.log`.
