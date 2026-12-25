@@ -11,7 +11,8 @@ import { expect, test } from "vitest";
 import { CODEX_WORDS } from "../src/agent-words.js";
 import { adminOffice } from "./admin-office.js";
 import { getCodex } from "./get-codex.js";
-import { codexKit, isoplanToolStep, shellStep, subagentStep, waitForSubagentsStep, type CodexKit } from "./kit.js";
+import { codexKit, isoplanToolStep, shellStep, subagentStep, waitForSubagentsStep } from "./kit.js";
+import { queueScript, hex } from "./queue-script.js";
 import type { Step } from "./scripted-model.js";
 import { chooseByNumber, codeShown } from "./work-menus.js";
 
@@ -23,20 +24,6 @@ async function open(scripts: Record<string, Step[]> = {}) {
   const codex = await kit.open();
   return { kit, codex, office };
 }
-
-/** A program that sends Codex sessions prompts, as the agent would write it: each of its arguments is one, sent to the session it runs in. */
-function queueScript({ computer }: CodexKit): string {
-  const file = path.join(computer.root, "send.cjs");
-  fs.writeFileSync(
-    file,
-    `const { spawnSync } = require("node:child_process");
-const thread = process.env.CODEX_THREAD_ID;
-for (const message of process.argv.slice(2).map((m) => Buffer.from(m, "hex").toString())) console.log(message, spawnSync(${JSON.stringify(getCodex().codex)}, ["queue", "--thread", thread, "--message", message], { windowsHide: true, encoding: "utf8" }).status);
-`,
-  );
-  return file;
-}
-const hex = (text: string) => Buffer.from(text).toString("hex");
 
 /** Every file under `folder` with `text` in it. */
 const holding = (folder: string, text: string) =>
