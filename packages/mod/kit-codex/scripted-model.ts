@@ -53,6 +53,8 @@ export interface ScriptedModel {
   close(): Promise<void>;
 }
 
+/** Codex takes a title in this form alone, and otherwise goes on calling the session by its first prompt. */
+const TITLE = JSON.stringify({ title: "A session" });
 const isTitle = (input: Item[]) => /task title|concise, single-line/.test(JSON.stringify(input.slice(-1)));
 /** What the person asked, or an agent asked its subagent, which has a kind of item of its own. */
 const isAsked = ({ type, role }: Item) => !/_output$|_call$|^additional_tools$/.test(type ?? "") && role !== "assistant" && role !== "developer";
@@ -89,7 +91,7 @@ export async function startModel(scripts: Record<string, Step[]> = {}): Promise<
         ? { type: "custom_tool_call", id: `ct${n}`, call_id: `call_${n}`, name: "exec", input: step.js }
         : step && "call" in step
           ? { type: "function_call", id: `fc${n}`, call_id: `call_${n}`, ...step.call }
-          : { type: "message", id: `m${n}`, role: "assistant", content: [{ type: "output_text", text: step?.say ?? (forTitle ? "A session" : "Done.") }] };
+          : { type: "message", id: `m${n}`, role: "assistant", content: [{ type: "output_text", text: step?.say ?? (forTitle ? TITLE : "Done.") }] };
     const id = `r${n}`;
     const usage = { input_tokens: 1000, output_tokens: 20, total_tokens: 1020, input_tokens_details: null, output_tokens_details: null };
     response.writeHead(200, { "content-type": "text/event-stream" });
