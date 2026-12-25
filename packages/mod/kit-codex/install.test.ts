@@ -140,13 +140,14 @@ test("turned off and removed, its part goes by itself with others' as it was; ba
   expect(await again.quit()).toBe(true);
 
   runCodex(kit.computer, "plugin", "remove", "isoplan@isoplan");
-  await waitFor(() => ours(kit) === 0 && !fs.existsSync(path.join(claudeDir, "isoplan", "runner")), A_LOOK);
+  // What is left in the end is only which offices the person had it report to: its own script and records go last.
+  const left = () => fs.readdirSync(path.join(claudeDir, "isoplan"));
+  await expect.poll(left, { timeout: A_LOOK, interval: 200 }).toEqual(["config.json"]);
+  expect(ours(kit)).toBe(0);
   expect(JSON.parse(hooks(kit)!)).toEqual({ hooks: { Stop: [theirs] } });
   expect(config(kit)).not.toContain("status_line_provider");
   expect(config(kit)).toContain('# mine\n[mcp_servers.docs]\ncommand = "docs"');
   expect(fs.readdirSync(codexHome).filter((name) => name.includes("before-isoplan"))).toEqual([]);
-  // Only which offices the person had it report to.
-  expect(fs.readdirSync(path.join(claudeDir, "isoplan"))).toEqual(["config.json"]);
 
   runCodex(kit.computer, "plugin", "add", "isoplan@isoplan");
   const back = await kit.open();
