@@ -1,0 +1,63 @@
+// How the session stands with Isoplan, in the footer: what keeps Isoplan from it, with what to do about
+// that; else what each office says of it. The words are those of Claude Code's status line, said for
+// Codex (band/status-text.ts).
+
+import { CODEX_WORDS } from "../../agent-words.js";
+import { STARTING_TEXT } from "../../band/handover-rows.js";
+import { introduceText, officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
+import { notConnectedStatus } from "../../connect/not-connected.js";
+import type { Shown } from "../thread/shown.js";
+import type { Thread } from "../thread/thread.js";
+import { theirs, type Piece } from "./flow.js";
+import { fromText } from "./handover-line.js";
+import { takeableHandovers } from "./offered-handover.js";
+
+const must = (text: string): Piece => ({ text, isMust: true });
+
+/** What keeps Isoplan from this session, which is then all there is to say of it but what was just done; null when nothing does. */
+export function inTheWay(thread: Thread): Piece | null {
+  const { shown } = thread;
+  if (shown.codexTooOld !== null) return must(`Codex ${shown.codexTooOld} is too old for Isoplan: update Codex, then open it again`);
+  if (shown.isConnected === false) return must(notConnectedStatus(CODEX_WORDS));
+  switch (shown.app) {
+    case "elsewhere":
+      return must(OTHER_WINDOW_TEXT);
+    case "too-old":
+      return must(`Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}`);
+    case "down":
+      return must(runnerDownText(CODEX_WORDS, undefined));
+    case "held-off":
+    case "not-installed":
+      return must(runnerDownText(CODEX_WORDS, shown.app));
+  }
+  // The hooks are put in place once an office is connected, so before that there is nothing to approve.
+  return shown.isConnected ? hooksPiece(thread) : null;
+}
+
+function hooksPiece(thread: Thread): Piece | null {
+  switch (thread.shown.hooks) {
+    case "missing":
+    case "not-approved": {
+      const [handover] = takeableHandovers(thread);
+      return must(handover ? `${fromText(handover)}: to take it, ${CODEX_WORDS.approveHooks}` : `almost ready: ${CODEX_WORDS.approveHooks}`);
+    }
+    case "turned-off":
+      return must("doesn't get all of this session, as a hook of its own is off: turn it on in /hooks");
+    default:
+      return null;
+  }
+}
+
+/** The offices that wait for this computer to be paired, each with the link that does it. */
+export const pairingPieces = (shown: Shown): Piece[] => [...shown.offices.values()].filter((line) => line.state === "pairing" && shown.pairings.has(line.server)).map((line) => must(officeText(line, shown.pairings.get(line.server))!));
+
+/** What the other offices say of the session. One that doesn't take its repo says nothing. */
+export function officePieces(shown: Shown): Piece[] {
+  if (shown.app === "connecting") return [{ text: STARTING_TEXT }];
+  return [...shown.offices.values()].flatMap((line) => (line.state === "pairing" && shown.pairings.has(line.server) ? [] : (officeText(line, undefined) ?? []))).map((text) => ({ text: theirs(text, Infinity) }));
+}
+
+/** Said on this computer once, in the first session an office shows, until its person's next prompt. */
+export const introducePiece = (): Piece => ({ text: introduceText(CODEX_WORDS) });
+export const updatedPiece = (): Piece => ({ text: updatedText(CODEX_WORDS) });
+export const readyPiece = (): Piece => ({ text: "ready" });

@@ -2,17 +2,15 @@
 // person's own screen is shown what is theirs.
 
 import { expect, test } from "vitest";
-import type { CodexParts } from "../parts.js";
 import { SNAPSHOT_KEY } from "../thread/snapshot.js";
 import { createThreads } from "../thread/thread.js";
 import { drawFooter } from "./draw.js";
+import { wordsOf } from "./footer-fixture.js";
 import { footerResource } from "./footer.js";
 import { whyNotSendable } from "./sendable.js";
 import type { Element, UiTree } from "./ui-tree.js";
 
 const read = { [SNAPSHOT_KEY]: { thread: { id: "t1", workspace: { cwd: "/repo" }, model: { display_name: "GPT-6 Sol", reasoning_level: "medium" } } } };
-
-const words = (tree: UiTree): string => (tree === null ? "" : typeof tree === "string" ? tree : "children" in tree ? tree.children.map(words).join(" ") : "");
 
 test("a read with no session with it, which a model can make, is told nothing of the session's", () => {
   const drawn: string[] = [];
@@ -53,18 +51,18 @@ test("what Codex would refuse is told before it is sent", () => {
 
 test("the footer says how the session stands with its office, and what Codex's own would", () => {
   const threads = createThreads();
-  const footer = footerResource({ threads, draw: drawFooter({} as CodexParts), seen: () => {}, log: () => {} });
-  const drawn = () => words(JSON.parse(footer.read(read) as string) as UiTree);
-  expect(drawn()).toBe("Isoplan starting… GPT-6 Sol medium repo");
+  const footer = footerResource({ threads, draw: drawFooter({ size: { rows: 2, columns: 48 }, folderInGit: () => null }), seen: () => {}, log: () => {} });
+  const drawn = () => wordsOf(JSON.parse(footer.read(read) as string) as UiTree);
+  expect(drawn()).toBe("Isoplan  starting…  GPT-6 Sol medium  /repo");
   const { shown } = threads.of("t1");
   shown.app = "up";
   shown.offices.set("https://a", { type: "status", server: "https://a", label: "Acme", state: "connected" });
-  expect(drawn()).toBe("Isoplan Acme ✓ GPT-6 Sol medium repo");
+  expect(drawn()).toBe("Isoplan  Acme ✓  GPT-6 Sol medium  /repo");
   // A subagent's own thread has no office status of its own.
   threads.of("t1").session = "lead";
   expect(drawn()).not.toContain("Acme");
   threads.of("t1").session = "t1";
   // In a repo no office takes, Isoplan shows nothing of itself.
   shown.offices.set("https://a", { type: "status", server: "https://a", label: "Acme", state: "not-wanted" });
-  expect(drawn()).toBe("GPT-6 Sol medium repo");
+  expect(drawn()).toBe("GPT-6 Sol medium  /repo");
 });

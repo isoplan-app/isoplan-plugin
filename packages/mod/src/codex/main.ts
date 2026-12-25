@@ -14,12 +14,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, officesOf } from "../data-layer/config.js";
 import { claudePaths } from "../data-layer/claude-paths.js";
+import { createGit } from "../data-layer/git.js";
 import { nodeIo } from "../data-layer/io.js";
 import { sessionLog } from "../data-layer/report-session.js";
+import { readCodexRecord } from "../runner/codex-record.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
 import { startRunner } from "../runner/start.js";
 import { drawFooter } from "./footer/draw.js";
 import { footerResource, footerTool } from "./footer/footer.js";
+import { createFolderInGit } from "./footer/git-folder.js";
+import { createHooksApproval } from "./footer/hooks-approval.js";
+import { createListHooks } from "./footer/list-hooks.js";
 import { agentEventTool } from "./hook-tool/agent-event-tool.js";
 import { connectCommand } from "./install/connect-command.js";
 import { installFromCodex, type Installed } from "./install/install.js";
@@ -97,11 +102,22 @@ const link = createLink({
 const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
 const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
 
+const checkMs = settings.codexHooksCheckSeconds * 1000;
+const hooks = createHooksApproval({
+  codexHome,
+  listHooks: createListHooks({ command: async () => (await readCodexRecord(claudeDir))?.command ?? null, codexHome, timeoutMs: checkMs, log }),
+  retryMs: checkMs,
+});
 const hookSeen = (thread: Thread) => {
-  // They run only once the person has let them.
-  if (installed.hooks !== "approved") found({ hooks: "approved" });
+  hooks.came(thread);
   link.connect(thread);
 };
+const footerSeen = (thread: Thread) => {
+  link.connect(thread);
+  void footerRead(thread);
+  void hooks.look(thread);
+};
+const draw = drawFooter({ size: { rows: settings.codexFooterRows, columns: settings.codexFooterColumns }, folderInGit: createFolderInGit(createGit({ ...io, run: null })) });
 const settingsMenu = openSettings(parts, "settings");
 const steps = [
   openListStep(parts),
@@ -122,7 +138,7 @@ const send = openStdio({
 const server = createMcpServer({
   version: plugin.version,
   tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool(parts))],
-  resources: [footerResource({ threads, draw: drawFooter(parts), seen: (thread) => (link.connect(thread), void footerRead(thread)), log })],
+  resources: [footerResource({ threads, draw, seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,
   onSession,

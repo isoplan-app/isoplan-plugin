@@ -1,0 +1,50 @@
+// The handovers in the footer: the one this session can take, with the number to type for each thing to
+// do with it, those that wait for a new session elsewhere, and those of the person's own that were rejected.
+
+import { REJECT_LABEL, REMIND_LATER_LABEL, SUMMARY_LABEL, TAKE_LABEL } from "../../band/handover-menu-text.js";
+import { bandRows, elsewhereText, rejectionWords, summaryLink, type WaitingHandover } from "../../band/handover-rows.js";
+import type { Shown } from "../thread/shown.js";
+import { waitingHandovers } from "../thread/shown.js";
+import { isFresh, type Thread } from "../thread/thread.js";
+import { theirs, together, type Piece } from "./flow.js";
+import { HANDOVER_NUMBERS, offeredHandover, takeableHandovers } from "./offered-handover.js";
+
+const NAME_COLUMNS = 24;
+const TITLE_COLUMNS = 40;
+
+const key = (number: number, label: string): Piece => ({ text: together(`${number} ${label}`), elements: [{ type: "text", props: { weight: "bold" }, children: [String(number)] }, together(` ${label}`)], isMust: true });
+export const fromText = (w: WaitingHandover) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
+const whatItIs = (w: WaitingHandover): Piece => ({ text: [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, TITLE_COLUMNS)].filter(Boolean).join(" · "), canBeCut: true });
+
+/** The handover this session can take. Without the numbers while typing one would do nothing. */
+export function takePieces(thread: Thread): Piece[] {
+  const offered = offeredHandover(thread);
+  const takeable = takeableHandovers(thread);
+  const handover = offered?.handover ?? takeable[0];
+  if (!handover) return [];
+  const keys = offered
+    ? [key(HANDOVER_NUMBERS.take, TAKE_LABEL), ...(offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : []), ...(offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : [])]
+    : [];
+  // Its page can take it too, in this session, so its link comes with the numbers.
+  const link = offered && summaryLink(handover, true);
+  return [
+    { text: `${fromText(handover)}${takeable.length > 1 ? ` · 1 of ${takeable.length}` : ""}`, isMust: true },
+    ...keys,
+    whatItIs(handover),
+    ...(link && /^https?:/.test(link) ? [{ text: together(SUMMARY_LABEL), elements: [{ type: "link" as const, props: { href: link }, children: [together(SUMMARY_LABEL)] }] }] : []),
+  ];
+}
+
+/** Those this session can't take: for each person and repo, where they can be. */
+export function elsewherePieces(thread: Thread): Piece[] {
+  const waiting = waitingHandovers(thread.shown);
+  return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] }).flatMap((row): Piece[] => {
+    if (row.kind !== "elsewhere") return [];
+    const untitled = { ...row, from: theirs(row.from, NAME_COLUMNS), repo: theirs(row.repo, TITLE_COLUMNS), title: undefined };
+    // The title goes before the end does, which says what to do.
+    return [{ text: elsewhereText({ ...untitled, ...(row.title && { title: theirs(row.title, TITLE_COLUMNS) }) }), shorter: elsewhereText(untitled), canBeCut: true }];
+  });
+}
+
+/** Each with what it says of whose it was, so the footer can mark the ones it showed. */
+export const rejectedPieces = (shown: Shown): (Piece & { rejection: Shown["rejected"][number] })[] => shown.rejected.map((rejection) => ({ text: theirs(rejectionWords(rejection), Infinity), canBeCut: true, rejection }));
