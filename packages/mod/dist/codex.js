@@ -14999,6 +14999,7 @@ const newThread = (id, known) => ({
 	snapshot: null,
 	readAt: null,
 	isPrompted: false,
+	promptAt: null,
 	owed: [],
 	toSay: [],
 	settingsKey: null,
@@ -16594,6 +16595,7 @@ function agentEventTool({ threads, steps, seen, tell: tellApp, log, now = Date.n
 			if (isLeads) turnSeen(thread, event);
 			return hookAnswer(event.event, await tell(thread, event));
 		}
+		thread.promptAt = event.at;
 		personHasRead(thread.shown);
 		const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
 		let by = null;
@@ -20983,7 +20985,8 @@ function createFooterReads({ askApp, everyMs, now = Date.now }) {
 			name: snapshot.name !== null && isForIsoplan(snapshot.name) ? null : snapshot.name,
 			contextWindow: snapshot.contextWindow,
 			used: snapshot.isUsed,
-			...snapshot.state && { ready: snapshot.state === "ready" }
+			...snapshot.state && { ready: snapshot.state === "ready" },
+			...thread.promptAt !== null && { promptAt: thread.promptAt }
 		};
 		const said = JSON.stringify(read);
 		const last = told.get(thread.id);

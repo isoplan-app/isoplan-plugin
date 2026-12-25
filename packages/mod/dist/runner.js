@@ -28873,6 +28873,7 @@ function parentOf(agent, transcript) {
 function createAgentSessions(source, io, loadConfig) {
 	const states = /* @__PURE__ */ new Map();
 	const footers = /* @__PURE__ */ new Map();
+	const prompts = /* @__PURE__ */ new Map();
 	const saved = savedStates(io.claudeDir, source, io.log);
 	const isWorkspace = createWorkspaceCheck(io);
 	const places = attributionCache();
@@ -28905,8 +28906,9 @@ function createAgentSessions(source, io, loadConfig) {
 			changed(event.session);
 			await saved.save(state);
 		},
-		async footer(session, { name, contextWindow, used, ready, at }) {
+		async footer(session, { name, contextWindow, used, ready, promptAt, at }) {
 			footers.set(session, Math.max(at, footers.get(session) ?? 0));
+			if (promptAt !== void 0) prompts.set(session, Math.max(promptAt, prompts.get(session) ?? 0));
 			const state = of(session, at);
 			const shown = () => JSON.stringify([
 				state.name,
@@ -28927,6 +28929,7 @@ function createAgentSessions(source, io, loadConfig) {
 			await saved.save(state);
 		},
 		footerAt: (session) => footers.get(session) ?? null,
+		promptAt: (session) => prompts.get(session) ?? null,
 		async read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null }) {
 			const none = (status = null) => ({
 				facts: null,
@@ -29410,12 +29413,13 @@ function createAgentSessionsHere(o) {
 				}
 			};
 		},
-		async footer({ session, name, contextWindow, used, ready, at }) {
+		async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
 			await sessions.footer(session, {
 				name,
 				contextWindow,
 				used,
 				ready,
+				promptAt,
 				at: Math.min(at, Date.now())
 			});
 			if (sessions.notes(session).waiting.length) notes.wake(session).catch((err) => log(`couldn't wake session ${session}: ${err.message}`));
@@ -30058,7 +30062,7 @@ const createCodexTakeDelivery = ({ sessions, config, queue, waitMs = 2e4, now = 
 		};
 		const hasBegun = () => {
 			const { ready, prompted } = sessions.state(session) ?? state;
-			return prompted || ready?.is === false && ready.at >= queuedAt;
+			return prompted || ready?.is === false && ready.at >= queuedAt || (sessions.promptAt(session) ?? 0) >= queuedAt;
 		};
 		for (; now() < askedAt + waitMs; await sleep(POLL_MS)) if (hasBegun()) return { taken: true };
 		return null;
@@ -42681,7 +42685,7 @@ const isStartSession = (m) => m.type === "start-session" && typeof m.session ===
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
 const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 const isAgentEvent = (m) => m.type === "agent-event" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread) && isAgentEventName(m.event) && typeof m.at === "number" && Number.isFinite(m.at) && !!m.data && typeof m.data === "object" && !Array.isArray(m.data);
-const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && (m.ready === void 0 || typeof m.ready === "boolean") && typeof m.at === "number" && Number.isFinite(m.at);
+const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && (m.ready === void 0 || typeof m.ready === "boolean") && (m.promptAt === void 0 || typeof m.promptAt === "number" && Number.isFinite(m.promptAt)) && typeof m.at === "number" && Number.isFinite(m.at);
 const isAgentNotes = (m) => m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
 const isAgentSession = (m) => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);
 const isWake = (m) => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
