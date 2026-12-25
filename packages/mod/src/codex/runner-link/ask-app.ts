@@ -3,7 +3,7 @@
 
 import { openPipe, writeLine, type PipeInfo } from "../../pipe/pipe.js";
 
-/** A message of any kind, without the version and token that go with every one. */
+/** A message of any kind, without the version, the token and the agent that go with every one. */
 export type ToApp = { type: string; [field: string]: unknown };
 
 /**
@@ -38,7 +38,7 @@ export const createAskApp =
     await new Promise<void>((resolve) => {
       if (socket.closed) return resolve();
       socket.on("close", () => resolve());
-      if (!socket.destroyed) writeLine(socket, { ...message, v: 1, token: info.token });
+      if (!socket.destroyed) writeLine(socket, { source: "codex", ...message, v: 1, token: info.token });
     });
     signal?.removeEventListener("abort", callOff);
     return answer ? { answer } : signal?.aborted ? "called-off" : "refused";

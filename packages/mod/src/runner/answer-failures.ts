@@ -19,4 +19,9 @@ const CODEX: Record<Exclude<FailureKind, "no-claude">, string> = {
   "no-codex": "Isoplan doesn't know yet where Codex is on that computer; its owner should open Codex there once",
 };
 
-export const failureText = (session: string, kind: FailureKind): string => ({ ...CLAUDE_CODE, ...CODEX, ...(namedSession(session)?.source === "codex" ? {} : CLAUDE_CODE) })[kind];
+const isCodexs = (session: string) => namedSession(session)?.source === "codex";
+
+export const failureText = (session: string, kind: FailureKind): string => ({ ...CLAUDE_CODE, ...CODEX, ...(isCodexs(session) ? {} : CLAUDE_CODE) })[kind];
+
+/** When it is Isoplan itself that failed. */
+export const brokenText = (session: string): string => (isCodexs(session) ? "something went wrong in Isoplan on that computer; its log there says why" : "the runner failed");

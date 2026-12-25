@@ -11,7 +11,7 @@ export const updatedText = (words: AgentWords) => `${words.reload} to update`;
 /** The runner can't be reached: it is being started, or, by why, it won't be. */
 export const runnerDownText = (words: AgentWords, held: "held-off" | "not-installed" | undefined) =>
   held === "held-off"
-    ? `this session isn't reaching the office: ${words.runner} is holding off for up to an hour (runner.log says why)`
+    ? `this session isn't reaching the office: ${words.runner} is holding off for up to an hour (${words.runnerLog} says why)`
     : held === "not-installed"
       ? `this session isn't reaching the office: ${words.runner} isn't installed; ${words.installRunner}`
       : `this session isn't reaching the office until ${words.runner} is back; starting it`;

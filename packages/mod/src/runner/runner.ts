@@ -54,7 +54,7 @@
 import { MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, PROTOCOL_VERSION, type HandoffMessage, type HandoffRepo, type RefusalMessage, type ReplyMessage, type RequestMessage, type TakenMessage } from "@isoplan/protocol";
 import type { ServerAsk } from "../data-layer/link.js";
 import type { TakeInSessionResult } from "./take-in-session.js";
-import { failureText } from "./answer-failures.js";
+import { brokenText, failureText } from "./answer-failures.js";
 import type { Answerer, Lead } from "./answerer.js";
 import { estimate, overCap, type Cap, type CapSettings, type Ledger } from "./caps.js";
 import { untrackedLine } from "../handoff/git.js";
@@ -426,7 +426,7 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
         .then(() => answer(request))
         .catch((err: unknown) => {
           log(`${id}: the runner failed: ${(err as Error)?.stack ?? String(err)}`);
-          return unavailable(id, "the runner failed");
+          return unavailable(id, brokenText(room));
         })
         .then((message) => deliver(id, message))
         .finally(() => {

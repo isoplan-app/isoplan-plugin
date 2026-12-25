@@ -15,6 +15,8 @@ export interface PairLinks {
   sent(session: string, line: DataLayerLine, send: Send): void;
   /** That report ended. */
   ended(session: string, send: Send): void;
+  /** The sessions that wait for the machine to be paired with `server`, which show the link. */
+  waitingFor(server: string): string[];
 }
 
 export function createPairLinks(now: () => number = Date.now): PairLinks {
@@ -41,5 +43,6 @@ export function createPairLinks(now: () => number = Date.now): PairLinks {
     ended(session, send) {
       if (sessions.get(session)?.send === send) sessions.delete(session);
     },
+    waitingFor: (server) => [...sessions].flatMap(([session, { states }]) => (states.get(server) === "pairing" ? [session] : [])),
   };
 }

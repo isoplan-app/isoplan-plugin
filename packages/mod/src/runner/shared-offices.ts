@@ -21,12 +21,14 @@ export interface SharedOfficesOptions {
   emitFor: (office: Office) => PairingOptions["emit"];
   /** Told the email of the person the office's pairing belongs to (PairingOptions onEmail). */
   onEmail: (server: string, email: string | undefined) => void;
+  /** The coding agent whose sessions show the office's link (PairingOptions shownIn); Claude Code when it isn't given. */
+  shownIn?: (server: string) => string;
   log: (text: string) => void;
   machine?: string;
 }
 
 /** The office's pairing and list, made with `config` the first time the office is asked for. */
-export function createSharedOffices({ claudeDir, account, emitFor, onEmail, log, machine = os.hostname() }: SharedOfficesOptions): (office: Office, config: Config) => Shared {
+export function createSharedOffices({ claudeDir, account, emitFor, onEmail, shownIn, log, machine = os.hostname() }: SharedOfficesOptions): (office: Office, config: Config) => Shared {
   const shared = new Map<string, Shared>();
   return (office, config) => {
     const { server } = office;
@@ -43,6 +45,7 @@ export function createSharedOffices({ claudeDir, account, emitFor, onEmail, log,
       allowPlainWs: config.allowPlainWs,
       legacy: !!office.legacy,
       onEmail: (email) => onEmail(server, email),
+      ...(shownIn && { shownIn: () => shownIn(server) }),
     });
     const approved = createApproved({ server, file: approvedPath(claudeDir, server), pairing, refreshMs: config.approvedRefreshMinutes * 60000, maxAgeMs: config.approvedMaxAgeMinutes * 60000, log });
     one = { pairing, approved };

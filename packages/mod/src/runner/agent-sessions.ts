@@ -113,7 +113,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           by: "hooks",
           appDir: o.appDir,
           env: connection(sessionId)?.env,
-          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source) },
+          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source), isOnScreen: () => sessions.footerAt(sessionId) !== null },
           // Its connection says that the agent has the plugin on.
           isOff: async () => false,
           emit(line) {

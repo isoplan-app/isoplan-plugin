@@ -162,6 +162,8 @@ export interface PairingOptions {
   retryMs?: number;
   /** Told the email of the pairing's person each time a renewal keeps one, or none when it goes; given, a token kept without one is renewed once in this process for it. */
   onEmail?: (email: string | undefined) => void;
+  /** The coding agent the link is shown in, for the page the browser ends on; Claude Code when it isn't given. */
+  shownIn?: () => string;
 }
 
 export type Refusal = "not-paired" | "pairing-ended" | "token-expired";
@@ -315,6 +317,7 @@ export function createPairing({
   isAlive = alive,
   retryMs = 200,
   onEmail,
+  shownIn = () => "Claude Code",
 }: PairingOptions): Pairing {
   let asked = false; // the server wants this machine paired
   let shown: string | null = null; // the link last shown
@@ -394,17 +397,18 @@ export function createPairing({
   // answered with a page saying whether pairing worked, and nothing here can throw.
   async function finish(code: string, verifier: string, response: http.ServerResponse): Promise<void> {
     let worked = false;
-    let text = "This machine couldn't be paired: the office server couldn't be reached. Click the link in Claude Code again in a moment.";
+    const agent = shownIn();
+    let text = `This machine couldn't be paired: the office server couldn't be reached. Click the link in ${agent} again in a moment.`;
     try {
       const answer = await post(httpUrl(server, "/pair/token"), { code, verifier });
       if (answer.status === 200 && typeof answer.body.credential === "string") {
         worked = await keep(answer.body.credential);
         text = worked
-          ? "This machine is paired with the office. You can close this tab; Claude Code reports to it within a few seconds."
-          : "The office paired this machine, but its credential couldn't be saved here. Claude Code shows a new link to try again.";
+          ? `This machine is paired with the office. You can close this tab; ${agent} reports to it within a few seconds.`
+          : `The office paired this machine, but its credential couldn't be saved here. ${agent} shows a new link to try again.`;
         emit({ type: "log", text: worked ? "this machine is paired with the office server" : "couldn't save this machine's credential; pairing again" });
       } else {
-        text = "This machine couldn't be paired: the link was used or has expired. Claude Code shows a new one.";
+        text = `This machine couldn't be paired: the link was used or has expired. ${agent} shows a new one.`;
         emit({ type: "log", text: `the office server didn't pair this machine (${answer.status}): ${String(answer.body.error ?? "")}` });
       }
     } catch (err) {

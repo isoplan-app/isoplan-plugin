@@ -83,6 +83,8 @@ export interface PipeAsk {
   v: 1;
   token: string;
   session: string;
+  /** The coding agent it comes from, for the words of an answer that says the session isn't here; absent for Claude Code. */
+  source?: Source;
   cwd: string;
   /** The office servers that gave the session its rights. */
   servers: string[];
@@ -209,6 +211,8 @@ export interface PipeTake {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   code: string;
 }
 
@@ -218,6 +222,8 @@ export interface PipeReject {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   id: string;
 }
 
@@ -227,6 +233,8 @@ export interface PipeRemindLater {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   ids: string[];
   until: number;
 }
