@@ -12,7 +12,8 @@ export interface ProcessHere {
 }
 
 const run = (file: string, args: string[]) => spawnSync(file, args, { windowsHide: true, encoding: "utf8", maxBuffer: 1 << 26 }).stdout;
-const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+// In UTF-8: the console's own set of characters has none for what another program's command may hold, such as an arrow, and gives a control character instead.
+const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`]);
 
 export function processesHere(): ProcessHere[] {
   if (process.platform !== "win32")
