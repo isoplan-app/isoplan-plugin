@@ -35,6 +35,10 @@ export interface CodexHomeOptions {
   tables?: string;
 }
 
+// Without the computer's temp folder: on Windows Codex lets its sandbox write to a folder by changing the
+// permissions of all that is in it, and that one is the person's own, with thousands of things in it.
+const SANDBOX = `\n[sandbox_workspace_write]\nexclude_tmpdir_env_var = true\n${process.platform === "win32" ? '\n[windows]\nsandbox = "unelevated"\n' : ""}`;
+
 const CODEX_MODEL = "gpt-6-sol";
 
 /** Makes the home; `modelUrl` is the stand-in model's. */
@@ -67,7 +71,7 @@ screen_reader_detection_done = true
 ${o.footer === false ? "" : `status_line_provider = { server = "${SERVER}", tool = "${FOOTER_TOOL}" }\n`}
 [projects.${quoted(process.platform === "win32" ? repo.toLowerCase() : repo)}]
 trust_level = "trusted"
-${process.platform === "win32" && o.sandbox && o.sandbox !== "danger-full-access" ? '\n[windows]\nsandbox = "unelevated"\n' : ""}${o.tables ?? ""}
+${o.sandbox && o.sandbox !== "danger-full-access" ? SANDBOX : ""}${o.tables ?? ""}
 `,
   );
   const { marketplace, plugin } = stagePlugin(computer);
