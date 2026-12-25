@@ -5,10 +5,12 @@
 // (src/connect) is copied beside it, reading the same defaults.
 //
 // Claude Code's plugin and Codex's update apart, so two versions can be on one computer, each copying
-// as its agent's sessions start. One runner serves both, so the copy is always the newest version's:
+// as its agent's sessions start. One runner serves both, so between the two the newest version's stays:
 //
-// - an older copy never replaces a newer one, whichever agent either came from;
-// - of two of the same version, Claude Code's stays. Their files should be the same, but a checkout
+// - an agent's copy always replaces its own, older or newer, so going back to an older version of the
+//   plugin puts that version's runner back;
+// - an older copy never replaces another agent's newer one;
+// - of two agents' of the same version, Claude Code's stays. Their files should be the same, but a checkout
 //   run in place, or git's line endings, can make them differ, and then a rule with one winner keeps
 //   the two from replacing each other, and restarting the runner, at every session;
 // - a copy whose version can't be read counts as the same version.
@@ -77,17 +79,17 @@ export async function runnerCopiedFrom(claudeDir: string): Promise<CopiedFrom | 
   }
 }
 
-/** Whether the runner in place came from a newer version of the plugin than `mine`. */
+/** Whether the runner in place is another agent's, from a newer version of the plugin than `mine`. */
 export async function isNewerInPlace(claudeDir: string, mine: PluginCopy): Promise<boolean> {
   const there = await runnerCopiedFrom(claudeDir);
-  return !!there && compareVersions(mine.version, there.version) < 0;
+  return !!there && there.agent !== mine.agent && compareVersions(mine.version, there.version) < 0;
 }
 
 /** Whether `mine` replaces the copy that came from `there` (the rules above). */
 export function replaces(mine: PluginCopy, there: CopiedFrom | null): boolean {
-  if (!there) return true;
+  if (!there || there.agent === mine.agent) return true;
   const order = compareVersions(mine.version, there.version);
-  return order > 0 || (order === 0 && (mine.agent === there.agent || mine.agent === "claude-code"));
+  return order > 0 || (order === 0 && mine.agent === "claude-code");
 }
 
 /**

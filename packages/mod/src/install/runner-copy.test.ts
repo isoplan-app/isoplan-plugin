@@ -4,7 +4,7 @@ import path from "node:path";
 import { build } from "rolldown";
 import { expect, test } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
-import { copiedFromPath, pluginCopy, runnerCopiedFrom, runnerScriptPath } from "./runner-copy.js";
+import { copiedFromPath, isNewerInPlace, pluginCopy, runnerCopiedFrom, runnerScriptPath } from "./runner-copy.js";
 import { computer } from "./two-agents-fixture.js";
 
 type Agent = "claude" | "codex";
@@ -45,6 +45,29 @@ test("a copy rebuilt under the same version replaces its own", async () => {
   c.codex.install("0.31.0", "// second build");
   await c.codex.start("0.31.0");
   expect(c.inPlace()).toBe("// second build");
+});
+
+test.each<Agent>(["claude", "codex"])("going back to an older version puts the older runner back, with %s alone", async (agent) => {
+  const c = computer();
+  c[agent].install("0.31.0");
+  await c[agent].start("0.31.0");
+  c[agent].install("0.30.0");
+  expect(await c[agent].start("0.30.0")).toBe("started");
+  const mine = await pluginCopy(agent === "claude" ? "claude-code" : "codex", (agent === "claude" ? c.claude : c.codex).root("0.30.0"));
+  expect(c.inPlace()).toBe(`// ${mine.agent} 0.30.0`);
+  expect(fs.readFileSync(path.join(c.isoplan, "wake.mjs"), "utf8")).toContain(`${mine.agent} 0.30.0`);
+  expect(await isNewerInPlace(c.claudeDir, mine)).toBe(false);
+});
+
+test("going back to an older version beside another agent's newer one leaves the newer one's", async () => {
+  const c = computer();
+  c.claude.install("0.31.0");
+  c.codex.install("0.31.0");
+  await c.codex.start("0.31.0");
+  c.claude.install("0.30.0");
+  await c.claude.start("0.30.0");
+  expect(c.inPlace()).toBe("// codex 0.31.0");
+  expect(await isNewerInPlace(c.claudeDir, await pluginCopy("claude-code", c.claude.root("0.30.0")))).toBe(true);
 });
 
 test("a runner put there by a version from before the record is replaced, whatever the record says", async () => {

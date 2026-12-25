@@ -72,6 +72,7 @@ export function computer() {
       },
       /** `claude plugin uninstall`: only its record changes. */
       uninstall: () => write(path.join(paths.plugins, "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "other@other": [{ scope: "user" }] } })),
+      root: claudeCopy,
       /** A session starts on that copy. */
       start: (version: string) => settled(startMachine({ place: paths, here: path.join(claudeCopy(version), "dist"), ...alone })),
     },

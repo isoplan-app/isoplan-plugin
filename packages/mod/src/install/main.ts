@@ -7,8 +7,8 @@
 // rooms, and as it starts reports every session written inside the lights-off window, so an install
 // that starts it fills the office back in; one already running reports those sessions already.
 // Before it starts the runner it installs the desktop app this plugin version names, which then is
-// the runner, with its icon in the tray or menu bar (app.ts), unless a newer copy of the plugin put
-// its runner in place (runner-copy.ts); without one, the runner runs on node.
+// the runner, with its icon in the tray or menu bar (app.ts), unless another agent's newer copy of the
+// plugin put its runner in place (runner-copy.ts); without one, the runner runs on node.
 //
 //   node dist/install.js [--uninstall]
 //

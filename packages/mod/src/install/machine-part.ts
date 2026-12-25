@@ -38,7 +38,7 @@ export interface MachineFiles {
 }
 
 /**
- * Copies the runner and wake.mjs into place, unless a newer copy of the plugin put them there
+ * Copies the runner and wake.mjs into place, unless another agent's newer copy of the plugin put them there
  * (runner-copy.ts), and records who installed them. Says what it changed.
  */
 export async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs = INSTALL_WAIT_MS }: MachineFiles): Promise<string[]> {

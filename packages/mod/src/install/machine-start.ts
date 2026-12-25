@@ -103,7 +103,7 @@ export interface OtherMachineStart extends OnThisComputer {
 /**
  * The machine's part of the start of an agent's plugin other than Claude Code's: the same as
  * startMachine, but for Claude Code's settings.json, which it never reads or writes. A copy older
- * than the one in place installs no files and no app, and starts the runner that is there. Nothing is
+ * than another agent's in place installs no files and no app, and starts the runner that is there. Nothing is
  * done, and `started` is null, once the agent no longer has the plugin.
  */
 export function startMachineFor(o: OtherMachineStart): MachineStarted {
