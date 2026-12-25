@@ -7,6 +7,7 @@
 
 import type { Forms } from "../mcp/forms.js";
 import type { Thread } from "../thread/thread.js";
+import type { TypedBy } from "./typed-by.js";
 
 export interface PersonsPrompt {
   /** What was typed. */
@@ -18,13 +19,15 @@ export interface PersonsPrompt {
   signal: AbortSignal;
   /** Menus worked with arrows, where Codex shows them. */
   forms: Forms;
+  /** Who sent it (typed-by.ts): the agent can send its own session a prompt, as a program in its shell. */
+  typedBy(): Promise<TypedBy>;
 }
 
 /**
  * What became of a prompt that was for Isoplan. `person`: it is used up: the model never sees it, and the
  * person is shown `say`. `model`: it goes on to the model, which is given `context` with it; the person is
- * shown `say`.
+ * shown `say`. `on`: it goes on as any other prompt, and the person is shown `say`.
  */
-export type Used = { to: "person"; say: string } | { to: "model"; context: string; say?: string };
+export type Used = { to: "person"; say: string } | { to: "model"; context: string; say?: string } | { to: "on"; say: string };
 
 export type PromptStep = (prompt: PersonsPrompt) => Promise<Used | null> | Used | null;

@@ -85,6 +85,14 @@ export interface Config {
   codexHooksCheckSeconds: number;
   /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
   codexToolAnswerMaxBytes: number;
+  /** The longest a menu of Isoplan's in Codex waits for an office or for Isoplan's app: to read the settings, and for a change. */
+  codexMenuWaitSeconds: number;
+  /** How long the code that confirms a settings change can be typed, where Codex shows Isoplan's menus as numbered lists. */
+  codexConfirmCodeSeconds: number;
+  /** How long a Codex session's first prompt is held, for a person with a footer of their own, until it is known whether a handover waits. */
+  codexFirstPromptWaitSeconds: number;
+  /** While one waits, how often Codex is asked whether such a person has opened a session that could take it. */
+  codexPopupLookSeconds: number;
 }
 
 export interface ConfigIo {

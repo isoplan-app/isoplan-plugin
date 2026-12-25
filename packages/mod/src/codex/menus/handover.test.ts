@@ -1,0 +1,79 @@
+// What the person does with a waiting handover beside taking it: `2` and `3`, and the menu that has them.
+
+import { expect, test } from "vitest";
+import { HANDOVER, numberOf, picking, testSession, type SessionOptions, type TestSession } from "./session-fixture.js";
+
+async function withHandover(options: SessionOptions = {}, handover = HANDOVER): Promise<TestSession> {
+  const session = await testSession(options);
+  session.thread.shown.waiting = new Map([[handover.server, [handover]]]);
+  return session;
+}
+
+const toApp = ({ asked }: TestSession, type: string) => asked.filter((message) => message.type === type);
+
+test("2 asks when, and hides the handover until then; 3 asks whether, and rejects it", async () => {
+  const session = await withHandover();
+  const at = Date.now();
+  await session.type("2");
+  await session.type(numberOf(session.thread, "15 min"));
+  expect(toApp(session, "remind-later")).toMatchObject([{ session: "lead", ids: ["h1"] }]);
+  expect(Number(toApp(session, "remind-later")[0]!.until) - at).toBeGreaterThanOrEqual(15 * 60_000);
+
+  await session.type("3");
+  expect(toApp(session, "reject")).toEqual([]);
+  const reject = session.thread.shown.list!.screen.items.find(({ label }) => /yes/i.test(label))!;
+  await session.type(numberOf(session.thread, reject.label));
+  expect(toApp(session, "reject")).toEqual([{ type: "reject", id: "h1", session: "lead" }]);
+});
+
+test("both work with the arrow keys too, in the one prompt, and Esc leaves the handover waiting", async () => {
+  const later = await withHandover({ approvals: "on-request", arrows: picking("15 min") });
+  expect(await later.type("2")).toMatchObject({ to: "person" });
+  expect(toApp(later, "remind-later")).toHaveLength(1);
+
+  const kept = await withHandover({ approvals: "on-request", arrows: picking(null) });
+  expect(await kept.type("3")).toEqual({ to: "person", say: "The handover still waits for you." });
+  expect(kept.asked).toEqual([]);
+});
+
+test("a number is the person's own prompt wherever the footer offered none", async () => {
+  const goesOn = async (change: (session: TestSession) => void, options: SessionOptions = {}) => {
+    const session = await withHandover(options);
+    change(session);
+    expect(await session.type("3")).toBeNull();
+    expect(session.asked).toEqual([]);
+  };
+  // Something was asked of the session: 3 may be the answer to its agent.
+  await goesOn(({ thread }) => (thread.isPrompted = true));
+  await goesOn(({ thread }) => (thread.shown.waiting = new Map([[HANDOVER.server, [{ ...HANDOVER, here: false }]]])));
+  await goesOn(({ thread }) => (thread.shown.app = "down"));
+  // An office that knows no rejecting.
+  await goesOn(({ thread }) => {
+    const { rejectable, ...older } = HANDOVER;
+    thread.shown.waiting = new Map([[HANDOVER.server, [older]]]);
+  });
+});
+
+test("the menu command has the handover first and the settings with it; without one it is the settings", async () => {
+  const session = await withHandover();
+  // Later in a session too, where no number alone is Isoplan's.
+  session.thread.isPrompted = true;
+  await session.type("$isoplan:menu");
+  const labels = session.thread.shown.list!.screen.items.map(({ label }) => label);
+  expect(labels).toEqual(expect.arrayContaining(["Settings"]));
+  await session.type(numberOf(session.thread, "Settings"));
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label).join()).toContain("Acme");
+
+  const without = await testSession();
+  await without.type("$isoplan:menu");
+  expect(without.thread.shown.list!.screen.title).toBe("Settings");
+});
+
+test("what the menu says beside its choices is above the prompt: the footer has room for the choices alone", async () => {
+  const session = await withHandover();
+  const used = await session.type("$isoplan:menu");
+  const { screen } = session.thread.shown.list!;
+  expect(screen).toMatchObject({ title: expect.stringContaining("Sam"), said: null, detail: [], link: null });
+  expect(screen.items[0]!.label).toMatch(/^Take it/);
+  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Take it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
+});

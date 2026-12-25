@@ -81,6 +81,6 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   const never = new AbortController().signal;
   /** A call of the model's, by the session's lead unless `more` says another. */
   const call = (more: Partial<ToolCall> = {}): ToolCall => ({ thread: THREAD, session: THREAD, callId: "call-1", signal: never, forms: { ask: async () => ({ did: "unseen" }) }, ...more });
-  const prompt = (text: string, signal = never): PersonsPrompt => ({ text, thread, folder: clone, signal, forms: { ask: async () => ({ did: "unseen" }) } });
+  const prompt = (text: string, signal = never): PersonsPrompt => ({ text, thread, folder: clone, signal, forms: { ask: async () => ({ did: "unseen" }) }, typedBy: async () => "person" });
   return { root, remote, clone, giver, office, app, told, parts, thread, handover, call, prompt, heard: () => office.heard.map((m) => m.type), branch: () => git(clone, "branch", "--show-current") };
 }

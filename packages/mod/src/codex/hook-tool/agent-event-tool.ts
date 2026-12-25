@@ -13,11 +13,13 @@ import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
+import { typedBy } from "../prompt/typed-by.js";
 import { personHasRead } from "../thread/shown.js";
 import { isFresh, type Thread, type Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
+import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
 
 export interface AgentEventToolOptions {
   threads: Threads;
@@ -53,13 +55,26 @@ export function agentEventTool({ threads, steps, seen, tell: tellApp, log, now =
     // Esc on a prompt that Isoplan has, in a session nothing was asked of yet: the app would take it for the end of a turn, and none began.
     if (event.event === "Interrupt" && isLeads && isFresh(thread)) return NOTHING;
     seen(thread);
-    if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
+    if (event.event !== "UserPromptSubmit" || !isLeads) {
+      if (isLeads) turnSeen(thread, event);
+      return hookAnswer(event.event, await tell(thread, event));
+    }
 
     personHasRead(thread.shown);
-    const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
-    if (used?.to === "person") return usedUp(used.say);
+    const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
+    let by: ReturnType<typeof typedBy> | null = null;
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: () => (by ??= typedBy(transcript, turn)) }, log);
+    if (used?.to === "person") {
+      const end = endOfTurn(thread, event);
+      if (!end) return usedUp(used.say);
+      await tell(thread, end);
+      return usedUp(`${used.say}\n${AGENT_STOPPED_TEXT}`);
+    }
     thread.isPrompted = true;
-    if (used) return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
+    turnSeen(thread, event);
+    // Shown with the prompt, before what the app says.
+    if (used?.to === "on") thread.toSay.push(used.say);
+    if (used?.to === "model") return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
     return hookAnswer(event.event, await tell(thread, event));
   }
   return {
