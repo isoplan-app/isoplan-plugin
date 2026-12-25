@@ -74,12 +74,14 @@ export async function checkConflict({ folder, file, branch, run, timeoutMs }: Co
 async function check(at: string, branch: string, run: RunGit, until: number, temp: string): Promise<ConflictChecked> {
   const hooks = path.join(temp, "no-hooks");
   await fs.mkdir(hooks);
-  // None of the repo's hooks run, and git starts no file watcher that would outlive the check.
+  // None of the repo's hooks run, and git starts no file watcher that would outlive the check. An index
+  // kept in two parts is written whole here: git puts the shared part in the repo's own .git, whichever
+  // index it is told to write.
   const gitAt = (cwd: string): Git => async (args, env) => {
     const left = until - Date.now();
     if (left <= 0) cantTell("the check took too long");
     // Git's own words in English, whatever the computer's language: an agent reads some of them.
-    const r = await run(["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", ...args], { cwd, env: { LC_ALL: "C", ...env }, timeoutMs: left });
+    const r = await run(["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", ...args], { cwd, env: { LC_ALL: "C", ...env }, timeoutMs: left });
     return r.timedOut ? cantTell("the check took too long") : r;
   };
 
@@ -146,8 +148,9 @@ async function nearestFolder(dir: string): Promise<string> {
 
 /**
  * Their branch's last pushed commit, fetched when it isn't here yet, and the name of the remote's
- * default branch. The fetch keeps to its objects: no remote-tracking branch moves, and FETCH_HEAD,
- * which a `git pull` elsewhere in the repo may be about to read, isn't written.
+ * default branch. The fetch keeps to its objects: no remote-tracking branch moves, the clone's record
+ * of that default branch isn't made or moved, and FETCH_HEAD, which a `git pull` elsewhere in the repo
+ * may be about to read, isn't written.
  */
 async function theirTip(git: Git, branch: string, commitOf: (rev: string) => Promise<string | null>): Promise<{ theirs: string; main: string | null }> {
   const ref = `refs/heads/${branch}`;
@@ -157,7 +160,7 @@ async function theirTip(git: Git, branch: string, commitOf: (rev: string) => Pro
   const main = lines.find(([target, name]) => name === "HEAD" && target!.startsWith("ref: refs/heads/"))?.[0]!.slice("ref: refs/heads/".length) ?? null;
   const theirs = lines.find(([, name]) => name === ref)?.[0] ?? cantTell(`the remote has no branch ${branch}: it may not be pushed yet`);
   if (await commitOf(theirs)) return { theirs, main };
-  const fetched = await git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--no-auto-maintenance", "origin", ref]);
+  const fetched = await git(["-c", "remote.origin.followRemoteHEAD=never", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--no-auto-maintenance", "origin", ref]);
   if (fetched.code !== 0) cantTell(`git couldn't fetch ${branch}: ${fetched.stderr.trim()}`);
   return (await commitOf(theirs)) ? { theirs, main } : cantTell(`${branch} moved while it was fetched`);
 }

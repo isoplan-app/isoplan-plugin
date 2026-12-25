@@ -54,7 +54,9 @@ function asItIs(dir: string): string[] {
   const common = path.resolve(dir, git(dir, "rev-parse", "--git-common-dir"));
   const filesIn = (folder: string) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
   const all = new Set([...filesIn(dir), ...filesIn(common)]);
-  return [...all].filter((f) => !f.startsWith(path.join(common, "objects") + path.sep)).sort().map((f) => `${f} ${fs.statSync(f).mtimeMs} ${createHash("sha256").update(fs.readFileSync(f)).digest("hex")}`);
+  // Git itself gives the shared part of an index in two parts a new time whenever it reads the index.
+  const timeOf = (f: string) => (path.basename(f).startsWith("sharedindex.") ? "" : fs.statSync(f).mtimeMs);
+  return [...all].filter((f) => !f.startsWith(path.join(common, "objects") + path.sep)).sort().map((f) => `${f} ${timeOf(f)} ${createHash("sha256").update(fs.readFileSync(f)).digest("hex")}`);
 }
 
 const realGit = createRunGit();
@@ -120,6 +122,33 @@ test("a conflict only in lines that were on the default branch before this side'
   // With uncommitted work in the same block, they can.
   write(s.mine, { "src/prices.txt": prices({ 2: "main", 10: "mine again" }) });
   expect(await check(s.mine)).toMatchObject({ result: "conflict", blocks: [expect.stringContaining("mine again")] });
+}, MS);
+
+test.each(["0", "2"])("a clone that doesn't know its remote's default branch still doesn't after a check (git protocol %s)", async (protocol) => {
+  const s = twoClones();
+  s.samPushes({ "src/prices.txt": prices({ 6: "sam" }) });
+  commit(s.mine, { "src/prices.txt": prices({ 6: "mine" }) });
+  git(s.mine, "config", "protocol.version", protocol);
+  git(s.mine, "remote", "set-head", "origin", "--delete");
+  // Set to be kept up, too: what the person asked of their own fetches isn't this one's.
+  for (const follow of [null, "always"]) {
+    if (follow) git(s.mine, "config", "remote.origin.followRemoteHEAD", follow);
+    s.samPushes({ "README.md": `sam ${follow}\n` });
+    expect(await check(s.mine)).toMatchObject({ result: "conflict" });
+  }
+}, MS);
+
+test("an index that git keeps in two parts gains no part in the repo's .git, in the main checkout or a worktree", async () => {
+  const s = twoClones();
+  s.samPushes({ "src/prices.txt": prices({ 6: "sam" }) });
+  git(s.mine, "config", "core.splitIndex", "true");
+  commit(s.mine, { "src/prices.txt": prices({ 6: "mine" }) });
+  write(s.mine, { "src/prices.txt": prices({ 6: "mine again" }) });
+  expect(await check(s.mine)).toMatchObject({ result: "conflict", blocks: [expect.stringContaining("mine again")] });
+  const beside = path.join(s.root, "beside");
+  git(s.mine, "worktree", "add", "-q", "-b", "feat/beside", beside);
+  write(beside, { "src/prices.txt": prices({ 6: "beside" }) });
+  expect(await check(beside)).toMatchObject({ result: "conflict", blocks: [expect.stringContaining("beside")] });
 }, MS);
 
 test("work that isn't committed counts, whether or not it is staged", async () => {
