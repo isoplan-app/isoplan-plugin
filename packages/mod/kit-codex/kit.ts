@@ -7,7 +7,8 @@
 //   await expect.poll(() => kit.office.agents().size).toBe(1);
 //
 // Nothing of the person's is used, and nothing is left: as the test ends every window is closed and the
-// folders removed, and a process still running then fails the test (and is stopped).
+// folders removed, and a process still running then fails the test (and is stopped). So does a hook of
+// Isoplan's that Codex showed the person as failed, whatever the test was about.
 
 import fs from "node:fs";
 import { onTestFinished } from "vitest";
@@ -61,6 +62,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
 
   onTestFinished(async () => {
     const started = processes();
+    const failed = screens.flatMap((screen) => /Hook failed[^]{0,300}/.exec(screen.text(true)) ?? []);
     const quit = [];
     for (const screen of screens) quit.push(await screen.quit());
     if (o.background) stopBackgroundServer(computer);
@@ -70,6 +72,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
     await model.close();
     await fs.promises.rm(computer.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     if (left.length) throw new Error(`still running after Codex was closed:\n${left.map((p) => `${p.pid} ${p.command}`).join("\n")}`);
+    if (failed.length) throw new Error(`Codex said a hook failed: ${failed[0]}`);
     if (quit.includes(false)) throw new Error("Codex didn't close when it was asked to");
   });
 

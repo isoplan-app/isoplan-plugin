@@ -2,7 +2,7 @@
 // what the office says of a conflict reaches the agent whose edit it is about.
 
 import { expect, test } from "vitest";
-import { codexKit, editStep, shellStep, sleep, subagentStep, waitForSubagentsStep, type CodexKit } from "./kit.js";
+import { codexKit, editStep, KEYS, shellStep, sleep, subagentStep, waitForSubagentsStep, type CodexKit } from "./kit.js";
 
 const EDIT = editStep("*** Update File: cart.ts\n@@\n-export const total = 1;\n+export const total = 2;");
 const NOTE = "Possible conflict: cart.ts was also edited 1m ago by Kim";
@@ -42,6 +42,31 @@ test("a conflict told as the agent is about to stop keeps it going, with one lin
   // Held once: with nothing more to say, it stops.
   await sleep(1500);
   expect(kit.model.requests).toHaveLength(4);
+});
+
+test("a turn the person stops is over for the office too, and a session started or opened again in the same window is one of its own", async () => {
+  const kit = await codexKit({}, { long: [{ say: "Never.", after: () => sleep(60_000) }] });
+  const codex = await kit.open();
+  const statuses = () => [...kit.office.agents().values()].map((agent) => agent.status);
+  await codex.type("RUN:long");
+  await expect.poll(statuses, { timeout: 30_000 }).toEqual(["working"]);
+  await codex.press(KEYS.esc);
+  await expect.poll(statuses, { timeout: 30_000 }).not.toContain("working");
+  await codex.type("/new");
+  await codex.until(/Where should the new conversation run/);
+  await codex.press(KEYS.enter);
+  await codex.until(/Isoplan\s+ready/);
+  await codex.type("hello");
+  await expect.poll(() => statuses().length, { timeout: 30_000 }).toBe(2);
+
+  expect(await codex.quit()).toBe(true);
+  const again = await kit.open({ args: ["resume", "--last"] });
+  await again.until(/hello/);
+  await again.type("hello again");
+  await again.until(/hello again[^]*Done\./);
+  await again.until(/Isoplan\s+Acme ✓/);
+  // The same session as before, not a third.
+  expect(statuses()).toHaveLength(2);
 });
 
 test("a subagent's edit is counted as its own, in its lead's session, and a note about it goes to it alone", async () => {

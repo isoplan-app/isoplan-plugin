@@ -92,14 +92,16 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
     press,
     typed,
     async type(prompt) {
+      const isTyped = () => typed().startsWith(prompt.trim().split("\n")[0]!.slice(0, 40));
       await press(prompt);
       // Enter that comes too soon after is taken for a pasted line break.
       await sleep(200);
+      for (const end = Date.now() + 5000; !isTyped(); await sleep(100)) if (Date.now() > end) throw new Error(`Codex didn't take what was typed:\n${brief()}`);
       // One isn't always enough: with Codex's list of skills open under it, the first only picks from
       // that, and Codex takes none until it has opened its session.
       for (let i = 0; i < 20; i++) {
         await press(KEYS.enter);
-        if (!typed().startsWith(prompt.split("\n")[0]!)) return;
+        if (!isTyped()) return;
         await sleep(300);
       }
       throw new Error(`Codex never took the prompt:\n${brief()}`);

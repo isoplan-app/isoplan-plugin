@@ -462,6 +462,7 @@ Needs Node 22.13+ and pnpm.
 pnpm install
 pnpm build        # protocol to dist/, plugin bundle to packages/mod/dist/
 pnpm test
+pnpm --filter @isoplan/mod test:codex   # the built plugin in a real Codex, fetched once into a cache folder
 pnpm isoplan-install / pnpm isoplan-uninstall
 ```
 
