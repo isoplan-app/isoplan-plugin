@@ -4,7 +4,7 @@
 // plugins, which it would look for updates of, and out of reach of Codex's remote control.
 
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
+import { onLines } from "../lines-of.js";
 import { isObject } from "../mcp/json-rpc.js";
 
 export interface ListHooksOptions {
@@ -41,7 +41,7 @@ function ask([program, ...args]: string[], codexHome: string, folder: string, ti
     child.on("exit", () => reject(new Error("it ended, or took too long")));
     // It may be gone before all is written, which its exit tells.
     child.stdin.on("error", () => {});
-    createInterface({ input: child.stdout }).on("line", (line) => {
+    onLines(child.stdout, (line) => {
       const { id, result, error } = parsed(line);
       if (error !== undefined) return reject(new Error(JSON.stringify(error)));
       if (id !== LIST) return;

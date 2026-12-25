@@ -37,6 +37,7 @@ import { openIsoplanMenu } from "./menus/isoplan-menu.js";
 import { offerRepoStep } from "./menus/offer-repo.js";
 import { checkRepos, openSettings } from "./menus/settings.js";
 import { waitingHandoverTool } from "./menus/waiting-tool.js";
+import { codexHomeOf } from "./codex-home.js";
 import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { runSteps } from "./prompt/chain.js";
@@ -59,7 +60,7 @@ import { createWindowOpen } from "./window/window-open.js";
 
 const plugin = readPluginFiles(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."));
 const { dir: claudeDir } = claudePaths(process.env, os.homedir());
-const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+const codexHome = codexHomeOf(process.env, os.homedir());
 const { say } = sessionLog(claudeDir, "codex");
 // Every session's server writes to it.
 const log = (text: string) => say(`[${process.pid}] ${text}`);

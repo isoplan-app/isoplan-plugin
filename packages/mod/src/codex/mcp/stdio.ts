@@ -6,6 +6,7 @@
 // stdin, which is when the session has ended.
 
 import type { Readable, Writable } from "node:stream";
+import { onLines } from "../lines-of.js";
 
 export interface StdioOptions {
   stdin?: Readable;
@@ -24,27 +25,17 @@ export function openStdio({ stdin = process.stdin, stdout = process.stdout, onMe
     isOpen = false;
     onEnd();
   };
-  let buffer = "";
-  stdin.setEncoding("utf8");
-  stdin.on("data", (piece: string) => {
-    buffer += piece;
-    let nl;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
-      if (!line) continue;
-      let message: unknown;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        log(`Codex sent a line that isn't JSON: ${line.length} characters`);
-        continue;
-      }
-      try {
-        onMessage(message);
-      } catch (err) {
-        log(`a message from Codex couldn't be taken: ${String((err as Error)?.stack ?? err)}`);
-      }
+  onLines(stdin, (line) => {
+    let message: unknown;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return log(`Codex sent a line that isn't JSON: ${line.length} characters`);
+    }
+    try {
+      onMessage(message);
+    } catch (err) {
+      log(`a message from Codex couldn't be taken: ${String((err as Error)?.stack ?? err)}`);
     }
   });
   stdin.on("end", end).on("close", end).on("error", end);
