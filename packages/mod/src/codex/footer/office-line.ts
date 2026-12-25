@@ -6,6 +6,7 @@ import { CODEX_WORDS } from "../../agent-words.js";
 import { STARTING_TEXT } from "../../band/handover-rows.js";
 import { introduceText, officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
 import { notConnectedStatus } from "../../connect/not-connected.js";
+import type { StatusLine } from "../../lines.js";
 import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
@@ -51,13 +52,21 @@ function hooksPiece(thread: Thread): Piece | null {
 /** The offices that wait for this computer to be paired, each with the link that does it. */
 export const pairingPieces = (shown: Shown): Piece[] => [...shown.offices.values()].filter((line) => line.state === "pairing" && shown.pairings.has(line.server)).map((line) => must(officeText(line, shown.pairings.get(line.server))!));
 
-/** What the other offices say of the session. One that doesn't take its repo says nothing. */
-export function officePieces(shown: Shown): Piece[] {
-  if (shown.app === "connecting") return [{ text: STARTING_TEXT }];
-  return [...shown.offices.values()].flatMap((line) => (line.state === "pairing" && shown.pairings.has(line.server) ? [] : (officeText(line, undefined) ?? []))).map((text) => ({ text: theirs(text, Infinity) }));
+// All is well: said only where there is nothing else to say.
+const IS_WELL = new Set<StatusLine["state"]>(["waiting", "connecting", "connected"]);
+
+/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing. */
+export function officePieces(shown: Shown, { alone }: { alone: boolean }): Piece[] {
+  if (shown.app === "connecting") return alone ? [{ text: STARTING_TEXT }] : [];
+  const offices = [...shown.offices.values()];
+  // The app says nothing of any office until the session's first prompt.
+  if (!offices.length) return alone ? [{ text: "ready" }] : [];
+  return offices
+    .filter((line) => !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
+    .flatMap((line) => officeText(line, undefined) ?? [])
+    .map((text) => ({ text: theirs(text, Infinity) }));
 }
 
 /** Said on this computer once, in the first session an office shows, until its person's next prompt. */
-export const introducePiece = (): Piece => ({ text: introduceText(CODEX_WORDS) });
+export const introducePiece = (): Piece => must(introduceText(CODEX_WORDS));
 export const updatedPiece = (): Piece => ({ text: updatedText(CODEX_WORDS) });
-export const readyPiece = (): Piece => ({ text: "ready" });

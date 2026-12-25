@@ -1,6 +1,7 @@
 // Asks Codex which hooks it has and which of them the person lets run, which it keeps by a hash only it
 // can make: `hooks/list` of a `codex app-server`, started for this one question and ended after it. It
-// opens no session, and takes about a tenth of a second.
+// opens no session, and takes about a tenth of a second. It is to do nothing else: without the person's
+// plugins, which it would look for updates of, and out of reach of Codex's remote control.
 
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -24,7 +25,7 @@ export const createListHooks =
     const [program, ...before] = (await command()) ?? [];
     if (!program) return null;
     try {
-      return await ask([program, ...before, "app-server"], codexHome, folder, timeoutMs);
+      return await ask([program, ...before, "-c", "features.plugins=false", "app-server"], codexHome, folder, timeoutMs);
     } catch (err) {
       log(`Codex couldn't be asked whether Isoplan's hooks may run: ${(err as Error).message}`);
       return null;
@@ -34,7 +35,7 @@ export const createListHooks =
 const LIST = 2;
 
 function ask([program, ...args]: string[], codexHome: string, folder: string, timeoutMs: number): Promise<Record<string, unknown>[]> {
-  const child = spawn(program!, args, { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome }, windowsHide: true, stdio: ["pipe", "pipe", "ignore"], timeout: timeoutMs });
+  const child = spawn(program!, args, { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome, CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1" }, windowsHide: true, stdio: ["pipe", "pipe", "ignore"], timeout: timeoutMs });
   const answered = new Promise<Record<string, unknown>[]>((resolve, reject) => {
     child.on("error", reject);
     child.on("exit", () => reject(new Error("it ended, or took too long")));

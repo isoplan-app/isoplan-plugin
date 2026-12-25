@@ -46,7 +46,7 @@ test("an office that waits for this computer to be paired comes first, with an a
 test("a waiting handover is offered with a number for each thing that can be done with it", () => {
   const offered = session(waiting(handover()));
   expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  Cart rounding · app  GPT-6 Sol medium  /work/app");
-  expect(isoplansWords(session(waiting(handover({ title: undefined, link: undefined, id: undefined }))))).toBe("Isoplan  Handover from Sam  1 Take it  app  Acme ✓");
+  expect(isoplansWords(session(waiting(handover({ title: undefined, link: undefined, id: undefined }))))).toBe("Isoplan  Handover from Sam  1 Take it  app");
   // An office from before rejecting: 3 is left out, and 2 stays 2.
   expect(isoplansWords(session(waiting(handover({ rejectable: undefined }), handover({ id: "h2", from: "Kim" }))))).toContain("Handover from Sam · 1 of 2  1 Take it  2 Remind me later  Cart rounding · app");
 });
@@ -59,7 +59,7 @@ test("no number is shown while typing one would do nothing, and none is offered 
     ["the app isn't there", session({ ...could, app: "connecting" }), /Handover from Sam/],
     ["one is being taken", session({ ...could, doing: "Taking Sam's handover…" }), /^Isoplan  Taking Sam's handover…$/],
     ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it$/],
-    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: start a new session in shop to take it  Acme ✓$/],
+    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: start a new session in shop to take it$/],
     ["a subagent's thread", Object.assign(session(could), { session: "lead" }), /^$/],
   ];
   for (const [why, thread, said] of cases) {
@@ -75,9 +75,11 @@ test("an open list has the footer to itself, a page at a time, and the code to c
   const list = { screen, page: 0, confirm: null };
   const all = { ...waiting(handover()), said: "Added." };
   expect(isoplansWords(session({ ...all, list }))).toBe("Isoplan  Add a repo to Acme  1. This repo (team/app)  6. Back  0. More (1/3)");
+  // What is typed goes to it, so it stays there whatever else is wrong.
+  expect(isoplansWords(session({ list, app: "down", hooks: "turned-off" }))).toBe(isoplansWords(session({ list })));
   // Counting on past the last page, it is the first again.
   expect(isoplansWords(session({ list: { ...list, page: 3 } }))).toBe(isoplansWords(session({ list })));
-  expect(isoplansWords(session({ list: { ...list, confirm: { question: "Add team/app to Acme?", code: "4831" } } }))).toBe("Isoplan  Type 4831 to confirm:  Add team/app to Acme?");
+  expect(isoplansWords(session({ list: { ...list, confirm: { question: "Add team/app to Acme?", code: "4831" } } }))).toBe("Isoplan  Type 4831 to confirm, or 0 to leave it:  Add team/app to Acme?");
   expect(isoplansWords(session({ list: { ...list, confirm: { question: "Add team/app to Acme?", code: "4831" } }, hooks: "not-approved" }))).not.toContain("4831");
 });
 
@@ -93,7 +95,7 @@ test("an address in a list is a link only where all of it is on the page", () =>
 test("a conflict says whose work, on what and how much, in words as well as in the severity's colour", () => {
   const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both roundings.", with: "Sam", file: "cart.ts" } as const;
   const thread = session({ conflict });
-  expect(isoplansWords(thread)).toBe("Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  Kept both roundings.  Acme ✓");
+  expect(isoplansWords(thread)).toBe("Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  Kept both roundings.");
   expect(marksOf(draw(thread)).colours).toContainEqual(["▮▮▯ medium", "#d97706"]);
   personHasRead(thread.shown);
   expect(isoplansWords(thread)).toBe("Isoplan  Acme ✓");
@@ -102,7 +104,7 @@ test("a conflict says whose work, on what and how much, in words as well as in t
 test("a rejection goes with the person's next prompt, but not before it was on the screen", () => {
   const thread = session({ rejected: [{ id: "h1", by: "Kim", repo: "app", reason: "Not mine" }] });
   personHasRead(thread.shown);
-  expect(isoplansWords(thread)).toBe('Isoplan  Kim rejected your handover in app: "Not mine"  Acme ✓');
+  expect(isoplansWords(thread)).toBe('Isoplan  Kim rejected your handover in app: "Not mine"');
   personHasRead(thread.shown);
   expect(isoplansWords(thread)).toBe("Isoplan  Acme ✓");
 });

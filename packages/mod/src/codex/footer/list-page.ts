@@ -10,7 +10,7 @@ import type { ShownList } from "../thread/shown.js";
 import { LABEL_COLUMNS, theirs, together, withLinks, type Piece, type Size } from "./flow.js";
 
 export function listPieces({ screen, page, confirm }: ShownList, { rows, columns }: Size): Piece[] {
-  if (confirm) return [{ text: `Type ${confirm.code} to confirm:`, isMust: true }, { text: theirs(confirm.question, Infinity), isMust: true }];
+  if (confirm) return [{ text: `Type ${confirm.code} to confirm, or 0 to leave it:`, isMust: true }, { text: theirs(confirm.question, Infinity), isMust: true }];
   const pages = numberedPages(screen, { rows, columns, taken: LABEL_COLUMNS });
   const addresses = addressesIn(screen);
   return pages[page % pages.length]!.parts.map((part) => pieceOf(part, addresses));

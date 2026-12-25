@@ -93,7 +93,7 @@ test("Codex is asked by its own JSON-RPC, and one that ends, says no or never an
     const said: string[] = [];
     return { said, list: createListHooks({ command: async () => [process.execPath, file], codexHome, timeoutMs: 1500, log: (text) => said.push(text) }) };
   };
-  const answers = stand(`console.log("not json"); if (m.id === 1) say({ id: 1, result: {} }); if (m.method === "hooks/list") say({ id: m.id, result: { data: [{ hooks: [{ key: process.argv[2] + process.env.CODEX_HOME + m.params.cwds[0] }] }] } });`);
+  const answers = stand(`console.log("not json"); if (m.id === 1) say({ id: 1, result: {} }); if (m.method === "hooks/list") say({ id: m.id, result: { data: [{ hooks: [{ key: process.argv.at(-1) + process.env.CODEX_HOME + m.params.cwds[0] }] }] } });`);
   expect(await answers.list("/repo")).toEqual([{ key: `app-server${codexHome}/repo` }]);
   for (const [body, why] of [
     [`say({ id: m.id, error: { message: "no such method" } })`, /no such method/],

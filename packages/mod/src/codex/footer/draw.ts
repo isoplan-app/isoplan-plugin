@@ -9,7 +9,7 @@ import { conflictPieces } from "./conflict-line.js";
 import { flow, theirs, type Piece, type Size } from "./flow.js";
 import { elsewherePieces, rejectedPieces, takePieces } from "./handover-line.js";
 import { listPieces } from "./list-page.js";
-import { introducePiece, inTheWay, officePieces, pairingPieces, readyPiece, updatedPiece } from "./office-line.js";
+import { introducePiece, inTheWay, officePieces, pairingPieces, updatedPiece } from "./office-line.js";
 import type { UiTree } from "./ui-tree.js";
 
 export interface DrawOptions {
@@ -23,13 +23,11 @@ export interface DrawOptions {
 function isoplanPieces(thread: Thread, size: Size): Piece[] {
   const { shown } = thread;
   if (shown.doing !== null) return [{ text: theirs(shown.doing, Infinity), isMust: true }];
+  // Open, it takes what is typed, so it is shown whatever else there is.
+  if (canPick(shown.list, thread)) return listPieces(shown.list, size);
   const said: Piece[] = shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }];
   const blocked = inTheWay(thread);
   if (blocked) return [...said, blocked];
-  // Its numbers and code come through the hooks too.
-  if (canPick(shown.list, thread)) return listPieces(shown.list, size);
-  const isUp = shown.app === "up";
-  const offices = officePieces(shown);
   const pieces = [
     ...said,
     ...pairingPieces(shown),
@@ -37,16 +35,16 @@ function isoplanPieces(thread: Thread, size: Size): Piece[] {
     ...(shown.conflict ? conflictPieces(shown.conflict) : []),
     ...rejectedPieces(shown),
     ...elsewherePieces(thread),
-    // The app says nothing of any office until the session's first prompt.
-    ...(isUp && !shown.offices.size ? [readyPiece()] : offices),
-    ...(isUp && shown.hasNewerPlugin && offices.length ? [updatedPiece()] : []),
   ];
-  // Said once, so whole; but never beside anything the person has to see to.
-  if (isUp && shown.isFirst && offices.length && pieces.length === offices.length) pieces.push({ ...introducePiece(), isMust: true });
-  return pieces;
+  const offices = officePieces(shown, { alone: !pieces.length });
+  if (!pieces.length && !offices.length) return [];
+  const isUp = shown.app === "up";
+  // What to try is said on this computer once, so whole; but never beside anything the person has to see to.
+  return [...pieces, ...offices, ...(isUp && shown.hasNewerPlugin ? [updatedPiece()] : []), ...(isUp && shown.isFirst && !pieces.length ? [introducePiece()] : [])];
 }
 
-const canPick = (list: ShownList | null, { shown }: Thread): list is ShownList => list !== null && shown.hooks === "approved";
+// It opened with what the person typed, so the hook that brings that runs, though another may be off.
+const canPick = (list: ShownList | null, { shown }: Thread): list is ShownList => list !== null && (shown.hooks === "approved" || shown.hooks === "turned-off");
 
 export const drawFooter =
   ({ size, folderInGit }: DrawOptions) =>
