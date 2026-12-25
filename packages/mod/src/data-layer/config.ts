@@ -76,7 +76,7 @@ export interface Config {
   codexFooterTellSeconds: number;
   /**
    * The room Isoplan's part of Codex's footer keeps to, for all but what the person must see whole: Codex
-   * gives a footer three rows at most and says nothing of the window's size, so this is for the narrowest
+   * gives a footer four rows at most and says nothing of the window's size, so this is for the narrowest
    * one it should read on, and leaves the last row to Codex's own items.
    */
   codexFooterRows: number;
