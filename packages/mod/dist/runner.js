@@ -18290,6 +18290,19 @@ ${branch}`, "a branch", repo.project)) repo.branches.push(branch);
 	return [...byRepo.values()];
 }
 //#endregion
+//#region src/handoff/index-copy.ts
+/** Copies the index `from` to `to`; false when it can't be, as where there is none yet. */
+async function copyIndex(from, to) {
+	try {
+		const written = Math.floor((await fs$1.stat(from)).mtimeMs / 1e3);
+		await fs$1.copyFile(from, to);
+		await fs$1.utimes(to, written, written);
+		return true;
+	} catch {
+		return false;
+	}
+}
+//#endregion
 //#region src/handoff/git.ts
 /** The handoff's branch. */
 const handoffBranch = (id) => `isoplan/handoff/${id}`;
@@ -18915,12 +18928,11 @@ async function commitIn(run, repo, id, index, timeoutMs, pushAnyway, scan) {
 		await lfs(pushAnyway);
 		return ready(pushAnyway);
 	}
-	const real = path.resolve(dir, await must([
+	const copied = await copyIndex(path.resolve(dir, await must([
 		"rev-parse",
 		"--git-path",
 		"index"
-	]));
-	const copied = await fs$1.copyFile(real, index).then(() => true, () => false);
+	])), index);
 	const withIndex = { GIT_INDEX_FILE: index };
 	if (!copied) await must(["read-tree", "HEAD"], "failed", withIndex);
 	await must([

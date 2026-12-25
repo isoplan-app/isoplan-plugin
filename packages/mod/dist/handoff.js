@@ -12294,6 +12294,19 @@ function killPid(pid, platform = process.platform, fallback = () => process.kill
 	}
 }
 //#endregion
+//#region src/handoff/index-copy.ts
+/** Copies the index `from` to `to`; false when it can't be, as where there is none yet. */
+async function copyIndex(from, to) {
+	try {
+		const written = Math.floor((await fs.stat(from)).mtimeMs / 1e3);
+		await fs.copyFile(from, to);
+		await fs.utimes(to, written, written);
+		return true;
+	} catch {
+		return false;
+	}
+}
+//#endregion
 //#region src/handoff/git.ts
 /** A new handoff id: short, and safe in a branch name. */
 const newHandoffId = () => randomBytes(5).toString("hex");
@@ -12921,12 +12934,11 @@ async function commitIn(run, repo, id, index, timeoutMs, pushAnyway, scan) {
 		await lfs(pushAnyway);
 		return ready(pushAnyway);
 	}
-	const real = path.resolve(dir, await must([
+	const copied = await copyIndex(path.resolve(dir, await must([
 		"rev-parse",
 		"--git-path",
 		"index"
-	]));
-	const copied = await fs.copyFile(real, index).then(() => true, () => false);
+	])), index);
 	const withIndex = { GIT_INDEX_FILE: index };
 	if (!copied) await must(["read-tree", "HEAD"], "failed", withIndex);
 	await must([

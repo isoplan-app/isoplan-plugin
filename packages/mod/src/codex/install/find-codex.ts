@@ -14,16 +14,28 @@ const run = promisify(execFile);
 // On a busy computer PowerShell itself takes several seconds to start.
 const ASK_MS = 20000;
 
+const ask = async (file: string, args: string[]) => (await run(file, args, { windowsHide: true, timeout: ASK_MS })).stdout.trim();
+
+/**
+ * The program process `pid` runs, on a Mac; "" when that can't be told. `ps` says only what it was started
+ * as there: a full path when another program started it, and just "codex" when a person typed that in a
+ * terminal. `lsof` then lists the files it runs as code, as they lie in memory, the program itself first.
+ */
+export async function programOnMac(pid: number, asked: typeof ask = ask): Promise<string> {
+  const startedAs = await asked("/bin/ps", ["-o", "comm=", "-p", String(pid)]);
+  if (path.posix.isAbsolute(startedAs) || !startedAs) return startedAs;
+  return /^n(\/.*)$/m.exec(await asked("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn", "-w"]))?.[1] ?? "";
+}
+
 /** The program process `pid` runs, by its full path; null when that can't be told. */
 export async function programOf(pid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
-  const ask = async (file: string, args: string[]) => (await run(file, args, { windowsHide: true, timeout: ASK_MS })).stdout.trim();
   try {
     const program =
       platform === "win32"
         ? await ask(path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Process -Id ${pid}).Path`])
         : platform === "linux"
           ? await fs.readlink(`/proc/${pid}/exe`)
-          : await ask("/bin/ps", ["-o", "comm=", "-p", String(pid)]);
+          : await programOnMac(pid);
     return path.isAbsolute(program) && (await isThere(program)) ? program : null;
   } catch {
     return null;

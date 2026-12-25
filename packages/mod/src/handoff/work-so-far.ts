@@ -5,8 +5,8 @@
 // it looked up, under the lock another git command of the person's may want, and it leaves out a file
 // that was never added, which here can be the very file asked about.
 
-import fs from "node:fs/promises";
 import type { GitResult } from "./git.js";
+import { copyIndex } from "./index-copy.js";
 
 export type Git = (args: string[], env?: Record<string, string>) => Promise<GitResult>;
 
@@ -30,7 +30,7 @@ export async function workSoFar({ git, index, copy }: Checkout, file: string, th
   const head = await git(["rev-parse", "--verify", "-q", "HEAD"]);
   if (head.code !== 0) return { why: "the repo has no commit yet" };
   // A checkout with no index yet has nothing added: its last commit's files are what it holds.
-  if (!(await fs.copyFile(index, copy).then(() => true, () => false)) && (await git(["read-tree", "HEAD"], env)).code !== 0) return { why: "git couldn't read the repo's index" };
+  if (!(await copyIndex(index, copy)) && (await git(["read-tree", "HEAD"], env)).code !== 0) return { why: "git couldn't read the repo's index" };
   const unmerged = await git(["ls-files", "--unmerged"], env);
   if (unmerged.code !== 0) return { why: "git couldn't read the repo's index" };
   if (unmerged.stdout) return { why: "a merge in this checkout still has conflicts to settle" };

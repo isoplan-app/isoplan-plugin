@@ -575,7 +575,7 @@ The desktop app reports its own errors, those its main process doesn't catch and
 |---|---|
 | `packages/mod/commands/` | The plugin's commands: `/isoplan:handover` and `/isoplan:take`, which run `dist/handoff.js`, `/isoplan:connect`, which runs `dist/connect.js`, `/isoplan:repos`, which runs `dist/repos.js`, and `/isoplan:review-expert-suggestion`, which runs `dist/review-expert-creation-suggestion.js`. |
 | `packages/mod/.codex-plugin/`, `packages/mod/codex/` | What Codex reads of the plugin: its manifest, the MCP server's entry and the commands. `codex/skills/` is built from `codex/skill-texts/`. |
-| `packages/mod/kit-codex/` | The tests that run the built plugin in a real Codex, with a folder and a model of their own. |
+| `packages/mod/kit-codex/` | The tests that run the built plugin in a real Codex, with a folder and a model of their own. `check-this-mac.sh` runs them on a Mac, with one line in Terminal ([docs/mac-test.md](docs/mac-test.md#codex-by-hand)). |
 | `packages/mod/` | The plugin, for Claude Code and Codex. Its bundle in `dist/` is committed, so the plugin runs from a checkout with no install step; rebuild it with every change to `src/`. |
 | `packages/protocol/` | The wire protocol, published to npm as [`@isoplan/protocol`](https://www.npmjs.com/package/@isoplan/protocol). |
 | `.claude-plugin/marketplace.json` | The marketplace listing. |

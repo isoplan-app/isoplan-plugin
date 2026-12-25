@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "vitest";
 import { tempRoot } from "../../data-layer/fixture.js";
 import { readCodexRecord } from "../../runner/codex-record.js";
 import { recordCodexFiles } from "./files-record.js";
-import { programOf, recordRunningCodex } from "./find-codex.js";
+import { programOf, programOnMac, recordRunningCodex } from "./find-codex.js";
 
 const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
 afterAll(() => void child.kill());
@@ -14,6 +14,24 @@ test("a process's program is found by its full path, and one that isn't running 
   expect(fs.realpathSync((await programOf(child.pid!))!).toLowerCase()).toBe(fs.realpathSync(process.execPath).toLowerCase());
   expect(await programOf(2 ** 22 + 2)).toBeNull();
 }, 60000);
+
+test("one a person started by its name alone, as in a terminal, is found by its full path too", async () => {
+  const named = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { argv0: "codex", stdio: "ignore", windowsHide: true });
+  try {
+    expect(fs.realpathSync((await programOf(named.pid!))!).toLowerCase()).toBe(fs.realpathSync(process.execPath).toLowerCase());
+  } finally {
+    named.kill();
+  }
+}, 60000);
+
+test("on a Mac the files a process runs are asked for only where ps doesn't give its path", async () => {
+  const asked: string[] = [];
+  const mac = (startedAs: string, files = "") => programOnMac(7, async (file) => (asked.push(file), file === "/bin/ps" ? startedAs : files));
+  expect(await mac("/opt/homebrew/lib/codex")).toBe("/opt/homebrew/lib/codex");
+  expect(asked).toEqual(["/bin/ps"]);
+  expect(await mac("codex", "p7\nftxt\nn/opt/homebrew/Caskroom/codex/0.180.0/codex-aarch64-apple-darwin\nftxt\nn/usr/lib/dyld\n")).toBe("/opt/homebrew/Caskroom/codex/0.180.0/codex-aarch64-apple-darwin");
+  expect(await mac("codex")).toBe("");
+});
 
 test("the running Codex is recorded for Isoplan's app, and looked for again only when it may be another", async () => {
   const claudeDir = tempRoot();

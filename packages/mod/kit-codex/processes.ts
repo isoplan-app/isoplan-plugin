@@ -18,13 +18,14 @@ export interface ProcessHere {
   started: number | null;
 }
 
-const run = (file: string, args: string[]) => spawnSync(file, args, { windowsHide: true, encoding: "utf8", maxBuffer: 1 << 26 }).stdout;
-// In UTF-8: the console's own set of characters has none for what another program's command may hold, such as an arrow, and gives a control character instead.
+const run = (file: string, args: string[], env = process.env) => spawnSync(file, args, { windowsHide: true, encoding: "utf8", maxBuffer: 1 << 26, env }).stdout;
+// In UTF-8: the console's own set of characters has none for what another program's command may hold, such as an arrow, and gives a control character instead. So does ps where no language is set.
+const UTF8 = { LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" };
 const powershell = (script: string) => run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`]);
 
 export function processesHere(): ProcessHere[] {
   if (process.platform !== "win32")
-    return run("ps", ["-axo", "pid=,ppid=,args="])
+    return run("ps", ["-axo", "pid=,ppid=,args="], { ...process.env, ...UTF8 })
       .split("\n")
       .flatMap((line) => {
         const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
@@ -33,6 +34,16 @@ export function processesHere(): ProcessHere[] {
   const all = JSON.parse(powershell("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,@{n='Started';e={if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }}} | ConvertTo-Json -Compress")) as { ProcessId: number; ParentProcessId: number; Name: string; CommandLine: string | null; Started: number | null }[];
   return all.map((p) => ({ pid: p.ProcessId, parent: p.ParentProcessId, command: p.CommandLine ?? p.Name, started: p.Started }));
 }
+
+/** A process the test started itself. */
+export interface Started {
+  pid: number;
+  /** A moment just after it started, in ms. */
+  startedBy: number;
+}
+
+/** Those of `mine` that run. Windows soon gives the number of one that ended to a new process, which with other tests at work is likely one of theirs. */
+export const thoseRunning = (mine: Started[], all: ProcessHere[]): Started[] => mine.filter(({ pid, startedBy }) => all.some((p) => p.pid === pid && (p.started === Infinity || (p.started !== null && p.started <= startedBy))));
 
 /** Those of `pids` that started since `since` (ms) and run, and everything they started. */
 export function withDescendants(pids: number[], since: number, all = processesHere()): ProcessHere[] {

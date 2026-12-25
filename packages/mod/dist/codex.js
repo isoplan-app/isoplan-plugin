@@ -13552,6 +13552,19 @@ function killPid(pid, platform = process.platform, fallback = () => process.kill
 	}
 }
 //#endregion
+//#region src/handoff/index-copy.ts
+/** Copies the index `from` to `to`; false when it can't be, as where there is none yet. */
+async function copyIndex(from, to) {
+	try {
+		const written = Math.floor((await fs$1.stat(from)).mtimeMs / 1e3);
+		await fs$1.copyFile(from, to);
+		await fs$1.utimes(to, written, written);
+		return true;
+	} catch {
+		return false;
+	}
+}
+//#endregion
 //#region src/handoff/git.ts
 /** A new handoff id: short, and safe in a branch name. */
 const newHandoffId = () => randomBytes(5).toString("hex");
@@ -14179,12 +14192,11 @@ async function commitIn(run, repo, id, index, timeoutMs, pushAnyway, scan) {
 		await lfs(pushAnyway);
 		return ready(pushAnyway);
 	}
-	const real = path.resolve(dir, await must([
+	const copied = await copyIndex(path.resolve(dir, await must([
 		"rev-parse",
 		"--git-path",
 		"index"
-	]));
-	const copied = await fs$1.copyFile(real, index).then(() => true, () => false);
+	])), index);
 	const withIndex = { GIT_INDEX_FILE: index };
 	if (!copied) await must(["read-tree", "HEAD"], "failed", withIndex);
 	await must([
@@ -16431,7 +16443,7 @@ const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folde
 	const [program, ...before] = await command() ?? [];
 	if (!program) return null;
 	try {
-		return await ask$1([
+		return await ask$2([
 			program,
 			...before,
 			"-c",
@@ -16444,7 +16456,7 @@ const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folde
 	}
 };
 const LIST = 2;
-function ask$1([program, ...args], codexHome, folder, timeoutMs) {
+function ask$2([program, ...args], codexHome, folder, timeoutMs) {
 	const child = spawn(program, args, {
 		cwd: codexHome,
 		env: {
@@ -17391,24 +17403,42 @@ const connectCommand = (parts, connect = connectFromCodex) => async ({ thread, s
 //#region src/codex/install/find-codex.ts
 const run = promisify(execFile);
 const ASK_MS = 2e4;
+const ask$1 = async (file, args) => (await run(file, args, {
+	windowsHide: true,
+	timeout: ASK_MS
+})).stdout.trim();
+/**
+* The program process `pid` runs, on a Mac; "" when that can't be told. `ps` says only what it was started
+* as there: a full path when another program started it, and just "codex" when a person typed that in a
+* terminal. `lsof` then lists the files it runs as code, as they lie in memory, the program itself first.
+*/
+async function programOnMac(pid, asked = ask$1) {
+	const startedAs = await asked("/bin/ps", [
+		"-o",
+		"comm=",
+		"-p",
+		String(pid)
+	]);
+	if (path.posix.isAbsolute(startedAs) || !startedAs) return startedAs;
+	return /^n(\/.*)$/m.exec(await asked("/usr/sbin/lsof", [
+		"-a",
+		"-p",
+		String(pid),
+		"-d",
+		"txt",
+		"-Fn",
+		"-w"
+	]))?.[1] ?? "";
+}
 /** The program process `pid` runs, by its full path; null when that can't be told. */
 async function programOf(pid, platform = process.platform) {
-	const ask = async (file, args) => (await run(file, args, {
-		windowsHide: true,
-		timeout: ASK_MS
-	})).stdout.trim();
 	try {
-		const program = platform === "win32" ? await ask(path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+		const program = platform === "win32" ? await ask$1(path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
 			"-NoProfile",
 			"-NonInteractive",
 			"-Command",
 			`[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Process -Id ${pid}).Path`
-		]) : platform === "linux" ? await fs$1.readlink(`/proc/${pid}/exe`) : await ask("/bin/ps", [
-			"-o",
-			"comm=",
-			"-p",
-			String(pid)
-		]);
+		]) : platform === "linux" ? await fs$1.readlink(`/proc/${pid}/exe`) : await programOnMac(pid);
 		return path.isAbsolute(program) && await isThere(program) ? program : null;
 	} catch {
 		return null;
@@ -21647,7 +21677,7 @@ async function workSoFar({ git, index, copy }, file, there) {
 		"HEAD"
 	]);
 	if (head.code !== 0) return { why: "the repo has no commit yet" };
-	if (!await fs$1.copyFile(index, copy).then(() => true, () => false) && (await git(["read-tree", "HEAD"], env)).code !== 0) return { why: "git couldn't read the repo's index" };
+	if (!await copyIndex(index, copy) && (await git(["read-tree", "HEAD"], env)).code !== 0) return { why: "git couldn't read the repo's index" };
 	const unmerged = await git(["ls-files", "--unmerged"], env);
 	if (unmerged.code !== 0) return { why: "git couldn't read the repo's index" };
 	if (unmerged.stdout) return { why: "a merge in this checkout still has conflicts to settle" };
