@@ -71,7 +71,7 @@ function textsOf({ title, said, detail, link, field }: MenuScreen): PagePart[] {
 }
 
 // Names and titles come from other people: no line break, control character or change of writing direction of theirs moves the list about.
-const oneLine = (text: string) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+export const oneLine = (text: string) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
 
 function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>): PagePart[][][] {
   const pagesSaying = (of: string) => {
