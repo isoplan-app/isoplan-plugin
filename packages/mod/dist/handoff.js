@@ -12021,6 +12021,7 @@ const CLAUDE_CODE_WORDS = {
 	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
 	reload: "type /reload-plugins",
 	runner: "Isoplan's runner",
+	runnerLog: "runner.log",
 	installRunner: "run the plugin's install script",
 	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
 	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
@@ -12050,6 +12051,7 @@ const WORDS = {
 		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
 		reload: "close Codex and open it again",
 		runner: "the Isoplan app",
+		runnerLog: "its log",
 		installRunner: "close Codex and open it again",
 		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
 		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
@@ -12067,10 +12069,12 @@ const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/connect/words.ts
 const either = (names) => names.join(" or ");
-/** The words for `agents`; Claude Code's when none is given. */
-function connectWords(agents) {
+/** The words for `agents`; Claude Code's when none is given. `ready`: those whose person has let Isoplan's hooks run already, as with a second office. */
+function connectWords(agents, ready = []) {
 	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const toApprove = agents.filter((agent) => !ready.includes(agent)).map(agentWords);
 	const names = words.map((w) => w.name);
+	const readyNames = names.filter((name) => !toApprove.some((w) => w.approveHooks && w.name === name));
 	const isOne = words.length === 1;
 	const all = names.join(" and ");
 	return {
@@ -12080,8 +12084,9 @@ function connectWords(agents) {
 		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
 		anyAgent: either(names),
 		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
-		report: `${all} ${isOne ? "reports" : "report"}`,
-		stillToDo: words.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+		ready: readyNames.join(" and "),
+		report: readyNames.length ? `${readyNames.join(" and ")} ${readyNames.length === 1 ? "reports" : "report"}` : "",
+		stillToDo: toApprove.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
 	};
 }
 /** The words of a computer with only Claude Code's plugin. */

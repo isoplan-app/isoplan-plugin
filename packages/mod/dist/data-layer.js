@@ -820,10 +820,24 @@ async function writeWhole(file, text) {
 	try {
 		await fs.writeFile(temp, text);
 		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
-		await fs.rename(temp, target);
+		await moveOver(temp, target);
 	} catch (err) {
 		await fs.rm(temp, { force: true }).catch(() => {});
 		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+async function moveOver(temp, target) {
+	for (let tries = 1;; tries++) try {
+		return await fs.rename(temp, target);
+	} catch (err) {
+		if (tries >= TRIES || !PASSING.includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
 //#endregion
@@ -910,11 +924,29 @@ async function hasWakeHooks({ claudeDir, settings }) {
 	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
 }
 //#endregion
-//#region src/install/toml-flag.ts
-/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
-function tomlFlag(text, wanted) {
+//#region src/install/toml-text.ts
+const BLANK = /(?:\s|#[^\n]*)*/y;
+const NAME = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
+const LONG_STRING = /"""(?:[^\\]|\\[^])*?"{3,5}(?!")|'''[^]*?'{3,5}(?!')/y;
+const STRING = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y;
+const DATE_AND_TIME = /\d{4}-\d\d-\d\d \d\d:[\d:.Z+-]+/y;
+const WORD = /[^\s,\]}#"'{[=]+/y;
+const REST_OF_LINE = /[ \t]*(?:#[^\n]*)?(?=\r?\n|$)/y;
+const ESCAPES = {
+	b: "\b",
+	t: "	",
+	n: "\n",
+	f: "\f",
+	r: "\r",
+	e: "\x1B",
+	"\"": "\"",
+	"\\": "\\"
+};
+const unescape = (text) => text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))/g, (as, u, U, x, c) => c === void 0 ? String.fromCodePoint(parseInt(u ?? U ?? x, 16)) : ESCAPES[c] ?? as);
+const unquote = (text) => text.startsWith("\"") ? unescape(text.slice(1, -1)) : text.startsWith("'") ? text.slice(1, -1) : text;
+/** The file's tables in their order, first what is above all of them. Throws where the text can't be read as TOML. */
+function readToml(text) {
 	let at = 0;
-	let found = null;
 	const eat = (pattern) => {
 		pattern.lastIndex = at;
 		const match = pattern.exec(text);
@@ -926,58 +958,127 @@ function tomlFlag(text, wanted) {
 		if (taken === null) throw new Error(`not TOML at ${at}`);
 		return taken;
 	};
-	const key = () => {
+	const name = () => {
 		const parts = [];
-		do {
-			const part = need(/[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y).trim();
-			parts.push(part.startsWith("\"") ? JSON.parse(part) : part.startsWith("'") ? part.slice(1, -1) : part);
-		} while (eat(/\./y));
+		do
+			parts.push(unquote(need(NAME).trim()));
+		while (eat(/\./y));
 		return parts;
 	};
-	const value = (path) => {
-		eat(/[ \t]*/y);
-		if (eat(/"""(?:[^\\]|\\[^])*?"""|'''[^]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y)) return;
-		if (eat(/\{/y)) while (eat(BLANK), !eat(/\}/y)) {
-			const name = key();
-			need(/=/y);
-			value(path && [...path, ...name]);
-			eat(BLANK);
-			eat(/,/y);
+	const key = () => {
+		const start = at;
+		const parts = name();
+		need(/=[ \t]*/y);
+		return {
+			name: parts,
+			start,
+			value: value()
+		};
+	};
+	const value = () => {
+		const start = at;
+		if (eat(LONG_STRING) !== null) return {
+			start,
+			end: at
+		};
+		const string = eat(STRING);
+		if (string !== null) return {
+			start,
+			end: at,
+			text: unquote(string)
+		};
+		if (eat(/\{/y)) {
+			const keys = [];
+			while (eat(BLANK), !eat(/\}/y)) {
+				keys.push(key());
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\})/y);
+			}
+			return {
+				start,
+				end: at,
+				keys
+			};
 		}
-		else if (eat(/\[/y)) while (eat(BLANK), !eat(/\]/y)) {
-			value(null);
-			eat(BLANK);
-			eat(/,/y);
+		if (eat(/\[/y)) {
+			while (eat(BLANK), !eat(/\]/y)) {
+				value();
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\])/y);
+			}
+			return {
+				start,
+				end: at
+			};
 		}
-		else {
-			const word = need(/[^\s,\]}#"'{[]+/y);
-			if (path?.length === wanted.length && path.every((part, i) => part === wanted[i])) found = word === "true" ? true : word === "false" ? false : null;
+		const word = eat(DATE_AND_TIME) ?? need(WORD);
+		return {
+			start,
+			end: at,
+			.../^(?:true|false)$/.test(word) && { isTrue: word === "true" }
+		};
+	};
+	eat(/\uFEFF/y);
+	let table = {
+		name: [],
+		isListed: false,
+		start: at,
+		end: at,
+		keys: []
+	};
+	const tables = [table];
+	while (eat(BLANK), at < text.length) {
+		const start = at;
+		if (eat(/\[/y)) {
+			const isListed = eat(/\[/y) !== null;
+			const parts = name();
+			need(isListed ? /\]\]/y : /\]/y);
+			tables.push(table = {
+				name: parts,
+				isListed,
+				start,
+				end: at,
+				keys: []
+			});
+		} else {
+			table.keys.push(key());
+			table.end = at;
+		}
+		need(REST_OF_LINE);
+	}
+	return tables;
+}
+/** Every setting, an inline table before what is in it. What is in a list of tables has no name of its own, and is left out. */
+function settingsIn(tables) {
+	const settings = [];
+	const add = (table, at, keys, within) => {
+		for (const key of keys) {
+			const name = [...at, ...key.name];
+			settings.push({
+				name,
+				key,
+				table,
+				within
+			});
+			if (key.value.keys) add(table, name, key.value.keys, [...within, key]);
 		}
 	};
+	const listed = tables.filter((t) => t.isListed).map((t) => t.name);
+	for (const table of tables) if (!listed.some((name) => isUnder(table.name, name))) add(table, table.name, table.keys, []);
+	return settings;
+}
+/** Whether `name` is `of` or something in it. */
+const isUnder = (name, of) => of.every((part, i) => name[i] === part);
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
 	try {
-		let table = [];
-		eat(/\uFEFF/y);
-		while (eat(BLANK), at < text.length) {
-			if (eat(/\[\[/y)) {
-				key();
-				need(/\]\]/y);
-				table = null;
-			} else if (eat(/\[/y)) {
-				table = key();
-				need(/\]/y);
-			} else {
-				const name = key();
-				need(/=/y);
-				value(table && [...table, ...name]);
-			}
-			eat(/[^\n]*/y);
-		}
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
 	} catch {
 		return null;
 	}
-	return found;
 }
-const BLANK = /(?:\s|#[^\n]*)*/y;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -1338,6 +1439,7 @@ const WORDS = {
 		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
 		reload: "type /reload-plugins",
 		runner: "Isoplan's runner",
+		runnerLog: "runner.log",
 		installRunner: "run the plugin's install script",
 		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
 		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
@@ -1365,6 +1467,7 @@ const WORDS = {
 		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
 		reload: "close Codex and open it again",
 		runner: "the Isoplan app",
+		runnerLog: "its log",
 		installRunner: "close Codex and open it again",
 		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
 		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
@@ -1945,6 +2048,7 @@ const RUNNER_FILES = [
 	"secret-patterns.json",
 	"personal-data-patterns.json",
 	"prompts/instructions.md",
+	"prompts/instructions-codex.md",
 	"prompts/question.md",
 	"prompts/brief.md",
 	"prompts/spin-off.md",
@@ -1986,6 +2090,7 @@ const RUNNER_FILES = [
 	"prompts/note-nothing-left.md",
 	"prompts/hand-over-tool.md",
 	"prompts/taken-by-key.md",
+	"prompts/taken-after-esc.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

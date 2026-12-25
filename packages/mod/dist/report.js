@@ -10976,6 +10976,7 @@ const CLAUDE_CODE_WORDS = {
 	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
 	reload: "type /reload-plugins",
 	runner: "Isoplan's runner",
+	runnerLog: "runner.log",
 	installRunner: "run the plugin's install script",
 	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
 	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",

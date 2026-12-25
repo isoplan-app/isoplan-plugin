@@ -82,7 +82,7 @@ const appliesTo = (install, project) => !project || !(install.scope === "project
 const nameOf$1 = (id) => id.slice(0, id.lastIndexOf("@"));
 /** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
 async function installs(plugins) {
-	const record = await readJson$1(path.join(plugins, "installed_plugins.json"));
+	const record = await readJson$2(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
 	if (record?.version !== 2 || !isObject(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
@@ -100,7 +100,7 @@ async function installs(plugins) {
 }
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
-	const value = (await readJson$1(file))?.enabledPlugins;
+	const value = (await readJson$2(file))?.enabledPlugins;
 	return isObject(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
@@ -135,7 +135,7 @@ async function enabledFor(place, id, project) {
 	return true;
 }
 async function isInPluginDirs(dirs, name) {
-	for (const dir of dirs) if ((await readJson$1(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
+	for (const dir of dirs) if ((await readJson$2(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
 	return false;
 }
 async function managedFiles(managed) {
@@ -159,7 +159,7 @@ async function gitRoot(dir) {
 	}
 }
 const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-async function readJson$1(file) {
+async function readJson$2(file) {
 	try {
 		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 		return isObject(value) ? value : null;
@@ -207,10 +207,24 @@ async function writeWhole(file, text) {
 	try {
 		await fs.writeFile(temp, text);
 		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
-		await fs.rename(temp, target);
+		await moveOver(temp, target);
 	} catch (err) {
 		await fs.rm(temp, { force: true }).catch(() => {});
 		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES$1 = 5;
+async function moveOver(temp, target) {
+	for (let tries = 1;; tries++) try {
+		return await fs.rename(temp, target);
+	} catch (err) {
+		if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
 //#endregion
@@ -264,11 +278,29 @@ async function takeOutWakeHooks({ claudeDir, settings }) {
 	return changes;
 }
 //#endregion
-//#region src/install/toml-flag.ts
-/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
-function tomlFlag(text, wanted) {
+//#region src/install/toml-text.ts
+const BLANK = /(?:\s|#[^\n]*)*/y;
+const NAME = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
+const LONG_STRING = /"""(?:[^\\]|\\[^])*?"{3,5}(?!")|'''[^]*?'{3,5}(?!')/y;
+const STRING = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y;
+const DATE_AND_TIME = /\d{4}-\d\d-\d\d \d\d:[\d:.Z+-]+/y;
+const WORD = /[^\s,\]}#"'{[=]+/y;
+const REST_OF_LINE = /[ \t]*(?:#[^\n]*)?(?=\r?\n|$)/y;
+const ESCAPES = {
+	b: "\b",
+	t: "	",
+	n: "\n",
+	f: "\f",
+	r: "\r",
+	e: "\x1B",
+	"\"": "\"",
+	"\\": "\\"
+};
+const unescape = (text) => text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))/g, (as, u, U, x, c) => c === void 0 ? String.fromCodePoint(parseInt(u ?? U ?? x, 16)) : ESCAPES[c] ?? as);
+const unquote = (text) => text.startsWith("\"") ? unescape(text.slice(1, -1)) : text.startsWith("'") ? text.slice(1, -1) : text;
+/** The file's tables in their order, first what is above all of them. Throws where the text can't be read as TOML. */
+function readToml(text) {
 	let at = 0;
-	let found = null;
 	const eat = (pattern) => {
 		pattern.lastIndex = at;
 		const match = pattern.exec(text);
@@ -280,58 +312,127 @@ function tomlFlag(text, wanted) {
 		if (taken === null) throw new Error(`not TOML at ${at}`);
 		return taken;
 	};
-	const key = () => {
+	const name = () => {
 		const parts = [];
-		do {
-			const part = need(/[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y).trim();
-			parts.push(part.startsWith("\"") ? JSON.parse(part) : part.startsWith("'") ? part.slice(1, -1) : part);
-		} while (eat(/\./y));
+		do
+			parts.push(unquote(need(NAME).trim()));
+		while (eat(/\./y));
 		return parts;
 	};
-	const value = (path) => {
-		eat(/[ \t]*/y);
-		if (eat(/"""(?:[^\\]|\\[^])*?"""|'''[^]*?'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y)) return;
-		if (eat(/\{/y)) while (eat(BLANK), !eat(/\}/y)) {
-			const name = key();
-			need(/=/y);
-			value(path && [...path, ...name]);
-			eat(BLANK);
-			eat(/,/y);
+	const key = () => {
+		const start = at;
+		const parts = name();
+		need(/=[ \t]*/y);
+		return {
+			name: parts,
+			start,
+			value: value()
+		};
+	};
+	const value = () => {
+		const start = at;
+		if (eat(LONG_STRING) !== null) return {
+			start,
+			end: at
+		};
+		const string = eat(STRING);
+		if (string !== null) return {
+			start,
+			end: at,
+			text: unquote(string)
+		};
+		if (eat(/\{/y)) {
+			const keys = [];
+			while (eat(BLANK), !eat(/\}/y)) {
+				keys.push(key());
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\})/y);
+			}
+			return {
+				start,
+				end: at,
+				keys
+			};
 		}
-		else if (eat(/\[/y)) while (eat(BLANK), !eat(/\]/y)) {
-			value(null);
-			eat(BLANK);
-			eat(/,/y);
+		if (eat(/\[/y)) {
+			while (eat(BLANK), !eat(/\]/y)) {
+				value();
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\])/y);
+			}
+			return {
+				start,
+				end: at
+			};
 		}
-		else {
-			const word = need(/[^\s,\]}#"'{[]+/y);
-			if (path?.length === wanted.length && path.every((part, i) => part === wanted[i])) found = word === "true" ? true : word === "false" ? false : null;
+		const word = eat(DATE_AND_TIME) ?? need(WORD);
+		return {
+			start,
+			end: at,
+			.../^(?:true|false)$/.test(word) && { isTrue: word === "true" }
+		};
+	};
+	eat(/\uFEFF/y);
+	let table = {
+		name: [],
+		isListed: false,
+		start: at,
+		end: at,
+		keys: []
+	};
+	const tables = [table];
+	while (eat(BLANK), at < text.length) {
+		const start = at;
+		if (eat(/\[/y)) {
+			const isListed = eat(/\[/y) !== null;
+			const parts = name();
+			need(isListed ? /\]\]/y : /\]/y);
+			tables.push(table = {
+				name: parts,
+				isListed,
+				start,
+				end: at,
+				keys: []
+			});
+		} else {
+			table.keys.push(key());
+			table.end = at;
+		}
+		need(REST_OF_LINE);
+	}
+	return tables;
+}
+/** Every setting, an inline table before what is in it. What is in a list of tables has no name of its own, and is left out. */
+function settingsIn(tables) {
+	const settings = [];
+	const add = (table, at, keys, within) => {
+		for (const key of keys) {
+			const name = [...at, ...key.name];
+			settings.push({
+				name,
+				key,
+				table,
+				within
+			});
+			if (key.value.keys) add(table, name, key.value.keys, [...within, key]);
 		}
 	};
+	const listed = tables.filter((t) => t.isListed).map((t) => t.name);
+	for (const table of tables) if (!listed.some((name) => isUnder(table.name, name))) add(table, table.name, table.keys, []);
+	return settings;
+}
+/** Whether `name` is `of` or something in it. */
+const isUnder = (name, of) => of.every((part, i) => name[i] === part);
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
 	try {
-		let table = [];
-		eat(/\uFEFF/y);
-		while (eat(BLANK), at < text.length) {
-			if (eat(/\[\[/y)) {
-				key();
-				need(/\]\]/y);
-				table = null;
-			} else if (eat(/\[/y)) {
-				table = key();
-				need(/\]/y);
-			} else {
-				const name = key();
-				need(/=/y);
-				value(table && [...table, ...name]);
-			}
-			eat(/[^\n]*/y);
-		}
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
 	} catch {
 		return null;
 	}
-	return found;
 }
-const BLANK = /(?:\s|#[^\n]*)*/y;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -428,94 +529,46 @@ async function agentsWithPluginOn(place) {
 	return SOURCES.filter((agent) => states[agent] === "enabled");
 }
 //#endregion
-//#region src/runner/claude-binary.ts
-const claudeBinaryPath = (claudeDir) => path.join(claudeDir, "isoplan", "claude-binary.json");
-//#endregion
-//#region src/install/claude-binary-record.ts
-const kept = (binary) => `kept ${binary}, which doesn't parse: it may have been edited by hand`;
-/** Whether the record is an install's own, for an uninstall to take out; `said` when it is kept because it doesn't parse. */
-async function ownBinaryRecord(claudeDir) {
-	const file = claudeBinaryPath(claudeDir);
-	const kind = await binaryRecord(file);
-	return {
-		file,
-		isOurs: kind === "auto",
-		said: kind === "broken" ? [kept(file)] : []
-	};
-}
-async function binaryRecord(file) {
-	let text;
+//#region src/install/change-file.ts
+const BUSY$2 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+/** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
+async function readPersonsFile(file) {
+	let bytes;
 	try {
-		text = await fs.readFile(file, "utf8");
-	} catch {
-		return "none";
+		bytes = await fs.readFile(file);
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
 	}
-	try {
-		const record = JSON.parse(text);
-		if (record?.auto === true) return "auto";
-		return typeof record?.path === "string" && record.path !== "" ? "hand" : "broken";
-	} catch {
-		return "broken";
+	const text = bytes.toString("utf8");
+	if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("it isn't written in UTF-8");
+	return text;
+}
+/**
+* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
+* changed it. With `backup`, that file then holds what this one held. When another program writes the
+* file meanwhile, `change` is asked again.
+*/
+async function changeFile(file, change, backup) {
+	for (let tries = 1;; tries++) try {
+		const was = await readPersonsFile(file);
+		const now = change(was);
+		if (now === was) return false;
+		if (backup && was !== null) await fs.copyFile(file, backup);
+		if (await readPersonsFile(file) !== was) throw new Error("another program keeps changing it");
+		if (now === null) await fs.rm(file, { force: true });
+		else await writeWhole(file, now);
+		return true;
+	} catch (err) {
+		if (!(BUSY$2.includes(err.code ?? "") || String(err.message).startsWith("another program")) || tries >= TRIES) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
-const WORDS = {
-	"claude-code": {
-		name: "Claude Code",
-		connectButton: "Connect Claude Code",
-		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
-		approveHooks: null,
-		connectCommand: "/isoplan:connect",
-		handoverCommand: "/isoplan:handover",
-		settingsCommand: "/isoplan:settings",
-		peopleCommand: "/isoplan:people",
-		reposCommand: "/isoplan:repos",
-		takeCommand: (code) => `/isoplan:take ${code}`,
-		menuPlace: "in the Isoplan band above the prompt",
-		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
-		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
-		reload: "type /reload-plugins",
-		runner: "Isoplan's runner",
-		installRunner: "run the plugin's install script",
-		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
-		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
-		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
-		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
-		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
-		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
-		ownNewSession: "a new Claude Code session of this same person's",
-		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
-		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
-	},
-	codex: {
-		name: "Codex",
-		connectButton: "Connect Codex",
-		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
-		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
-		connectCommand: "$isoplan:connect",
-		handoverCommand: "$isoplan:handover",
-		settingsCommand: "$isoplan:settings",
-		peopleCommand: "$isoplan:people",
-		reposCommand: "$isoplan:repos",
-		takeCommand: (code) => `$isoplan:take ${code}`,
-		menuPlace: "in Isoplan's footer under the prompt",
-		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
-		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
-		reload: "close Codex and open it again",
-		runner: "the Isoplan app",
-		installRunner: "close Codex and open it again",
-		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
-		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
-		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
-		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
-		receiverIsOffered: "a new session there also offers it beside the prompt",
-		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
-		ownNewSession: "a new session of this same person's",
-		askTool: "the Isoplan ask_earlier_session tool",
-		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
-	}
-};
-/** The words for a session of `source`. */
-const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/wake/lock.ts
 async function readText(file) {
@@ -722,6 +775,451 @@ async function holding(lock, change, waitMs) {
 		await releaseLock(lock, process.pid).catch(() => {});
 	}
 }
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
+async function recordCodexFiles(claudeDir, home, files) {
+	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
+	const now = files ? {
+		...others,
+		[home]: files
+	} : others;
+	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
+	else await fs.rm(codexFilesPath(claudeDir), { force: true });
+}
+//#endregion
+//#region src/install/toml-edit.ts
+/** The setting at `name` and what is in it, in every way it may be written; none when there is none, or can't be read. */
+function settingsAt(text, name) {
+	return settingsIn(readToml(text)).filter((setting) => isUnder(setting.name, name));
+}
+/** Where the line `at` is on ends, before its line end. */
+const endOfLine = (text, at) => {
+	const next = text.indexOf("\n", at);
+	if (next < 0) return text.length;
+	return text[next - 1] === "\r" && next > at ? next - 1 : next;
+};
+const startOfLine = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
+const cut = (text, start, end) => text.slice(0, start) + text.slice(end);
+/** Takes out the setting at `name`, however it is written; with `emptyTable`, also the heading of a table of that name that is left with nothing in it. */
+function takeOutSetting(text, name, { emptyTable } = {}) {
+	let edited = text;
+	for (;;) {
+		const tables = readToml(edited);
+		const setting = settingsIn(tables).filter((s) => isUnder(s.name, name) && !s.within.some((_, i) => isUnder(inlineName(s, i), name))).at(-1);
+		const heading = tables.filter((t) => t.name.length && !t.isListed && isUnder(t.name, name) && !t.keys.length).at(-1);
+		if (setting) edited = setting.within.length ? cutFromInline(edited, setting) : cutLine(edited, setting.key.start, setting.key.value.end);
+		else if (heading) edited = cutLine(edited, heading.start, heading.end);
+		else break;
+	}
+	if (emptyTable) {
+		const heading = readToml(edited).find((t) => t.name.length === 1 && t.name[0] === emptyTable && !t.isListed && !t.keys.length);
+		if (heading) edited = cutLine(edited, heading.start, heading.end, true);
+	}
+	checkOthers(text, edited, name);
+	return edited;
+}
+const inlineName = ({ table, within }, i) => [...table.name, ...within.slice(0, i + 1).flatMap((key) => key.name)];
+function cutLine(text, start, end, blankToo = false) {
+	const from = startOfLine(text, start);
+	const to = endOfLine(text, end);
+	if (!from) return cut(text, text.startsWith("﻿") ? 1 : 0, to + /^(?:\r?\n)?/.exec(text.slice(to))[0].length);
+	return cut(text, from - (blankToo ? /(?:\r?\n){1,2}$/ : /\r?\n$/).exec(text.slice(0, from))[0].length, to);
+}
+function cutFromInline(text, { key, within }) {
+	const inline = within.at(-1).value;
+	const keys = inline.keys;
+	const i = keys.indexOf(key);
+	if (keys.length === 1) return cut(text, inline.start + 1, inline.end - 1);
+	return i < keys.length - 1 ? cut(text, key.start, keys[i + 1].start) : cut(text, keys[i - 1].value.end, key.value.end);
+}
+/** Throws unless every setting that isn't in `name` is the same, with the same text, in both. */
+function checkOthers(before, after, name) {
+	const others = (text) => {
+		const tables = readToml(text);
+		const isOurs = (at) => isUnder(at, name) || isUnder(name, at);
+		const settings = settingsIn(tables).filter((s) => !isOurs(s.name)).map((s) => `${JSON.stringify(s.name)} = ${text.slice(s.key.value.start, s.key.value.end)}`);
+		const listed = tables.filter((t) => t.isListed).map((t) => `${JSON.stringify(t.name)}: ${text.slice(t.start, t.end)}`);
+		return [...settings, ...listed].join("\n");
+	};
+	if (others(before) !== others(after)) throw new Error("the edit would have changed another setting");
+}
+//#endregion
+//#region src/codex/hook-tool/hook-entries.ts
+/** The MCP server's name in codex/mcp.json, which hooks and the footer's setting call it by. */
+const SERVER = "isoplan";
+const HOOK_TOOL = "agent_event";
+const EVERY = [
+	"session_id",
+	"hook_event_name",
+	"transcript_path",
+	"cwd",
+	"model"
+];
+const TURN = [...EVERY, "turn_id"];
+const TURN_ALLOWED = [...TURN, "permission_mode"];
+const TOOL = [
+	...TURN_ALLOWED,
+	"tool_name",
+	"tool_input",
+	"tool_use_id"
+];
+const END = [
+	...TURN_ALLOWED,
+	"stop_hook_active",
+	"last_assistant_message"
+];
+const FIELDS = {
+	SessionStart: [
+		...EVERY,
+		"permission_mode",
+		"source"
+	],
+	UserPromptSubmit: [...TURN_ALLOWED, "prompt"],
+	PreToolUse: TOOL,
+	PostToolUse: [...TOOL, "tool_response"],
+	PostModelRequest: [
+		...TURN,
+		"thread_id",
+		"kind",
+		"request_id",
+		"attempt_number",
+		"status",
+		"error",
+		"token_usage",
+		"response_id"
+	],
+	SubagentStart: [
+		...TURN_ALLOWED,
+		"agent_id",
+		"agent_type"
+	],
+	SubagentStop: [
+		...END,
+		"agent_id",
+		"agent_type",
+		"agent_transcript_path"
+	],
+	Stop: END,
+	Interrupt: TURN_ALLOWED,
+	PostCompact: [...TURN, "trigger"]
+};
+const DAY = 86400;
+const seconds = (event) => event === "UserPromptSubmit" ? DAY : event === "Interrupt" ? 1 : 10;
+Object.fromEntries(Object.entries(FIELDS).map(([event, fields]) => [event, {
+	type: "mcp_tool",
+	server: SERVER,
+	tool: HOOK_TOOL,
+	input: Object.fromEntries(fields.map((field) => [field, `\${${field}}`])),
+	statusMessage: "Isoplan",
+	timeout: seconds(event),
+	...event === "UserPromptSubmit" && { additionalContextLimit: 1e4 }
+}]));
+//#endregion
+//#region src/codex/install/footer-text.ts
+const TABLE = "tui";
+const KEY$1 = "status_line_provider";
+/** Whose footer the file asks for: nobody has chosen one, Isoplan's, or another of the person's. Throws for a file that can't be read as TOML. */
+function footerIn(text) {
+	const settings = settingsAt(text, [TABLE, KEY$1]);
+	if (!settings.length) return "none";
+	return settings.some((s) => s.name.length === 3 && s.name[2] === "server" && s.key.value.text === "isoplan") ? "isoplan" : "persons";
+}
+/** The file with Isoplan's footer out of it, the same text when it isn't there; with `isTableOurs`, and the `[tui]` that was made for it when nothing else is in that. */
+const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? takeOutSetting(text, [TABLE, KEY$1], isTableOurs ? { emptyTable: TABLE } : {}) : text;
+//#endregion
+//#region src/install/json-edit.ts
+/** The file's value, with each part's place in it. Throws when it isn't JSON. */
+function readJson$1(text) {
+	JSON.parse(text);
+	let at = 0;
+	const skip = () => {
+		while (/[\s,:]/.test(text[at] ?? "")) at++;
+	};
+	const string = () => {
+		const match = /"(?:[^"\\]|\\.)*"/y;
+		match.lastIndex = at;
+		match.exec(text);
+		at = match.lastIndex;
+	};
+	const value = () => {
+		skip();
+		const start = at;
+		if (text[at] === "{") {
+			const members = [];
+			for (at++; skip(), text[at] !== "}";) {
+				const from = at;
+				string();
+				const name = JSON.parse(text.slice(from, at));
+				const of = value();
+				members.push({
+					name,
+					start: from,
+					end: of.end,
+					value: of
+				});
+			}
+			return {
+				kind: "object",
+				start,
+				end: ++at,
+				members
+			};
+		}
+		if (text[at] === "[") {
+			const items = [];
+			for (at++; skip(), text[at] !== "]";) items.push(value());
+			return {
+				kind: "array",
+				start,
+				end: ++at,
+				items
+			};
+		}
+		if (text[at] === "\"") string();
+		else while (/[^\s,\]}]/.test(text[at] ?? " ")) at++;
+		return {
+			kind: "scalar",
+			start,
+			end: at
+		};
+	};
+	return value();
+}
+const valueOf = (text, node) => JSON.parse(text.slice(node.start, node.end));
+/** The value of an object's member; undefined when it has none, or `node` isn't one. */
+const memberOf = (node, name) => node?.kind === "object" ? node.members.find((m) => m.name === name)?.value : void 0;
+const lineEndOf = (text) => text.includes("\r\n") ? "\r\n" : "\n";
+const indentAt = (text, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))[0];
+function stepOf(text) {
+	const first = /[{[]\r?\n([ \t]*)/.exec(text);
+	return first ? first[1].slice(indentAt(text, first.index).length) || "  " : text.trim() ? null : "  ";
+}
+/** `value` as this file writes one, on lines as far in as `indent` after its first. */
+const written = (text, value, indent) => {
+	const step = stepOf(text);
+	return step === null ? JSON.stringify(value) : JSON.stringify(value, null, step).replaceAll("\n", lineEndOf(text) + indent);
+};
+const replaceNode = (text, node, value) => text.slice(0, node.start) + written(text, value, indentAt(text, node.start)) + text.slice(node.end);
+function takeOut(text, box, parts, i) {
+	const [from, to] = parts.length === 1 ? [box.start + 1, box.end - 1] : i === parts.length - 1 ? [parts[i - 1].end, parts[i].end] : [parts[i].start, parts[i + 1].start];
+	return text.slice(0, from) + text.slice(to);
+}
+const takeOutItem = (text, array, i) => takeOut(text, array, array.items, i);
+const takeOutMember = (text, object, name) => takeOut(text, object, object.members, object.members.findIndex((m) => m.name === name));
+//#endregion
+//#region src/codex/install/hooks-text.ts
+const EMPTY = { hooks: [] };
+const refuse = (why) => {
+	throw new Error(why);
+};
+function eventsOf(text) {
+	const root = readJson$1(text);
+	if (root.kind !== "object") return refuse("it isn't a JSON object");
+	const once = (object) => new Set(object.members.map((m) => m.name)).size === object.members.length || refuse("a name is in it twice");
+	once(root);
+	const hooks = memberOf(root, "hooks");
+	if (!hooks) return {
+		root,
+		hooks,
+		events: /* @__PURE__ */ new Map()
+	};
+	if (hooks.kind !== "object") return refuse("its \"hooks\" isn't an object");
+	once(hooks);
+	const events = /* @__PURE__ */ new Map();
+	for (const { name, value } of hooks.members) events.set(name, value.kind === "array" ? value : refuse(`its "${name}" isn't a list`));
+	return {
+		root,
+		hooks,
+		events
+	};
+}
+const entriesOf = (group) => {
+	const entries = memberOf(group, "hooks");
+	return entries?.kind === "array" ? entries.items : [];
+};
+const isOurs = (text, entry) => {
+	const { type, server } = valueOf(text, entry) ?? {};
+	return type === "mcp_tool" && server === "isoplan";
+};
+const ourEntries = (text, group) => entriesOf(group).flatMap((entry, i) => isOurs(text, entry) ? [i] : []);
+const isSame = (text, node, value) => JSON.stringify(sorted(valueOf(text, node))) === JSON.stringify(sorted(value));
+const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : value;
+function takeOutOf(text, event, at) {
+	const list = eventsOf(text).events.get(event);
+	const group = list.items[at];
+	const ours = ourEntries(text, group);
+	if (ours.length < entriesOf(group).length) return takeOutItem(text, memberOf(group, "hooks"), ours.at(-1));
+	return at === list.items.length - 1 ? takeOutItem(text, list, at) : replaceNode(text, group, EMPTY);
+}
+function clear(text, event, keep = -1) {
+	for (;;) {
+		const at = (eventsOf(text).events.get(event)?.items ?? []).findLastIndex((group, i) => i !== keep && ourEntries(text, group).length > 0);
+		if (at < 0) return text;
+		text = takeOutOf(text, event, at);
+	}
+}
+/** The file with none of Isoplan's entries in it: the same text when it has none. Throws, saying why, for a file that can't be read. */
+function withoutOurHooks(text) {
+	for (const event of eventsOf(text).events.keys()) {
+		const had = text;
+		text = clear(text, event);
+		if (text !== had && !eventsOf(text).events.get(event).items.length) text = takeOutMember(text, eventsOf(text).hooks, event);
+	}
+	return text;
+}
+/** Whether nothing is left in a file that Isoplan made. */
+const isBare = (text) => isSame(text, readJson$1(text), { hooks: {} });
+//#endregion
+//#region src/codex/install/own-parts.ts
+const hooksPath = (home) => path.join(home, "hooks.json");
+const configPath = (home) => path.join(home, "config.toml");
+const backupOf = (file) => `${file}.before-isoplan`;
+const said = (err) => String(err?.message ?? err);
+/**
+* Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
+* can't be read or written, with that one as it was. `isBackSoon`: the plugin is only turned off, so
+* what was settled about the footer stays known.
+*/
+async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
+	return underInstallLock(claudeDir, async () => {
+		const changes = [];
+		const known = (await readCodexFiles(claudeDir))[home];
+		const takeOut = async (file, what, change) => {
+			if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text).catch((err) => {
+				throw new Error(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
+			})) changes.push(`took Isoplan's ${what} out of ${file}`);
+			await fs.rm(backupOf(file), { force: true });
+		};
+		await takeOut(hooksPath(home), "hooks", (text) => {
+			const without = withoutOurHooks(text);
+			return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
+		});
+		let isFooterOurs = false;
+		await takeOut(configPath(home), "footer", (text) => {
+			isFooterOurs = footerIn(text) === "isoplan";
+			return withoutFooter(text, known?.madeTuiTable ?? false);
+		});
+		const { plugin, codex, isFooterSettled } = known ?? {};
+		const left = isBackSoon && plugin ? {
+			plugin,
+			codex: codex ?? null,
+			...isFooterSettled && !isFooterOurs && { isFooterSettled }
+		} : null;
+		if (known) await recordCodexFiles(claudeDir, home, left);
+		return changes;
+	});
+}
+/** For uninstall.ts, as Codex no longer has the plugin: out of the files of each CODEX_HOME that hasn't. */
+const codexOwnParts = (claudeDir) => async (setUp) => {
+	const homes = /* @__PURE__ */ new Set([setUp.home]);
+	for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) if (await setUpState({
+		home,
+		plugin
+	}) === "uninstalled") homes.add(home);
+	const changes = [];
+	for (const home of homes) changes.push(...await takeOwnPartsOut(claudeDir, home));
+	return changes;
+};
+//#endregion
+//#region src/runner/claude-binary.ts
+const claudeBinaryPath = (claudeDir) => path.join(claudeDir, "isoplan", "claude-binary.json");
+//#endregion
+//#region src/install/claude-binary-record.ts
+const kept = (binary) => `kept ${binary}, which doesn't parse: it may have been edited by hand`;
+/** Whether the record is an install's own, for an uninstall to take out; `said` when it is kept because it doesn't parse. */
+async function ownBinaryRecord(claudeDir) {
+	const file = claudeBinaryPath(claudeDir);
+	const kind = await binaryRecord(file);
+	return {
+		file,
+		isOurs: kind === "auto",
+		said: kind === "broken" ? [kept(file)] : []
+	};
+}
+async function binaryRecord(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch {
+		return "none";
+	}
+	try {
+		const record = JSON.parse(text);
+		if (record?.auto === true) return "auto";
+		return typeof record?.path === "string" && record.path !== "" ? "hand" : "broken";
+	} catch {
+		return "broken";
+	}
+}
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		runnerLog: "runner.log",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		runnerLog: "its log",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in its footer under the prompt; once your person opens it and approves it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in its footer under the prompt.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows a link to pair it in its footer under the prompt. Ask your person to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/connect/dialog.ts
 const exec = (file, args, env) => new Promise((resolve) => {
@@ -1331,6 +1829,7 @@ const WRITTEN = [
 	"remote-names.json",
 	"no-hooks",
 	"introduced.json",
+	"introduced-codex.json",
 	"agent-sessions",
 	"codex.json"
 ];
@@ -1346,7 +1845,8 @@ const SESSION_TRACES = [
 	"update.json",
 	"update.lock",
 	"messages",
-	"introduced.json"
+	"introduced.json",
+	"introduced-codex.json"
 ];
 function removals() {
 	const changes = [];
@@ -1658,6 +2158,7 @@ if (process.argv.includes("--uninstall")) {
 			commandOf: processCommand,
 			waitMs: RUNNER_EXIT_MS
 		},
+		ownParts: { codex: codexOwnParts(claudeDir) },
 		...places
 	}).catch(() => {});
 	process.exit(0);
