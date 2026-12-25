@@ -1,0 +1,43 @@
+// One message to Isoplan's app on this computer and its one answer, on a connection of their own, as
+// everything but a session's own link goes (pipe/pipe.ts).
+
+import { openPipe, writeLine, type PipeInfo } from "../../pipe/pipe.js";
+
+/** A message of any kind, without the version and token that go with every one. */
+export type ToApp = { type: string; [field: string]: unknown };
+
+/**
+ * What became of it. `unreachable`: nothing was sent, as the app isn't running or is from before Codex sessions. `refused`: it closed the
+ * connection with no answer, which is what an app from before that kind of message does, or one that
+ * stopped just then. `called-off`: `signal` was aborted; the app may have done it all the same.
+ */
+export type FromApp<Answer> = { answer: Answer } | "unreachable" | "refused" | "called-off";
+
+export interface AskApp {
+  <Answer>(message: ToApp, answersWith: string, signal?: AbortSignal): Promise<FromApp<Answer>>;
+}
+
+/** `find` says where the app is; null when it isn't there, or mustn't be sent anything (takes-codex.ts). */
+export const createAskApp =
+  (find: () => Promise<PipeInfo | null>): AskApp =>
+  async <Answer>(message: ToApp, answersWith: string, signal?: AbortSignal) => {
+    const info = await find();
+    if (signal?.aborted) return "called-off";
+    let answer: Answer | null = null;
+    const socket =
+      info &&
+      (await openPipe(info, (line) => {
+        if ((line as { type?: unknown } | null)?.type === answersWith) answer = line as Answer;
+      }));
+    if (!socket) return "unreachable";
+    const callOff = () => socket.destroy();
+    if (signal?.aborted) callOff();
+    signal?.addEventListener("abort", callOff, { once: true });
+    await new Promise<void>((resolve) => {
+      if (socket.closed) return resolve();
+      socket.on("close", () => resolve());
+      if (!socket.destroyed) writeLine(socket, { ...message, v: 1, token: info.token });
+    });
+    signal?.removeEventListener("abort", callOff);
+    return answer ? { answer } : signal?.aborted ? "called-off" : "refused";
+  };
