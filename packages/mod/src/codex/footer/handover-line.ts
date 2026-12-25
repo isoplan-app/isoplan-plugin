@@ -26,13 +26,14 @@ export function takePieces(thread: Thread): Piece[] {
   const keys = offered
     ? [key(HANDOVER_NUMBERS.take, TAKE_LABEL), ...(offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : []), ...(offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : [])]
     : [];
-  // Its page can take it too, in this session, so its link comes with the numbers.
+  // Its page can take it too, in this session, so its link comes with the numbers. As in Claude Code's band
+  // a long title is cut and the link stays, though on a narrow window that takes a third row.
   const link = offered && summaryLink(handover, true);
   return [
     { text: `${fromText(handover)}${takeable.length > 1 ? ` · 1 of ${takeable.length}` : ""}`, isMust: true },
     ...keys,
     whatItIs(handover),
-    ...(link && /^https?:/.test(link) ? [{ text: together(SUMMARY_LABEL), elements: [{ type: "link" as const, props: { href: link }, children: [together(SUMMARY_LABEL)] }] }] : []),
+    ...(link && /^https?:/.test(link) ? [{ text: together(SUMMARY_LABEL), elements: [{ type: "link" as const, props: { href: link }, children: [together(SUMMARY_LABEL)] }], isMust: true }] : []),
   ];
 }
 

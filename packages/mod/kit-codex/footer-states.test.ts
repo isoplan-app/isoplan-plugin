@@ -21,14 +21,14 @@ const NUMBERS = ["1 Take it", "2 Remind me later", "3 Reject"];
 const MODEL = "GPT-6 Sol medium";
 
 /** Never parted by the end of a row, unlike a sentence. */
-const TOGETHER = [...NUMBERS, "$isoplan:menu opens it", "▮▮▯ medium", "1. This repo (team/app)", "6. Back", "0. More (1/3)", MODEL];
+const TOGETHER = [...NUMBERS, "See summary", "$isoplan:menu opens it", "▮▮▯ medium", "1. This repo (team/app)", "6. Back", "0. More (1/3)", MODEL];
 
 /** Each state, with what must be read of it: what a window with room for one row must still show, and the rest. */
 const STATES: [string, Partial<Shown>, first: string[], then?: string[]][] = [
   ["no office heard yet", { ...base, offices: new Map() }, ["ready"]],
   ["connected", base, ["Acme ✓"]],
   ["the first time", { ...base, isFirst: true }, ["Acme ✓", "$isoplan:handover"], ["$isoplan:settings"]],
-  ["a handover to take", { ...base, ...waiting() }, ["Handover from Sam", ...NUMBERS]],
+  ["a handover to take", { ...base, ...waiting() }, ["Handover from Sam", ...NUMBERS], ["Cart rounding · app", "See summary"]],
   ["a handover, and hooks not approved", { ...base, ...waiting(), hooks: "not-approved" }, ["Handover from Sam", "close Codex"], ['choose "Trust all and continue"']],
   ["a handover of another repo", { ...base, ...waiting({ here: false }) }, ["Handover from Sam waiting"], ["start a new session in app to take it", "$isoplan:menu opens it"]],
   ["a rejected handover", { ...base, rejected: [{ id: "h", by: "Kim", repo: "app", reason: "I am away this week" }] }, ["Kim rejected your handover in app"], ["I am away this week"]],

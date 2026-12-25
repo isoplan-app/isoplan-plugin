@@ -46,10 +46,19 @@ test("an office that waits for this computer to be paired comes first, with an a
 
 test("a waiting handover is offered with a number for each thing that can be done with it", () => {
   const offered = session(waiting(handover()));
-  expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  Cart rounding · app  GPT-6 Sol medium  /work/app");
+  expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  Cart rounding · app  See summary  GPT-6 Sol medium  /work/app");
   expect(isoplansWords(session(waiting(handover({ title: undefined, link: undefined, id: undefined }))))).toBe("Isoplan  Handover from Sam  1 Take it  app");
   // An office from before rejecting: 3 is left out, and 2 stays 2.
   expect(isoplansWords(session(waiting(handover({ rejectable: undefined }), handover({ id: "h2", from: "Kim" }))))).toContain("Handover from Sam · 1 of 2  1 Take it  2 Remind me later  Cart rounding · app");
+});
+
+test("the page that takes a handover in this session has its link beside the numbers, however long the title is: that is cut", () => {
+  const link = "https://acme.example/handover?id=h1&key=k";
+  for (const [from, title] of [["Sam", "Cart rounding"], ["Sam", "T".repeat(80)], ["V".repeat(30), "Cart rounding"]] as const) {
+    const thread = session(waiting(handover({ from, title, link }), handover({ id: "h2" })));
+    expect(marksOf(draw(thread)).links, title).toEqual([["See summary", link]]);
+    expect(isoplansWords(thread)).toMatch(/1 Take it {2}2 Remind me later {2}3 Reject {2}.*See summary$/);
+  }
 });
 
 test("no number is shown while typing one would do nothing, and none is offered that isn't shown", () => {
