@@ -40,6 +40,8 @@ test.for<Approvals>(["on-request", "never", "auto-review"])("with approvals set 
   await codex.type("RUN:edit");
   await codex.until(/Conflict resolved with/, { ms: 60_000 });
   await codex.until(/Done\./);
+  // Under the prompt too, with its meter, until their next prompt.
+  await codex.until(/^ *Isoplan {2}Conflict with Kim · Cart total +▮▮▯ medium/m);
   const [, , found] = kit.model.toolOutputs();
   expect(found).toMatch(/conflict in git[^]*export const total = 2;[^]*export const total = 3;/);
   const screen = codex.text(true);
