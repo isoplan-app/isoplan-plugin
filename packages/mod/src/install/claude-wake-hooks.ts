@@ -44,11 +44,22 @@ const isWakeFor = (claudeDir: string) => {
   };
 };
 
+/** Throws when settings.json can't be merged into, for an install to know before it writes anything. */
+export const checkWakeHooks = async (place: SettingsPlace) => void (await withWakeHooks(place));
+
 /**
- * Works out what adding or updating the hooks changes, and throws when settings.json can't be merged
- * into, before anything is written; `write` then writes it, when there is something to, and says what.
+ * Adds the hooks, or updates them, and says what it changed. settings.json is read again here, just
+ * before it is written: an install may have waited for another one since it checked, and what
+ * another program saved there meanwhile is kept.
  */
-export async function planWakeHooks({ claudeDir, settings }: SettingsPlace): Promise<{ write(): Promise<string[]> }> {
+export async function putInWakeHooks(place: SettingsPlace): Promise<string[]> {
+  const { current, done } = await withWakeHooks(place);
+  if (done.length) await writeSettings(place.settings, current);
+  return done;
+}
+
+// settings.json as it is now with the hooks in it, and what that changes.
+async function withWakeHooks({ claudeDir, settings }: SettingsPlace): Promise<{ current: Json; done: string[] }> {
   const isWake = isWakeFor(claudeDir);
   const current = await readSettings(settings);
   const hooks = (current.hooks ??= {}) as Json;
@@ -81,12 +92,7 @@ export async function planWakeHooks({ claudeDir, settings }: SettingsPlace): Pro
     if (!found) done.push(`added the wake hook to ${settings} on ${event}`);
     else if (changed) done.push(`updated the wake hook in ${settings} on ${event}`);
   }
-  return {
-    write: async () => {
-      if (done.length) await writeSettings(settings, current);
-      return done;
-    },
-  };
+  return { current, done };
 }
 
 /** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */

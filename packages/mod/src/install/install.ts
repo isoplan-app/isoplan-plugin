@@ -22,7 +22,7 @@
 import fs from "node:fs/promises";
 import { readWakeRecord } from "../wake/wake.js";
 import { recordClaudeBinary } from "./claude-binary-record.js";
-import { hasWakeHooks, planWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
+import { checkWakeHooks, hasWakeHooks, putInWakeHooks, type SettingsPlace } from "./claude-wake-hooks.js";
 import type { LoginItemPlace } from "./login-item.js";
 import { clearFailedUninstall, putMachineFiles, registerWithSystem, wakeScriptPath, type LinkHandlerPlace } from "./machine-part.js";
 import { pluginState, type Place } from "./state.js";
@@ -79,14 +79,14 @@ export async function installWake(
     if (auto) return [];
     throw new Error(`an uninstall is running (${uninstallLockPath(claudeDir)}); try again once it is done`);
   }
-  const hooks = await planWakeHooks(paths);
+  await checkWakeHooks(paths);
   return [
     // The script and its record go first, so the hooks never name a script that isn't there.
     ...(await putMachineFiles({ claudeDir, by: { agent: "claude-code", dataLayer }, runnerFrom, wakeSource, waitMs })),
     ...(await recordClaudeBinary(claudeDir, findClaude)),
     ...(await clearFailedUninstall(claudeDir, "claude-code")),
     ...(runnerFrom ? await registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginItem }) : []),
-    ...(await hooks.write()),
+    ...(await putInWakeHooks(paths)),
   ];
 }
 

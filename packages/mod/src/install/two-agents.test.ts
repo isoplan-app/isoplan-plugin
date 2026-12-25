@@ -5,6 +5,7 @@ import { agentSessionsDir } from "../data-layer/agent-events/saved-state.js";
 import { writeCodexRecord } from "../runner/codex-record.js";
 import { agentsWithPluginOn, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
 import { installWake, isUninstalling, wakeCommand, wakeScriptPath } from "./install.js";
+import { underInstallLock } from "./install-lock.js";
 import { computer } from "./two-agents-fixture.js";
 import { uninstall, uninstallInBackground, type UninstallOptions } from "./uninstall.js";
 
@@ -210,6 +211,22 @@ test("Codex's plugin turned off is still set up here, and not on: what the agent
   expect(await c.codex.start("0.31.0")).toBeNull();
   c.codex.turn("on");
   expect(await c.codex.start("0.31.0")).toBe("running");
+});
+
+test("what another program saves in settings.json while an install waits for its turn is kept", async () => {
+  const c = computer();
+  c.write(c.paths.settings, JSON.stringify(person));
+  c.claude.install("0.31.0");
+  let start: Promise<unknown> | undefined;
+  await underInstallLock(c.claudeDir, async () => {
+    start = c.claude.start("0.31.0");
+    await new Promise((r) => setTimeout(r, 300));
+    c.write(c.paths.settings, JSON.stringify({ ...person, model: "sonnet" }));
+  });
+  await start;
+  const settings = JSON.parse(fs.readFileSync(c.paths.settings, "utf8")) as typeof person;
+  expect(settings.model).toBe("sonnet");
+  expect(settings.hooks.Stop).toHaveLength(2);
 });
 
 test("a session of a plugin that has gone installs nothing", async () => {
