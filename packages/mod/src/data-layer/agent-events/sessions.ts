@@ -15,7 +15,7 @@ import { isSessionName, savedStates } from "./saved-state.js";
 import { leadWorking, sessionFacts, viewMs } from "./session-facts.js";
 import { leadOf, newSession, type NotesState, type SessionState } from "./session-state.js";
 import { forgetOutOfView, takeEvent } from "./take-event.js";
-import { nameSeen } from "./title.js";
+import { nameSeen, promptsMissed } from "./title.js";
 
 export interface AgentSessionsIo extends WorkspaceIo {
   claudeDir: string;
@@ -94,7 +94,11 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
     source,
     async load() {
       const { agentSessionKeepDays } = await loadConfig();
-      for (const state of await saved.load(agentSessionKeepDays, Date.now())) if (!states.has(state.id)) states.set(state.id, state);
+      for (const state of await saved.load(agentSessionKeepDays, Date.now())) {
+        if (states.has(state.id)) continue;
+        promptsMissed(state);
+        states.set(state.id, state);
+      }
     },
     async take(event, { goesOn = false } = {}) {
       const config = await loadConfig();

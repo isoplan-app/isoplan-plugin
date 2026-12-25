@@ -5,6 +5,7 @@
 import type { AgentFact } from "@isoplan/protocol";
 import type { Source } from "@isoplan/protocol/session-id";
 import type { Touch } from "../placed-files.js";
+import type { PromptStart } from "./prompt-names.js";
 
 /** The version of the saved form: one saved as another version isn't read. */
 export const STATE_VERSION = 1;
@@ -95,8 +96,8 @@ export interface NameState {
   current: string | null;
   /** The name as first seen while the prompts so far weren't all known: it may be one of them. */
   unsure: string | null;
-  /** The start of each prompt, for telling whether a name is one; `cut` when there was more. Never sent. */
-  prompts: { start: string; cut: boolean }[];
+  /** The start of each prompt, for telling whether a name is one (prompt-names.ts). Never sent. */
+  prompts: PromptStart[];
 }
 
 /** A note for one of the session's agents that isn't in front of it yet (runner/agent-notes.ts). */
@@ -125,7 +126,7 @@ export interface SessionState {
   source: Source;
   /** Its bare id. */
   id: string;
-  /** Its start was seen here, so every prompt of it is known. */
+  /** Its start was seen here and so was all since, so every prompt of it is known. */
   fromStart: boolean;
   /** A person's prompt has been accepted: from then on it is reported. */
   prompted: boolean;

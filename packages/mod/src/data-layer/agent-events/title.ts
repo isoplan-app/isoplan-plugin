@@ -3,26 +3,27 @@
 // (ADR 0004). So a name that is a prompt, or the start of one cut off, is never the title, and the
 // session goes by its branch until there is a better one.
 
+import { isNameFrom, promptStarts } from "./prompt-names.js";
 import type { NameState, SessionState } from "./session-state.js";
 
-/** How much of a prompt is kept to compare names with, and how many prompts. */
-const START = 200;
+/** How many prompts are kept to compare names with. */
 const MAX_PROMPTS = 50;
 /** The longest title sent. */
 const MAX_TITLE = 200;
 
-// As a name may have been made from a prompt: on one line, cut off with or without dots, in any case.
-const plain = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
-const uncut = (name: string) => plain(name).replace(/\s*(?:…|\.\.\.)$/, "");
-
 /** Keeps the start of `prompt`: the first ones for the session's life, as Codex names it by the first. */
 export function rememberPrompt(name: NameState, prompt: string): void {
-  const text = plain(prompt);
-  if (!text) return;
-  const start = text.slice(0, START);
-  if (name.prompts.some((p) => p.start === start)) return;
-  name.prompts.push({ start, cut: text.length > START });
-  if (name.prompts.length > MAX_PROMPTS) name.prompts.splice(MAX_PROMPTS / 2, 1);
+  for (const start of promptStarts(prompt)) {
+    const said = JSON.stringify(start);
+    if (name.prompts.some((p) => JSON.stringify(p) === said)) continue;
+    name.prompts.push(start);
+    if (name.prompts.length > MAX_PROMPTS) name.prompts.splice(MAX_PROMPTS / 2, 1);
+  }
+}
+
+/** Isoplan's app started again: a prompt may have been typed while it wasn't there, and the session be named by it. */
+export function promptsMissed(state: SessionState): void {
+  if (titleOf(state) === null) state.fromStart = false;
 }
 
 /** The coding agent shows the session under `name` now. */
@@ -34,10 +35,8 @@ export function nameSeen(state: SessionState, name: string | null): void {
   if (text && state.name.unsure === null && !(state.fromStart && state.name.prompts.length)) state.name.unsure = text;
 }
 
-const isPrompt = (name: NameState, text: string): boolean => {
-  const said = uncut(text);
-  return !said || name.prompts.some((p) => p.start.startsWith(said) || (p.cut && said.startsWith(p.start)));
-};
+// One without a letter or digit names nothing.
+const isPrompt = (name: NameState, text: string): boolean => !/[\p{L}\p{N}]/u.test(text) || name.prompts.some((p) => isNameFrom(text, p));
 
 /** The session's title; null while its name says nothing but what the person typed. */
 export function titleOf({ name }: SessionState): string | null {

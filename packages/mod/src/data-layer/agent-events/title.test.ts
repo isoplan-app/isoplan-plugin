@@ -31,6 +31,38 @@ test("the first prompt, whole or cut off, is never the title: the branch is, unt
   expect(await title(store)).toEqual(["Voucher cart total", "source"]);
 });
 
+test.each([
+  ["Fix `cart.ts` so **Acme Ltd** is not billed twice", "Fix cart.ts so Acme Ltd is not billed twice"],
+  ["# Refund for Jane Doe", "Refund for Jane Doe"],
+  ["use [the ticket](https://x.example/T-1) for the fix", "use the ticket for the fix"],
+])("the prompt %j is never the title as Codex shows it, without its Markdown", async (prompt, name) => {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  await takeAll(store, [s.start(), s.prompt(prompt)]);
+  await named(store, name);
+  expect(await title(store)).toEqual(["voucher-fix", "branch"]);
+  await named(store, "Voucher cart total");
+  expect(await title(store)).toEqual(["Voucher cart total", "source"]);
+});
+
+test("a first prompt typed while Isoplan's app wasn't running isn't the title", async () => {
+  const store = await storeIn(madeUpRepo(REPO, "voucher-fix"));
+  const s = by("s1", REPO);
+  await takeAll(store, [s.start()]);
+  s.prompt("Refund Jane Doe");
+  const again = await storeIn(madeUpRepo(REPO, "voucher-fix"), { claudeDir: store.claudeDir });
+  await takeAll(again, [s.prompt("and the tests")]);
+  await named(again, "Refund Jane Doe");
+  expect(await title(again)).toEqual(["voucher-fix", "branch"]);
+  await named(again, "Jane's refund");
+  expect(await title(again)).toEqual(["Jane's refund", "source"]);
+  // A title it has already stays one.
+  const later = await storeIn(madeUpRepo(REPO, "voucher-fix"), { claudeDir: store.claudeDir });
+  await takeAll(later, [s.prompt("and Acme's")]);
+  await named(later, "Jane's refund");
+  expect(await title(later)).toEqual(["Jane's refund", "source"]);
+});
+
 test("a name shown before its prompt has reached Isoplan isn't used either", async () => {
   const { store } = await prompted("Please fix the cart total");
   expect(await title(store)).toEqual(["voucher-fix", "branch"]);
