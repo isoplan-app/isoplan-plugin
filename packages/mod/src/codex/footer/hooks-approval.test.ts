@@ -73,6 +73,19 @@ test("a session opened before the person let the hooks run has them only once on
   expect(before.shown.hooks).toBe("turned-off");
 });
 
+test("a session that opened as the hooks were put in goes on without them, though Codex lists them as approved before", async () => {
+  const { look, came, openedWithout } = approval([hook("trusted")]);
+  const [quick, heard, later] = [fresh("quick"), fresh("heard"), fresh("later")];
+  // Read between the file being written and the install saying so.
+  await look(quick);
+  came(heard);
+  openedWithout([quick, heard], "not-approved");
+  for (const thread of [quick, heard, later]) await look(thread);
+  expect([quick, heard, later].map(({ shown }) => shown.hooks)).toEqual(["not-approved", "approved", "not-approved"]);
+  came(quick);
+  expect(quick.shown.hooks).toBe("approved");
+});
+
 test("nothing is said while Codex can't be asked, and it is asked again only for a change or after a while", async () => {
   const { look, change, asked } = approval(null);
   const thread = fresh();

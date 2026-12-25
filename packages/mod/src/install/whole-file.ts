@@ -48,9 +48,24 @@ export async function writeWhole(file: string, text: string): Promise<void> {
   try {
     await fs.writeFile(temp, text);
     if (mode !== undefined) await fs.chmod(temp, mode & 0o7777);
-    await fs.rename(temp, target);
+    await moveOver(temp, target);
   } catch (err) {
     await fs.rm(temp, { force: true }).catch(() => {});
     throw err;
+  }
+}
+
+// On Windows a virus scanner, or whoever reads the target, can hold either file for a moment.
+const PASSING = ["EPERM", "EBUSY", "EACCES"];
+const TRIES = 5;
+
+async function moveOver(temp: string, target: string): Promise<void> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await fs.rename(temp, target);
+    } catch (err) {
+      if (tries >= TRIES || !PASSING.includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      await new Promise((r) => setTimeout(r, 50 * tries));
+    }
   }
 }

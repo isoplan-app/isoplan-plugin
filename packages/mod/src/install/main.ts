@@ -18,6 +18,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexOwnParts } from "../codex/install/own-parts.js";
 import { claudePaths } from "../data-layer/claude-paths.js";
 import { loadConfig, officesOf } from "../data-layer/config.js";
 import { nodeIo } from "../data-layer/io.js";
@@ -43,7 +44,7 @@ const places = systemPlaces();
 try {
   const settle = () => settleMs(claudeDir, path.join(here, "..", "config.json"));
   const changes = uninstall
-    ? (await uninstallAll(paths, { optOut: true, settleMs: await settle(), runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ...places })).changes
+    ? (await uninstallAll(paths, { optOut: true, settleMs: await settle(), runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ownParts: { codex: codexOwnParts(claudeDir) }, ...places })).changes
     : await installWake(paths, path.join(here, "data-layer.js"), path.join(here, "wake.js"), {
         runnerFrom: path.join(here, ".."),
         ...places,

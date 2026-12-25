@@ -19,7 +19,7 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ app: "connecting" }, "starting…"],
     [{ offices: new Map() }, "ready"],
     [{ app: "down" }, "this session isn't reaching the office until the Isoplan app is back; starting it"],
-    [{ app: "held-off" }, "this session isn't reaching the office: the Isoplan app is holding off for up to an hour (runner.log says why)"],
+    [{ app: "held-off" }, "this session isn't reaching the office: the Isoplan app is holding off for up to an hour (its log says why)"],
     [{ app: "not-installed" }, "this session isn't reaching the office: the Isoplan app isn't installed; close Codex and open it again"],
     [{ app: "too-old" }, "Isoplan on this computer needs updating before it takes this session: close Codex and open it again"],
     [{ app: "elsewhere" }, "this session is reported from its other window"],

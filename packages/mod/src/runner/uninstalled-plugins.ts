@@ -8,7 +8,11 @@
 // Both are wake.mjs's to do, as from the hook: `--uninstall`, or, for a plugin turned off, what it does
 // at each prompt. It stops the runner and all the runner started (killTree), so it is started where
 // that doesn't reach it (start-outside-caller.ts).
+//
+// What Isoplan has in Codex's own files also goes while the plugin is off there, before the runner stops:
+// Codex would tell the person at each hook that it fails (src/codex/install/own-parts.ts).
 
+import { takeOutWhereOff } from "../codex/install/own-parts.js";
 import { agentStates } from "../install/agents-set-up.js";
 import { wakeScriptPath } from "../install/machine-part.js";
 import type { Place } from "../install/state.js";
@@ -42,6 +46,7 @@ export async function stopIfAllOff(place: Place, start: (args: string[], cwd: st
 /** Looks every minute, for as long as the runner runs. */
 export function watchForUninstalledPlugins(place: Place, log: (text: string) => void): void {
   const look = async () => {
+    (await takeOutWhereOff(place.claudeDir).catch((err: unknown) => [String((err as Error)?.message ?? err)])).forEach(log);
     if (await uninstallIfGone(place)) return log("a coding agent no longer has the Isoplan plugin: taking out what was set up for it");
     if (await stopIfAllOff(place)) log("the Isoplan plugin is turned off in every coding agent on this computer: stopping");
   };

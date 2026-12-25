@@ -1,6 +1,7 @@
 // Codex's home on the made-up computer: its settings, for the stand-in model and the test's own choices,
 // with Isoplan's plugin added as a person adds it. What the installer writes once an office is connected
-// (the hooks and the footer's setting) is written here, and trusted unless the test wants to be asked.
+// (the hooks and the footer's setting) is written here, and trusted unless the test wants to be asked, so
+// it finds nothing left to do.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +11,7 @@ import { openAppServer } from "./app-server.js";
 import type { Computer } from "./made-up-computer.js";
 import { runCodex } from "./run-codex.js";
 import { stagePlugin } from "./stage-plugin.js";
+import { buildConnect } from "./stand-in-dialog.js";
 
 /** When Codex asks the person: every way it can be set that changes what Isoplan may show. */
 export type Approvals = "never" | "on-request" | "auto-review" | "granular" | "granular-without-menus";
@@ -28,8 +30,10 @@ export interface CodexHomeOptions {
   sandbox?: "danger-full-access" | "workspace-write" | "read-only";
   /** Isoplan's hooks: written and trusted, written for the person to trust as Codex opens, or not there. */
   hooks?: "trusted" | "not-trusted" | "none";
-  /** Isoplan's footer is chosen in Codex's settings. */
-  footer?: boolean;
+  /** Isoplan's footer is chosen in Codex's settings; false: the person chose Codex's own. "none": nobody chose one yet. */
+  footer?: boolean | "none";
+  /** Whether the person presses Connect in the window that asks to connect this computer, which a test never opens. */
+  pressesConnect?: boolean;
   /** Lines for config.toml: before its tables, and after them. */
   top?: string;
   tables?: string;
@@ -68,13 +72,14 @@ supports_websockets = false
 
 [tui]
 screen_reader_detection_done = true
-${o.footer === false ? "" : `status_line_provider = { server = "${SERVER}", tool = "${FOOTER_TOOL}" }\n`}
+${o.footer === "none" ? "" : `status_line_provider = ${o.footer === false ? '"default"' : `{ server = "${SERVER}", tool = "${FOOTER_TOOL}" }`}\n`}
 [projects.${quoted(process.platform === "win32" ? repo.toLowerCase() : repo)}]
 trust_level = "trusted"
 ${o.sandbox && o.sandbox !== "danger-full-access" ? SANDBOX : ""}${o.tables ?? ""}
 `,
   );
   const { marketplace, plugin } = stagePlugin(computer);
+  await buildConnect(path.join(plugin, "dist", "connect.js"), computer, o.pressesConnect ?? false);
   runCodex(computer, "plugin", "marketplace", "add", marketplace);
   runCodex(computer, "plugin", "add", "isoplan@isoplan");
   if ((o.hooks ?? "trusted") !== "none") fs.writeFileSync(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: Object.fromEntries(Object.entries(HOOK_ENTRIES).map(([event, entry]) => [event, [{ hooks: [entry] }]])) }, null, 2));
@@ -82,12 +87,13 @@ ${o.sandbox && o.sandbox !== "danger-full-access" ? SANDBOX : ""}${o.tables ?? "
   return { plugin };
 }
 
-/** Marks every hook of this home as trusted, as the person's "Trust all and continue" does. */
+/** Marks every hook of this home that isn't trusted yet as it, as the person's "Trust all and continue" does. */
 export async function trustHooks(computer: Computer): Promise<void> {
   const server = await openAppServer(computer);
   try {
-    const { data } = await server.call<{ data: { hooks: { key: string; currentHash: string }[] }[] }>("hooks/list", { cwds: [computer.repo] });
-    const trusted = data.flatMap(({ hooks }) => hooks).map(({ key, currentHash }) => `\n[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "${currentHash}"\n`);
+    const { data } = await server.call<{ data: { hooks: { key: string; currentHash: string; trustStatus: string }[] }[] }>("hooks/list", { cwds: [computer.repo] });
+    const asked = data.flatMap(({ hooks }) => hooks).filter(({ trustStatus }) => trustStatus !== "trusted");
+    const trusted = asked.map(({ key, currentHash }) => `\n[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "${currentHash}"\n`);
     fs.appendFileSync(path.join(computer.codexHome, "config.toml"), trusted.join(""));
   } finally {
     await server.close();

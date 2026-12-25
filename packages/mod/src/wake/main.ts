@@ -42,6 +42,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexOwnParts } from "../codex/install/own-parts.js";
 import { agentStates } from "../install/agents-set-up.js";
 import { isUninstalling, processCommand, recordedState, runnerAppDir, settleMs, stopOurRunner, uninstallInBackground } from "../install/install.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
@@ -86,7 +87,7 @@ if (process.argv.includes("--uninstall")) {
   const linkHandler = { platform: process.platform, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME };
   // A test that runs this sets it, so the operating system is left alone, as by an install (src/install/machine-start.ts).
   const places = process.env.ISOPLAN_NO_OS_REGISTRATION ? {} : { linkHandler, loginItem };
-  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ...places }).catch(() => {});
+  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ownParts: { codex: codexOwnParts(claudeDir) }, ...places }).catch(() => {});
   process.exit(0);
 }
 if (process.argv.includes("--login")) {

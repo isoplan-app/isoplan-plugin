@@ -57,6 +57,9 @@ const { say } = sessionLog(claudeDir, "codex");
 // Every session's server writes to it.
 const log = (text: string) => say(`[${process.pid}] ${text}`);
 neverStop(log);
+// Codex starts it in the plugin's own folder, and Windows lets nobody remove or replace a folder that a
+// program is in: `codex plugin remove` failed while a session was open.
+process.chdir(os.homedir());
 
 const io = plugin.over(nodeIo());
 const config = () => loadConfig(io, path.join(plugin.root, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
@@ -66,7 +69,8 @@ const installed: Partial<Installed> = {};
 const threads = createThreads(() => installed);
 const found = (part: Partial<Installed>) => {
   Object.assign(installed, part);
-  for (const { shown } of threads.all()) Object.assign(shown, part);
+  for (const { shown } of threads.all()) shown.codexTooOld = installed.codexTooOld ?? null;
+  if (part.hooks) hooks.openedWithout(threads.all(), part.hooks);
 };
 const findApp = createFindApp(claudeDir);
 const askApp = createAskApp(async () => {

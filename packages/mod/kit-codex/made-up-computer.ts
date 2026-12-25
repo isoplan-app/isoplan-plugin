@@ -27,7 +27,15 @@ const temp = () => fs.realpathSync(process.platform === "darwin" ? "/tmp" : os.t
 /** A proxy that isn't there, for all but this computer itself. */
 const OFFLINE = { HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost" };
 
-export function makeComputer(): Computer {
+/** PATH without the folders that have the person's own Claude Code: Isoplan's app would run it. */
+const withoutClaude = (list: string) =>
+  list
+    .split(path.delimiter)
+    .filter((folder) => !["claude", "claude.exe", "claude.cmd"].some((name) => fs.existsSync(path.join(folder, name))))
+    .join(path.delimiter);
+
+/** `codexFolder` is what CODEX_HOME is called. */
+export function makeComputer({ codexFolder = "cx" }: { codexFolder?: string } = {}): Computer {
   const root = fs.mkdtempSync(path.join(temp(), "ik-"));
   const folder = (name: string) => {
     const made = path.join(root, name);
@@ -35,9 +43,10 @@ export function makeComputer(): Computer {
     return made;
   };
   const user = folder("u");
-  const [codexHome, claudeDir, repo] = [folder("cx"), folder("cl"), folder("app")];
+  const [codexHome, claudeDir, repo] = [folder(codexFolder), folder("cl"), folder("app")];
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !/^(CLAUDE|CODEX|ORCA|OPENAI|ANTHROPIC|ISOPLAN|VITEST|NODE_)|_PROXY$/i.test(name)) env[name] = value;
+  for (const name of Object.keys(env)) if (name.toUpperCase() === "PATH") env[name] = withoutClaude(env[name]!);
   Object.assign(env, { HOME: user, USERPROFILE: user, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, ISOPLAN_NO_OS_REGISTRATION: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"), GIT_TERMINAL_PROMPT: "0", ...OFFLINE });
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL!, "[user]\n\tname = Sam\n\temail = sam@example.com\n[core]\n\tautocrlf = false\n[protocol \"https\"]\n\tallow = never\n");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, windowsHide: true, encoding: "utf8" }).trim();
