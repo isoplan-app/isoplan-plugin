@@ -13,6 +13,7 @@ import type { AgentAnswer } from "../../pipe/pipe.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
+import { personHasRead } from "../thread/shown.js";
 import type { Thread, Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
@@ -43,8 +44,7 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
     seen(thread);
     if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
 
-    // How the last thing went has been read by now.
-    thread.shown.said = null;
+    personHasRead(thread.shown);
     const used: Used | null = await runSteps(steps, { text: event.data.prompt, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms }, log);
     if (used?.to === "person") return usedUp(used.say);
     thread.isPrompted = true;

@@ -7,6 +7,7 @@
 import type { RejectedHandover, WaitingHandover } from "../../band/handover-rows.js";
 import type { MenuScreen } from "../../band/menu-screen.js";
 import type { RemindLaterChoice } from "../../band/remind-later.js";
+import type { ConflictReport } from "../../hooks/conflict-notice.js";
 import type { PairLine, StatusLine } from "../../lines.js";
 
 /**
@@ -16,8 +17,11 @@ import type { PairLine, StatusLine } from "../../lines.js";
  */
 export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed" | "too-old" | "elsewhere";
 
-/** Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing typed reaches Isoplan. */
-export type HooksState = "unknown" | "missing" | "not-approved" | "approved";
+/**
+ * Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing
+ * typed reaches Isoplan. `turned-off`: they let them, and turned one off in Codex's /hooks since.
+ */
+export type HooksState = "unknown" | "missing" | "not-approved" | "turned-off" | "approved";
 
 /** A menu shown as a numbered list, where Codex can't show one worked with arrows. */
 export interface ShownList {
@@ -38,14 +42,15 @@ export interface Shown {
   pairings: Map<string, PairLine>;
   /** The handovers waiting for this person, by office; null until Isoplan's app has said. */
   waiting: Map<string, WaitingHandover[]> | null;
-  rejected: RejectedHandover[];
+  /** One goes with the person's next prompt after the footer has shown it (`isSeen`): it is told to one session, once. */
+  rejected: (RejectedHandover & { isSeen?: true })[];
   remindChoices: RemindLaterChoice[];
   /** This is the first session of this computer's that an office shows: what to try next is said once. */
   isFirst: boolean;
   /** A newer version of the plugin is here than this session runs. */
   hasNewerPlugin: boolean;
 
-  // From install/.
+  // From install/ and footer/hooks-approval.ts.
   /** Set when this Codex is too old for Isoplan: its version. */
   codexTooOld: string | null;
   hooks: HooksState;
@@ -57,6 +62,10 @@ export interface Shown {
   // how the last thing went, until the person's next prompt.
   doing: string | null;
   said: string | null;
+
+  // From tools/.
+  /** The last conflict its agent settled, until the person's next prompt. */
+  conflict: ConflictReport | null;
 }
 
 export const nothingShown = (): Shown => ({
@@ -74,7 +83,15 @@ export const nothingShown = (): Shown => ({
   list: null,
   doing: null,
   said: null,
+  conflict: null,
 });
+
+/** The person has sent a prompt: what was there to be read under it has been. */
+export function personHasRead(shown: Shown): void {
+  shown.said = null;
+  shown.conflict = null;
+  shown.rejected = shown.rejected.filter((r) => !r.isSeen);
+}
 
 /** The handovers waiting, every office's together. */
 export const waitingHandovers = (shown: Pick<Shown, "waiting">): WaitingHandover[] => [...(shown.waiting?.values() ?? [])].flat();
