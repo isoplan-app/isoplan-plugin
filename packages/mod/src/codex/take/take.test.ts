@@ -13,7 +13,7 @@ test("1 takes the first handover that waits in this repo: a line for the person,
   s.thread.shown.waiting!.get(s.office.server)!.unshift({ ...s.handover, id: "h8", code: "JKLM-2345", here: false });
   const taking = step(s.prompt("1"));
   // Meanwhile the footer says so, and another number takes nothing.
-  expect(s.thread.shown.doing).toBe("Taking Sam's handover…");
+  await expect.poll(() => s.thread.shown.doing).toBe("Taking Sam's handover…");
   expect(await step(s.prompt("1"))).toBeNull();
   expect(await taking).toEqual({ to: "model", say: "Took over Sam's handover · Refund button", context: expect.stringContaining("The brief:\n\nGoal: the refund button.") });
   expect(s.thread.shown.doing).toBeNull();
@@ -33,6 +33,16 @@ test("a number is the model's in a session that was asked something, in another 
   expect(await step(s.prompt("1"))).toBeNull();
   expect(s.heard()).toEqual([]);
 });
+
+test("1 that a program sent takes nothing and is the model's; one of which Codex doesn't say who sent it is the person's; two at once take it once", async () => {
+  const s = await codexSession();
+  const step = waitingHandoverStep(s.parts);
+  expect(await step({ ...s.prompt("1"), typedBy: async () => "program" })).toBeNull();
+  expect([s.thread.shown.doing, s.heard()]).toEqual([null, []]);
+  const both = await Promise.all([step({ ...s.prompt("1"), typedBy: async () => "unknown" }), step(s.prompt("1"))]);
+  expect(both).toEqual([expect.objectContaining({ to: "model" }), null]);
+  expect(s.heard()).toEqual(["hello", "take", "taken"]);
+}, 60000);
 
 test("a session the app knows to have had a turn takes none by its number, though this process saw no prompt; the command takes it there", async () => {
   const s = await codexSession();

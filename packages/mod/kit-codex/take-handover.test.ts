@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import type { Approvals } from "./codex-home.js";
 import { CODE, HANDOVER_BRANCH, handoverOffice, type KimsHandover } from "./handover-office.js";
 import { codexKit, isoplanToolStep, KEYS, sleep, type KitOptions } from "./kit.js";
+import { runCodex } from "./run-codex.js";
 import type { Step } from "./scripted-model.js";
 import { shareRepo } from "./shared-repos.js";
 
@@ -50,6 +51,16 @@ test.for<Approvals>(["on-request", "never", "auto-review"])("1 takes it, with ap
   // From now on a number is an answer to the agent.
   await codex.type("1");
   await expect.poll(() => kit.model.requests.length, { timeout: 20_000 }).toBe(2);
+});
+
+test("1 that a program sends to the session takes nothing: it is a prompt for the model like any other", async () => {
+  const { kit, codex, branch } = await opened({ approvals: "on-request", sandbox: "workspace-write", background: true });
+  await expect.poll(() => kit.app.sessions().length, { timeout: 20_000 }).toBe(1);
+  runCodex(kit.computer, "queue", "--thread", kit.app.sessions()[0]!, "--message", "1");
+  await codex.until(/› 1[^]*Done\./, { ms: 40_000 });
+  expect(kit.model.requests).toHaveLength(1);
+  expect(branch()).toBe("voucher-fix");
+  expect(kit.office.sent.some(({ type }) => type === "take")).toBe(false);
 });
 
 test("the command takes it in a session with other work in it, where 1 is the model's; and its agent may ask Kim's session", async () => {
