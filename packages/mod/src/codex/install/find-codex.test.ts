@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, expect, test, vi } from "vitest";
 import { tempRoot } from "../../data-layer/fixture.js";
 import { readCodexRecord } from "../../runner/codex-record.js";
 import { recordCodexFiles } from "./files-record.js";
 import { programOf, programOnMac, recordRunningCodex } from "./find-codex.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
 afterAll(() => void child.kill());

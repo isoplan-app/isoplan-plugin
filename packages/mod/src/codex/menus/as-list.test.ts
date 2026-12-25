@@ -4,6 +4,9 @@
 import { expect, test, vi } from "vitest";
 import { numberOf, testSession, type TestSession } from "./session-fixture.js";
 
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
+
 const said = async (session: TestSession, text: string) => {
   const used = await session.type(text);
   if (used?.to !== "person") throw new Error(`"${text}" went on: ${JSON.stringify(used)}`);

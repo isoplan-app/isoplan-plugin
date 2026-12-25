@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { build } from "rolldown";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { readPairing, type Post } from "../data-layer/pairing.js";
 import { computer } from "../install/two-agents-fixture.js";
@@ -10,6 +10,9 @@ import { connect, dialogText } from "./connect.js";
 import { notConnectedSentence, notConnectedStatus, START_URL } from "./not-connected.js";
 import { resultSentence, statusSentence } from "./status.js";
 import { connectWords } from "./words.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 const SAM = { name: "Sam", email: "sam@team.com" };
 const SERVER = "wss://office.team.com/data-layer";

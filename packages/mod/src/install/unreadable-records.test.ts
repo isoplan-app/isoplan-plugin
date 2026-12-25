@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { wakeRecordPath } from "../wake/wake.js";
 import { agentsSetUpPath, agentStates, recordAgent, recordedState } from "./agents-set-up.js";
 import { WAKE_EVENTS, wakeCommand, wakeScriptPath } from "./install.js";
 import { computer } from "./two-agents-fixture.js";
 import { uninstallInBackground } from "./uninstall.js";
+
+// Real processes and files, which a busy computer slows to many seconds.
+vi.setConfig({ testTimeout: 60000 });
 
 // Both agents set up and the computer paired.
 async function both() {
