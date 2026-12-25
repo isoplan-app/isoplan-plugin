@@ -13,6 +13,8 @@ export interface OfficeOptions {
   sources?: string[] | undefined;
   /** Answers a request of the runner's or a tool's; undefined leaves it to the office's own answers. */
   answer?(request: { method: string; path: string; body: string }): { status?: number; body: unknown } | undefined;
+  /** What it answers a message of a session's or a tool's with, by the message's type. */
+  replies?: Record<string, (message: Message) => Message | undefined>;
 }
 
 export interface Office {
@@ -25,14 +27,18 @@ export interface Office {
   heard(text: string): boolean;
   /** Says something to the newest session. */
   say(message: Message): void;
+  /** Says something to Isoplan's app, on the computer's own link: once that is there, if it isn't yet. */
+  sayToApp(message: Message): void;
   /** Tells the agent `agent` that someone else changed `file` too. */
   conflict(agent: string, file: string, text: string): void;
   close(): Promise<void>;
 }
 
-export async function startOffice({ sources = ["claude-code", "codex"], answer }: OfficeOptions = {}): Promise<Office> {
+export async function startOffice({ sources = ["claude-code", "codex"], answer, replies }: OfficeOptions = {}): Promise<Office> {
   const sent: Message[] = [];
   const sessions = new Set<WebSocket>();
+  let computer: WebSocket | null = null;
+  const untold: Message[] = [];
   const server = http.createServer(async (request, response) => {
     let body = "";
     for await (const piece of request) body += String(piece);
@@ -45,11 +51,17 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer }
     socket.on("message", (data) => {
       const message = JSON.parse(String(data)) as Message;
       sent.push(message);
-      if (message.type === "runner") socket.send(JSON.stringify({ type: "session-sharing", v, default: true, required: true, sources }));
+      if (message.type === "runner") {
+        computer = socket;
+        socket.send(JSON.stringify({ type: "session-sharing", v, default: true, required: true, sources }));
+        for (const waiting of untold.splice(0)) socket.send(JSON.stringify(waiting));
+      }
       if (message.type === "hello") {
         sessions.add(socket);
         socket.send(JSON.stringify({ type: "welcome", v, projects: ["github.com/team/app"], fileKeys: true }));
       }
+      const reply = replies?.[message.type]?.(message);
+      if (reply) socket.send(JSON.stringify({ v, ...reply }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -65,6 +77,7 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer }
     },
     heard: (text) => JSON.stringify(sent).includes(text),
     say,
+    sayToApp: (message) => void (computer ? computer.send(JSON.stringify(message)) : untold.push(message)),
     conflict: (agent, file, text) => say({ type: "conflict", v, agent, file, text }),
     close: () => new Promise((resolve) => (sockets.close(), server.closeAllConnections(), server.close(() => resolve()))),
   };

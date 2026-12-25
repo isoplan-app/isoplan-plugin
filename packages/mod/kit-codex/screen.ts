@@ -44,7 +44,8 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
 
   const lines = (all: boolean) => {
     const { active } = terminal.buffer;
-    return Array.from({ length: active.length - (all ? 0 : active.baseY) }, (_, i) => active.getLine(i + (all ? 0 : active.baseY))?.translateToString(true) ?? "");
+    // A window made narrower keeps what was beyond its edge. A space that keeps two words together looks like any other.
+    return Array.from({ length: active.length - (all ? 0 : active.baseY) }, (_, i) => active.getLine(i + (all ? 0 : active.baseY))?.translateToString(true, 0, terminal.cols).replaceAll("\u00a0", " ") ?? "");
   };
   const text = (all = false) => lines(all).join("\n").trimEnd();
   // Without the empty lines, and Codex's opening picture in dots.
@@ -83,7 +84,7 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
     colorOf(wanted) {
       const { active } = terminal.buffer;
       for (let y = active.baseY; y < active.length; y++) {
-        const x = active.getLine(y)?.translateToString(true).indexOf(wanted) ?? -1;
+        const x = active.getLine(y)?.translateToString(true).replaceAll("\u00a0", " ").indexOf(wanted) ?? -1;
         const cell = x < 0 ? undefined : active.getLine(y)!.getCell(x);
         if (cell) return colorOf(cell);
       }

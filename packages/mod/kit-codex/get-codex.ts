@@ -63,7 +63,7 @@ export interface Cell {
 export interface Terminal {
   readonly cols: number;
   readonly rows: number;
-  buffer: { active: { baseY: number; length: number; getLine(y: number): { translateToString(trim: boolean): string; getCell(x: number): Cell | undefined } | undefined } };
+  buffer: { active: { baseY: number; length: number; getLine(y: number): { translateToString(trim: boolean, from?: number, to?: number): string; getCell(x: number): Cell | undefined } | undefined } };
   write(data: string, done?: () => void): void;
   onData(take: (data: string) => void): void;
   resize(cols: number, rows: number): void;
