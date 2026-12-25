@@ -125,11 +125,14 @@ test("a number of no choice says so, 0 turns the page, and anything else closes 
 test("an email and a repo are typed as one line, each confirmed with a code before it is sent", async () => {
   const session = await testSession();
   await said(session, "$isoplan:people");
-  await pick(session, "Invite someone");
-  await said(session, "kim@team.com");
+  // How it is typed is said as the line opens, and not again under each thing typed.
+  expect(await pick(session, "Invite someone")).toContain("Type their email");
+  expect(await said(session, "kim@team.com")).not.toContain("Type their email");
   expect(session.changes).toEqual([]);
   expect(session.thread.shown.list!.confirm!.question).toContain("kim@team.com");
-  expect(await said(session, code(session))).toContain("https://acme.example/invite/k");
+  const invited = await said(session, code(session));
+  expect(invited).toContain("https://acme.example/invite/k");
+  expect(invited).not.toContain("Type their email");
 
   await said(session, "$isoplan:settings");
   await pick(session, "Acme");

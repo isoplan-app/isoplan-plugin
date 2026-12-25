@@ -32,6 +32,8 @@ interface OpenList {
   asked: { item: MenuItem; code: string; hasRunOut: boolean; timer: ReturnType<typeof setTimeout> } | null;
   /** A code was asked for in this list before. */
   hasAsked: boolean;
+  /** What its screen had to say beside its choices the last time, which isn't said again under each thing typed. */
+  told: string[];
 }
 
 const lists = new WeakMap<Thread, OpenList>();
@@ -63,7 +65,7 @@ function unask(thread: Thread, list: OpenList): void {
 /** Shows `menu` as a list from now on. `said`: what the person is told beside it, and `whereText` too where the footer has the list. */
 export function openAsList(parts: CodexParts, prompt: PersonsPrompt, menu: OpenMenu, said: string[], whereText: string): Promise<Used> {
   closeList(prompt.thread);
-  const list: OpenList = { menu, asked: null, hasAsked: false };
+  const list: OpenList = { menu, asked: null, hasAsked: false, told: [] };
   lists.set(prompt.thread, list);
   redrawList(prompt.thread, menu);
   return answer(parts, prompt, list, said, { whereText });
@@ -134,19 +136,22 @@ const saidOn = (screen: MenuScreen | null) => (screen?.said ? [screen.said.text,
 // The prompt is used up. With the list in the footer the person sees it there, and here a line on what
 // they did; else all of it is in what they see of the prompt. That is for them alone: `codex exec` prints
 // it to whoever ran it, which may be the agent.
-async function answer(parts: CodexParts, prompt: PersonsPrompt, { menu }: OpenList, said: string[], { whereText }: { whereText?: string } = {}): Promise<Used> {
-  const { list } = prompt.thread.shown;
+async function answer(parts: CodexParts, prompt: PersonsPrompt, list: OpenList, said: string[], { whereText }: { whereText?: string } = {}): Promise<Used> {
+  const { list: shown } = prompt.thread.shown;
   const person = (lines: string[]): Used => ({ to: "person", say: lines.join("\n") });
-  if (!list) return person(said.length ? said : [menu.leftText]);
+  if (!shown) return person(said.length ? said : [list.menu.leftText]);
   if (isFooterOnScreen(prompt.thread, await parts.config())) {
-    const { screen } = list;
+    const { screen } = shown;
     const beside = [saidOn(screen), ...screen.detail, screen.link].filter((line) => line !== null);
+    const isNew = (line: string) => !list.told.includes(line);
     // Said here, so the footer has room for the choices, until the menu changes.
-    list.screen = { ...screen, said: null, detail: [], link: null };
+    shown.screen = { ...screen, said: null, detail: [], link: null };
     const hasOwnLine = said.length > 0 || saidOn(screen) !== null || whereText !== undefined;
-    return person([...(hasOwnLine ? said : [screen.title]), ...beside, ...(whereText ? [whereText] : [])]);
+    const lines = [...(hasOwnLine ? said : [screen.title]), ...beside.filter(isNew), ...(whereText ? [whereText] : [])];
+    if (beside.length) list.told = beside;
+    return person(lines.length ? lines : [screen.title]);
   }
-  if ((await prompt.typedBy()) === "person") return person([...said, listText(list)]);
+  if ((await prompt.typedBy()) === "person") return person([...said, listText(shown)]);
   closeList(prompt.thread);
   return person([NOT_HERE_TEXT]);
 }
