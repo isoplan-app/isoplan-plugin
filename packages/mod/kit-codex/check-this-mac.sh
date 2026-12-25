@@ -205,7 +205,7 @@ main() {
     exit 1
   fi
 
-  ours "$NODE" "$ROOT/plugin/packages/mod/kit-codex/mac/check.mjs" "$ROOT" "$PLUGIN_BRANCH" "$APP_BRANCH" </dev/null
+  ours "$NODE" --disable-warning=ExperimentalWarning "$ROOT/plugin/packages/mod/kit-codex/mac/check.mjs" "$ROOT" "$PLUGIN_BRANCH" "$APP_BRANCH" </dev/null
   if [ ! -s "$ROOT/result" ]; then
     say "" "The check itself broke off, so there is no result. What is above says why: copy that and paste it back."
     exit 1
