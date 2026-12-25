@@ -3,7 +3,8 @@
 // what they share stays while any of them has the plugin, and goes with the last (uninstall.ts).
 //
 // Claude Code's part is told from wake.json, which names its data layer, and from Claude Code's own
-// records (state.ts). Every other agent has an entry in agents-set-up.json, which its install writes:
+// records (state.ts); where wake.json names none, its wake hooks in settings.json still say that
+// Isoplan is set up there. Every other agent has an entry in agents-set-up.json, which its install writes:
 // the agent's own config folder, and the folder that is there for as long as the agent has the
 // plugin. Codex keeps a plugin in <CODEX_HOME>/plugins/cache/<marketplace>/<plugin>/<version>:
 // `codex plugin remove` takes the plugin's folder away and leaves the marketplace's (run on 0.180.0),
@@ -11,14 +12,17 @@
 // moment, so whoever acts on "uninstalled" looks again a few seconds later (uninstallInBackground).
 //
 // As for Claude Code, unknown never counts as uninstalled, since an uninstall removes everything: a
-// folder that can't be looked at, or one on a drive that isn't there now, is taken as still installed.
+// folder that can't be looked at, or one on a drive that isn't there now, is taken as still installed,
+// and so is every agent that a record which can't be read may name.
 //
 // Kept free of zod so the wake hook starts fast.
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SOURCES, type Source } from "@isoplan/protocol/session-id";
-import { readWakeRecord } from "../wake/wake.js";
+import { isUnknown, readRecordFile } from "../wake/record-file.js";
+import { wakeRecordIn, wakeRecordPath } from "../wake/wake.js";
+import { hasWakeHooks } from "./claude-wake-hooks.js";
 import { pluginState, type Place, type PluginState } from "./state.js";
 import { writeIfChanged } from "./whole-file.js";
 
@@ -44,33 +48,38 @@ export function codexSetUp(home: string, root: string): AgentSetUp {
   return { home, plugin: isVersion ? path.dirname(path.resolve(root)) : root };
 }
 
-// agents-set-up.json as it is: an entry of an agent this version doesn't know (a newer copy's) is read, kept and counted like any other.
-async function readEntries(claudeDir: string): Promise<Record<string, unknown>> {
-  try {
-    const record: unknown = JSON.parse(await fs.readFile(agentsSetUpPath(claudeDir), "utf8"));
-    return record && typeof record === "object" && !Array.isArray(record) ? (record as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-/** The agents other than Claude Code that Isoplan is set up for; an entry that isn't whole is passed over. */
-export async function otherAgents(claudeDir: string): Promise<Partial<Record<OtherAgent, AgentSetUp>>> {
-  const whole = Object.entries(await readEntries(claudeDir)).flatMap(([agent, value]) => {
-    const entry = value as Partial<AgentSetUp> | null;
-    return agent !== "claude-code" && typeof entry?.home === "string" && typeof entry.plugin === "string" ? [[agent, { home: entry.home, plugin: entry.plugin }]] : [];
+// Each agent's entry in agents-set-up.json, null for one that isn't whole. An entry of an agent this
+// version doesn't know (a newer copy's) is read, kept and counted like any other. Where the file
+// can't be read, or is damaged, any agent this version knows may have been in it.
+async function readEntries(claudeDir: string): Promise<[OtherAgent, AgentSetUp | null][]> {
+  const file = await readRecordFile(agentsSetUpPath(claudeDir));
+  if (isUnknown(file)) return SOURCES.flatMap((agent): [OtherAgent, null][] => (agent === "claude-code" ? [] : [[agent, null]]));
+  return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]): [OtherAgent, AgentSetUp | null][] => {
+    if (agent === "claude-code") return [];
+    const { home, plugin } = (value ?? {}) as Partial<AgentSetUp>;
+    return [[agent as OtherAgent, typeof home === "string" && typeof plugin === "string" ? { home, plugin } : null]];
   });
-  return Object.fromEntries(whole) as Partial<Record<OtherAgent, AgentSetUp>>;
 }
 
-/** Records `agent`, or with null takes its entry out, and the file with the last one. True when that changed it. Call it under the install's lock. */
+/** The agents other than Claude Code that Isoplan is set up for; one whose entry can't be read is passed over. */
+export async function otherAgents(claudeDir: string): Promise<Partial<Record<OtherAgent, AgentSetUp>>> {
+  return Object.fromEntries((await readEntries(claudeDir)).filter(([, setUp]) => setUp)) as Partial<Record<OtherAgent, AgentSetUp>>;
+}
+
+/**
+ * Records `agent`, or with null takes its entry out, and the file with the last one. True when that
+ * changed it. A damaged file is written anew; one that can't be read is left, and this throws. Call it
+ * under the install's lock.
+ */
 export async function recordAgent(claudeDir: string, agent: OtherAgent, setUp: AgentSetUp | null): Promise<boolean> {
   const file = agentsSetUpPath(claudeDir);
-  const { [agent]: before, ...others } = await readEntries(claudeDir);
+  const was = await readRecordFile(file);
+  if (was.kind === "unreadable") throw was.err;
+  const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
   const now = setUp ? { ...others, [agent]: setUp } : others;
   if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
   await fs.rm(file, { force: true });
-  return before !== undefined;
+  return before !== undefined || was.kind === "damaged";
 }
 
 // Whether the folder is there; null when it can't be told.
@@ -83,12 +92,27 @@ export async function setUpState({ home, plugin }: AgentSetUp): Promise<"enabled
   return (await isThere(path.dirname(home))) ? "uninstalled" : "enabled";
 }
 
+/**
+ * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+ * there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+ * damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+ * that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+ */
+async function claudeCodeState(place: Place, project?: string): Promise<PluginState | null> {
+  const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+  const { dataLayer, disabled } = wakeRecordIn(file);
+  if (dataLayer) return pluginState(place, dataLayer, project);
+  if (disabled) return null;
+  const hasHooks = await hasWakeHooks({ claudeDir: place.claudeDir, settings: path.join(place.claudeDir, "settings.json") });
+  return hasHooks || (hasHooks === null && isUnknown(file)) ? "enabled" : null;
+}
+
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 export async function agentStates(place: Place, project?: string): Promise<Partial<Record<Source, PluginState>>> {
   const states: Partial<Record<Source, PluginState>> = {};
-  const { dataLayer } = await readWakeRecord(place.claudeDir);
-  if (dataLayer) states["claude-code"] = await pluginState(place, dataLayer, project);
-  for (const [agent, setUp] of Object.entries(await otherAgents(place.claudeDir))) states[agent as OtherAgent] = await setUpState(setUp);
+  const claudeCode = await claudeCodeState(place, project);
+  if (claudeCode) states["claude-code"] = claudeCode;
+  for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
   return states;
 }
 
@@ -99,9 +123,7 @@ export async function agentStates(place: Place, project?: string): Promise<Parti
  * installed there, was uninstalled, or was opted out.
  */
 export async function recordedState(place: Place, project?: string): Promise<PluginState> {
-  const { dataLayer } = await readWakeRecord(place.claudeDir);
-  if (dataLayer) return pluginState(place, dataLayer, project);
-  return Object.keys(await otherAgents(place.claudeDir)).length ? "disabled" : "enabled";
+  return (await claudeCodeState(place, project)) ?? ((await readEntries(place.claudeDir)).length ? "disabled" : "enabled");
 }
 
 /** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */

@@ -7,22 +7,22 @@
 // where Claude Code was opted out while Codex goes on, `{ disabled: true, runner }`. The other
 // agents' own records are in agents-set-up.json (src/install/agents-set-up.ts).
 
-import fs from "node:fs/promises";
 import path from "node:path";
+import { readRecordFile, type RecordFile } from "./record-file.js";
 
 /** The record install writes beside wake.mjs: where the current data layer and runner are, or that it was uninstalled. */
 export type WakeRecord = { dataLayer: string; runner?: string } | { runner: string } | { disabled: true; runner?: string };
 
+export const wakeScriptPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "wake.mjs");
+
 export const wakeRecordPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "wake.json");
 
 /** What wake.json says, each part null or false when it doesn't, or can't be read. */
-export async function readWakeRecord(claudeDir: string): Promise<{ dataLayer: string | null; runner: string | null; disabled: boolean }> {
-  try {
-    const record = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8")) as { dataLayer?: unknown; runner?: unknown; disabled?: unknown };
-    const text = (value: unknown) => (typeof value === "string" ? value : null);
-    return { dataLayer: text(record.dataLayer), runner: text(record.runner), disabled: record.disabled === true };
-  } catch {
-    // None yet, or not readable: nothing is known.
-    return { dataLayer: null, runner: null, disabled: false };
-  }
+export const readWakeRecord = async (claudeDir: string) => wakeRecordIn(await readRecordFile(wakeRecordPath(claudeDir)));
+
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+export function wakeRecordIn(file: RecordFile): { dataLayer: string | null; runner: string | null; disabled: boolean } {
+  const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return { dataLayer: text(dataLayer), runner: text(runner), disabled: disabled === true };
 }

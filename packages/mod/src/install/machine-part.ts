@@ -10,7 +10,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { agentWords } from "../agent-words.js";
-import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
+import { readRecordFile } from "../wake/record-file.js";
+import { wakeRecordIn, wakeRecordPath, wakeScriptPath, type WakeRecord } from "../wake/wake.js";
 import { recordAgent, setUpState, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
 import { underInstallLock } from "./install-lock.js";
 import { registerLinkHandler, type LinkHandler } from "./link-handler.js";
@@ -19,7 +20,7 @@ import { connectScriptPath, copyRunner, pluginCopy, replaces, runnerAppDir, runn
 import { INSTALL_WAIT_MS, uninstallLockPath, uninstallLogPath, waitForUninstall } from "./uninstall-lock.js";
 import { writeIfChanged } from "./whole-file.js";
 
-export const wakeScriptPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "wake.mjs");
+export { wakeScriptPath } from "../wake/wake.js";
 
 /** Where the operating system keeps the link handler: what link-handler.ts needs besides the copy's path. */
 export type LinkHandlerPlace = Omit<LinkHandler, "claudeDir" | "script">;
@@ -58,8 +59,11 @@ export async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, w
         if (await writeRecord(claudeDir, record)) changes.push(`recorded the data layer at ${by.dataLayer}${runner ? ` and the runner at ${runner}` : ""}`);
         return changes;
       }
-      // What wake.json says of Claude Code, its data layer or that it was opted out there, is left as it is.
-      const { dataLayer, disabled } = await readWakeRecord(claudeDir);
+      // What wake.json says of Claude Code, its data layer or that it was opted out there, is left as it
+      // is; one that can't be read now isn't written over, and the next start tries again.
+      const wake = await readRecordFile(wakeRecordPath(claudeDir));
+      if (wake.kind === "unreadable") throw wake.err;
+      const { dataLayer, disabled } = wakeRecordIn(wake);
       if (runner && (await writeRecord(claudeDir, disabled ? { disabled, runner } : dataLayer ? { dataLayer, runner } : { runner }))) changes.push(`recorded the runner at ${runner}`);
       if (await recordAgent(claudeDir, by.agent, by.setUp)) changes.push(`recorded that Isoplan is set up for ${agentWords(by.agent).name}, whose plugin is in ${by.setUp.plugin}`);
       return changes;

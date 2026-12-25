@@ -7,7 +7,7 @@
 // hook too, though the file's formatting comes back normalised (two-space JSON, no byte order mark).
 // A settings.json that doesn't parse is left alone.
 
-import { wakeScriptPath } from "./machine-part.js";
+import { wakeScriptPath } from "../wake/wake.js";
 import { normalPath } from "./state.js";
 import { readSettings, writeSettings, type Json } from "./whole-file.js";
 
@@ -89,10 +89,12 @@ export async function planWakeHooks({ claudeDir, settings }: SettingsPlace): Pro
   };
 }
 
-/** Whether settings.json has a wake hook of this config folder's; false when it can't be read. */
-export async function hasWakeHooks({ claudeDir, settings }: SettingsPlace): Promise<boolean> {
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+export async function hasWakeHooks({ claudeDir, settings }: SettingsPlace): Promise<boolean | null> {
   const isWake = isWakeFor(claudeDir);
-  const hooks = await readSettings(settings).then((current) => current.hooks, () => undefined);
+  const current = await readSettings(settings).catch(() => null);
+  if (!current) return null;
+  const { hooks } = current;
   return !!hooks && typeof hooks === "object" && Object.values(hooks as Json).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray((g as Json | null)?.hooks) && ((g as Json).hooks as unknown[]).some(isWake)));
 }
 
