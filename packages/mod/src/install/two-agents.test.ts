@@ -251,9 +251,12 @@ test("Codex's plugin counts as uninstalled only once its folder is known to be g
   expect(await setUpState(setUp)).toBe("enabled");
   c.codex.uninstall();
   expect(await setUpState(setUp)).toBe("uninstalled");
-  // Its whole config folder deleted, too; but not when the folder that held that isn't there, as on a drive that is away.
-  expect(await setUpState({ home: path.join(c.root, "none"), plugin: path.join(c.root, "none", "plugins") })).toBe("uninstalled");
-  expect(await setUpState({ home: path.join(c.root, "away", ".codex"), plugin: path.join(c.root, "away", ".codex", "plugins") })).toBe("enabled");
+  // Its whole config folder deleted, too, or the project that held it.
+  for (const home of [path.join(c.root, "none"), path.join(c.root, "shop", ".codex")]) expect(await setUpState({ home, plugin: path.join(home, "plugins") })).toBe("uninstalled");
+  // But not while it is on a drive that may only be away.
+  fs.symlinkSync(path.join(c.root, "drive"), path.join(c.root, "work"), "junction");
+  const away = path.join(c.root, "work", ".codex");
+  expect(await setUpState({ home: away, plugin: path.join(away, "plugins") })).toBe("enabled");
   // A plugin loaded from a folder of the person's is that folder.
   expect(codexSetUp(c.codexHome, path.join(c.root, "checkout", "mod")).plugin).toBe(path.join(c.root, "checkout", "mod"));
 });

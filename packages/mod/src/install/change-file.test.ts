@@ -124,6 +124,27 @@ test("a copy that a writer left as it was stopped goes; one that is being writte
   expect(fs.readdirSync(path.dirname(at)).sort()).toEqual(["config.toml", path.basename(now), path.basename(persons)].sort());
 });
 
+test("so does one left of the copy from before Isoplan", async () => {
+  const at = file("a");
+  const left = `${at}.before.isoplan-4242`;
+  fs.writeFileSync(left, "a");
+  const old = new Date(Date.now() - 120_000);
+  fs.utimesSync(left, old, old);
+  await changeFile(at, (text) => text, kept(at));
+  expect(fs.readdirSync(path.dirname(at))).toEqual(["config.toml"]);
+});
+
+test("a read-only file is left, with no copy made of it, and changed once its person has made it writable", async (t) => {
+  if (process.platform !== "win32") return t.skip(); // Elsewhere a read-only file is replaced all the same.
+  const at = file("a");
+  fs.chmodSync(at, 0o444);
+  await expect(changeFile(at, (text) => `${text}!`, kept(at))).rejects.toThrow("it is read-only");
+  expect(fs.readdirSync(path.dirname(at))).toEqual(["config.toml"]);
+  fs.chmodSync(at, 0o666);
+  expect(await changeFile(at, (text) => `${text}!`, kept(at))).toBe(true);
+  expect([read(at), read(`${at}.before`)]).toEqual(["a!", "a"]);
+});
+
 test("a link to a file that isn't there now is left, and never becomes a file of its own", async (t) => {
   const there = path.join(tempRoot(), "dotfiles", "config.toml");
   const link = path.join(tempRoot(), "config.toml");

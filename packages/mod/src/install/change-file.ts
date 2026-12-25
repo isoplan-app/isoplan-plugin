@@ -34,7 +34,7 @@ export interface KeptBeside {
  */
 export async function changeFile(file: string, change: (text: string | null) => string | null, backup?: KeptBeside): Promise<boolean> {
   const until = Date.now() + GIVE_UP_MS;
-  await clearLeftCopies(file);
+  for (const one of backup ? [file, backup.file] : [file]) await clearLeftCopies(one);
   for (let tries = 1; ; tries++) {
     try {
       const was = await readQuietFile(file, until);
@@ -44,6 +44,7 @@ export async function changeFile(file: string, change: (text: string | null) => 
         if ((await readPersonsFile(file).catch(() => undefined)) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
       };
       await notALinkToNothing(file);
+      await notReadOnly(file);
       // A copy of nothing would only take the place of a good one.
       if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
       if (now === null) {
@@ -64,4 +65,11 @@ async function notALinkToNothing(file: string): Promise<void> {
   const isLink = await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false);
   if (!isLink || (await fs.stat(file).then(() => true, () => false))) return;
   throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
+}
+
+/** Windows never has a read-only file replaced, however often it is tried. Elsewhere that is the folder's to say. */
+async function notReadOnly(file: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
+  if (mode !== null && !(mode & 0o200)) throw new Error("it is read-only");
 }

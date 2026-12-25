@@ -106,7 +106,7 @@ test("a handover that must be taken elsewhere says what opens it, once, where th
 
 test("what the person has to act on keeps its place before a notice does: who it is from and what to do, however narrow the window", () => {
   const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both roundings.", with: "Kim", file: "cart.ts" } as const;
-  const rejection = () => [{ id: "h9", by: "Valentina", repo: "shop", reason: "I am away this week, so ask Sam to take it instead" }];
+  const rejection = () => [{ id: "h9", by: "Alexandra", repo: "shop", reason: "I am away this week, so ask Sam to take it instead" }];
   const atWork = { usage: { context: {}, total: { total_input_tokens: 1 } } };
   expect(isoplansWords(session({ ...waiting(handover()), conflict, rejected: rejection() }, atWork))).toBe(
     "Isoplan  Handover from Sam waiting: start a new session in app to take it  $isoplan:menu opens it  Conflict with Kim · Cart rounding ▮▮▯ medium",
@@ -116,8 +116,8 @@ test("what the person has to act on keeps its place before a notice does: who it
     const thread = session({ conflict, rejected: rejection() }, atWork);
     return { words: wordsOf(drawFooter({ size: { rows: 1, columns }, folderInGit: () => null })({ ...thread, snapshot: { ...thread.snapshot!, items: ["none"] } })), isSeen: thread.shown.rejected[0]!.isSeen };
   };
-  expect(said(60)).toEqual({ words: expect.stringMatching(/^Isoplan  Valentina rejected your handover in shop: "I am aw…  Conflict with Kim/), isSeen: true });
-  expect(said(50)).toEqual({ words: expect.stringMatching(/^Isoplan  Valentina rejected your handover in shop…  Conflict with Kim/), isSeen: true });
+  expect(said(60)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop: "I am aw…  Conflict with Kim/), isSeen: true });
+  expect(said(50)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop…  Conflict with Kim/), isSeen: true });
   expect(said(49)).toEqual({ words: "Isoplan  Conflict with Kim · Cart rounding ▮▮▯ medium", isSeen: undefined });
   // Beside one this session can take, those elsewhere are named only where there is room for whose they are.
   const both = isoplansWords(session(waiting(handover({ title: "T".repeat(40) }), handover({ id: "h2", from: "Bo", repo: "shop", here: false }))));

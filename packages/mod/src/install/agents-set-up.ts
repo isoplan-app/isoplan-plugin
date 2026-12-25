@@ -30,6 +30,7 @@ import { isUnknown, readRecordFile } from "../wake/record-file.js";
 import { wakeRecordIn, wakeRecordPath } from "../wake/wake.js";
 import { hasWakeHooks } from "./claude-wake-hooks.js";
 import { isOffInCodex } from "./codex-plugin-switch.js";
+import { isGone, isThere } from "./folder-gone.js";
 import { pluginState, type Place, type PluginState } from "./state.js";
 import { writeIfChanged } from "./whole-file.js";
 
@@ -89,14 +90,11 @@ export async function recordAgent(claudeDir: string, agent: OtherAgent, setUp: A
   return before !== undefined || was.kind === "damaged";
 }
 
-// Whether the folder is there; null when it can't be told.
-const isThere = (dir: string) => fs.stat(dir).then(() => true, (err: NodeJS.ErrnoException) => (err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null));
-
 /** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 export async function setUpState({ home, plugin }: AgentSetUp): Promise<PluginState> {
   if ((await isThere(plugin)) !== false) return (await isOffInCodex(home, plugin)) ? "disabled" : "enabled";
-  // Its config folder may be gone with it; the folder that held that must be there, or the drive may only be away.
-  return (await isThere(path.dirname(home))) ? "uninstalled" : "enabled";
+  // Its config folder is still there, or has been removed too, alone or with the project it was in.
+  return (await isThere(home)) || (await isGone(home)) ? "uninstalled" : "enabled";
 }
 
 /**

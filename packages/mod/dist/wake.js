@@ -482,6 +482,29 @@ async function isOffInCodex(home, plugin) {
 	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
 }
 //#endregion
+//#region src/install/folder-gone.ts
+/** True when it is there; false when it isn't, and null when that can't be told. */
+const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether `folder` is known to have been removed. */
+async function isGone(folder, platform = process.platform) {
+	let missing = path.resolve(folder);
+	if (await isThere(missing) !== false) return false;
+	for (;;) {
+		const holder = path.dirname(missing);
+		if (holder === missing) return false;
+		const has = await isThere(holder);
+		if (has === null) return false;
+		if (has) return !await isPlaceOfADrive(missing, holder, platform);
+		missing = holder;
+	}
+}
+async function isPlaceOfADrive(missing, holder, platform) {
+	if (await fs.lstat(missing).then(() => true, (err) => err.code !== "ENOENT")) return true;
+	if (platform === "win32") return false;
+	if (platform === "darwin" && holder === "/Volumes") return true;
+	return fs.readdir(holder).then((names) => names.length === 0, () => true);
+}
+//#endregion
 //#region src/install/agents-set-up.ts
 const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
 async function readEntries(claudeDir) {
@@ -518,11 +541,10 @@ async function recordAgent(claudeDir, agent, setUp) {
 	await fs.rm(file, { force: true });
 	return before !== void 0 || was.kind === "damaged";
 }
-const isThere = (dir) => fs.stat(dir).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
 /** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin }) {
 	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
-	return await isThere(path.dirname(home)) ? "uninstalled" : "enabled";
+	return await isThere(home) || await isGone(home) ? "uninstalled" : "enabled";
 }
 /**
 * What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
@@ -643,7 +665,7 @@ var ChangedMeanwhile = class extends Error {};
 */
 async function changeFile(file, change, backup) {
 	const until = Date.now() + GIVE_UP_MS;
-	await clearLeftCopies(file);
+	for (const one of backup ? [file, backup.file] : [file]) await clearLeftCopies(one);
 	for (let tries = 1;; tries++) try {
 		const was = await readQuietFile(file, until);
 		const now = change(was);
@@ -652,6 +674,7 @@ async function changeFile(file, change, backup) {
 			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
 		};
 		await notALinkToNothing(file);
+		await notReadOnly(file);
 		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
 		if (now === null) {
 			await isStill();
@@ -667,6 +690,12 @@ async function changeFile(file, change, backup) {
 async function notALinkToNothing(file) {
 	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
 	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
+}
+/** Windows never has a read-only file replaced, however often it is tried. Elsewhere that is the folder's to say. */
+async function notReadOnly(file) {
+	if (process.platform !== "win32") return;
+	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
+	if (mode !== null && !(mode & 128)) throw new Error("it is read-only");
 }
 //#endregion
 //#region src/wake/lock.ts
