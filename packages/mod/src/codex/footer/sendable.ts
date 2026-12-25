@@ -8,7 +8,7 @@ const MAX_TEXT = 16 * 1024;
 const MAX_NODES = 256;
 const MAX_DEPTH = 16;
 const TYPES = new Set(["text", "link", "row", "col", "spacer"]);
-const COLOR = /^(?:primary|surface|accent|red|green|yellow|blue|magenta|cyan|white|black|status-(?:model|path|metadata)|#[0-9a-f]{6})$/i;
+const COLOR = /^(?:primary|surface|accent|red|green|yellow|blue|magenta|cyan|white|black|status-(?:model|path|branch|state|usage|limit|metadata|mode|thread|progress)|#[0-9a-f]{6})$/i;
 
 const isCount = (n: unknown) => n === undefined || (Number.isSafeInteger(n) && (n as number) >= 0);
 

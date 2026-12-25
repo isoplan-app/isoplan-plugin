@@ -28,18 +28,22 @@ export interface Snapshot {
   isUsed: boolean;
   /** What Codex does when something needs the person's yes: `on-request`, `granular`, `never`. */
   approvals: string | null;
+  /** Who gives that yes: `user`, or `auto-review`, Codex's own reviewer. */
+  reviewer: string | null;
   /** The items of Codex's own status line the person has on, by its names for them. */
   items: string[];
   /** The Codex drawing the footer, and the version of its footer elements. */
   codex: string | null;
   elements: number;
+  /** All of it as Codex sent it, for what the footer shows in place of Codex's own (footer/codex-items.ts). */
+  sent: Record<string, unknown>;
 }
 
 const STATES = new Set<unknown>(["starting", "ready", "working", "waiting", "thinking"] satisfies RunState[]);
 
-const object = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
-const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
-const number = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+export const object = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
+export const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+export const number = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
 /** The snapshot in a read's `_meta`; null when there is none, or it names no thread. */
 export function readSnapshot(meta: Record<string, unknown>): Snapshot | null {
@@ -64,8 +68,10 @@ export function readSnapshot(meta: Record<string, unknown>): Snapshot | null {
     contextUsedPercent: number(context.used_percentage),
     isUsed: isObject(usage.total),
     approvals: text(object(thread.approval).policy),
+    reviewer: text(object(thread.approval).reviewer),
     items: Array.isArray(items) ? items.filter((item) => typeof item === "string") : [],
     codex: text(app.cli_version),
     elements: number(app.ui_extensions_version) ?? 1,
+    sent,
   };
 }

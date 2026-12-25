@@ -34,6 +34,8 @@ export interface PagePart {
 
 export interface NumberedPage<Item extends MenuItem = MenuItem> {
   rows: PagePart[][];
+  /** The same before it is laid out in rows, for a terminal that does that itself. */
+  parts: PagePart[];
   /** The choices this page shows, whole. */
   choices: { number: number; item: Item }[];
   /** This page of the `of` there are, from 1. */
@@ -56,11 +58,11 @@ export function numberedPages<Item extends MenuItem>(screen: MenuScreen<Item>, s
   const fit: Required<PageSize> = { rows: Math.max(1, size.rows), columns, taken: Math.min(size.taken ?? 0, columns - 2) };
   const texts = textsOf(screen);
   const choices = screen.items.map((item, i): PagePart => ({ kind: "choice", number: i + 1, text: oneLine(`${i + 1}. ${item.label}`) }));
-  const whole = rowsOf([...texts, ...choices], fit);
-  const pages = whole ? [whole] : pagesOf(texts, choices, fit);
-  return pages.map((rows, i) => {
-    const numbers = new Set(rows.flat().flatMap((part) => (part.kind === "choice" ? [part.number!] : [])));
-    return { rows, choices: [...numbers].map((number) => ({ number, item: screen.items[number - 1]! })), at: i + 1, of: pages.length };
+  const all = [...texts, ...choices];
+  const pages = rowsOf(all, fit) ? [all] : pagesOf(texts, choices, fit);
+  return pages.map((parts, i) => {
+    const numbers = new Set(parts.flatMap((part) => (part.kind === "choice" ? [part.number!] : [])));
+    return { rows: rowsOf(parts, { ...fit, rows: Infinity })!, parts, choices: [...numbers].map((number) => ({ number, item: screen.items[number - 1]! })), at: i + 1, of: pages.length };
   });
 }
 
@@ -71,19 +73,19 @@ function textsOf({ title, said, detail, link, field }: MenuScreen): PagePart[] {
 }
 
 // Names and titles come from other people: no line break, control character or change of writing direction of theirs moves the list about.
-const oneLine = (text: string) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+export const oneLine = (text: string) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
 
-function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>): PagePart[][][] {
+function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>): PagePart[][] {
   const pagesSaying = (of: string) => {
     const left = [...texts, ...choices.slice(0, -1)];
-    const pages: PagePart[][][] = [];
+    const pages: PagePart[][] = [];
     const add = (wayOut: PagePart[]) => {
       const more: PagePart = { kind: "more", number: MORE_NUMBER, text: `${MORE_NUMBER}. ${MORE_LABEL} (${pages.length + 1}/${of})` };
       pages.push(nextPage(left, wayOut, more, pages.length ? texts[0]! : null, fit));
     };
     while (left.length) add(choices.slice(-1));
     // Pages too small to have the way out beside the rest: it gets its own.
-    if (!pages.flat(2).some((part) => part.number === choices.length)) {
+    if (!pages.flat().some((part) => part.number === choices.length)) {
       left.push(choices.at(-1)!);
       add([]);
     }
@@ -96,10 +98,10 @@ function pagesOf(texts: PagePart[], choices: PagePart[], fit: Required<PageSize>
   }
 }
 
-// One page's rows, with as much of `left`, taken from its front, as fits beside the way out and 0. A later
+// One page's parts, with as much of `left`, taken from its front, as fits beside the way out and 0. A later
 // page's choices come after the start of the title. Where a page is so small that nothing would fit, it
 // goes without the title, then without the way out.
-function nextPage(left: PagePart[], wayOut: PagePart[], more: PagePart, title: PagePart | null, fit: Required<PageSize>): PagePart[][] {
+function nextPage(left: PagePart[], wayOut: PagePart[], more: PagePart, title: PagePart | null, fit: Required<PageSize>): PagePart[] {
   const head = title && left[0]!.kind === "choice" ? [{ ...title, text: cutTo(title.text, Math.floor(fit.columns / 3)) }] : [];
   for (const [before, after] of [[head, [...wayOut, more]], [[], [...wayOut, more]], [[], [more]]] as const) {
     const taken: PagePart[] = [];
@@ -115,7 +117,7 @@ function nextPage(left: PagePart[], wayOut: PagePart[], more: PagePart, title: P
         left[0] = { ...next, text: words.slice(n).join(" ") };
       }
     }
-    if (taken.length) return rowsOf([...before, ...taken, ...after], fit)!;
+    if (taken.length) return [...before, ...taken, ...after];
   }
   // One word, or one choice, longer than a page: the word goes on over the next, the choice is cut short.
   const part = left.shift()!;
@@ -126,7 +128,7 @@ function nextPage(left: PagePart[], wayOut: PagePart[], more: PagePart, title: P
   const after = longest([more]) ? [more] : [];
   const n = Math.max(1, longest(after));
   if (part.kind !== "choice" && n < characters.length) left.unshift({ ...part, text: characters.slice(n).join("") });
-  return rowsOf([start(n), ...after], { ...fit, rows: Infinity })!;
+  return [start(n), ...after];
 }
 
 // The most of 0 to `max` that `ok` holds for, `ok` holding for every number below one it holds for.

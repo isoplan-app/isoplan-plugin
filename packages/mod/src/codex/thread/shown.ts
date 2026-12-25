@@ -17,8 +17,11 @@ import type { PairLine, StatusLine } from "../../lines.js";
  */
 export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed" | "too-old" | "elsewhere";
 
-/** Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing typed reaches Isoplan. */
-export type HooksState = "unknown" | "missing" | "not-approved" | "approved";
+/**
+ * Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing
+ * typed reaches Isoplan. `turned-off`: they let them, and turned one off in Codex's /hooks since.
+ */
+export type HooksState = "unknown" | "missing" | "not-approved" | "turned-off" | "approved";
 
 /** A menu shown as a numbered list, where Codex can't show one worked with arrows. */
 export interface ShownList {
@@ -47,7 +50,7 @@ export interface Shown {
   /** A newer version of the plugin is here than this session runs. */
   hasNewerPlugin: boolean;
 
-  // From install/.
+  // From install/ and footer/hooks-approval.ts.
   /** Set when this Codex is too old for Isoplan: its version. */
   codexTooOld: string | null;
   hooks: HooksState;

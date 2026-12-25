@@ -3,13 +3,16 @@
 // newer one goes here only with the version it came with checked where it is drawn (`Snapshot.elements`).
 
 /** A named colour follows the person's own theme. */
-export type Color = "primary" | "surface" | "accent" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white" | "black" | "status-model" | "status-path" | "status-metadata" | `#${string}`;
+export type Color = "primary" | "surface" | "accent" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white" | "black" | StatusColor | `#${string}`;
+/** The colours Codex's own items have in its own footer. */
+export type StatusColor = `status-${"model" | "path" | "branch" | "state" | "usage" | "limit" | "metadata" | "mode" | "thread" | "progress"}`;
 
 export interface TextProps {
   color?: Color;
   weight?: "normal" | "bold";
   underline?: boolean;
   preserveWhitespace?: boolean;
+  /** Its most rows, however many it needs. With it a word longer than a row, such as an address, goes on in the next; without it, it is cut. */
   maxLines?: number;
 }
 

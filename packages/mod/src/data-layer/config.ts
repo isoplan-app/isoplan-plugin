@@ -74,6 +74,15 @@ export interface Config {
   codexHookAnswerSeconds: number;
   /** How often Isoplan's app is told that a Codex session is still on a screen: more often than `footerFreshSeconds`. */
   codexFooterTellSeconds: number;
+  /**
+   * The room Isoplan's part of Codex's footer keeps to, for all but what the person must see whole: Codex
+   * gives a footer three rows at most and says nothing of the window's size, so this is for the narrowest
+   * one it should read on, and leaves the last row to Codex's own items.
+   */
+  codexFooterRows: number;
+  codexFooterColumns: number;
+  /** How long Codex may take to say whether the person let Isoplan's hooks run, and how soon it is asked again when it couldn't. */
+  codexHooksCheckSeconds: number;
   /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
   codexToolAnswerMaxBytes: number;
 }

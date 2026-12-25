@@ -1,45 +1,56 @@
-// Draws a session's footer from what is known of it (thread/shown.ts and Codex's own snapshot). Plain
-// for now: one line, with how the session stands with each office, then Codex's model and folder, which
-// Codex's own footer would show if Isoplan's weren't there.
+// Draws a session's footer from what is known of it (thread/shown.ts and Codex's own snapshot): Isoplan's
+// part, the most needed first (flow.ts), then the items of Codex's own footer, in whose place this one is.
+// It only puts the pieces in their order; each has a file.
 
-import path from "node:path";
-import { CODEX_WORDS } from "../../agent-words.js";
-import { BAND_LABEL, isoplanBlue } from "../../band/isoplan-blue.js";
-import { officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
-import { notConnectedStatus } from "../../connect/not-connected.js";
-import type { CodexParts } from "../parts.js";
-import type { Shown } from "../thread/shown.js";
+import type { ShownList } from "../thread/shown.js";
 import { isLead, type Thread } from "../thread/thread.js";
-import type { Element, UiTree } from "./ui-tree.js";
+import { codexItems, type FolderInGit } from "./codex-items.js";
+import { conflictPieces } from "./conflict-line.js";
+import { flow, theirs, type Piece, type Size } from "./flow.js";
+import { elsewherePieces, rejectedPieces, takePieces } from "./handover-line.js";
+import { listPieces } from "./list-page.js";
+import { introducePiece, inTheWay, officePieces, pairingPieces, updatedPiece } from "./office-line.js";
+import type { UiTree } from "./ui-tree.js";
 
-/** Null outside every office, where Isoplan shows nothing of itself. */
-function status(shown: Shown): string | null {
-  if (shown.isConnected === false) return notConnectedStatus(CODEX_WORDS);
-  const offices = [...shown.offices.values()].flatMap((line) => officeText(line, shown.pairings.get(line.server)) ?? []);
-  switch (shown.app) {
-    case "up":
-      // The app says nothing of any office until the session's first prompt.
-      if (!shown.offices.size) return "ready";
-      return [...offices, ...(shown.hasNewerPlugin ? [updatedText(CODEX_WORDS)] : [])].join(" · ") || null;
-    case "connecting":
-      return "starting…";
-    case "elsewhere":
-      return OTHER_WINDOW_TEXT;
-    case "too-old":
-      return `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}`;
-    default:
-      return runnerDownText(CODEX_WORDS, shown.app === "down" ? undefined : shown.app);
-  }
+export interface DrawOptions {
+  /** The room Isoplan leaves itself. */
+  size: Size;
+  /** What git says of a folder, as far as it is known now. */
+  folderInGit: FolderInGit;
 }
 
-export const drawFooter = (_parts: CodexParts) => (thread: Thread): UiTree => {
-  const { shown, snapshot, folder } = thread;
-  const items: Element[] = [];
-  // A subagent's own thread, on the screen for a look at it, is reported with its lead's session.
-  const said = isLead(thread) ? status(shown) : null;
-  if (said !== null) items.push({ type: "text", props: { color: isoplanBlue(null), weight: "bold" }, children: [BAND_LABEL] }, { type: "text", children: [said] });
-  if (snapshot?.model) items.push({ type: "text", props: { color: "status-model" }, children: [[snapshot.model.name, snapshot.model.reasoning].filter(Boolean).join(" ")] });
-  const where = snapshot?.folder ?? folder;
-  if (where) items.push({ type: "text", props: { color: "status-path" }, children: [path.basename(where) || where] });
-  return { type: "row", props: { gap: 2, rowGap: 0, wrap: "wrap" }, children: items };
-};
+/** Isoplan's part; empty outside every office, where it shows nothing of itself. */
+function isoplanPieces(thread: Thread, size: Size): Piece[] {
+  const { shown } = thread;
+  if (shown.doing !== null) return [{ text: theirs(shown.doing, Infinity), isMust: true }];
+  // Open, it takes what is typed, so it is shown whatever else there is.
+  if (canPick(shown.list, thread)) return listPieces(shown.list, size);
+  const said: Piece[] = shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }];
+  const blocked = inTheWay(thread);
+  if (blocked) return [...said, blocked];
+  const pieces = [
+    ...said,
+    ...pairingPieces(shown),
+    ...takePieces(thread),
+    ...(shown.conflict ? conflictPieces(shown.conflict) : []),
+    ...rejectedPieces(shown),
+    ...elsewherePieces(thread),
+  ];
+  const offices = officePieces(shown, { alone: !pieces.length });
+  if (!pieces.length && !offices.length) return [];
+  const isUp = shown.app === "up";
+  // What to try is said on this computer once, so whole; but never beside anything the person has to see to.
+  return [...pieces, ...offices, ...(isUp && shown.hasNewerPlugin ? [updatedPiece()] : []), ...(isUp && shown.isFirst && !pieces.length ? [introducePiece()] : [])];
+}
+
+// It opened with what the person typed, so the hook that brings that runs, though another may be off.
+const canPick = (list: ShownList | null, { shown }: Thread): list is ShownList => list !== null && (shown.hooks === "approved" || shown.hooks === "turned-off");
+
+export const drawFooter =
+  ({ size, folderInGit }: DrawOptions) =>
+  (thread: Thread): UiTree => {
+    // A subagent's own thread, on the screen for a look at it, is reported with its lead's session.
+    const { element, shown } = flow(isLead(thread) ? isoplanPieces(thread, size) : [], size);
+    for (const piece of shown) if ("rejection" in piece) (piece as ReturnType<typeof rejectedPieces>[number]).rejection.isSeen = true;
+    return { type: "row", props: { gap: 2, rowGap: 0, wrap: "wrap" }, children: [...(element ? [element] : []), ...codexItems(thread, folderInGit)] };
+  };
