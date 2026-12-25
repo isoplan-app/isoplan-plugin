@@ -9,6 +9,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { Source } from "@isoplan/protocol/session-id";
 import { agentWords } from "../agent-words.js";
 import { readRecordFile } from "../wake/record-file.js";
 import { wakeRecordIn, wakeRecordPath, wakeScriptPath, type WakeRecord } from "../wake/wake.js";
@@ -17,7 +18,7 @@ import { underInstallLock } from "./install-lock.js";
 import { registerLinkHandler, type LinkHandler } from "./link-handler.js";
 import { registerLoginItem, startsAtLogin, unregisterLoginItem, type LoginItemPlace } from "./login-item.js";
 import { connectScriptPath, copyRunner, pluginCopy, replaces, runnerAppDir, runnerCopiedFrom, runnerScriptPath } from "./runner-copy.js";
-import { INSTALL_WAIT_MS, uninstallLockPath, uninstallLogPath, waitForUninstall } from "./uninstall-lock.js";
+import { heldOffFor, INSTALL_WAIT_MS, uninstallLockPath, uninstallLogPath, waitForUninstall } from "./uninstall-lock.js";
 import { writeIfChanged } from "./whole-file.js";
 
 export { wakeScriptPath } from "../wake/wake.js";
@@ -74,8 +75,10 @@ export async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, w
 
 const writeRecord = (claudeDir: string, record: WakeRecord) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
 
-/** Clears what an uninstall that failed, or whose process has gone, left: its lock and log. The plugin is wanted after all. */
-export async function clearFailedUninstall(claudeDir: string): Promise<string[]> {
+/** Clears what an uninstall that failed, or whose process has gone, left: its lock and log. `agent`'s plugin is wanted after all; another agent's uninstall that failed still holds off, and its log says why. */
+export async function clearFailedUninstall(claudeDir: string, agent: Source): Promise<string[]> {
+  const failed = await heldOffFor(claudeDir);
+  if (failed && failed !== agent) return [];
   const changes: string[] = [];
   for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) {
     if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
@@ -118,7 +121,7 @@ export async function installMachinePart({ claudeDir, agent, setUp, root, waitMs
   if ((await setUpState(setUp)) === "uninstalled" || !(await waitForUninstall(claudeDir, waitMs))) return [];
   return [
     ...(await putMachineFiles({ claudeDir, by: { agent, setUp }, runnerFrom: root, wakeSource: path.join(root, "dist", "wake.js"), waitMs })),
-    ...(await clearFailedUninstall(claudeDir)),
+    ...(await clearFailedUninstall(claudeDir, agent)),
     ...(await registerWithSystem({ claudeDir, runnerFrom: root, linkHandler, loginItem })),
   ];
 }

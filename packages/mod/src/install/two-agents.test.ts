@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { agentSessionsDir } from "../data-layer/agent-events/saved-state.js";
 import { writeCodexRecord } from "../runner/codex-record.js";
 import { agentsWithPluginOn, agentStates, codexSetUp, recordedState, setUpState } from "./agents-set-up.js";
-import { installWake, wakeCommand, wakeScriptPath } from "./install.js";
+import { installWake, isUninstalling, wakeCommand, wakeScriptPath } from "./install.js";
 import { computer } from "./two-agents-fixture.js";
 import { uninstall, uninstallInBackground, type UninstallOptions } from "./uninstall.js";
 
@@ -134,6 +134,30 @@ test("an agent's own part that can't be taken out leaves the rest, for the next 
   expect(c.files()).toEqual([...BOTH, "uninstall.json", "uninstall.log"].sort());
   expect(c.isRunning()).toBe(true);
   expect(fs.readFileSync(path.join(c.isoplan, "uninstall.log"), "utf8")).toContain("hooks.json isn't valid JSON");
+});
+
+test("the wait after one agent's uninstall failed, and why it did, stay through the other's starts, and end with its own", async () => {
+  const c = await both();
+  const FAILED = ["uninstall.json", "uninstall.log"];
+  fs.writeFileSync(c.paths.settings, "{ broken");
+  c.claude.uninstall();
+  await c.inBackground();
+  await c.codex.start("0.31.0");
+  expect(c.files()).toEqual(expect.arrayContaining(FAILED));
+  expect(await isUninstalling(c.claudeDir)).toBe(true);
+  // Installed again there, it is wanted after all.
+  c.write(c.paths.settings, JSON.stringify(person));
+  c.claude.install("0.31.0");
+  await c.claude.start("0.31.0");
+  expect(c.files()).toEqual(BOTH);
+  // The other way round.
+  c.codex.uninstall();
+  await c.inBackground({ ownParts: { codex: () => Promise.reject(new Error("hooks.json isn't valid JSON")) } });
+  await c.claude.start("0.31.0");
+  expect(c.files()).toEqual(expect.arrayContaining(FAILED));
+  c.codex.install("0.31.0");
+  await c.codex.start("0.31.0");
+  expect(c.files()).toEqual(BOTH);
 });
 
 test("opted out of Claude Code beside Codex: Claude Code's sessions stay out, whatever Codex does, until its install script", async () => {

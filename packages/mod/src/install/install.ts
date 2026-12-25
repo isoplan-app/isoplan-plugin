@@ -84,7 +84,7 @@ export async function installWake(
     // The script and its record go first, so the hooks never name a script that isn't there.
     ...(await putMachineFiles({ claudeDir, by: { agent: "claude-code", dataLayer }, runnerFrom, wakeSource, waitMs })),
     ...(await recordClaudeBinary(claudeDir, findClaude)),
-    ...(await clearFailedUninstall(claudeDir)),
+    ...(await clearFailedUninstall(claudeDir, "claude-code")),
     ...(runnerFrom ? await registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginItem }) : []),
     ...(await hooks.write()),
   ];

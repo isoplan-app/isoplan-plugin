@@ -299,10 +299,12 @@ export async function uninstallInBackground(
   await new Promise((r) => setTimeout(r, recheckMs));
   const isGone = async (agent: Source) => (await agentStates(paths))[agent] === "uninstalled";
   const log = (text: string) => fs.appendFile(uninstallLogPath(paths.claudeDir), `${new Date(now()).toISOString()} ${text}\n`).catch(() => {});
+  let going: Source = "claude-code";
   try {
     for (const agent of Object.keys(await agentStates(paths)) as Source[]) {
       // The last one takes the others' records with it, so each is asked for again.
       if (!(await isGone(agent))) continue;
+      going = agent;
       const { changes, isDone } = await uninstall(paths, { agent, settleMs, runner, linkHandler, loginItem, ownParts, confirm: () => isGone(agent) });
       if (isDone) continue;
       const why = changes[changes.length - 1]!;
@@ -311,7 +313,7 @@ export async function uninstallInBackground(
     await releaseLock(lock, process.pid);
   } catch (err) {
     await log(`couldn't finish uninstalling Isoplan's plugin: ${(err as Error).message}. Trying again in a day, or delete ${lock} to try on the next prompt.`);
-    await holdOff(lock, process.pid, now() + UNINSTALL_RETRY_MS);
+    await holdOff(lock, process.pid, now() + UNINSTALL_RETRY_MS, { agent: going });
   }
 }
 
