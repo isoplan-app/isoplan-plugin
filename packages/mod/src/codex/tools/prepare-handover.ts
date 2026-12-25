@@ -1,9 +1,12 @@
 // prepare_handover: what a handover would send, and how to write its brief (handoff/handover-tools.ts).
-// Not built yet.
 
-import { notYet, type ModelTool } from "./model-tool.js";
+import { prepareHandoverTool } from "../../handoff/handover-tools.js";
+import { textIn } from "./arguments.js";
+import { handingOver } from "./called-off.js";
+import type { ModelTool } from "./model-tool.js";
+import { inSession } from "./session-call.js";
 
-export const prepareHandover: ModelTool = () => ({
+export const prepareHandover: ModelTool = (parts) => ({
   name: "prepare_handover",
   description:
     "Start handing this session's work over to someone in the Isoplan office, or to a new session of your person's own: only when your person asks for a handover. It checks that the office takes this repo and what would go, and answers with a handoff id and how to write the brief, which hand_over then sends. It sends nothing itself.",
@@ -16,5 +19,6 @@ export const prepareHandover: ModelTool = () => ({
     },
     required: ["to"],
   },
-  run: notYet,
+  run: (args, { signal, ...of }) =>
+    inSession(parts, { signal, ...of }, (call) => prepareHandoverTool({ ...call, run: handingOver(call.run, signal) }, { to: textIn(args, "to"), task: textIn(args, "task"), office: textIn(args, "office") })),
 });
