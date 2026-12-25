@@ -21,6 +21,8 @@ export interface LinkOptions {
   /** The plugin's folder and version, as this process was started with. */
   plugin: { root: string; version: string };
   findApp: FindApp;
+  /** An app that is too old is what Claude Code's own Isoplan puts here (older-in-claude-code.ts). */
+  isOlderInClaudeCode(): Promise<boolean>;
   hasOffice(): Promise<boolean>;
   retryMs(): Promise<number>;
   /** The footer's remind-me-later choices, from config.json. */
@@ -54,10 +56,10 @@ export function createLink(o: LinkOptions): Link {
 
   async function run(thread: Thread): Promise<void> {
     const since = Date.now();
-    let isTooOld = false;
+    let tooOld: "too-old" | "too-old-in-claude-code" | null = null;
     const out = (line: DataLayerLine) => {
       takeLine(thread, line);
-      if (isTooOld && thread.shown.app === "down") thread.shown.app = "too-old";
+      if (tooOld && thread.shown.app === "down") thread.shown.app = tooOld;
       for (const settle of waiting.get(thread.id) ?? []) settle();
       waiting.delete(thread.id);
       o.onLine(thread, line);
@@ -65,8 +67,8 @@ export function createLink(o: LinkOptions): Link {
     const goOn = () => !isStopped;
     const readInfo = async () => {
       const app = await o.findApp();
-      isTooOld = app === "too-old";
-      if (isTooOld) thread.shown.app = "too-old";
+      tooOld = app !== "too-old" ? null : (await o.isOlderInClaudeCode()) ? "too-old-in-claude-code" : "too-old";
+      if (tooOld) thread.shown.app = tooOld;
       return app === "too-old" ? null : app;
     };
     if (!(await waitForOffice({ hasOffice: o.hasOffice, out, goOn, retryMs: o.retryMs, sleep }))) return;

@@ -43,9 +43,6 @@ export interface Paths extends Place, SettingsPlace {
   claudeDir: string;
 }
 
-/** The data layer wake.json names, or null when there is none (never installed, or uninstalled). */
-export const recordedDataLayer = async (claudeDir: string): Promise<string | null> => (await readWakeRecord(claudeDir)).dataLayer;
-
 /**
  * Copies `wakeSource` (dist/wake.js) into place, records `dataLayer`, and adds or updates the hooks.
  * With `runnerFrom` (the plugin's folder) it copies the runner too, and records the copy.

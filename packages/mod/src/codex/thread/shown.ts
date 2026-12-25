@@ -15,7 +15,7 @@ import type { PairLine, StatusLine } from "../../lines.js";
  * running and won't be started now. `too-old`: it is from before Codex sessions, so nothing of this one is
  * sent to it. `elsewhere`: the session is open in another window, which has it.
  */
-export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed" | "too-old" | "elsewhere";
+export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed" | "too-old" | "too-old-in-claude-code" | "elsewhere";
 
 /**
  * Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing

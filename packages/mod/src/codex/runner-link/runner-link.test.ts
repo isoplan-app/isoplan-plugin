@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 /** The parts of one server that talk to the app. */
-function server(claudeDir: string, o: { startApp?: () => Promise<string | null>; hasOffice?: () => boolean; answerMs?: number } = {}) {
+function server(claudeDir: string, o: { startApp?: () => Promise<string | null>; hasOffice?: () => boolean; isOlderInClaudeCode?: () => boolean; answerMs?: number } = {}) {
   const findApp = createFindApp(claudeDir);
   const askApp = createAskApp(async () => {
     const app = await findApp();
@@ -33,6 +33,7 @@ function server(claudeDir: string, o: { startApp?: () => Promise<string | null>;
     claudeDir,
     plugin: { root: "/plugin", version: "1.0.0" },
     findApp,
+    isOlderInClaudeCode: async () => o.isOlderInClaudeCode?.() ?? false,
     hasOffice: async () => o.hasOffice?.() ?? true,
     retryMs: async () => 50,
     remindLater: async () => ({ minutes: [15], tomorrowHour: 9 }),
@@ -150,13 +151,16 @@ test("a hook goes back in time however long the app takes, and what the app then
 test("an app from before Codex sessions is asked if it knows them, and told nothing: no hello, no event", async () => {
   const old = await oldApp();
   closing.push(old.stop);
-  const s = server(old.claudeDir);
+  let isClaudeCodes = false;
+  const s = server(old.claudeDir, { isOlderInClaudeCode: () => isClaudeCodes });
   const thread = lead(s.threads);
   s.link.connect(thread);
   await s.events.tell(thread, event("PostToolUse", { tool_use_id: "1" }));
   await expect.poll(() => thread.shown.app).toBe("too-old");
   await expect.poll(() => old.got.length).toBeGreaterThan(2);
   expect(new Set(old.got.map((m) => m.type))).toEqual(new Set(["agent-session"]));
+  isClaudeCodes = true;
+  await expect.poll(() => thread.shown.app).toBe("too-old-in-claude-code");
 });
 
 test("with no office on this computer nothing is started, and it goes on once there is one", async () => {

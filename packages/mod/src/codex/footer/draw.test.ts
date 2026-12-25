@@ -23,6 +23,7 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ app: "held-off" }, "this session isn't reaching the office: the Isoplan app is holding off for up to an hour (its log says why)"],
     [{ app: "not-installed" }, "this session isn't reaching the office: the Isoplan app isn't installed; close Codex and open it again"],
     [{ app: "too-old" }, "Isoplan on this computer needs updating before it takes this session: close Codex and open it again"],
+    [{ app: "too-old-in-claude-code" }, "Isoplan in Claude Code needs updating before this session is taken: update it there with /plugin, then type /reload-plugins in its open sessions"],
     [{ app: "elsewhere" }, "this session is reported from its other window"],
     [{ isConnected: false }, "not connected · start an office at https://accounts.isoplan.app/start?plan=free, or open your team's office and press Connect Codex"],
     [{ codexTooOld: "0.170.0" }, "Codex 0.170.0 is too old for Isoplan: update Codex, then open it again"],
@@ -181,7 +182,7 @@ test("what other people wrote neither breaks the footer nor takes all of it", ()
 
 test("every state of a session, whatever else it is in, is a drawing Codex takes", () => {
   const some: Partial<Shown>[] = [{}, waiting(handover()), { said: "Done." }, { isFirst: true, hasNewerPlugin: true }, { rejected: [{ id: "h", by: "Kim", repo: "app" }] }];
-  for (const a of some) for (const b of some) for (const app of ["connecting", "up", "down", "held-off", "not-installed", "too-old", "elsewhere"] as const) for (const hooks of ["unknown", "missing", "not-approved", "partly-approved", "turned-off", "approved"] as const) expect(whyNotSendable(draw(session({ ...a, ...b, app, hooks })))).toBeNull();
+  for (const a of some) for (const b of some) for (const app of ["connecting", "up", "down", "held-off", "not-installed", "too-old", "too-old-in-claude-code", "elsewhere"] as const) for (const hooks of ["unknown", "missing", "not-approved", "partly-approved", "turned-off", "approved"] as const) expect(whyNotSendable(draw(session({ ...a, ...b, app, hooks })))).toBeNull();
   const thread = session();
   thread.shown = nothingShown();
   expect(whyNotSendable(draw(thread))).toBeNull();

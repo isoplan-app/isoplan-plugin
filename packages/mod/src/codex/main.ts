@@ -46,6 +46,7 @@ import { createAskApp } from "./runner-link/ask-app.js";
 import { createEvents } from "./runner-link/events.js";
 import { createFooterReads } from "./runner-link/footer-reads.js";
 import { createLink } from "./runner-link/link.js";
+import { isOlderInClaudeCode } from "./runner-link/older-in-claude-code.js";
 import { createFindApp } from "./runner-link/takes-codex.js";
 import { takeCommand } from "./take/take-command.js";
 import { waitingHandoverStep } from "./take/waiting-handover.js";
@@ -112,6 +113,7 @@ const link = createLink({
   claudeDir,
   plugin,
   findApp,
+  isOlderInClaudeCode: () => isOlderInClaudeCode(claudeDir),
   hasOffice: async () => officesOf(await config()).length > 0,
   retryMs: async () => (await config()).runnerRetrySeconds * 1000,
   remindLater: async () => {
