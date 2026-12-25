@@ -130,6 +130,7 @@ import { createAgentSessionsHere } from "./agent-sessions.js";
 import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
+import { createCodexTakeDelivery } from "./codex-take-delivery.js";
 import { joinReporting } from "./joined-reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { recordedState } from "../install/install.js";
@@ -340,6 +341,7 @@ async function worker(): Promise<number> {
   const codexSessions = createAgentSessions("codex", { ...io, claudeDir, windows: process.platform === "win32", log }, config);
   await codexSessions.load().catch((err: Error) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
   let codexConnection = (_session: string): Hooked | null => null;
+  const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
   const codex = createAgentSessionsHere({
     source: "codex",
     sessions: codexSessions,
@@ -348,7 +350,11 @@ async function worker(): Promise<number> {
     config,
     hooked: (session) => codexConnection(session),
     officeTakes: sourcesOfficesTake.takes,
-    queue: createCodexQueue({ codex: () => readCodexRecord(claudeDir), log }),
+    queue: async (session, line) => {
+      const why = await queueInCodex(session, line);
+      if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
+      return !why;
+    },
     shared,
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
@@ -386,6 +392,7 @@ async function worker(): Promise<number> {
       if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
       return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
     },
+    deliveries: { codex: createCodexTakeDelivery({ sessions: codexSessions, config, queue: queueInCodex }) },
     log,
   });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
