@@ -114,9 +114,15 @@ export interface WaitingNote {
   agent: string;
   /** One short plain sentence: all the person sees of it. */
   line: string;
-  /** The note as the agent reads it. */
+  /** The note as the agent reads it; `line` itself for one with nothing more to say. */
   text: string;
   at: number;
+  /** What it is about, for one that may come again: it is told once. */
+  key?: string;
+  /** False for one that an agent with nothing to do isn't started for. */
+  starts?: false;
+  /** The late reply it is, whose office is told once the agent has it. */
+  reply?: { question: string; server: string };
   /** How the agent was asked to look, if it was: its turn was held at its end, or `line` was queued as its next prompt. */
   asked: "held" | "queued" | null;
 }
@@ -126,6 +132,8 @@ export interface NotesState {
   waiting: WaitingNote[];
   /** The lines queued as prompts that haven't come back as one. */
   queued: string[];
+  /** The `key` of those told lately, oldest first; absent before the first. */
+  told?: string[];
 }
 
 export interface SessionState {

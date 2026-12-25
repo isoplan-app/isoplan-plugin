@@ -9,22 +9,27 @@ import { createAgentNotes } from "./agent-notes.js";
 const LINE = "Isoplan: check whether your change to cart.ts conflicts with someone else's.";
 const NOTE = "Possible conflict: cart.ts was also edited 1m ago by Kim";
 const LATE = "Nothing left to check.";
+const REJECTION = { line: 'Isoplan: Kim rejected your handover in app: "I am away"', text: 'Isoplan: Kim rejected your handover in app: "I am away"', key: "rejection:h1", starts: false as const };
+const REPLY = { line: "Isoplan: a reply has come.", text: "Isoplan: a late reply to your question q1: > For the audit.", key: "reply:q1", reply: { question: "q1", server: "ws://acme" } };
 const NOTHING: AgentAnswerToGive = {};
 
 /** The notes of a store's sessions, and how the runner puts an event through them (agent-sessions.ts). */
 function notesOn(store: Store, { stored = true } = {}) {
   let now = 0;
   const queued: string[] = [];
+  const read: string[] = [];
   const notes = createAgentNotes({
     sessions: store.sessions,
     config: async () => ({ footerFreshSeconds: 5, lightsOffHours: 12, stalledMinutes: 5, failedCallSeconds: 45 }),
     queue: async (_session, line) => (queued.push(line), stored),
     nothingLeft: async () => LATE,
+    replyRead: (session, { question, server }) => void read.push(`${session} ${question} ${server}`),
     now: () => now,
   });
   return {
     notes,
     queued,
+    read,
     /** Sets the clock to `ms`. */
     at: (ms: number) => void (now = ms),
     /** The session's footer is read, a second later. */
@@ -96,15 +101,96 @@ test("a turn that would end with a note waiting goes on once, with the one plain
   expect(queued).toEqual([]);
 });
 
-test("an agent held once that didn't look isn't held or started again: it has the note with the person's next prompt", async () => {
+test("an agent held that ends without looking hasn't had the note: it is started for it, once, and has it whole then", async () => {
   const { notes, said, shows, queued, lead } = await editing();
   await notes.add("s1", "s1", { line: LINE, text: NOTE });
-  await said(lead.stop());
-  expect(await said(lead.stop("Done.", true))).toEqual(NOTHING);
+  expect(await said(lead.stop())).toEqual({ hold: LINE });
+  // It works on, so it may look yet.
   await shows();
   expect(queued).toEqual([]);
-  expect(await said(lead.prompt("And the total"))).toEqual({ context: NOTE });
+  expect(await said(lead.stop("Done.", true))).toEqual(NOTHING);
+  await shows();
+  await shows();
+  expect(queued).toEqual([LINE]);
+  expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
   expect(await said(lead.stop())).toEqual(NOTHING);
+  await shows();
+  expect(queued).toEqual([LINE]);
+});
+
+test("one held whose window closes, or whose person stops it, before it looks has the note with the next prompt", async () => {
+  for (const isStopped of [false, true]) {
+    const { store, notes, said, queued, shows, lead } = await editing();
+    await notes.add("s1", "s1", { line: LINE, text: NOTE });
+    await said(lead.stop());
+    if (isStopped) {
+      await said(lead.interrupt());
+      await shows();
+    }
+    // A runner that starts again meanwhile keeps it too.
+    const after = notesOn(await storeIn(madeUpRepo("/w/app"), { claudeDir: store.claudeDir }));
+    expect(await after.said(lead.prompt("And the total"))).toEqual({ context: NOTE });
+    expect([...queued, ...after.queued]).toEqual([]);
+  }
+});
+
+test("a rejected handover is told once: with the next tool result, or whole at the end of the turn", async () => {
+  const { notes, said, lead } = await editing();
+  await notes.add("s1", "s1", REJECTION);
+  expect(await said(lead.done())).toEqual({ context: REJECTION.text });
+  // The office lists it until it hears that it was seen.
+  await notes.add("s1", "s1", REJECTION);
+  expect(await said(lead.done())).toEqual(NOTHING);
+
+  await notes.add("s1", "s1", { ...REJECTION, key: "rejection:h2" });
+  await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  expect(await said(lead.stop())).toEqual({ hold: `${REJECTION.line}\n${LINE}` });
+  // Told by that, unlike the note, which only its sentence was said of.
+  expect(await said(lead.done())).toEqual({ context: NOTE });
+  expect(await said(lead.stop("Done.", true))).toEqual(NOTHING);
+});
+
+test("an agent with nothing to do isn't started for a rejected handover: it goes with the person's next prompt, also long after", async () => {
+  const { notes, said, shows, queued, lead } = await editing();
+  await said(lead.stop());
+  await notes.add("s1", "s1", REJECTION);
+  await shows();
+  expect(queued).toEqual([]);
+  lead.wait(13 * 3600000);
+  expect(await said(lead.prompt("And the total"))).toEqual({ context: REJECTION.text });
+  expect(await said(lead.stop())).toEqual(NOTHING);
+});
+
+test("a late reply starts an agent with nothing to do, and its office hears that it was read once the agent has it", async () => {
+  const { notes, said, shows, queued, read, lead } = await editing();
+  await notes.add("s1", "s1", REPLY);
+  // The agent has no tool to ask for it with, so its turn isn't held for it.
+  expect(await said(lead.stop())).toEqual(NOTHING);
+  await shows();
+  // Said again to the session's new link before it was read.
+  await notes.add("s1", "s1", REPLY);
+  await shows();
+  expect([queued, read]).toEqual([[REPLY.line], []]);
+  expect(await said(lead.prompt(REPLY.line))).toEqual({ context: REPLY.text });
+  expect(read).toEqual(["s1 q1 ws://acme"]);
+  // Said once more, since the office couldn't be told: only that is done again.
+  await notes.add("s1", "s1", REPLY);
+  expect(await said(lead.done())).toEqual(NOTHING);
+  expect(read).toEqual(["s1 q1 ws://acme", "s1 q1 ws://acme"]);
+});
+
+test("a late reply waits for the person's next prompt after they stopped the turn, and goes with a tool result while the agent works", async () => {
+  const { notes, said, shows, queued, read, lead } = await editing();
+  await said(lead.interrupt());
+  await notes.add("s1", "s1", REPLY);
+  await shows();
+  expect([queued, read]).toEqual([[], []]);
+  expect(await said(lead.prompt("Go on"))).toEqual({ context: REPLY.text });
+  await notes.add("s1", "s1", { ...REPLY, key: "reply:q2", text: "Another", reply: { question: "q2", server: "ws://acme" } });
+  expect(await said(lead.done(), false)).toEqual({ context: "Another" });
+  expect(read).toEqual(["s1 q1 ws://acme"]);
+  expect(await said(lead.done())).toEqual({ context: "Another" });
+  expect(read).toEqual(["s1 q1 ws://acme", "s1 q2 ws://acme"]);
 });
 
 test("a hold that didn't get there didn't happen: the note is still to be told", async () => {

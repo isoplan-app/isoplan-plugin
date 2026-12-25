@@ -58,7 +58,7 @@ test("a settled conflict is one line for the person and the footer's notice; one
 
 test("one a subagent settled in its own process is told to the session's person as the lead's own is", async () => {
   const s = await codexSession();
-  heardForTools(s.parts)(s.thread, { type: "conflict-settled", report: { ...REPORT, severity: "low" } });
+  heardForTools(s.thread, { type: "conflict-settled", report: { ...REPORT, severity: "low" } });
   expect(s.thread.toSay).toEqual(["Conflict resolved with Sam's agent · Cart rounding · low"]);
   expect(s.thread.shown.conflict).toMatchObject({ title: "Cart rounding" });
 });

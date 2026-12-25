@@ -5,12 +5,6 @@
 import type { Snapshot } from "./snapshot.js";
 import { nothingShown, type Shown } from "./shown.js";
 
-/** Text for an agent, and what to do as it goes to it. */
-export interface Owed {
-  text: string;
-  given(): void;
-}
-
 export interface Thread {
   readonly id: string;
   /** The session it belongs to: its own id, or for a subagent's thread its lead's. */
@@ -25,7 +19,7 @@ export interface Thread {
   /** When a prompt last came in it, one that Isoplan used too; null while none did. */
   promptAt: number | null;
   /** Text for its agent that had no hook left to go with: it goes with the next one that can carry it. */
-  owed: (string | Owed)[];
+  owed: string[];
   /** Lines for the person that a tool of the model's left: a hook shows them, as a tool's own answer can't. */
   toSay: string[];
   /** The key Isoplan's app gave this session for changes to an office's settings (pipe/server.ts). Never shown, never given to the model. */

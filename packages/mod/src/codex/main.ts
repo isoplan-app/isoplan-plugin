@@ -103,7 +103,7 @@ const link = createLink({
     await inPlace;
     return startRunner({ claudeDir, spawn: startOutsideCaller, open: openAppOutsideCaller });
   },
-  onLine: heardForTools(parts),
+  onLine: heardForTools,
   say: log,
 });
 const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });

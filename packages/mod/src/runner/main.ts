@@ -366,6 +366,10 @@ async function worker(): Promise<number> {
       if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
       return !why;
     },
+    replyRead: async ({ session, cwd, server, question }) => {
+      const told = await askFromMachine({ source: "codex", session, cwd, servers: [server], ack: question, appDir, scan: scanText, officeTakes: (at) => sourcesOfficesTake.takes(at, "codex") });
+      if (told.failed) throw new Error(told.text);
+    },
     shared,
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
@@ -375,7 +379,17 @@ async function worker(): Promise<number> {
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
-    hooked: () => (pipe?.all() ?? []).map((h) => ({ session: h.session, cwd: h.cwd, since: h.since, rejections: h.rejections, send: (line) => h.send(line) })),
+    hooked: () =>
+      (pipe?.all() ?? []).map((h) => ({
+        session: h.session,
+        cwd: h.cwd,
+        since: h.since,
+        rejections: h.rejections,
+        send(line) {
+          if (h.source === "codex" && line.type === "handover-rejected") codex.rejected(h.session, line);
+          h.send(line);
+        },
+      })),
     // Asked only once an office has said which handovers wait, after homeIo is made below.
     projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
     send: (server, message) => {

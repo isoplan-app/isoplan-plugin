@@ -177,8 +177,8 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
         .sort((a, b) => b.at - a.at),
     notes: (session) => states.get(session)?.notes ?? { waiting: [], queued: [] },
     async keepNotes(session, notes) {
-      const state = states.get(session);
-      if (!state) return;
+      // One that has just opened may have a note before anything is heard of it.
+      const state = of(session, Date.now());
       state.notes = notes;
       await saved.save(state);
     },

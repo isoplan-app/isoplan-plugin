@@ -28,6 +28,7 @@ afterEach(async () => {
 async function runner(claudeDir: string) {
   const log: string[] = [];
   const queued: string[] = [];
+  const read: object[] = [];
   const sessions = createAgentSessions("codex", { ...nodeIo(), claudeDir, windows: process.platform === "win32", log: (t) => void log.push(t) }, () => defaults);
   await sessions.load();
   let pipe: PipeServer | null = null;
@@ -40,6 +41,7 @@ async function runner(claudeDir: string) {
     hooked: (session) => pipe?.hooked(session) ?? null,
     officeTakes: () => true,
     queue: async (_session, line) => (queued.push(line), true),
+    replyRead: async (reply) => void read.push(reply),
     shared: undefined,
     pairLinks: createPairLinks(),
     titled: () => {},
@@ -70,6 +72,7 @@ async function runner(claudeDir: string) {
     codex,
     sessions,
     queued,
+    read,
     log,
     stop,
     /** The session's own connection, and the lines that came down it. */
@@ -153,6 +156,47 @@ test("an idle session's agent is started with one plain sentence that names the 
   expect(await r.say({ type: "agent-notes", source: "codex", session: "s1", thread: "s1" })).toEqual([{ type: "agent-answer" }]);
   // What it is told when the sentence comes back all the same.
   expect((await r.event(lead.prompt("Isoplan: check whether your change to cart.ts conflicts with someone else's.")))!.context).toMatch(/nothing left to check/);
+});
+
+test("a late reply to the agent's question starts it with one plain sentence, and is read once it has it; an expert's isn't for it", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const lead = by("s1", repo, { start: Date.now() - 5_000 });
+  const r = await runner(claudeDir);
+  const { lines } = await r.connect("s1", repo);
+  for (const e of [lead.prompt("Fix the cart"), lead.patch("src/cart.ts"), lead.stop()]) await r.event(e);
+  await expect.poll(() => JSON.stringify(o.connections.flat()), { timeout: 15000 }).toContain("cart.ts");
+  const asked = { type: "asked", v: 1, question: "q1", text: "Why the voucher table?", owner: "Kim" } as const;
+  o.say({ ...asked, state: "queued" });
+  o.say({ ...asked, question: "q0", state: "answered", answer: "An expert's", expert: "decisions" });
+  o.say({ ...asked, state: "answered", answer: "For the audit." });
+  await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
+  await r.say({ type: "agent-footer", source: "codex", session: "s1", name: null, contextWindow: 258400, used: true, at: Date.now() });
+  await expect.poll(() => r.queued, { timeout: 10000 }).toEqual(["Isoplan: a reply to your question to the earlier session has come. Read it and go on."]);
+  expect(r.read).toEqual([]);
+  const told = (await r.event(lead.prompt(r.queued[0]!)))!.context as string;
+  expect(told).toMatch(/late reply to your question q1[^]*> For the audit\./);
+  expect(told).not.toContain("An expert's");
+  await expect.poll(() => r.read).toEqual([{ session: "s1", cwd: repo.replaceAll("\\", "/"), server: o.url, question: "q1" }]);
+  // Its window hears nothing of it: there is nothing there to tell the agent twice.
+  expect(lines.some((line) => line.type === "asked")).toBe(false);
+});
+
+test("a rejected handover is told to the agent of the session that is shown it, in Claude Code's own words, even one nothing was heard of yet", async () => {
+  const { claudeDir, repo } = computerWithRepo("ws://127.0.0.1:9/data-layer");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const r = await runner(claudeDir);
+  await r.connect("s1", repo);
+  const rejection = { type: "handover-rejected", server: "ws://acme", id: "h1", by: "Kim", repo: "app" } as const;
+  r.codex.rejected("s1", { ...rejection, reason: "I am away" });
+  r.codex.rejected("s1", { ...rejection, reason: "I am away" });
+  r.codex.rejected("s1", { ...rejection, id: "h2" });
+  await expect.poll(() => r.sessions.notes("s1").waiting.length).toBe(2);
+  const lead = by("s1", repo, { start: Date.now() - 5_000 });
+  expect((await r.event(lead.prompt("Fix the cart")))!.context).toBe('Isoplan: Kim rejected your handover in app: "I am away"\n\nIsoplan: Kim rejected your handover in app.');
+  expect(await r.event(lead.done())).toEqual({ type: "agent-answer" });
 });
 
 test("a new connection of a session that is still reported is given each office's last status line", async () => {

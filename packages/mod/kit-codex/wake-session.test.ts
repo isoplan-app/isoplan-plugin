@@ -49,6 +49,36 @@ test.each([
   expect(kit.app.keeps(NOTE)).toBe(false);
 });
 
+test("an agent held at the end of its turn that ends it without looking is started for the note, and has it whole then", async () => {
+  const kit: CodexKit = await codexKit(
+    {},
+    {
+      edit: [
+        EDIT,
+        {
+          say: "All done.",
+          async after() {
+            await expect.poll(() => kit.office.heard('"name":"cart.ts"'), { timeout: 30_000 }).toBe(true);
+            conflict(kit);
+            await expect.poll(() => kit.app.keeps(NOTE), { timeout: 10_000 }).toBe(true);
+          },
+        },
+        { say: "Still done." },
+      ],
+    },
+  );
+  await tellWhereCodexIs(kit.computer);
+  const codex = await kit.open();
+  await codex.type("RUN:edit");
+  await codex.until(/Blocked by hook[^]*check whether your change to cart\.ts[^]*Still done\./, { ms: 60_000 });
+  expect(kit.model.wasTold(NOTE)).toBe(false);
+  await woken(kit, codex);
+  await sleep(LOOKED_MS);
+  // The edit, the two answers of its turn, and the one for the note.
+  expect(kit.model.requests).toHaveLength(4);
+  expect(kit.app.keeps(NOTE)).toBe(false);
+});
+
 test.each([
   ["as Codex opens one by default", true],
   ["in a window of its own", false],

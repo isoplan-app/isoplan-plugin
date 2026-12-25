@@ -1,12 +1,9 @@
-// ask_earlier_session, and an answer that comes after it stopped waiting: when the question is asked, what
-// the model is told, and that a late answer reaches it once and is only then said to be read.
+// ask_earlier_session: when the question is asked, and what the model is told. An answer that comes after it
+// stopped waiting is Isoplan's app's to tell (runner/agent-sessions.ts).
 
 import { expect, test } from "vitest";
 import { recordTakenOffice } from "../../handoff/taken-office.js";
-import type { DataLayerLine } from "../../lines.js";
-import { createEvents } from "../runner-link/events.js";
 import { askEarlierSession } from "./ask-earlier-session.js";
-import { heardForTools } from "./heard.js";
 import { codexSession } from "./session-fixture.js";
 
 const QUESTION = { question: "Why the voucher table?" };
@@ -33,27 +30,4 @@ test("a session that took no handover is told that asking is off, at once; one t
   // A subagent's process hears none of it: the office says whether it may.
   expect(await askEarlierSession(s.parts).run(QUESTION, s.call({ thread: "a-subagent" }))).toEqual({ text: "Answer" });
   expect(s.told.at(-1)).toMatchObject({ session: s.thread.id, servers: [s.office.server] });
-});
-
-test("a late answer goes to the agent with its next hook, once, and the office hears that it was read only then", async () => {
-  const s = await codexSession();
-  const heard = heardForTools(s.parts);
-  const asked = (more: object) => ({ type: "asked", v: 1, question: "q1", text: "Why?", owner: "Sam", server: s.office.server, ...more }) as unknown as DataLayerLine;
-  heard(s.thread, asked({ state: "queued" }));
-  heard(s.thread, asked({ state: "answered", answer: "An expert's", expert: "decisions" }));
-  expect(s.thread.owed).toEqual([]);
-  heard(s.thread, asked({ state: "answered", answer: "For the audit." }));
-  // Said again to a session's new connection, before it was read.
-  heard(s.thread, asked({ state: "answered", answer: "For the audit." }));
-  expect(s.told).toEqual([]);
-
-  const events = createEvents({ askApp: (async () => ({ answer: {} })) as never, connected: async () => true, answerMs: 1000, retryMs: 50, log: () => {} });
-  const next = () => events.tell(s.thread, { source: "codex", session: s.thread.id, thread: s.thread.id, at: 1, event: "PostToolUse", data: { cwd: s.clone } } as never);
-  expect((await next()).context).toMatch(/late reply to your question q1[^]*> For the audit\./);
-  expect(s.told).toEqual([{ type: "ask", session: s.thread.id, cwd: s.clone, servers: [s.office.server], ack: "q1" }]);
-  // Told again after that, it is only said to be read once more.
-  heard(s.thread, asked({ state: "answered", answer: "For the audit." }));
-  expect((await next()).context).toBeUndefined();
-  expect(s.told).toHaveLength(2);
-  events.stop();
 });

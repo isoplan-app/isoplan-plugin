@@ -11,6 +11,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ConflictMessage } from "@isoplan/protocol";
 import { parseSessionId, type Source } from "@isoplan/protocol/session-id";
+import { endText } from "../ask/text.js";
+import { rejectionWords } from "../band/handover-rows.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
 import { officesOf, type Config } from "../data-layer/config.js";
@@ -18,7 +20,7 @@ import { machineHomeIo } from "../data-layer/home.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
 import { conflictNoteText } from "../hooks/conflict-notice.js";
-import type { DataLayerLine, StatusLine } from "../lines.js";
+import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.js";
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
@@ -36,6 +38,8 @@ const NOTE_MAX = 1000;
 export const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
 /** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
 export const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
+/** How it is told that a question to the earlier session has a late reply. */
+export const LATE_REPLY_LINE_PROMPT = "prompts/late-reply-line.md";
 /** What it is told when it comes to look and no note is left. */
 export const NOTHING_LEFT_PROMPT = "prompts/note-nothing-left.md";
 
@@ -52,6 +56,8 @@ export interface AgentSessionsHereOptions {
   officeTakes: (server: string, source: Source) => boolean | null;
   /** Queues a line as the session's next prompt; false when it couldn't be. */
   queue: (session: string, line: string) => Promise<boolean>;
+  /** Tells an office that the session's agent has the reply to its question (ask/machine.ts). */
+  replyRead: (read: { session: string; cwd: string; server: string; question: string }) => Promise<unknown>;
   shared: ReportSessionOptions["shared"];
   pairLinks: PairLinks;
   titled: (session: string, title: string) => void;
@@ -70,6 +76,8 @@ export interface AgentSessionsHere {
   footer(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
   /** The notes that wait for an agent of a session, for the tool it asks for them with. */
   notesFor(session: string, thread: string): Promise<AgentAnswerToGive>;
+  /** A handover of the session's person's was rejected, and this session is the one that is told (session-sharing.ts): its agent is too. */
+  rejected(session: string, rejection: HandoverRejectedLine): void;
   /** What is known of a session, for the tools its agent hands over with. */
   about(session: string): Promise<AboutAgentSession>;
   /** A session's connection changed or went. Returns whether the session is this agent's. */
@@ -87,7 +95,17 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   };
   const prompt = async (file: string) => (await fs.readFile(path.join(o.appDir, file), "utf8")).trim();
 
-  const notes = createAgentNotes({ sessions, config, queue: o.queue, nothingLeft: () => prompt(NOTHING_LEFT_PROMPT) });
+  const notes = createAgentNotes({
+    sessions,
+    config,
+    queue: o.queue,
+    nothingLeft: () => prompt(NOTHING_LEFT_PROMPT),
+    replyRead(session, { question, server }) {
+      const cwd = sessions.state(session)?.folder ?? connection(session)?.cwd ?? "";
+      // The office says the reply again to the session's next link, and is told then.
+      void o.replyRead({ session, cwd, server, question }).catch((err: Error) => log(`${server} couldn't be told that the reply to ${question} was read: ${err.message}`));
+    },
+  });
 
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
@@ -97,6 +115,13 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       line: fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) }),
       text: conflictNoteText(message.text, instructions, NOTE_MAX),
     });
+  };
+
+  // An expert's replies and a lead's are for Claude Code alone.
+  const replied = async (session: string, line: Extract<DataLayerLine, { type: "asked" }>) => {
+    if (line.expert || line.lead || !line.server || (line.state !== "answered" && line.state !== "dropped")) return;
+    const { question, server } = line;
+    await notes.add(session, session, { line: await prompt(LATE_REPLY_LINE_PROMPT), text: endText(line, true), key: `reply:${question}`, reply: { question, server } });
   };
 
   const reporting = watchHookFedSessions({
@@ -123,7 +148,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           isOff: async () => false,
           emit(line) {
             said.emit(line);
-            if (line.type === "conflict") return void noted(sessionId, line).catch((err: Error) => said.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
+            const kept = line.type === "conflict" ? noted(sessionId, line) : line.type === "asked" ? replied(sessionId, line) : null;
+            if (kept) return void kept.catch((err: Error) => said.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
             if (line.type === "status") last.set(line.server, line);
             send(line);
             o.pairLinks.sent(sessionId, line, send);
@@ -181,6 +207,11 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     async notesFor(session, thread) {
       const { texts, shown } = notes.take(session, thread);
       return texts.length ? { context: texts.join("\n\n"), shown } : {};
+    },
+    rejected(session, rejection) {
+      const said = `Isoplan: ${rejectionWords(rejection)}${rejection.reason ? "" : "."}`;
+      // All of it is for their person too, who is shown it in the footer. As in Claude Code, the agent isn't started for it.
+      void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
     async about(session) {
       return {
