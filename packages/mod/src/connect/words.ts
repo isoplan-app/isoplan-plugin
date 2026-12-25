@@ -28,9 +28,10 @@ export interface ConnectWords {
 
 const either = (names: string[]) => names.join(" or ");
 
-/** The words for `agents`; Claude Code's when none is given. */
-export function connectWords(agents: readonly Source[]): ConnectWords {
+/** The words for `agents`; Claude Code's when none is given. `ready`: those whose person has let Isoplan's hooks run already, as with a second office. */
+export function connectWords(agents: readonly Source[], ready: readonly Source[] = []): ConnectWords {
   const words: AgentWords[] = (agents.length ? agents : (["claude-code"] as const)).map(agentWords);
+  const toApprove = agents.filter((agent) => !ready.includes(agent)).map(agentWords);
   const names = words.map((w) => w.name);
   const isOne = words.length === 1;
   const all = names.join(" and ");
@@ -42,7 +43,7 @@ export function connectWords(agents: readonly Source[]): ConnectWords {
     anyAgent: either(names),
     wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
     report: `${all} ${isOne ? "reports" : "report"}`,
-    stillToDo: words.map((w) => (w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "")).join(""),
+    stillToDo: toApprove.map((w) => (w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "")).join(""),
   };
 }
 

@@ -1,0 +1,137 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expect, test } from "vitest";
+import { connectLockPath } from "../../connect/connect.js";
+import { loadConfig } from "../../data-layer/config.js";
+import { modDir } from "../../data-layer/fixture.js";
+import { nodeIo } from "../../data-layer/io.js";
+import { connectScriptPath } from "../../install/runner-copy.js";
+import { computer } from "../../install/two-agents-fixture.js";
+import type { Forms } from "../mcp/forms.js";
+import type { CodexParts } from "../parts.js";
+import { readPluginFiles } from "../plugin-files.js";
+import { createThreads } from "../thread/thread.js";
+import { connectOffice } from "../tools/connect-office.js";
+import { connectCommand } from "./connect-command.js";
+import { connectFromCodex, type ConnectFromCodex } from "./connect-from-codex.js";
+import { hooksPath, recordCodex } from "./own-parts.js";
+
+const LINK = `isoplan://connect?${new URLSearchParams({ office: "https://office.team.com", code: "c".repeat(43), name: "Team" })}`;
+const APPROVE = 'For Codex to report, first close Codex, open it again and choose "Trust all and continue".';
+
+// A computer where Codex has started once with Isoplan. `answer` is the last line that the connect program writes to its log.
+async function codexHere(answer: string | null = "connected to wss://office.team.com/data-layer as sam@team.com, added to config.json") {
+  const c = computer();
+  c.codex.install("0.31.0");
+  await c.codex.start("0.31.0");
+  await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
+  const parts: CodexParts = {
+    claudeDir: c.claudeDir,
+    codexHome: c.codexHome,
+    plugin: readPluginFiles(c.codex.root("0.31.0")),
+    config: () => loadConfig(nodeIo(), path.join(modDir, "config.json"), path.join(c.isoplan, "config.json")),
+    threads: createThreads(),
+    askApp: () => Promise.reject(new Error("not asked")),
+    log: () => {},
+  };
+  const thread = parts.threads.of("t1");
+  const started: { args: string[]; cwd: string; env: Record<string, string> }[] = [];
+  const connect = (how: Partial<ConnectFromCodex> = {}) =>
+    connectFromCodex(parts, {
+      link: LINK,
+      thread,
+      signal: new AbortController().signal,
+      isGitHere: async () => true,
+      start: async (args, cwd, env) => {
+        started.push({ args, cwd, env });
+        if (answer) c.write(path.join(c.isoplan, "logs", "connect.log"), `${new Date().toISOString()} [run ${env.ISOPLAN_CONNECT_RUN}] ${answer}\n`);
+      },
+      ...how,
+    });
+  return { ...c, parts, thread, started, connect };
+}
+
+test("a link starts the program beside Isoplan's app, with the link out of sight of its command line, and says what is still to be done", async () => {
+  const c = await codexHere();
+  expect(await c.connect()).toBe(`Connected to office.team.com as sam@team.com. New Codex sessions on this computer in its repos report to it from now on. ${APPROVE}`);
+  expect(c.started).toHaveLength(1);
+  const [{ args, cwd, env }] = c.started as [(typeof c.started)[0]];
+  expect([args, cwd]).toEqual([[connectScriptPath(c.claudeDir)], c.claudeDir]);
+  expect(env.ISOPLAN_CONNECT_URL).toBe(LINK);
+  expect(fs.existsSync(hooksPath(c.codexHome))).toBe(true);
+  // A second office, once the hooks run: nothing is left to do.
+  c.thread.shown.hooks = "approved";
+  expect(await c.connect()).not.toContain(APPROVE);
+});
+
+test("hooks that can't go in are said with it", async () => {
+  const c = await codexHere();
+  c.write(hooksPath(c.codexHome), "{ broken");
+  expect(await c.connect()).toMatch(/^Connected to office\.team\.com .*Isoplan couldn't add its hooks to .*hooks\.json .*Put that file right/s);
+});
+
+test.each([
+  ["not connected to wss://office.team.com/data-layer: cancelled", "Not connected to office.team.com, because the window was cancelled or ran out of time; press Connect Codex on office.team.com in the browser to try again."],
+  ["refused a connect link: another is being handled on this machine", "another window asking to connect is already open on this computer"],
+])("when it doesn't end connected, %s, nothing goes in Codex's files", async (line, said) => {
+  const c = await codexHere(line);
+  expect(await c.connect()).toContain(said);
+  expect(fs.existsSync(hooksPath(c.codexHome))).toBe(false);
+});
+
+test("what isn't a connect link, and a computer Isoplan isn't on yet, start nothing", async () => {
+  const c = await codexHere();
+  expect(await c.connect({ link: "isoplan://connect?office=http://evil.example&code=1" })).toMatch(/^Not connected, because .*press Connect Codex/);
+  fs.rmSync(connectScriptPath(c.claudeDir));
+  expect(await c.connect()).toContain("close Codex, open it again");
+  expect(c.started).toEqual([]);
+});
+
+test("no git, or a Codex that is too old, is said plainly before anything else", async () => {
+  const c = await codexHere();
+  expect(await c.connect({ isGitHere: async () => false })).toBe("Isoplan needs git, and Codex can't find it on this computer: install it from https://git-scm.com/downloads, then close Codex and open it again.");
+  c.thread.shown.codexTooOld = "0.170.0";
+  expect(await c.connect()).toBe("Isoplan needs Codex 0.178.0 or newer, and this is 0.170.0: update Codex, then open it again.");
+  expect(c.started).toEqual([]);
+});
+
+test("Esc stops the waiting, while the window goes on by itself", async () => {
+  const c = await codexHere(null);
+  c.write(connectLockPath(c.claudeDir), JSON.stringify({ pid: process.pid }));
+  const stop = new AbortController();
+  const said = c.connect({ signal: stop.signal });
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  expect(await said).toContain("hasn't been answered yet");
+});
+
+test("with no link it says which offices this computer has, and what Codex still needs for them", async () => {
+  const c = await codexHere();
+  const status = () => c.connect({ link: null });
+  expect(await status()).toContain("This computer isn't connected to an Isoplan office yet.");
+  c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server: "wss://office.team.com/data-layer" }] }));
+  expect(await status()).toContain("This computer isn't connected to an Isoplan office yet.");
+  expect(fs.existsSync(hooksPath(c.codexHome))).toBe(false);
+});
+
+test("$isoplan:connect says while the window is open that it is, and the model's tool gives the same answer", async () => {
+  const c = await codexHere();
+  const asked: ConnectFromCodex[] = [];
+  let doing: string | null = null;
+  const command = connectCommand(c.parts, async (_, how) => {
+    asked.push(how);
+    doing = c.thread.shown.doing;
+    return "Connected.";
+  });
+  const { signal } = new AbortController();
+  const prompt = { text: "", thread: c.thread, folder: "/repo", signal, forms: {} as Forms };
+  expect(await command(prompt, ` ${LINK} `)).toEqual({ to: "person", say: "Connected." });
+  expect(doing).toContain("press Connect there");
+  expect(c.thread.shown.doing).toBeNull();
+  await command(prompt, "");
+  expect(doing).toBeNull();
+  expect(asked.map(({ link }) => link)).toEqual([LINK, null]);
+
+  const tool = connectOffice(c.parts);
+  expect(await tool.run({}, { thread: "t1", session: "t1", signal, forms: {} as Forms })).toEqual({ text: expect.stringContaining("isn't connected to an Isoplan office yet") });
+});

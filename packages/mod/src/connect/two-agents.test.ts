@@ -42,6 +42,13 @@ test("where both have it, each is named, with its own button and command", () =>
   expect(notConnectedSentence(both)).toBe(`This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press Connect Claude Code or Connect Codex.`);
 });
 
+test("with a second office, an agent whose hooks run already has nothing left to be done", () => {
+  const connected = (agents: Parameters<typeof connectWords>[0]) => resultSentence({ kind: "connected", email: null }, "office.team.com", connectWords(agents, ["codex"]));
+  expect(connected(["codex"])).toBe("Connected to office.team.com. New Codex sessions on this computer in its repos report to it from now on.");
+  expect(connected(["claude-code", "codex"])).toBe("Connected to office.team.com. New Claude Code and Codex sessions on this computer in its repos report to it from now on.");
+  expect({ ...both, stillToDo: "" }).toEqual(connectWords(["claude-code", "codex"], ["codex"]));
+});
+
 test("connecting works where ~/.claude has never been made, and says it for the agents that are there", async () => {
   for (const [words, report, wasnt] of [
     [codex, `Codex reports to it from your next prompt. ${TRUST}`, "Codex wasn't connected"],

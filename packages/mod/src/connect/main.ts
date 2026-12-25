@@ -36,10 +36,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Source } from "@isoplan/protocol/session-id";
-import { loadConfig, officesOf } from "../data-layer/config.js";
-import { accountOf, claudePaths } from "../data-layer/identity.js";
+import { isCodexReady, putInAsConnected } from "../codex/install/as-connected.js";
+import { loadConfig } from "../data-layer/config.js";
+import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
-import { pairingEntry, pairingPath, readPairing } from "../data-layer/pairing.js";
 import { agentsToName } from "../install/agents-set-up.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
@@ -47,6 +47,7 @@ import { startFromOutside, type FromOutside } from "../wake/outside.js";
 import { connect, stopReporting } from "./connect.js";
 import { ask, tell } from "./dialog.js";
 import { isStartRunnerLink, parseLink } from "./link.js";
+import { accountHere, officesHere } from "./offices-here.js";
 import { resultSentence, runTag, statusSentence, waitForResult } from "./status.js";
 import { connectWords } from "./words.js";
 
@@ -59,10 +60,11 @@ const link = process.env[ENV] ?? process.argv[mode ? 3 : 2];
 const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 const logFile = path.join(claudeDir, "isoplan", "logs", "connect.log");
 const defaultsPath = path.join(here, "..", "config.json");
-const account = () => accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: nodeIo().run }, claudeJson, os.homedir());
 const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
 const agents = await agentsToName(paths).catch((): Source[] => []);
-const words = connectWords(agents);
+// Asked of Codex only where it is set up, and only for a link: nothing else says what is still to be done.
+const ready = link && !isStartRunnerLink(link) && agents.includes("codex") && (await isCodexReady(claudeDir).catch(() => false)) ? (["codex"] as const) : [];
+const words = connectWords(agents, ready);
 const startDetached = (link: string, run?: string) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, windowsHide: true, stdio: "ignore", env: { ...process.env, [ENV]: link, ...(run && { [RUN_ENV]: run }) } });
   child.unref();
@@ -70,6 +72,7 @@ const startDetached = (link: string, run?: string) => {
   child.on("exit", () => (running = false)).on("error", () => (running = false));
   return () => running;
 };
+const putCodexIn = async () => (agents.includes("codex") ? putInAsConnected(claudeDir).catch((err: unknown) => [`couldn't put Isoplan's hooks in Codex: ${String((err as Error)?.message ?? err)}`]) : []);
 // Claude Code's plugin starts the runner again itself, at the next prompt at the latest. Beside another
 // agent it is started again here, outside whatever this runs in (--wait may be run by an agent's shell).
 const startAgain = async () => (agents.some((agent) => agent !== "claude-code") ? [STARTED[await startFromOutside({ paths, spawn: startOutsideCaller, open: openAppOutsideCaller })]] : []);
@@ -96,9 +99,8 @@ if (link && !mode && isStartRunnerLink(link)) {
   log(`isoplan://start-runner: ${said}`);
   process.stdout.write(said + "\n");
 } else if (mode === "--status") {
-  const offices = officesOf(await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json")));
-  const [pairing, who] = await Promise.all([readPairing(pairingPath(claudeDir)), account()]);
-  process.stdout.write(statusSentence(offices.map((o) => ({ label: o.label, server: o.server, connected: !!pairingEntry(pairing, o.server, who.id)?.credential })), words) + "\n");
+  const config = await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json"));
+  process.stdout.write(statusSentence(await officesHere(claudeDir, claudeJson, config), words) + "\n");
 } else if (mode === "--wait" && link) {
   const parsed = parseLink(link);
   if (typeof parsed === "string") {
@@ -123,14 +125,14 @@ if (link && !mode && isStartRunnerLink(link)) {
       claudeDir,
       defaultsPath,
       account: async (person) => {
-        const who = await account();
+        const who = await accountHere(claudeJson);
         // Without Claude Code there may be no account and no git name here: the office lists this computer under the name of whoever connected it.
         return who.name || !agents.length || agents.includes("claude-code") ? who : { ...who, name: person };
       },
       machine: os.hostname(),
       ask: (title, text) => ask(process.platform, title, text),
       tell: (title, text, problem) => tell(process.platform, title, text, problem),
-      restart: async () => [...(await stopReporting(claudeDir)), ...(await startAgain())],
+      restart: async () => [...(await stopReporting(claudeDir)), ...(await putCodexIn()), ...(await startAgain())],
       log,
       words,
     });
