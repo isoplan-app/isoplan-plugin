@@ -2,19 +2,20 @@ import { expect, test } from "vitest";
 import { agentWords, CLAUDE_CODE_WORDS as claude, CODEX_WORDS as codex, type AgentWords } from "./agent-words.js";
 import { REFUSED } from "./ask/ask.js";
 import { dialogText } from "./connect/connect.js";
-import { CONNECT_GUIDE_URL, NOT_CONNECTED_SENTENCE, NOT_CONNECTED_STATUS, START_URL } from "./connect/not-connected.js";
+import { NOT_CONNECTED_SENTENCE, NOT_CONNECTED_STATUS, START_URL } from "./connect/not-connected.js";
 import { resultSentence } from "./connect/status.js";
 import { NEEDS_PAIRING } from "./handoff/connection.js";
 import { handedOverText } from "./handoff/handed-over-text.js";
-import { notPairedText, offerCommandText, SETTINGS_OPENED_TEXT } from "./hooks/band.js";
+import { notPairedText, SETTINGS_OPENED_TEXT } from "./hooks/band.js";
 import { INTRODUCE_TEXT } from "./hooks/register.js";
 import { KEYS_ONLY_TEXT } from "./pipe/server.js";
 import { RUNNER_TOO_OLD_TEXT } from "./settings/main.js";
+import { commandWaitsText } from "./settings/menu/text.js";
 
 const CODE = "K4P9-2QXA";
 
 test("Claude Code's words are the ones its sessions say", () => {
-  expect(CONNECT_GUIDE_URL).toBe(claude.connectGuideUrl);
+  expect(claude.connectGuideUrl).toBe("https://docs.isoplan.app/guides/connect-claude-code");
   expect(NOT_CONNECTED_STATUS).toBe(`not connected · start an office at ${START_URL}, or open your team's office and press ${claude.connectButton}`);
   expect(NOT_CONNECTED_SENTENCE).toBe(`This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${claude.connectButton}.`);
   expect(notPairedText("Acme")).toBe(`This computer isn't connected to Acme: press ${claude.connectButton} on the floor.`);
@@ -23,7 +24,7 @@ test("Claude Code's words are the ones its sessions say", () => {
   expect(resultSentence({ kind: "connected", email: null }, "acme.test")).toBe(`Connected to acme.test. New ${claude.name} sessions on this computer in its repos report to it from now on.`);
   expect(INTRODUCE_TEXT).toBe(`hand work over with ${claude.handoverCommand}, and change repos and people with ${claude.settingsCommand}`);
   expect(SETTINGS_OPENED_TEXT).toBe(`Settings are open ${claude.menuPlace}.`);
-  expect(offerCommandText("shop", "Acme")).toBe(`shop isn't in Acme yet: add it ${claude.menuPlace}.`);
+  expect(commandWaitsText(claude, "shop", "Acme")).toBe("shop isn't in Acme yet: add it in the Isoplan band above the prompt.");
   expect(KEYS_ONLY_TEXT).toBe(claude.settingsByThePersonAlone);
   expect(RUNNER_TOO_OLD_TEXT).toBe(`Isoplan on this computer needs updating before settings change here: ${claude.reload}, or change them on the floor.`);
   expect([REFUSED["not-paired"], REFUSED["pairing-ended"], NEEDS_PAIRING]).toEqual([claude.askNotPaired, claude.askPairingEnded, claude.handoverNotPaired]);

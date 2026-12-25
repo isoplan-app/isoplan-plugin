@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { MenuScreen } from "./menu-screen.js";
-import { MORE_NUMBER, numberedPages, pageText, type NumberedPage } from "./numbered-list.js";
+import { MORE_NUMBER, numberedPages, type NumberedPage } from "./numbered-list.js";
+import { pageText } from "./page-text-fixture.js";
 import { textWidth } from "./text-width.js";
 
 const screen = (title: string, labels: string[], more: Partial<MenuScreen> = {}): MenuScreen => ({ title, said: null, detail: [], link: null, field: null, items: labels.map((label) => ({ label, settingChange: null })), ...more });

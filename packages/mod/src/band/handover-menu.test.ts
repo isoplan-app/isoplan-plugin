@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import { createHandoverMenu, handoverScreen, type HandoverMenuFacts } from "./handover-menu.js";
 import type { WaitingHandover } from "./handover-rows.js";
-import { numberedPages, pageText } from "./numbered-list.js";
+import { numberedPages } from "./numbered-list.js";
+import { pageText } from "./page-text-fixture.js";
 import { remindLaterChoices } from "./remind-later.js";
 
 const waiting = (id: string, more: Partial<WaitingHandover> = {}): WaitingHandover => ({ server: "wss://acme.example/data-layer", id, from: "Ada", code: `code-${id}`, title: `Task ${id}`, repo: "shop", here: true, rejectable: true, ...more });

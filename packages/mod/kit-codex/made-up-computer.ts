@@ -1,8 +1,13 @@
 // The folders of a made-up computer, for one test: a home folder with nothing of the person's in it, a
 // Codex home, Isoplan's own folder and a checkout of the stand-in office's repo. Nothing started for a
-// test sees the person's own `~/.codex`, `~/.claude` or `~/.agents`, or is told of the coding agent the
-// tests were started from. Nor does it reach the internet: Codex would fetch its list of plugins, and go
-// on with that after it was closed.
+// test sees the person's own `~/.codex` or `~/.claude`, or is told of the coding agent the tests were
+// started from. Nor does it reach the internet: Codex would fetch its list of plugins, and go on with that
+// after it was closed.
+//
+// One folder can't be kept from it on Windows, where Codex asks the system for the home folder and not HOME
+// or USERPROFILE: it reads the names and descriptions of the skills in the person's own `~/.agents/skills`,
+// and gives them to the stand-in model. So a test that looks for a word in all the model was sent has to look
+// for one that no skill would have.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

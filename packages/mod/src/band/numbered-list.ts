@@ -53,9 +53,6 @@ export const shortestTitle = (columns: number) => Math.floor(columns / 2);
 /** Between two parts of a row. */
 export const PART_GAP = "  ";
 
-/** The page as plain text, a line for each row. */
-export const pageText = (page: NumberedPage) => page.rows.map((row) => row.map((part) => part.text).join(PART_GAP)).join("\n");
-
 /** The screen in as many pages as `size` needs: one when it all fits, never none. */
 export function numberedPages<Item extends MenuItem>(screen: MenuScreen<Item>, size: PageSize): NumberedPage<Item>[] {
   const columns = Math.max(2, size.columns);

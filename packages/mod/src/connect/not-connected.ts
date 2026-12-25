@@ -23,6 +23,3 @@ export const NOT_CONNECTED_STATUS = notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS
 
 /** /isoplan:connect's and /isoplan:repos's answer. */
 export const NOT_CONNECTED_SENTENCE = notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
-
-/** The docs' guide to connecting from an office, which the settings band opens on a pick. */
-export const CONNECT_GUIDE_URL = "https://docs.isoplan.app/guides/connect-claude-code";

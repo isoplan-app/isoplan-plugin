@@ -26,7 +26,7 @@
 // button or the band in its words.
 
 import { CLAUDE_CODE_WORDS } from "../agent-words.js";
-import { commandWaitsText, officeNotPairedText, settingsOpenedText } from "../settings/menu/text.js";
+import { officeNotPairedText, settingsOpenedText } from "../settings/menu/text.js";
 
 export * from "../band/handover-menu-text.js";
 export * from "../band/handover-rows.js";
@@ -37,5 +37,3 @@ export * from "../settings/menu/text.js";
 /** What a settings command says as it opens the menu. */
 export const SETTINGS_OPENED_TEXT = settingsOpenedText(CLAUDE_CODE_WORDS);
 export const notPairedText = (office: string) => officeNotPairedText(CLAUDE_CODE_WORDS, office);
-/** What the command says when it waits for the band's offer. */
-export const offerCommandText = (repo: string, office: string) => commandWaitsText(CLAUDE_CODE_WORDS, repo, office);

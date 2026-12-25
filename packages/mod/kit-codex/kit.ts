@@ -6,9 +6,10 @@
 //   await codex.type("RUN:edit");
 //   await expect.poll(() => kit.office.agents().size).toBe(1);
 //
-// Nothing of the person's is used, and nothing is left: as the test ends every window is closed and the
-// folders removed, and a process still running then fails the test (and is stopped). So does a hook of
-// Isoplan's that Codex showed the person as failed, whatever the test was about.
+// No file of the person's is changed, and none of their sessions, settings or sign-ins is used; what Codex
+// reads of theirs all the same is in made-up-computer.ts. Nothing is left: as the test ends every window is
+// closed and the folders removed, and a process still running then fails the test (and is stopped). So does
+// a hook of Isoplan's that Codex showed the person as failed, whatever the test was about.
 
 import fs from "node:fs";
 import { onTestFinished } from "vitest";

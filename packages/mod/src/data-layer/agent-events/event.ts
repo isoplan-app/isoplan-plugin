@@ -120,7 +120,5 @@ const NAMES: Record<AgentEventName, true> = {
   PostCompact: true,
 };
 
-/** The events the runner takes. */
-export const AGENT_EVENT_NAMES = Object.keys(NAMES) as AgentEventName[];
-
+/** Whether it is an event the runner takes. */
 export const isAgentEventName = (name: unknown): name is AgentEventName => typeof name === "string" && Object.hasOwn(NAMES, name);
