@@ -54,7 +54,8 @@
 import { MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, PROTOCOL_VERSION, type HandoffMessage, type HandoffRepo, type RefusalMessage, type ReplyMessage, type RequestMessage, type TakenMessage } from "@isoplan/protocol";
 import type { ServerAsk } from "../data-layer/link.js";
 import type { TakeInSessionResult } from "./take-in-session.js";
-import type { Answerer, FailureKind, Lead } from "./answerer.js";
+import { failureText } from "./answer-failures.js";
+import type { Answerer, Lead } from "./answerer.js";
 import { estimate, overCap, type Cap, type CapSettings, type Ledger } from "./caps.js";
 import { untrackedLine } from "../handoff/git.js";
 import { splitSummary } from "../handoff/summary.js";
@@ -148,14 +149,6 @@ const REMEMBER = 200;
 export const MAX_HELD = 50;
 
 export const COMPACTED_NOTE = "Note from Isoplan: this session was compacted, so its earlier work survives only as a summary and the details may be thin.";
-
-/** What the server is told for each kind of fork failure. */
-const FAILED: Record<FailureKind, string> = {
-  "timed-out": "the fork took too long to answer",
-  failed: "the fork couldn't answer",
-  "not-set-up": "this machine can't run the fork; its owner can see why in the runner's log",
-  "no-claude": "Claude Code for the terminal isn't installed on this machine, so it can't run the fork",
-};
 
 // Ids of replies dropped from the held set, remembered so a release for one says so.
 const REMEMBER_DROPPED = 200;
@@ -252,12 +245,13 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
       const answered = await answerer.ask(session, lead, { instructions: p.instructions, request: text, timeoutMs: (isBrief ? s.briefTimeoutSeconds : s.answerTimeoutSeconds) * 1000 }).finally(free);
       // No fork ran when it couldn't be set up: the answer and its tokens are given back. One that ran
       // but failed before it was metered keeps its estimate.
-      const recorded = !answered.ok && (answered.kind === "not-set-up" || answered.kind === "no-claude") ? reservation.cancel() : reservation.settle(answered.usage ?? expected);
+      const recorded = !answered.ok && (answered.kind === "not-set-up" || answered.kind === "no-claude" || answered.kind === "no-codex") ? reservation.cancel() : reservation.settle(answered.usage ?? expected);
       await recorded.catch((err: unknown) => log(`couldn't record ${id} in the ledger: ${(err as Error).message}`));
       if (!answered.ok) {
         log(`${id}: ${answered.detail}`);
-        if (!isBrief) return unavailable(id, FAILED[answered.kind]);
-        body = fallback(FAILED[answered.kind]);
+        const why = failureText(session, answered.kind);
+        if (!isBrief) return unavailable(id, why);
+        body = fallback(why);
         isFallback = true;
         noClaude = answered.kind === "no-claude";
       } else {

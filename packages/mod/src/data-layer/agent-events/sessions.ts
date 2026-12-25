@@ -60,6 +60,8 @@ export interface AgentSessions {
   state(session: string): Readonly<SessionState> | null;
   /** What the runner needs of the session's lead before it forks it; null while its folder isn't known. */
   lead(session: string): Promise<Lead | null>;
+  /** The model the session's lead last worked with; null while it isn't known. */
+  model(session: string): string | null;
   /** The files the session's lead changed, absolute, newest first: a handover is made from the checkout they are in (handoff/worked-in.ts). */
   editedFiles(session: string): string[];
   /** Whether a prompt has gone to the model; true unless it is known that none has. */
@@ -154,6 +156,10 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       if (!state?.folder) return null;
       const lead = leadOf(state);
       return { cwd: state.folder, working: leadWorking(state, Date.now(), config), compacted: lead.compacted, context: lead.tokens?.context ?? 0, lastActive: lead.lastAt };
+    },
+    model(session) {
+      const state = states.get(session);
+      return (state && leadOf(state).tokens?.model) ?? null;
     },
     editedFiles: (session) => [...(states.get(session)?.edited ?? [])].reverse(),
     hasTurns(session) {

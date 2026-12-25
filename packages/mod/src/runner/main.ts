@@ -91,6 +91,7 @@ import { pairingEntry, pairingPath, pairingWriteLockPath, readPairing } from "..
 import { commandPairing } from "../repos/repos.js";
 import { changeAt } from "../settings/office.js";
 import { HOLD_OFF_MS, alive, holdOff, refreshLock, releaseLock, takeLock } from "../wake/lock.js";
+import { answererBySource } from "./answerer-by-source.js";
 import { askOnOfficeSave } from "./approved-list-cue.js";
 import { openLedger } from "./caps.js";
 import { createClaudeAnswerer, forkEnv, killPid } from "./claude.js";
@@ -126,6 +127,7 @@ import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type 
 import { watchSessions } from "./reporting.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
 import { createAgentSessionsHere } from "./agent-sessions.js";
+import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { joinReporting } from "./joined-reporting.js";
@@ -534,12 +536,21 @@ async function worker(): Promise<number> {
   const background = new Set<string>();
   const closedFromMenu = new Set<string>();
   const binary = () => claudeBinary(claudeDir, process.env, process.platform, os.homedir());
-  const answerer = createClaudeAnswerer({
-    claudeDir,
-    binary,
-    model: async () => (await settings()).claudeModel,
-    config,
-    track: registry.track,
+  const answerer = answererBySource({
+    "claude-code": createClaudeAnswerer({
+      claudeDir,
+      binary,
+      model: async () => (await settings()).claudeModel,
+      config,
+      track: registry.track,
+    }),
+    codex: createCodexAnswerer({
+      codex: () => readCodexRecord(claudeDir),
+      lead: codexSessions.lead,
+      model: codexSessions.model,
+      prompt: () => fs.readFile(path.join(appDir, "prompts", "instructions-codex.md"), "utf8"),
+      track: registry.track,
+    }),
   });
   // A session started from the floor is named from its first instruction (naming.ts).
   const namer = createNamer({ binary, settings, system: () => fs.readFile(path.join(appDir, "prompts", "naming.md"), "utf8"), log });
