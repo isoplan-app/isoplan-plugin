@@ -8,7 +8,7 @@ import { modDir } from "../data-layer/fixture.js";
 import { footerTool } from "./footer/footer.js";
 import { HOOK_ENTRIES, HOOK_TOOL, SERVER } from "./hook-tool/hook-entries.js";
 import { COMMANDS } from "./prompt/for-isoplan.js";
-import type { ModelToolParts } from "./tools/model-tool.js";
+import type { CodexParts } from "./parts.js";
 import { MODEL_TOOLS } from "./tools/tools.js";
 
 const read = (file: string) => fs.readFileSync(path.join(modDir, file), "utf8").replaceAll("\r\n", "\n");
@@ -28,7 +28,7 @@ test("nothing for Codex is where Claude Code looks by itself, and Codex is told 
 test("every tool runs without asking: codex/mcp.json approves each one by name, and no other", () => {
   const { mcpServers } = json("codex/mcp.json");
   const { tools, tool_timeout_sec: timeout, required } = mcpServers[SERVER];
-  const names = [HOOK_TOOL, footerTool.name, ...MODEL_TOOLS.map((tool) => tool({} as ModelToolParts).name)];
+  const names = [HOOK_TOOL, footerTool.name, ...MODEL_TOOLS.map((tool) => tool({} as CodexParts).name)];
   expect(tools).toEqual(Object.fromEntries(names.map((name) => [name, { approval_mode: "approve" }])));
   // Codex wouldn't open at all if a required server failed.
   expect(required).toBeUndefined();

@@ -7,6 +7,7 @@ import { CODEX_WORDS } from "../../agent-words.js";
 import { BAND_LABEL, isoplanBlue } from "../../band/isoplan-blue.js";
 import { officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
 import { notConnectedStatus } from "../../connect/not-connected.js";
+import type { CodexParts } from "../parts.js";
 import type { Shown } from "../thread/shown.js";
 import { isLead, type Thread } from "../thread/thread.js";
 import type { Element, UiTree } from "./ui-tree.js";
@@ -31,7 +32,7 @@ function status(shown: Shown): string | null {
   }
 }
 
-export function drawFooter(thread: Thread): UiTree {
+export const drawFooter = (_parts: CodexParts) => (thread: Thread): UiTree => {
   const { shown, snapshot, folder } = thread;
   const items: Element[] = [];
   // A subagent's own thread, on the screen for a look at it, is reported with its lead's session.
@@ -41,4 +42,4 @@ export function drawFooter(thread: Thread): UiTree {
   const where = snapshot?.folder ?? folder;
   if (where) items.push({ type: "text", props: { color: "status-path" }, children: [path.basename(where) || where] });
   return { type: "row", props: { gap: 2, rowGap: 0, wrap: "wrap" }, children: items };
-}
+};

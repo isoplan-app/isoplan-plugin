@@ -3,6 +3,9 @@
 // stopped waiting for it goes to the agent with its next hook (`Thread.owed`). Not built yet.
 
 import type { DataLayerLine } from "../../lines.js";
+import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
 
-export function heardForTools(_thread: Thread, _line: DataLayerLine): void {}
+export const heardForTools =
+  (_parts: CodexParts) =>
+  (_thread: Thread, _line: DataLayerLine): void => {};

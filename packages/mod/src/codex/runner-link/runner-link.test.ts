@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import { createThreads, type Thread, type Threads } from "../thread/thread.js";
 import { readSnapshot, SNAPSHOT_KEY } from "../thread/snapshot.js";
+import { aboutSession, waitingNotes } from "./about-session.js";
 import { appHere, oldApp } from "./app-fixture.js";
 import { createAskApp } from "./ask-app.js";
 import { createEvents } from "./events.js";
@@ -225,4 +226,20 @@ test("a session another window has is left to it, and asked back for as soon as 
   app.answer = () => ({ context: "Yours again." });
   expect(await first.events.tell(thread, event("PostToolUse", { tool_use_id: "2" }))).toEqual({ context: "Yours again." });
   expect(thread.shown.app).toBe("up");
+});
+
+test("the tools are told what the app knows of the session, and the notes that wait for the agent that asks", async () => {
+  const app = appHere();
+  const s = server(app.claudeDir);
+  expect(await aboutSession(s.askApp, "t1")).toBeNull();
+  await app.start();
+  closing.push(app.stop);
+  expect(await aboutSession(s.askApp, "t1")).toBeNull();
+  const thread = lead(s.threads);
+  s.link.connect(thread);
+  await s.link.connected(thread, 5000);
+  expect(await aboutSession(s.askApp, "t1")).toMatchObject({ folder: "/repo" });
+  expect(await waitingNotes(s.askApp, "t1", "t2")).toBeNull();
+  app.notes.set("t2", "Sam changed login.ts.");
+  expect(await waitingNotes(s.askApp, "t1", "t2")).toBe("Sam changed login.ts.");
 });

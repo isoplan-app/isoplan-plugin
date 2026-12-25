@@ -5,7 +5,7 @@
 // the command's description, and `{{step N}}` the step N of its numbered list.
 //
 // They aren't in a folder named skills in the plugin's root, since Claude Code would load them from there.
-// build.mjs runs this, and codex-plugin.test.ts checks that what is committed is what it writes.
+// build.mjs runs this, and plugin.test.ts checks that what is committed is what it writes.
 
 import fs from "node:fs";
 import path from "node:path";

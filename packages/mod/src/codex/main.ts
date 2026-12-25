@@ -28,6 +28,7 @@ import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
 import { openListStep } from "./menus/open-list.js";
 import { checkRepos, openSettings } from "./menus/settings.js";
+import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { commandsStep } from "./prompt/commands.js";
 import { createAskApp } from "./runner-link/ask-app.js";
@@ -65,11 +66,13 @@ const askApp = createAskApp(async () => {
   return app === "too-old" ? null : app;
 });
 
+const parts: CodexParts = { claudeDir, codexHome, plugin, config, threads, askApp, log };
+
 // Settles once what lasts is in place, which begins with a session: never in the copy that only lists the tools.
 let nowInPlace = () => {};
 const inPlace = new Promise<void>((resolve) => (nowInPlace = resolve));
 const onSession = (codex: CodexClient) => {
-  void installFromCodex({ claudeDir, codexHome, plugin, codex, found, log })
+  void installFromCodex(parts, { codex, found })
     .catch((err: unknown) => log(`Isoplan couldn't be put in place: ${String((err as Error)?.stack ?? err)}`))
     .then(nowInPlace);
 };
@@ -88,7 +91,7 @@ const link = createLink({
     await inPlace;
     return startRunner({ claudeDir, spawn: startOutsideCaller, open: openAppOutsideCaller });
   },
-  onLine: heardForTools,
+  onLine: heardForTools(parts),
   say: log,
 });
 const events = createEvents({ askApp, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
@@ -99,10 +102,11 @@ const hookSeen = (thread: Thread) => {
   if (installed.hooks !== "approved") found({ hooks: "approved" });
   link.connect(thread);
 };
+const settingsMenu = openSettings(parts, "settings");
 const steps = [
-  openListStep,
-  waitingHandoverStep,
-  commandsStep({ settings: openSettings("settings"), menu: openSettings("settings"), people: openSettings("people"), repos: checkRepos, take: takeCommand, connect: connectCommand }),
+  openListStep(parts),
+  waitingHandoverStep(parts),
+  commandsStep({ settings: settingsMenu, menu: settingsMenu, people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts) }),
 ];
 
 const send = openStdio({
@@ -117,8 +121,8 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool({ claudeDir, plugin, threads, askApp, log }))],
-  resources: [footerResource({ threads, draw: drawFooter, seen: (thread) => (link.connect(thread), void footerRead(thread)), log })],
+  tools: [agentEventTool({ threads, steps, seen: hookSeen, tell: events.tell, log }), footerTool, ...MODEL_TOOLS.map((tool) => tool(parts))],
+  resources: [footerResource({ threads, draw: drawFooter(parts), seen: (thread) => (link.connect(thread), void footerRead(thread)), log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,
   onSession,

@@ -13,6 +13,8 @@ export interface AppHere {
   footers: Omit<PipeAgentFooter, "type" | "v" | "token">[];
   /** What an event is answered with, when the session is registered. */
   answer(event: AgentEvent): AgentAnswer | Promise<AgentAnswer>;
+  /** The note that waits for an agent, by its thread. */
+  notes: Map<string, string>;
   server: PipeServer | null;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -24,6 +26,7 @@ export function appHere(claudeDir = tempRoot()): AppHere {
     events: [],
     footers: [],
     answer: () => ({}),
+    notes: new Map(),
     server: null,
     async start() {
       app.server = await createPipeServer({
@@ -33,6 +36,7 @@ export function appHere(claudeDir = tempRoot()): AppHere {
         log: () => {},
         agentEvent: async (event) => (app.events.push(event), await app.answer(event)),
         agentFooter: async (read) => (app.footers.push(read), {}),
+        agentNotes: async ({ thread }) => (app.notes.has(thread) ? { context: app.notes.get(thread)! } : {}),
         agentSession: async () => ({ folder: "/repo", editedFiles: [], hasTurns: false, officesTake: {} }),
       });
     },

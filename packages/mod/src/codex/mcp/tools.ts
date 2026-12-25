@@ -6,7 +6,7 @@
 // - The model's, for its person's work.
 //
 // Every one is approved beforehand in codex/mcp.json, by name, so a call never asks the person; a tool is
-// listed in both (codex-plugin.test.ts checks it).
+// listed in both (plugin.test.ts checks it).
 
 import type { Forms } from "./forms.js";
 

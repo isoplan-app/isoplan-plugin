@@ -107,7 +107,7 @@ export function createEvents({ askApp, connected, answerMs, retryMs, log }: Even
   }
 
   function keep(thread: Thread, event: AgentEvent): void {
-    untold.push({ thread, event });
+    untold.push({ thread, event: fitEvent(event) });
     if (untold.length > MAX_UNTOLD) untold.shift();
     tryAgain();
   }

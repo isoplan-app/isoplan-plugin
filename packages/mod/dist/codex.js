@@ -11755,7 +11755,7 @@ function status(shown) {
 		default: return runnerDownText(CODEX_WORDS, shown.app === "down" ? void 0 : shown.app);
 	}
 }
-function drawFooter(thread) {
+const drawFooter = (_parts) => (thread) => {
 	const { shown, snapshot, folder } = thread;
 	const items = [];
 	const said = isLead(thread) ? status(shown) : null;
@@ -11790,7 +11790,7 @@ function drawFooter(thread) {
 		},
 		children: items
 	};
-}
+};
 //#endregion
 //#region src/codex/mcp/json-rpc.ts
 const METHOD_NOT_FOUND = -32601;
@@ -12177,11 +12177,11 @@ function agentEventTool({ threads, steps, seen, tell, log, now = Date.now }) {
 }
 //#endregion
 //#region src/codex/install/connect-command.ts
-const connectCommand = async () => null;
+const connectCommand = (_parts) => async () => null;
 //#endregion
 //#region src/codex/install/install.ts
-/** Puts in place what is missing or older. It settles once the app may be started; it never fails. */
-async function installFromCodex(_options) {}
+/** Puts in place what is missing or older. It settles once Isoplan's app may be started, which waits for it. */
+async function installFromCodex(_parts, _install) {}
 //#endregion
 //#region src/codex/mcp/codex-client.ts
 function codexClient(params) {
@@ -12484,17 +12484,17 @@ function neverStop(log) {
 }
 //#endregion
 //#region src/codex/menus/open-list.ts
-const openListStep = () => null;
+const openListStep = (_parts) => () => null;
 //#endregion
 //#region src/codex/menus/settings.ts
 const ELSEWHERE = "An admin changes the office's repos and people on its Isoplan page.";
 /** Opens the settings menu, at the part `section` names. */
-const openSettings = (_section) => async () => ({
+const openSettings = (_parts, _section) => async () => ({
 	to: "person",
 	say: ELSEWHERE
 });
 /** Checks now which offices take this repo, and opens the menu where one can be added. */
-const checkRepos = async () => ({
+const checkRepos = (_parts) => async () => ({
 	to: "person",
 	say: ELSEWHERE
 });
@@ -12703,7 +12703,7 @@ function createEvents({ askApp, connected, answerMs, retryMs, log }) {
 	function keep(thread, event) {
 		untold.push({
 			thread,
-			event
+			event: fitEvent(event)
 		});
 		if (untold.length > MAX_UNTOLD) untold.shift();
 		tryAgain();
@@ -13072,13 +13072,13 @@ function createFindApp(claudeDir) {
 }
 //#endregion
 //#region src/codex/take/take-command.ts
-const takeCommand = async () => null;
+const takeCommand = (_parts) => async () => null;
 //#endregion
 //#region src/codex/take/waiting-handover.ts
-const waitingHandoverStep = () => null;
+const waitingHandoverStep = (_parts) => () => null;
 //#endregion
 //#region src/codex/tools/heard.ts
-function heardForTools(_thread, _line) {}
+const heardForTools = (_parts) => (_thread, _line) => {};
 //#endregion
 //#region src/codex/tools/model-tool.ts
 /** What one that isn't built yet answers. */
@@ -13317,16 +13317,21 @@ const askApp = createAskApp(async () => {
 	const app = await findApp();
 	return app === "too-old" ? null : app;
 });
+const parts = {
+	claudeDir,
+	codexHome,
+	plugin,
+	config,
+	threads,
+	askApp,
+	log
+};
 let nowInPlace = () => {};
 const inPlace = new Promise((resolve) => nowInPlace = resolve);
 const onSession = (codex) => {
-	(/* @__PURE__ */ installFromCodex({
-		claudeDir,
-		codexHome,
-		plugin,
+	(/* @__PURE__ */ installFromCodex(parts, {
 		codex,
-		found,
-		log
+		found
 	})).catch((err) => log(`Isoplan couldn't be put in place: ${String(err?.stack ?? err)}`)).then(nowInPlace);
 };
 const link = createLink({
@@ -13350,7 +13355,7 @@ const link = createLink({
 			open: openAppOutsideCaller
 		});
 	},
-	onLine: heardForTools,
+	onLine: heardForTools(parts),
 	say: log
 });
 const events = createEvents({
@@ -13368,16 +13373,17 @@ const hookSeen = (thread) => {
 	if (installed.hooks !== "approved") found({ hooks: "approved" });
 	link.connect(thread);
 };
+const settingsMenu = openSettings(parts, "settings");
 const steps = [
-	openListStep,
-	waitingHandoverStep,
+	openListStep(parts),
+	waitingHandoverStep(parts),
 	commandsStep({
-		settings: openSettings("settings"),
-		menu: openSettings("settings"),
-		people: openSettings("people"),
-		repos: checkRepos,
-		take: takeCommand,
-		connect: connectCommand
+		settings: settingsMenu,
+		menu: settingsMenu,
+		people: openSettings(parts, "people"),
+		repos: checkRepos(parts),
+		take: takeCommand(parts),
+		connect: connectCommand(parts)
 	})
 ];
 const send = openStdio({
@@ -13401,17 +13407,11 @@ const server = createMcpServer({
 			log
 		}),
 		footerTool,
-		...MODEL_TOOLS.map((tool) => tool({
-			claudeDir,
-			plugin,
-			threads,
-			askApp,
-			log
-		}))
+		...MODEL_TOOLS.map((tool) => tool(parts))
 	],
 	resources: [footerResource({
 		threads,
-		draw: drawFooter,
+		draw: drawFooter(parts),
 		seen: (thread) => (link.connect(thread), void footerRead(thread)),
 		log
 	})],

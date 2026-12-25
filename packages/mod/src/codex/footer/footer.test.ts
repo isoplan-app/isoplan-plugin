@@ -2,6 +2,7 @@
 // person's own screen is shown what is theirs.
 
 import { expect, test } from "vitest";
+import type { CodexParts } from "../parts.js";
 import { SNAPSHOT_KEY } from "../thread/snapshot.js";
 import { createThreads } from "../thread/thread.js";
 import { drawFooter } from "./draw.js";
@@ -52,7 +53,7 @@ test("what Codex would refuse is told before it is sent", () => {
 
 test("the footer says how the session stands with its office, and what Codex's own would", () => {
   const threads = createThreads();
-  const footer = footerResource({ threads, draw: drawFooter, seen: () => {}, log: () => {} });
+  const footer = footerResource({ threads, draw: drawFooter({} as CodexParts), seen: () => {}, log: () => {} });
   const drawn = () => words(JSON.parse(footer.read(read) as string) as UiTree);
   expect(drawn()).toBe("Isoplan starting… GPT-6 Sol medium repo");
   const { shown } = threads.of("t1");

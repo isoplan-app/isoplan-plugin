@@ -13,6 +13,7 @@ export type ToApp = { type: string; [field: string]: unknown };
  */
 export type FromApp<Answer> = { answer: Answer } | "unreachable" | "refused" | "called-off";
 
+/** It waits for as long as the app takes to answer: whoever can't gives a `signal`. `answersWith` is the answer's own `type`. */
 export interface AskApp {
   <Answer>(message: ToApp, answersWith: string, signal?: AbortSignal): Promise<FromApp<Answer>>;
 }

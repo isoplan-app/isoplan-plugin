@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import { COMMANDS } from "../src/codex/prompt/for-isoplan.js";
 import { HOOK_ENTRIES } from "../src/codex/hook-tool/hook-entries.js";
 import { MODEL_TOOLS } from "../src/codex/tools/tools.js";
-import type { ModelToolParts } from "../src/codex/tools/model-tool.js";
+import type { CodexParts } from "../src/codex/parts.js";
 import { openAppServer } from "./app-server.js";
 import type { Approvals } from "./codex-home.js";
 import { codexKit, isoplanToolStep } from "./kit.js";
@@ -33,7 +33,7 @@ test("Codex has Isoplan's skills, hooks and tools, and none of what is Claude Co
   await expect.poll(() => kit.model.toolOutputs().length, { timeout: 30_000 }).toBe(2);
   const [tools, footer] = kit.model.toolOutputs();
   // The hooks' tool and the footer's are Codex's own to call.
-  expect(tools!.match(/mcp__isoplan__\w+/g)!.sort()).toEqual(MODEL_TOOLS.map((tool) => `mcp__isoplan__${tool({} as ModelToolParts).name}`).sort());
+  expect(tools!.match(/mcp__isoplan__\w+/g)!.sort()).toEqual(MODEL_TOOLS.map((tool) => `mcp__isoplan__${tool({} as CodexParts).name}`).sort());
   // The model can read the footer's address, and is told nothing by it.
   expect(footer).toContain("shown to the person");
   expect(footer).not.toMatch(/Acme|GPT-6/);
