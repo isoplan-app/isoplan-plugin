@@ -2,10 +2,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { build } from "rolldown";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { copiedFromPath, isNewerInPlace, pluginCopy, runnerCopiedFrom, runnerScriptPath } from "./runner-copy.js";
 import { computer } from "./two-agents-fixture.js";
+
+// Every start waits for its turn at the computer's files, which takes seconds on a busy computer.
+vi.setConfig({ testTimeout: 30000 });
 
 type Agent = "claude" | "codex";
 

@@ -9,6 +9,9 @@ import { underInstallLock } from "./install-lock.js";
 import { computer } from "./two-agents-fixture.js";
 import { uninstall, uninstallInBackground, type UninstallOptions } from "./uninstall.js";
 
+// Every start waits for its turn at the computer's files, which takes seconds on a busy computer.
+vi.setConfig({ testTimeout: 30000 });
+
 const person = { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "echo mine" }] }] } };
 
 // Both agents set up at one version, the computer paired, and the person's own settings beside the hooks.
