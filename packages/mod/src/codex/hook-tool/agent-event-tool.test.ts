@@ -43,6 +43,19 @@ test("a prompt that goes on with something for the model gives it to the model a
   expect(told).toEqual([]);
 });
 
+test("a prompt used up while the agent works ends its turn, as Codex does then: the person and the app are told so, once", async () => {
+  const { told, run } = hooks([({ text }) => (text === "1" ? { to: "person", say: "Settings" } : null)]);
+  await run("lead", prompt("Fix the login"));
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: expect.stringMatching(/^Settings\nYour agent stopped/) });
+  expect(told.at(-1)).toMatchObject({ event: "Interrupt", data: { turn_id: "u1" } });
+  expect(told.at(-1)!.data).not.toHaveProperty("prompt");
+  // Typed with the first, before either was taken.
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Settings" });
+  // A turn of its own stops nothing.
+  expect(await run("lead", { ...prompt("1"), turn_id: "u2" })).toEqual({ decision: "block", reason: "Settings" });
+  expect(told).toHaveLength(2);
+});
+
 test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it", async () => {
   const { told, run, threads } = hooks([() => ({ to: "on", say: "Sam handed you work." })], () => ({ context: "Kim changed login.ts.", notice: "1 conflict" }));
   expect(await run("lead", prompt("Fix the login"))).toEqual({ systemMessage: "Sam handed you work.\n1 conflict", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Kim changed login.ts." } });

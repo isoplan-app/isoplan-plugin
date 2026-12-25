@@ -15,6 +15,8 @@ export interface IsoplanApp {
   stop(): Promise<void>;
   /** Whether what it keeps of its Codex sessions has `text` in it, such as a note that waits for an agent. */
   keeps(text: string): boolean;
+  /** The ids of the Codex sessions it knows of. */
+  sessions(): string[];
   /** Its log so far. */
   log(): string;
 }
@@ -35,12 +37,12 @@ export function isoplanApp({ claudeDir, env }: Computer, plugin: string): Isopla
     const file = path.join(claudeDir, "isoplan", "logs", "runner.log");
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   };
+  const folder = agentSessionsDir(claudeDir, "codex");
+  const kept = () => (fs.existsSync(folder) ? fs.readdirSync(folder).filter((file) => file.endsWith(".json")) : []);
   return {
     log,
-    keeps(text) {
-      const folder = agentSessionsDir(claudeDir, "codex");
-      return fs.existsSync(folder) && fs.readdirSync(folder).some((file) => fs.readFileSync(path.join(folder, file), "utf8").includes(text));
-    },
+    sessions: () => kept().map((file) => path.basename(file, ".json")),
+    keeps: (text) => kept().some((file) => fs.readFileSync(path.join(folder, file), "utf8").includes(text)),
     async start() {
       const before = pipe();
       app = spawn(process.execPath, [path.join(plugin, "dist", "runner.js"), "--claude-dir", claudeDir, "--worker"], { cwd: claudeDir, env, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });

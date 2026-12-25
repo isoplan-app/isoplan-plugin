@@ -22,7 +22,8 @@ export interface OpenSession {
 export interface BackgroundServer {
   /** The threads it holds, a window's or not. */
   threads(): Promise<string[]>;
-  session(thread: string): Promise<OpenSession>;
+  /** Null for one it can't read, as one Codex keeps nothing of: its own, to find a session a name. */
+  session(thread: string): Promise<OpenSession | null>;
   /** Has the thread's own Isoplan run its tool `tool`, for as long as that takes: its text. */
   callIsoplan(thread: string, tool: string, args: object): Promise<string>;
   /** Sends `text` to the session as a prompt. */
@@ -31,8 +32,17 @@ export interface BackgroundServer {
   close(): void;
 }
 
-/** The socket it listens on, from Codex's own source: there while it runs, and after one that was cut off. */
-export const isServerThere = ({ home }: CodexRecord): boolean => fs.existsSync(path.join(home, "app-server-control", "app-server-control.sock"));
+/**
+ * Whether the socket it listens on, by Codex's own source, is there: it is while the server runs, and
+ * after one that was cut off. Looked up in its folder, as Windows lets nobody ask about a socket itself.
+ */
+export function isServerThere({ home }: CodexRecord): boolean {
+  try {
+    return fs.readdirSync(path.join(home, "app-server-control")).includes("app-server-control.sock");
+  } catch {
+    return false;
+  }
+}
 
 const ANSWER_MS = 20_000;
 
@@ -74,7 +84,9 @@ export async function openBackgroundServer({ command, home }: CodexRecord): Prom
     return {
       threads: async () => (await call<{ data: string[] }>("thread/loaded/list", {})).data,
       async session(threadId) {
-        const { thread } = await call<{ thread: { cwd: string; parentThreadId: string | null; turns: unknown[] } }>("thread/read", { threadId, includeTurns: true });
+        const read = await call<{ thread: { cwd: string; parentThreadId: string | null; turns: unknown[] } }>("thread/read", { threadId, includeTurns: true }).catch(() => null);
+        if (!read) return null;
+        const { thread } = read;
         return { folder: thread.cwd, isUnused: thread.turns.length === 0, isSubagents: !!thread.parentThreadId };
       },
       async callIsoplan(threadId, tool, args) {

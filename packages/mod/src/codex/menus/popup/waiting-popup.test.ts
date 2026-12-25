@@ -19,7 +19,7 @@ function computer({ configToml = "", codes = ["ABCD-EFGH"] } = {}) {
   fs.writeFileSync(path.join(home, "config.toml"), configToml);
   const made = {
     codes,
-    sessions: {} as Record<string, OpenSession>,
+    sessions: {} as Record<string, OpenSession | null>,
     known: new Set<string>(),
     opened: 0,
     asked: [] as string[],
@@ -78,7 +78,7 @@ test("closed there, it isn't opened again but for another handover, and never tw
 test("a session with work in it, a subagent's, one in another folder, and one the app heard of itself are left alone", async () => {
   const here = computer();
   here.known.add("known");
-  here.sessions = { used: { ...NEW, isUnused: false }, sub: { ...NEW, isSubagents: true }, else: { ...NEW, folder: "/other" }, known: NEW };
+  here.sessions = { used: { ...NEW, isUnused: false }, sub: { ...NEW, isSubagents: true }, unread: null, else: { ...NEW, folder: "/other" }, known: NEW };
   await looks();
   expect(here.asked).toEqual([]);
 });

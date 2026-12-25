@@ -62,8 +62,9 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
   }
 
   async function offer(from: BackgroundServer, thread: string): Promise<void> {
-    const { folder, isUnused, isSubagents } = await from.session(thread);
-    if (!isUnused || isSubagents) return;
+    const session = await from.session(thread);
+    if (!session?.isUnused || session.isSubagents) return;
+    const { folder } = session;
     const before = asked.get(thread) ?? new Set();
     const codes = (await notices(thread, folder)).flatMap((notice) => (notice.kind === "handover-waiting" && notice.here ? [notice.code] : []));
     if (codes.every((code) => before.has(code))) return;

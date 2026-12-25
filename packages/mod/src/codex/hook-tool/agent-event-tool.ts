@@ -18,6 +18,7 @@ import type { Thread, Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
+import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
 
 export interface AgentEventToolOptions {
   threads: Threads;
@@ -42,15 +43,24 @@ export function agentEventTool({ threads, steps, seen, tell, log, now = Date.now
     const { cwd } = event.data;
     if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
     seen(thread);
-    if (event.event !== "UserPromptSubmit" || !isLeads) return hookAnswer(event.event, await tell(thread, event));
+    if (event.event !== "UserPromptSubmit" || !isLeads) {
+      if (isLeads) turnSeen(thread, event);
+      return hookAnswer(event.event, await tell(thread, event));
+    }
 
     // How the last thing went has been read by now.
     thread.shown.said = null;
     const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
     let by: ReturnType<typeof typedBy> | null = null;
     const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: () => (by ??= typedBy(transcript, turn)) }, log);
-    if (used?.to === "person") return usedUp(used.say);
+    if (used?.to === "person") {
+      const end = endOfTurn(thread, event);
+      if (!end) return usedUp(used.say);
+      await tell(thread, end);
+      return usedUp(`${used.say}\n${AGENT_STOPPED_TEXT}`);
+    }
     thread.isPrompted = true;
+    turnSeen(thread, event);
     if (used?.to === "model") return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
     const told = await tell(thread, event);
     return hookAnswer(event.event, used ? { ...told, notice: [used.say, told.notice].filter(Boolean).join("\n") } : told);
