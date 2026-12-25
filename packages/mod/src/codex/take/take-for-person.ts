@@ -7,6 +7,7 @@ import type { CodexParts } from "../parts.js";
 import type { PersonsPrompt, Used } from "../prompt/step.js";
 import { callForSession } from "../tools/session-call.js";
 import { briefForLater } from "./after-esc.js";
+import { readOldLists } from "./office-lists.js";
 
 export interface AskedTake {
   code: string;
@@ -24,6 +25,7 @@ export async function takeForPerson(parts: CodexParts, { thread, folder, signal 
   try {
     const made = await callForSession(parts, { session: thread.session, folder, signal });
     if ("not" in made) return { to: "person", say: made.not };
+    await readOldLists(made.call, parts.log);
     const taken = await takeByKey(made.call, { code, office, from, waiting: true, hadTurns: !isCommand && made.hasTurns, signal });
     if (!taken.taken) return { to: "person", say: taken.line };
     if (!signal.aborted) return { to: "model", context: taken.brief, say: taken.line };

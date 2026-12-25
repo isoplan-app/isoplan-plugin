@@ -23,8 +23,9 @@ export interface StandInOffice {
 /**
  * `room` is what it answers a code's look-up with, null for a code it doesn't know. `answers` is
  * what it says to each message by its type, nothing for the rest. `refuses` is the code it refuses a hello with.
+ * `repos` is its list of repos, for whoever asks it again.
  */
-export async function standInOffice({ room = () => null, answers = {}, refuses }: { room?: (code: string) => object | null; answers?: Record<string, (message: Message) => Message>; refuses?: string } = {}): Promise<StandInOffice> {
+export async function standInOffice({ room = () => null, answers = {}, refuses, repos }: { room?: (code: string) => object | null; answers?: Record<string, (message: Message) => Message>; refuses?: string; repos?: string[] } = {}): Promise<StandInOffice> {
   const asked: StandInOffice["asked"] = [];
   const heard: Message[] = [];
   const plain = http.createServer((request, response) => {
@@ -33,7 +34,7 @@ export async function standInOffice({ room = () => null, answers = {}, refuses }
     request.on("end", () => {
       const body = JSON.parse(text || "{}") as Record<string, unknown>;
       asked.push({ at: request.url!.replace("/data-layer", ""), body });
-      const found = room(String(body.code));
+      const found = repos && request.url!.endsWith("/repos") ? { version: "v2", repos } : room(String(body.code));
       response.statusCode = found ? 200 : 404;
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify(found ?? { error: "that take code is wrong" }));

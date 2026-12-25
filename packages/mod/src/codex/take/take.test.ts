@@ -42,6 +42,12 @@ test("a session the app knows to have had a turn takes none by its number, thoug
   expect(await takeCommand(s.parts)(s.prompt("$isoplan:take abcdefgh"), "abcdefgh")).toMatchObject({ to: "model", say: "Took over Sam's handover · Refund button" });
 }, 60000);
 
+test("a session just opened takes it though nobody here has read the office's list of repos for an hour", async () => {
+  const s = await codexSession({ old: true });
+  expect(await waitingHandoverStep(s.parts)(s.prompt("1"))).toMatchObject({ to: "model" });
+  expect(s.office.asked.map(({ at }) => at)).toEqual(["/repos", "/handoff-room"]);
+}, 60000);
+
 test("the command with no code, or something else than one, says what to type, and asks nobody", async () => {
   const s = await codexSession();
   const take = takeCommand(s.parts);

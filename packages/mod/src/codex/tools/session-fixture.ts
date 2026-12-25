@@ -29,8 +29,8 @@ export interface AppAnswers {
   text: (message: ToApp) => { text: string; failed?: true };
 }
 
-/** Sam's handover h9 waits in the office for this person, under ABCD-EFGH. `on`: what happens as the office hears a message of that type. */
-export async function codexSession({ handoff = {} as object, on = {} as Record<string, () => void> } = {}) {
+/** Sam's handover h9 waits in the office for this person, under ABCD-EFGH. `old`: this computer last read the office's list of repos an hour ago. `on`: what happens as the office hears a message of that type. */
+export async function codexSession({ handoff = {} as object, on = {} as Record<string, () => void>, old = false } = {}) {
   const root = tempRoot();
   const { remote, clone } = remoteAndClone(root);
   const giver = remoteAndClone(root, "giver").clone;
@@ -49,9 +49,9 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
     const says = answers[type];
     answers[type] = (m) => (happens(), says?.(m)) as ReturnType<Answers[string]>;
   }
-  const office = await standInOffice({ room: () => ({ project, repos: [{ path: ".", remote }] }), answers });
+  const office = await standInOffice({ room: () => ({ project, repos: [{ path: ".", remote }] }), answers, repos: [project] });
   onTestFinished(office.close);
-  const claudeDir = connectedComputer(root, [{ label: "Shop", server: office.server, repos: [project] }]).CLAUDE_CONFIG_DIR!;
+  const claudeDir = connectedComputer(root, [{ label: "Shop", server: office.server, repos: [project], ...(old && { old }) }]).CLAUDE_CONFIG_DIR!;
   vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
   onTestFinished(() => void vi.unstubAllEnvs());
 

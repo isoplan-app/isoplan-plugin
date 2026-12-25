@@ -5,6 +5,7 @@
 import { takeHandoverTool } from "../../handoff/handover-tools.js";
 import { stop } from "../../handoff/stop.js";
 import { briefForLater } from "../take/after-esc.js";
+import { readOldLists } from "../take/office-lists.js";
 import { textIn } from "./arguments.js";
 import { taking } from "./called-off.js";
 import type { ModelTool } from "./model-tool.js";
@@ -24,6 +25,7 @@ export const takeHandover: ModelTool = (parts) => ({
   },
   run: (args, { thread, signal, ...of }) =>
     inSession(parts, { thread, signal, ...of }, async (call) => {
+      await readOldLists(call, parts.log);
       const told = await takeHandoverTool({ ...call, run: taking(call.run, signal) }, { code: textIn(args, "code"), office: textIn(args, "office") }, () => {
         if (signal.aborted) stop("The handover wasn't taken: it still waits.");
       });
