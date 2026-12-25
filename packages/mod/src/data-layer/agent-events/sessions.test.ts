@@ -7,7 +7,7 @@ import { recorded, type Recording } from "./recorded.js";
 import { by, madeUpRepo, savedFile, storeIn, takeAll } from "./sessions-fixture.js";
 
 const REPOS = { Windows: "C:/work/shop", macOS: "/Users/sam/work/shop" };
-const RECORDINGS: Recording[] = ["one-subagent", "nested-subagents", "older-subagent-tool", "stopped-by-the-person", "compacted-then-cleared", "patch-typed-in-the-shell", "resumed-and-forked"];
+const RECORDINGS: Recording[] = ["one-subagent", "nested-subagents", "older-subagent-tool", "stopped-by-the-person", "compacted-then-cleared", "patch-typed-in-the-shell", "interrupted-subagent", "resumed-and-forked"];
 const inShop = (branch: string | null = "main") => madeUpRepo(REPOS.Windows, branch);
 
 test.each(Object.entries(REPOS))("a session on %s: its lead, its subagent, whose edits are whose, and what each said", async (_, root) => {
@@ -67,6 +67,24 @@ test("the lead waits on a subagent at work", async () => {
   expect(facts.waits).toMatchObject([{ waiter: facts.session.lead, on: `codex:${kid}` }]);
   expect(facts.agents.map((a) => a.status)).toEqual(["working", "working"]);
   expect(facts.agents[0]!.doing?.kind).toBe("talk");
+});
+
+test("a subagent its lead stops is stopped, for as long as the lead goes on without it", async () => {
+  const store = await storeIn(inShop());
+  const events = recorded("interrupted-subagent", REPOS.Windows);
+  const session = events[0]!.session;
+  const seen: string[] = [];
+  for (const event of events) {
+    await store.sessions.take(event);
+    const [, kid] = (await store.facts(session))?.agents ?? [];
+    if (kid && kid.status !== seen.at(-1)) seen.push(kid.status);
+  }
+  expect(seen).toEqual(["working", "stopped"]);
+  const lead = by(session, REPOS.Windows, { start: events.at(-1)!.at });
+  lead.wait(20 * 60000);
+  await takeAll(store, [lead.prompt("go on"), lead.patch("a.txt")]);
+  const facts = (await store.facts(session))!;
+  expect([facts.agents.map((a) => a.status), facts.waits]).toEqual([["working", "stopped"], []]);
 });
 
 test("a turn the person stops is over, and the next one is a turn of its own", async () => {

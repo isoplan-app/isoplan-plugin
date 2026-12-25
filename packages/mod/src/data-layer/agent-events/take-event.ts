@@ -9,7 +9,7 @@ import type { Touch } from "../placed-files.js";
 import { cutReport } from "../reports.js";
 import type { AgentEvent } from "./event.js";
 import { firstTime, newAgent, type AgentState, type SessionState } from "./session-state.js";
-import { spawnAnswered, spawnCalled, threadOfTranscript } from "./subagents.js";
+import { spawnAnswered, spawnCalled, stoppedBy, threadOfTranscript } from "./subagents.js";
 import { rememberPrompt } from "./title.js";
 import { addTokens } from "./tokens.js";
 import { PATCH_TOOL, startsAgent, toolFiles, type ToolMachine } from "./tool-files.js";
@@ -53,6 +53,7 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       break;
     case "PostToolUse":
       if (startsAgent(event.data.tool_name)) spawnAnswered(state, event.data.tool_use_id, event.data.tool_response);
+      for (const stopped of stoppedBy(state, agent.id, event.data.tool_name, event.data.tool_input)) if (stopped.turn.open && stopped.turn.id && at >= stopped.turn.openedAt) ended(stopped, { turn_id: stopped.turn.id }, at, "interrupt");
       // One still running as a model call failed says nothing of what became of the turn.
       if (agent.turn.failedAt === null) working(agent, event.data.turn_id, at);
       break;

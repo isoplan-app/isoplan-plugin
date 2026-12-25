@@ -1,4 +1,4 @@
-// Which call started which subagent. Codex says neither side by name: a call that starts one is
+// Which call started which subagent, and which one a call stopped. Codex says neither side by name: a call that starts one is
 // answered with the work's name (or, from its older tool, the new agent's id), and the new agent's own
 // events carry only its id. What there is to go by, surest first:
 // - the id in the call's answer;
@@ -7,6 +7,7 @@
 // Nothing of the instructions given is kept, since they are a prompt (ADR 0004).
 
 import type { AgentState, SessionState, Spawn } from "./session-state.js";
+import { stopsAgent, stopsThoseUnder } from "./tool-files.js";
 
 const MAX_SPAWNS = 200;
 
@@ -38,6 +39,29 @@ function parsed(answer: unknown): Record<string, unknown> | null {
     }
   }
   return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * The subagents that a call of `tool` by the agent `by` stopped, once it has answered: Codex sends no hook
+ * of their own for it, and none at all for a call that stopped nobody. It names one by its id, or by the
+ * name of its work, from the caller down (`tests`, `tests/unit`) or from the lead (`/root/tests`).
+ */
+export function stoppedBy(state: SessionState, by: string, tool: string, input: unknown): AgentState[] {
+  const target = stopsAgent(tool) && input && typeof input === "object" ? text((input as { target?: unknown }).target) : null;
+  if (!target) return [];
+  const spawns = matchSpawns(state);
+  const startedBy = (id: string) => Object.values(state.agents).filter((a) => a.id !== state.id && (spawns.get(a.id)?.by ?? a.parent) === id);
+  let named = state.agents[target];
+  if (!named) {
+    const [root, ...rest] = target.split("/");
+    const names = root === "" ? rest.slice(1) : [root, ...rest];
+    named = state.agents[root === "" ? state.id : by];
+    for (const name of names) named = named && startedBy(named.id).findLast((a) => spawns.get(a.id)?.task === name);
+  }
+  if (!named || named.id === state.id || named.id === by) return [];
+  const stopped = [named];
+  if (stopsThoseUnder(tool)) for (const agent of stopped) stopped.push(...startedBy(agent.id).filter((a) => !stopped.includes(a)));
+  return stopped;
 }
 
 /** The thread a Codex transcript is of, from its file's name; null when it names none. */

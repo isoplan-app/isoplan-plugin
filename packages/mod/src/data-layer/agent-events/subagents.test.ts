@@ -37,6 +37,47 @@ test("one that goes quiet with whoever started it has stalled, and says where", 
   expect((await store.facts("s1"))!.agents).toHaveLength(1);
 });
 
+test("an agent stops the subagent it names, by its name, its path or its id, and the older tool those under it too", async () => {
+  const store = await storeIn(madeUpRepo(REPO));
+  const s = by("s1", REPO);
+  const start = async (starter: ReturnType<typeof by>, task: string, thread: string, more: object = {}) => {
+    await takeAll(store, [starter.tool("collaborationspawn_agent", { task_name: task, message: "do it" }), starter.done("collaborationspawn_agent", { task_name: `/root/${task}`, ...more })]);
+    const kid = by("s1", REPO, { thread, start: starter.now() });
+    await takeAll(store, [kid.event("SubagentStart", { agent_id: thread, agent_type: "default" }), kid.patch(`${thread}.ts`)]);
+    s.wait(3000);
+    return kid;
+  };
+  const stopped = async (starter: ReturnType<typeof by>, tool: string, target: unknown, answer: unknown = '{"previous_status":"running"}') => {
+    await takeAll(store, [starter.tool(tool, { target }), starter.done(tool, answer, undefined, { target })]);
+    return (await store.facts("s1"))!.agents.slice(1).flatMap((a) => (a.status === "working" ? [a.id.slice(6)] : []));
+  };
+  await takeAll(store, [s.start(), s.prompt("go")]);
+  const kid = await start(s, "tests", "k1");
+  await start(kid, "tests", "k1-under");
+  await start(s, "docs", "k2");
+  const lint = await start(s, "lint", "k3", { agent_id: "k3" });
+  await start(lint, "deep", "k3-under");
+  const all = ["k1", "k1-under", "k2", "k3", "k3-under"];
+
+  // One that names nobody, or whoever calls, stops nobody.
+  for (const target of ["nobody", "/root", "/root/docs/tests", "s1", "", 3, undefined]) expect([target, await stopped(s, "collaborationinterrupt_agent", target)]).toEqual([target, all]);
+  // Not the one of the same name under it, which the other call names from where it is.
+  kid.wait(60000);
+  const again = s.done("collaborationinterrupt_agent", '{"previous_status":"running"}', "s1-again", { target: "tests" });
+  expect(await stopped(s, "collaborationinterrupt_agent", "tests")).toEqual(["k1-under", "k2", "k3", "k3-under"]);
+  expect(await stopped(kid, "interrupt_agent", "tests")).toEqual(["k2", "k3", "k3-under"]);
+  expect(await stopped(kid, "stop_agent", "/root/docs", "")).toEqual(["k3", "k3-under"]);
+  expect(await stopped(s, "multi_agent_v1close_agent", "k3")).toEqual([]);
+  // Given more to do, it has a turn of its own again.
+  kid.wait(60000);
+  await takeAll(store, [kid.model({ input: 10, output: 1 }, { turn_id: "k1-turn-2" })]);
+  const k1 = async () => (await store.facts("s1"))!.agents.find((a) => a.id === "codex:k1")!.status;
+  expect(await k1()).toBe("working");
+  // The call that stopped it, told again late, isn't about that one.
+  await takeAll(store, [again]);
+  expect(await k1()).toBe("working");
+});
+
 test("a transcript's name says whose it is", () => {
   expect(threadOfTranscript(`C:\\Users\\sam\\.codex\\sessions\\2026\\12\\24\\rollout-2026-12-24T21-24-29-${KID}.jsonl`)).toBe(KID);
   expect(threadOfTranscript(`/Users/sam/.codex/sessions/2026/12/24/rollout-2026-12-24T21-24-29-${KID}.jsonl.zst`)).toBe(KID);

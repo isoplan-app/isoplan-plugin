@@ -28,10 +28,14 @@ export interface ToolFiles {
 
 // Every tool that starts, messages or waits for another agent, under each of the names Codex has given
 // them: `spawn_agent`, `collaborationwait_agent`, `multi_agent_v1close_agent`…
-const AGENT_TOOL = /(?:spawn_agent|send_input|send_message|followup_task|wait_agent|resume_agent|close_agent|interrupt_agent)$/;
+const AGENT_TOOL = /(?:spawn_agent|send_input|send_message|followup_task|wait_agent|resume_agent|close_agent|interrupt_agent|stop_agent)$/;
 
 /** Whether `tool` starts another agent. */
 export const startsAgent = (tool: string): boolean => /spawn_agent$/.test(tool);
+
+/** Whether `tool` stops another agent, and whether it stops all that one started as well. */
+export const stopsAgent = (tool: string): boolean => /(?:close|interrupt|stop)_agent$/.test(tool);
+export const stopsThoseUnder = (tool: string): boolean => /close_agent$/.test(tool);
 
 const commandOf = (input: unknown): string | null => {
   const command = input && typeof input === "object" ? (input as { command?: unknown }).command : null;

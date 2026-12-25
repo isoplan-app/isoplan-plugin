@@ -83,7 +83,7 @@ export function by(session: string, cwd: string, { thread = session, start = Dat
     tool: (name: string, input: unknown, more: Partial<AgentEventData["PreToolUse"]> = {}) => event("PreToolUse", { tool_name: name, tool_input: input, tool_use_id: `${thread}-call-${++calls}`, ...more }),
     patch: (...files: string[]) =>
       event("PreToolUse", { tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n${files.map((f) => `*** Update File: ${f}\n@@\n-a\n+b\n`).join("")}*** End Patch\n` }, tool_use_id: `${thread}-call-${++calls}` }),
-    done: (name = "Bash", response: unknown = "", id = `${thread}-call-${calls}`) => event("PostToolUse", { tool_name: name, tool_input: {}, tool_response: response, tool_use_id: id }),
+    done: (name = "Bash", response: unknown = "", id = `${thread}-call-${calls}`, input: unknown = {}) => event("PostToolUse", { tool_name: name, tool_input: input, tool_response: response, tool_use_id: id }),
     model: (tokens: { input: number; cached?: number; written?: number; output: number }, more: Partial<AgentEventData["PostModelRequest"]> = {}) =>
       event("PostModelRequest", {
         thread_id: thread,

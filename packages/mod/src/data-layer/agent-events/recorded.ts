@@ -8,13 +8,14 @@
 // stopped-by-the-person    a patch and a command are each refused, a command is allowed and the turn ends
 // compacted-then-cleared   a compaction the person asked for, a turn stopped with Esc, then /clear
 // patch-typed-in-the-shell apply_patch as a shell command, and a second session whose model call failed
+// interrupted-subagent     the lead stops its subagent `helper` while that runs a command, and goes on
 // resumed-and-forked       sessions resumed under the same id, and forked under a new one
 
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentEvent } from "./event.js";
 
-export type Recording = "one-subagent" | "nested-subagents" | "older-subagent-tool" | "stopped-by-the-person" | "compacted-then-cleared" | "patch-typed-in-the-shell" | "resumed-and-forked";
+export type Recording = "one-subagent" | "nested-subagents" | "older-subagent-tool" | "stopped-by-the-person" | "compacted-then-cleared" | "patch-typed-in-the-shell" | "interrupted-subagent" | "resumed-and-forked";
 
 /** One recording's events, in the order they came, as if it ran in `repo`: a Windows path or a POSIX one. */
 export function recorded(name: Recording, repo: string): AgentEvent[] {
