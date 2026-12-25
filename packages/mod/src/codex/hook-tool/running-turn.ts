@@ -11,9 +11,11 @@ export const AGENT_STOPPED_TEXT = 'Your agent stopped for this: type "go on" whe
 const running = new WeakMap<Thread, string>();
 
 /** A hook of the session's own thread, which goes on to the app. */
-export function turnSeen(thread: Thread, { data }: AgentEvent): void {
+export function turnSeen(thread: Thread, { event, data }: AgentEvent): void {
   const turn = "turn_id" in data ? data.turn_id : null;
-  if (typeof turn === "string" && turn) running.set(thread, turn);
+  // Stopped with Esc, while Isoplan had the prompt: Codex says that end itself.
+  if (event === "Interrupt") running.delete(thread);
+  else if (typeof turn === "string" && turn) running.set(thread, turn);
 }
 
 /** The end to tell the app of, when the prompt `event`, used up, was added to a running turn; null when it had none. Once for each turn. */

@@ -6,7 +6,7 @@ import { adminOffice } from "./admin-office.js";
 import { codexKit, KEYS, shellStep, type KitOptions } from "./kit.js";
 import type { Screen } from "./screen.js";
 import type { Step } from "./scripted-model.js";
-import { choose, chooseByNumber, codeShown } from "./work-menus.js";
+import { choose, chooseByNumber, codeShown, leave } from "./work-menus.js";
 
 async function open(o: KitOptions, scripts: Record<string, Step[]> = {}) {
   const office = adminOffice();
@@ -29,9 +29,9 @@ test.for(["on-request", "auto-review", "granular"] as const)("a person is invite
   await codex.press(KEYS.enter);
   await codex.until(/acme\.example\/invite\/k/);
   // Codex shows the line to type again: back to the choices, then out.
-  await codex.press(KEYS.esc);
+  await leave(codex);
   await codex.until(/Invite someone/);
-  await codex.press(KEYS.esc);
+  await leave(codex);
   // The link is still there to copy.
   await codex.until(/Blocked by hook[^]*acme\.example\/invite\/k/);
 
@@ -44,7 +44,7 @@ test.for(["on-request", "auto-review", "granular"] as const)("a person is invite
   await codex.press(KEYS.enter);
   await choose(codex, "Add");
   await expect.poll(() => office.changes).toEqual(["/people/invite kim@team.com", "/repos/approve github.com/team/api"]);
-  await codex.press(KEYS.esc);
+  await leave(codex);
   expect(codex.text()).not.toMatch(/to confirm/);
   expect(kit.model.requests).toEqual([]);
 });

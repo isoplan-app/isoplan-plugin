@@ -1,7 +1,7 @@
 // What a person does with one of Isoplan's menus on Codex's screen: picks with the arrow keys, or types
 // the number a list gives a choice, and the code it asks for.
 
-import { KEYS, type Screen } from "./screen.js";
+import { KEYS, sleep, type Screen } from "./screen.js";
 
 /** Moves to the choice with `label` in the menu that is open, and picks it. */
 export async function choose(codex: Screen, label: string): Promise<void> {
@@ -9,6 +9,12 @@ export async function choose(codex: Screen, label: string): Promise<void> {
   await codex.until(choice(false));
   for (let i = 0; i < 15 && !choice(true).test(codex.text()); i++) await codex.press(KEYS.down);
   await codex.press(KEYS.enter);
+}
+
+/** Closes the menu that is open, or goes back from its line to type. No sooner than a person could: an answer that comes at once is taken for Codex's own (mcp/forms.ts). */
+export async function leave(codex: Screen): Promise<void> {
+  await sleep(500);
+  await codex.press(KEYS.esc);
 }
 
 /** Types the number the newest list gives the choice with `label`. */

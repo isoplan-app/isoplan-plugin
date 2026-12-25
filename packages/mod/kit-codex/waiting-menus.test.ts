@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION as v } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import { codexKit, KEYS, sleep, type CodexKit, type KitOptions } from "./kit.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
-import { choose } from "./work-menus.js";
+import { choose, leave } from "./work-menus.js";
 
 const HANDOVER = { id: "h7k2", from: "Kim", code: "K4P9-2QXA", project: "github.com/team/app", linkSecret: "s".repeat(32), task: false, title: "Fix the vouchers" };
 /** `rejected` says that the office takes a Reject. */
@@ -36,20 +36,22 @@ test("2 hides the handover until the time that is picked, and 3 rejects it, befo
   expect(kit.model.requests).toEqual([]);
 });
 
-test.for(["on-request", "auto-review"] as const)("with a footer of their own, a new window shows it by itself, and a take is typed as its first prompt (%s)", async (approvals) => {
+test.for(["on-request", "auto-review"] as const)("with a footer of their own, a new window shows it by itself, and what is picked there is typed for them (%s)", async (approvals) => {
   const { kit, codex } = await open({ approvals, footer: false, background: true });
   waits(kit, HANDOVER);
   await codex.until(/Fix the vouchers[^]*Take it/);
   expect(codex.text()).not.toMatch(/Settings/);
   await codex.press(KEYS.enter);
-  await codex.until(/› \$isoplan:take K4P9-2QXA/);
+  // The command, or Isoplan's answer to it: this office has nothing to give.
+  await codex.until(/› \$isoplan:take K4P9-2QXA|Blocked by hook/);
+  expect(codex.text()).not.toMatch(/Take it/);
 });
 
 test("closed there, it doesn't open again, and the first prompt goes straight on", async () => {
   const { kit, codex } = await open({ approvals: "on-request", footer: false, background: true });
   waits(kit, HANDOVER);
   await codex.until(/Fix the vouchers[^]*Take it/);
-  await codex.press(KEYS.esc);
+  await leave(codex);
   await sleep(10_000);
   expect(codex.text()).not.toMatch(/Take it/);
   await codex.type("Fix the login");

@@ -54,6 +54,11 @@ test("a prompt used up while the agent works ends its turn, as Codex does then: 
   // A turn of its own stops nothing.
   expect(await run("lead", { ...prompt("1"), turn_id: "u2" })).toEqual({ decision: "block", reason: "Settings" });
   expect(told).toHaveLength(2);
+  // Stopped with Esc, Codex has told of that end itself.
+  await run("lead", { ...prompt("Go on"), turn_id: "u3" });
+  await run("lead", { session_id: "lead", hook_event_name: "Interrupt", turn_id: "u3" });
+  expect(await run("lead", { ...prompt("1"), turn_id: "u3" })).toEqual({ decision: "block", reason: "Settings" });
+  expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit", "Interrupt", "UserPromptSubmit", "Interrupt"]);
 });
 
 test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it", async () => {
