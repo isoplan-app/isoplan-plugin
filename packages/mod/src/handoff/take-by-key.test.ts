@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 /** Sam's handover, waiting in the office for the person of a new Codex session in a clone of its repo. */
-async function handoverWaiting({ handoff = {} as object, refuses = undefined as string | undefined, seconds = 110, run = createRunGit() as RunGit } = {}) {
+async function handoverWaiting({ handoff = {} as object, refuses = undefined as string | undefined, seconds = 110, run = createRunGit() as RunGit, plugin = modDir } = {}) {
   const root = tempRoot();
   const { remote, clone } = remoteAndClone(root);
   const giver = remoteAndClone(root, "giver").clone;
@@ -36,7 +36,7 @@ async function handoverWaiting({ handoff = {} as object, refuses = undefined as 
   closers.push(office.close);
   const env = connectedComputer(root, [{ label: "Shop", server: office.server, repos: [project] }]);
   fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR!, "isoplan", "runner.json"), JSON.stringify({ takeByKeySeconds: seconds }));
-  const call = await codingAgentCall({ source: "codex", session: "019b4f3a-6c21-7d40-9a5e-3f2b1c0d9e8f", folder: clone, editedFiles: [], modDir, officeTakes: async () => true, env, run });
+  const call = await codingAgentCall({ source: "codex", session: "019b4f3a-6c21-7d40-9a5e-3f2b1c0d9e8f", folder: clone, editedFiles: [], modDir: plugin, officeTakes: async () => true, env, run });
   const take = (more: Partial<TakeByKeyAsked> = {}) => takeByKey(call, { code: "ABCD-EFGH", from: "Sam", waiting: true, hadTurns: false, ...more });
   const branch = () => git(clone, "branch", "--show-current");
   return { office, clone, take, branch, types: () => office.heard.map((m) => m.type) };
@@ -91,6 +91,31 @@ test("given up on while its branch is fetched: the folder stays as it was, and t
   expect(await s.take({ signal: gone.signal })).toEqual({ taken: false, line: expect.stringContaining("the handover wasn't taken: it waits for you again, under a new take code.") });
   expect(s.branch()).toBe("main");
   expect(s.office.heard.at(-1)).toMatchObject({ type: "taken", handoff: "h9", failures: [{ step: "checkout" }] });
+}, 60000);
+
+test("an update of the plugin that takes its folder away while the branch is fetched doesn't lose the brief", async () => {
+  // Codex removes the running version's folder as it updates the plugin.
+  const copyOf = (files: string[]) => {
+    const plugin = path.join(tempRoot(), "plugin");
+    for (const file of files) fs.cpSync(path.join(modDir, file), path.join(plugin, file), { recursive: true });
+    return plugin;
+  };
+  const DEFAULTS = ["config.json", "runner.json", "secret-patterns.json"];
+  const plugin = copyOf([...DEFAULTS, "prompts"]);
+  const real = createRunGit();
+  const s = await handoverWaiting({
+    plugin,
+    run: async (args, o) => {
+      if (args[0] === "fetch") fs.rmSync(plugin, { recursive: true, force: true });
+      return real(args, o);
+    },
+  });
+  expect(await s.take()).toMatchObject({ taken: true, brief: expect.stringContaining("Goal: the refund button.") });
+  expect(s.branch()).toBe("isoplan/handoff/h9");
+  // With the text gone before the take, the code isn't used.
+  const none = await handoverWaiting({ plugin: copyOf(DEFAULTS) });
+  expect(await none.take()).toMatchObject({ taken: false });
+  expect(none.types()).toEqual([]);
 }, 60000);
 
 test("a computer that isn't paired is told so as the person reads it, with nothing left for an agent to pass on", async () => {

@@ -71,8 +71,9 @@ export async function takeByKey(call: HandoverCall, asked: TakeByKeyAsked): Prom
       if (signal?.aborted) stop(GIVEN_UP);
       if (Date.now() >= deadline) stop(LATE);
     };
-    const taken = await takeHere(waited, { code: asked.code, office: asked.office ?? null, beforeCodeIsUsed });
+    // Read before the code is used: an update of the plugin may take its folder away meanwhile, and nothing after the take may lose the brief.
     const opening = (await fs.readFile(path.join(call.modDir, "prompts", "taken-by-key.md"), "utf8")).trim();
+    const taken = await takeHere(waited, { code: asked.code, office: asked.office ?? null, beforeCodeIsUsed });
     return { taken: true, line: lineOf(taken, asked.from), brief: await takenText(call, taken, opening), handoff: taken.handoff.id };
   } catch (err) {
     return { taken: false, line: err instanceof Stop ? err.message : `The handover couldn't be taken: ${(err as Error)?.message ?? String(err)}` };

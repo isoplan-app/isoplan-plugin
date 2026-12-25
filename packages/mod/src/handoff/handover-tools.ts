@@ -25,8 +25,9 @@ const told = (work: Promise<string>): Promise<Told> =>
 export const prepareHandoverTool = (call: HandoverCall, { to, task, office }: { to?: string; task?: string | null; office?: string | null }): Promise<Told> =>
   told(
     (async () => {
+      const howToWriteIt = (await fs.readFile(path.join(call.modDir, "prompts", "hand-over-tool.md"), "utf8")).trim();
       const prepared = await prepareHandover(call, { to, office: office || null, spinOff: !!task?.trim(), task: task?.trim() });
-      return preparedForText(prepared, call.called, (await fs.readFile(path.join(call.modDir, "prompts", "hand-over-tool.md"), "utf8")).trim());
+      return preparedForText(prepared, call.called, howToWriteIt);
     })(),
   );
 

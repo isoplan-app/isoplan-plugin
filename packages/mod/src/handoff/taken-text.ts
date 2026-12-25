@@ -1,7 +1,8 @@
 // What a take tells the agent that now has the work: where it is checked out, what it should do
 // first, and the brief. Codex cuts the middle out of a tool's or a hook's answer past a length, so
 // for such an agent a longer brief is given from its start, with the whole of it in a file
-// (HandoverCall.longestText).
+// (HandoverCall.longestText). The take is done by now and its code used, so this always answers: a
+// brief that can't be put in a file is given whole, saying what may be missing of it.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -45,8 +46,13 @@ export async function takenText(call: Pick<HandoverCall, "folder" | "words" | "c
   const whole = `${head}\n${handoff.brief}`;
   if (!call.longestText || Buffer.byteLength(whole) <= call.longestText) return whole;
   const file = path.join(handoffDir(call.claudeDir, handoff.id), "brief.md");
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, handoff.brief, { mode: 0o600 });
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, handoff.brief, { mode: 0o600 });
+  } catch (err) {
+    const missing = `The brief below is longer than this answer can be, and it couldn't be put in a file here (${(err as Error).message}), so its middle may be missing. Ask the session it came from for what is, through ${call.words.askTool}, before you go on.`;
+    return `${missing}\n\n${whole}`;
+  }
   const rest = `\n\nThat is only the start of the brief, which is long. Read the whole of it in ${file} before you go on.`;
   return `${head}\n${startOf(handoff.brief, call.longestText - Buffer.byteLength(`${head}\n${rest}`))}${rest}`;
 }

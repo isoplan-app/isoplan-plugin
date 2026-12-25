@@ -230,6 +230,18 @@ test("a take refused here is told in Codex's words, and the handover still waits
   expect(s.office.heard).toEqual([]);
 }, 60000);
 
+test("a long brief that can't be put in a file is given all the same, as the code is used by then", async () => {
+  const brief = `START${"x".repeat(60000)}END`;
+  const s = await waiting({ brief });
+  // Something in the way of the file.
+  fs.mkdirSync(path.join(handoffDir(s.env.CLAUDE_CONFIG_DIR!, "h9"), "brief.md"), { recursive: true });
+  const { text, failed } = await takeHandoverTool(s.call, { code: "ABCD-EFGH" });
+  expect(failed).toBeUndefined();
+  expect(text).toMatch(/^The brief below is longer than this answer can be, and it couldn't be put in a file here \(EISDIR.*\), so its middle may be missing\./);
+  expect(text).toContain("START");
+  expect(text.endsWith("END")).toBe(true);
+}, 60000);
+
 test("a brief longer than Codex keeps of a tool's answer is given from its start, with the whole of it in a file", async () => {
   // Three bytes a character: the limit is counted in bytes.
   const brief = "確".repeat(20000) + "END";
