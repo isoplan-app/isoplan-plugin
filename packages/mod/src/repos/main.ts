@@ -12,19 +12,15 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { approvedPath } from "../data-layer/approved.js";
-import { loadConfig, officesOf } from "../data-layer/config.js";
-import { candidatesOf, machineHomeIo } from "../data-layer/home.js";
-import { cachedRemoteNames } from "../data-layer/remote-names.js";
-import { accountOf, claudePaths } from "../data-layer/identity.js";
+import { loadConfig } from "../data-layer/config.js";
+import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
-import { pairingPath, pairingWriteLockPath } from "../data-layer/pairing.js";
 import { sessionFolder } from "../session-folder.js";
-import { checkOffice, commandPairing, NO_OFFICE, sentence } from "./repos.js";
+import { checkReposHere } from "./check-here.js";
+import { NO_OFFICE } from "./repos.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
-const userConfigPath = path.join(claudeDir, "isoplan", "config.json");
 const logFile = path.join(claudeDir, "isoplan", "logs", "repos.log");
 const log = (text: string) => {
   void fs
@@ -32,32 +28,12 @@ const log = (text: string) => {
     .then(() => fs.appendFile(logFile, `${new Date().toISOString()} ${text}\n`))
     .catch(() => {});
 };
-const io = nodeIo();
 
-// An office comes only from the person's own config.json (Connect Claude Code adds it to `servers`); the plugin's default names none of theirs.
-const mine = (await fs.readFile(userConfigPath, "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => null)) ?? {};
-if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") {
-  process.stdout.write(NO_OFFICE + "\n");
-} else {
-  const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
-  // The pairing is the machine's, whichever folder the session is in.
-  const account = await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, os.homedir());
-  const folder = await sessionFolder(claudeDir);
-  const { projects, workspace } = await candidatesOf(folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
-  const lines = await Promise.all(
-    officesOf(config).map(async (office) => {
-      const answer = office.plainRefused
-        ? ({ kind: "plain" } as const)
-        : await checkOffice({
-            server: office.server,
-            file: approvedPath(claudeDir, office.server),
-            pairing: commandPairing({ file: pairingPath(claudeDir), writeLock: pairingWriteLockPath(claudeDir), server: office.server, account: account.id, legacy: !!office.legacy }, log),
-            refreshMs: config.approvedRefreshMinutes * 60000,
-            maxAgeMs: config.approvedMaxAgeMinutes * 60000,
-            log,
-          });
-      return sentence(office.label, answer, projects, workspace, office.server);
-    }),
-  );
-  process.stdout.write(lines.join("\n") + "\n");
-}
+const lines = await checkReposHere({
+  claudeDir,
+  claudeJson,
+  folder: await sessionFolder(claudeDir),
+  config: () => loadConfig(nodeIo(), path.join(here, "..", "config.json"), path.join(claudeDir, "isoplan", "config.json")),
+  log,
+});
+process.stdout.write((lines ?? [NO_OFFICE]).join("\n") + "\n");

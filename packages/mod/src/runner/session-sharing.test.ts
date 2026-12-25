@@ -175,3 +175,25 @@ test("a rejection of a handover the person made goes to one session alone: the o
   expect(rejected()).toHaveLength(2);
   expect(office.sent).toHaveLength(4);
 });
+
+test("a Codex session is the one its handovers name, as a Claude Code session is: it isn't offered back what it handed over, stays askable for it, hears its ask rights, and shows its rejection (isoplan-app#489)", async () => {
+  const sent: [string, DataLayerLine][] = [];
+  const s = await sharing(await folder(), sent);
+  const at = "2026-12-24T10:00:00.000Z";
+  const handover = { from: "Ada", project: "github.com/acme/shop", linkSecret: "secret-of-h1-0123456789", task: false };
+  s.take(OFFICE, {
+    type: "handovers",
+    v: 1,
+    waiting: [{ id: "h1", code: "K4P9-2QXA", ...handover }, { id: "h2", code: "M4P9-2QXA", ...handover }],
+    given: [{ id: "h1", session: `codex:${S1}`, open: true }],
+    took: [{ id: "h3", session: "codex:s2", room: "room:claude-code:s9", owner: ADA, granted: true }],
+    rejected: [{ id: "h4", by: "Ada", repo: "shop", session: "codex:s2", at }],
+  });
+  expect((await s.notices(S1, `/work/${S1}`)).map((n) => n.id)).toEqual(["h2"]);
+  expect((await s.notices("s2", "/work/s2")).map((n) => n.id)).toEqual(["h1", "h2"]);
+  expect([s.askableUntil(S1, 7), s.askableUntil("s2", 7)]).toEqual([Infinity, null]);
+  expect(sent.filter(([, line]) => line.type === "ask-rights" || line.type === "handover-rejected")).toEqual([
+    ["s2", { type: "ask-rights", v: 1, room: "room:claude-code:s9", owner: ADA, granted: true, server: OFFICE }],
+    ["s2", { type: "handover-rejected", server: OFFICE, id: "h4", by: "Ada", repo: "shop" }],
+  ]);
+});

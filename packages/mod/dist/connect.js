@@ -4,12 +4,1629 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { statSync } from "node:fs";
+import fs$1, { statSync } from "node:fs";
 import { promisify } from "node:util";
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+//#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs$1.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
+		};
+	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+/** Writes `text` unless the file holds it already; true when it wrote. */
+async function writeIfChanged(file, text) {
+	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
+	await writeWhole(file, text);
+	return true;
+}
+const targetOf = (file) => fs.realpath(file).catch(() => file);
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
+async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+	const target = await targetOf(file);
+	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.isoplan-${process.pid}`;
+	try {
+		await fs.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
+		await moveOver(temp, target, before);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES$1 = 5;
+async function moveOver(temp, target, before) {
+	for (let tries = 1;; tries++) {
+		await before?.();
+		try {
+			return await fs.rename(temp, target);
+		} catch (err) {
+			if (tries >= TRIES$1 || !PASSING.includes(err.code ?? "")) throw err;
+			await new Promise((r) => setTimeout(r, 50 * tries));
+		}
+	}
+}
+const LEFT_MS = 6e4;
+/** Removes the copies that writers of this file left beside it, stopped before they had moved them over it: they may hold what the file does. With `olderThanMs` 0, for whoever knows that nobody writes one now, each of them. */
+async function clearLeftCopies(file, olderThanMs = LEFT_MS) {
+	const target = await targetOf(file);
+	const start = `${path.basename(target)}.isoplan-`;
+	for (const name of await fs.readdir(path.dirname(target)).catch(() => [])) {
+		if (!name.startsWith(start) || !/^\d+$/.test(name.slice(start.length))) continue;
+		const left = path.join(path.dirname(target), name);
+		if (await fs.stat(left).then((stat) => Date.now() - stat.mtimeMs, () => 0) >= olderThanMs) await fs.rm(left, { force: true }).catch(() => {});
+	}
+}
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
+/** Writes what is known of `home`, or with null takes it out, and the file with the last one. Call it under the install's lock. */
+async function recordCodexFiles(claudeDir, home, files) {
+	const { [home]: _, ...others } = await readCodexFiles(claudeDir);
+	const now = files ? {
+		...others,
+		[home]: files
+	} : others;
+	if (Object.keys(now).length) await writeIfChanged(codexFilesPath(claudeDir), JSON.stringify(now, null, 2) + "\n");
+	else await fs.rm(codexFilesPath(claudeDir), { force: true });
+}
+//#endregion
+//#region src/wake/wake.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+function wakeRecordIn(file) {
+	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+	const text = (value) => typeof value === "string" ? value : null;
+	return {
+		dataLayer: text(dataLayer),
+		runner: text(runner),
+		disabled: disabled === true
+	};
+}
+//#endregion
+//#region src/install/state.ts
+/** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
+const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
+/** The folders $CLAUDE_CODE_PLUGIN_DIRS names. */
+const pluginDirsOf = (env) => (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path.delimiter).filter(Boolean);
+/** The system folder Claude Code reads managed-settings.json from. */
+function managedDir(platform) {
+	if (platform === "win32") return "C:\\Program Files\\ClaudeCode";
+	if (platform === "darwin") return "/Library/Application Support/ClaudeCode";
+	return "/etc/claude-code";
+}
+/** A path as compared: resolved, with forward slashes, and on Windows and macOS without regard to case. */
+function normalPath(p, platform = process.platform) {
+	const resolved = path.resolve(p).replace(/\\/g, "/");
+	return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+}
+function cacheParts(cache, file) {
+	const relative = path.relative(cache, path.resolve(file));
+	if (path.isAbsolute(relative)) return null;
+	const parts = relative.split(path.sep);
+	return parts.length >= 4 && parts[0] !== ".." ? parts : null;
+}
+async function realCacheParts(plugins, file) {
+	const cache = await fs.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
+	return {
+		cache,
+		parts: cacheParts(cache, await fs.realpath(file).catch(() => file))
+	};
+}
+const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
+const semver = (version) => {
+	const m = version ? /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version) : null;
+	return m ? {
+		core: [
+			Number(m[1]),
+			Number(m[2]),
+			Number(m[3])
+		],
+		pre: m[4] ? m[4].split(".") : null
+	} : null;
+};
+function compareSemver(a, b) {
+	for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+	if (!a.pre || !b.pre) return (a.pre ? -1 : 0) - (b.pre ? -1 : 0);
+	for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+		const [x, y] = [a.pre[i], b.pre[i]];
+		if (x === y) continue;
+		const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+		if (nx && ny) return Number(x) - Number(y);
+		if (nx !== ny) return nx ? -1 : 1;
+		return x < y ? -1 : 1;
+	}
+	return a.pre.length - b.pre.length;
+}
+/** Two versions of the plugin in semantic version order: below, equal to or above 0, as sort takes it. 0 too when either is missing or isn't x.y.z, so neither counts as newer. */
+function compareVersions(a, b) {
+	const [x, y] = [semver(a), semver(b)];
+	return x && y ? compareSemver(x, y) : 0;
+}
+const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
+/** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
+async function installs(plugins) {
+	const record = await readJson$2(path.join(plugins, "installed_plugins.json"));
+	const list = record?.plugins;
+	if (record?.version !== 2 || !isObject$2(list) || !Object.values(list).every(Array.isArray)) return null;
+	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
+		const e = isObject$2(entry) ? entry : {};
+		const text = (key) => typeof e[key] === "string" ? e[key] : null;
+		return {
+			id,
+			scope: text("scope"),
+			projectPath: text("projectPath"),
+			installPath: text("installPath"),
+			version: text("version"),
+			lastUpdated: text("lastUpdated")
+		};
+	}));
+}
+/** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
+async function enabledIn(file, id) {
+	const value = (await readJson$2(file))?.enabledPlugins;
+	return isObject$2(value) && typeof value[id] === "boolean" ? value[id] : null;
+}
+/**
+* What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
+* folder) the project's settings and installs count too; without, only the machine's: the
+* managed files, the user's settings, and every install.
+*/
+async function pluginState(place, dataLayer, project) {
+	const { parts } = await realCacheParts(place.plugins, dataLayer);
+	if (!parts) return "enabled";
+	const id = `${parts[1]}@${parts[0]}`;
+	const name = nameOf(id);
+	const all = await installs(place.plugins);
+	let ids = [id];
+	if (all) {
+		const mine = all.filter((i) => nameOf(i.id) === name);
+		if (!mine.length) return await isInPluginDirs(place.pluginDirs ?? [], name) ? "enabled" : "uninstalled";
+		const here = mine.filter((i) => appliesTo(i, project));
+		if (!here.length) return "disabled";
+		ids = [...new Set(here.map((i) => i.id))];
+	}
+	return (await Promise.all(ids.map((one) => enabledFor(place, one, project)))).includes(true) ? "enabled" : "disabled";
+}
+async function enabledFor(place, id, project) {
+	const managed = await Promise.all((await managedFiles(place.managed)).map((file) => enabledIn(file, id)));
+	if (managed.includes(false)) return false;
+	if (managed.includes(true)) return true;
+	for (const file of await ownFiles(place, project)) {
+		const enabled = await enabledIn(file, id);
+		if (enabled !== null) return enabled;
+	}
+	return true;
+}
+async function isInPluginDirs(dirs, name) {
+	for (const dir of dirs) if ((await readJson$2(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
+	return false;
+}
+async function managedFiles(managed) {
+	const dropIns = await fs.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
+	return [path.join(managed, "managed-settings.json"), ...dropIns];
+}
+async function ownFiles({ claudeDir }, project) {
+	const files = [];
+	if (project) {
+		const root = await gitRoot(project);
+		if (root && normalPath(root) !== normalPath(project)) files.push(path.join(root, ".claude", "settings.local.json"));
+		files.push(path.join(project, ".claude", "settings.local.json"), path.join(project, ".claude", "settings.json"));
+	}
+	files.push(path.join(claudeDir, "settings.json"));
+	return files;
+}
+async function gitRoot(dir) {
+	for (let at = path.resolve(dir);; at = path.dirname(at)) {
+		if (await fs.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
+		if (path.dirname(at) === at) return null;
+	}
+}
+const isObject$2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+async function readJson$2(file) {
+	try {
+		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+		return isObject$2(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/install/claude-wake-hooks.ts
+/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
+function nodeScriptOf(command) {
+	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
+	return m ? m[1] ?? m[2] ?? m[3] : null;
+}
+const isWakeFor = (claudeDir) => {
+	const script = normalPath(wakeScriptPath(claudeDir));
+	return (hook) => {
+		const command = hook?.command;
+		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
+		return runs !== null && normalPath(runs) === script;
+	};
+};
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+async function hasWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings).catch(() => null);
+	if (!current) return null;
+	const { hooks } = current;
+	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+}
+//#endregion
+//#region src/install/toml-text.ts
+const BLANK = /(?:\s|#[^\n]*)*/y;
+const NAME = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
+const LONG_STRING = /"""(?:[^\\]|\\[^])*?"{3,5}(?!")|'''[^]*?'{3,5}(?!')/y;
+const STRING = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y;
+const DATE_AND_TIME = /\d{4}-\d\d-\d\d \d\d:[\d:.Z+-]+/y;
+const WORD = /[^\s,\]}#"'{[=]+/y;
+const REST_OF_LINE = /[ \t]*(?:#[^\n]*)?(?=\r?\n|$)/y;
+const ESCAPES = {
+	b: "\b",
+	t: "	",
+	n: "\n",
+	f: "\f",
+	r: "\r",
+	e: "\x1B",
+	"\"": "\"",
+	"\\": "\\"
+};
+const unescape = (text) => text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))/g, (as, u, U, x, c) => c === void 0 ? String.fromCodePoint(parseInt(u ?? U ?? x, 16)) : ESCAPES[c] ?? as);
+const unquote = (text) => text.startsWith("\"") ? unescape(text.slice(1, -1)) : text.startsWith("'") ? text.slice(1, -1) : text;
+/** The file's tables in their order, first what is above all of them. Throws where the text can't be read as TOML. */
+function readToml(text) {
+	let at = 0;
+	const eat = (pattern) => {
+		pattern.lastIndex = at;
+		const match = pattern.exec(text);
+		if (match) at = pattern.lastIndex;
+		return match && match[0];
+	};
+	const need = (pattern) => {
+		const taken = eat(pattern);
+		if (taken === null) throw new Error(`not TOML at ${at}`);
+		return taken;
+	};
+	const name = () => {
+		const parts = [];
+		do
+			parts.push(unquote(need(NAME).trim()));
+		while (eat(/\./y));
+		return parts;
+	};
+	const key = () => {
+		const start = at;
+		const parts = name();
+		need(/=[ \t]*/y);
+		return {
+			name: parts,
+			start,
+			value: value()
+		};
+	};
+	const value = () => {
+		const start = at;
+		if (eat(LONG_STRING) !== null) return {
+			start,
+			end: at
+		};
+		const string = eat(STRING);
+		if (string !== null) return {
+			start,
+			end: at,
+			text: unquote(string)
+		};
+		if (eat(/\{/y)) {
+			const keys = [];
+			while (eat(BLANK), !eat(/\}/y)) {
+				keys.push(key());
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\})/y);
+			}
+			return {
+				start,
+				end: at,
+				keys
+			};
+		}
+		if (eat(/\[/y)) {
+			while (eat(BLANK), !eat(/\]/y)) {
+				value();
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\])/y);
+			}
+			return {
+				start,
+				end: at
+			};
+		}
+		const word = eat(DATE_AND_TIME) ?? need(WORD);
+		return {
+			start,
+			end: at,
+			.../^(?:true|false)$/.test(word) && { isTrue: word === "true" }
+		};
+	};
+	eat(/\uFEFF/y);
+	let table = {
+		name: [],
+		isListed: false,
+		start: at,
+		end: at,
+		keys: []
+	};
+	const tables = [table];
+	while (eat(BLANK), at < text.length) {
+		const start = at;
+		if (eat(/\[/y)) {
+			const isListed = eat(/\[/y) !== null;
+			const parts = name();
+			need(isListed ? /\]\]/y : /\]/y);
+			tables.push(table = {
+				name: parts,
+				isListed,
+				start,
+				end: at,
+				keys: []
+			});
+		} else {
+			table.keys.push(key());
+			table.end = at;
+		}
+		need(REST_OF_LINE);
+	}
+	return tables;
+}
+/** Every setting, an inline table before what is in it. What is in a list of tables has no name of its own, and is left out. */
+function settingsIn(tables) {
+	const settings = [];
+	const add = (table, at, keys, within) => {
+		for (const key of keys) {
+			const name = [...at, ...key.name];
+			settings.push({
+				name,
+				key,
+				table,
+				within
+			});
+			if (key.value.keys) add(table, name, key.value.keys, [...within, key]);
+		}
+	};
+	const listed = tables.filter((t) => t.isListed).map((t) => t.name);
+	for (const table of tables) if (!listed.some((name) => isUnder(table.name, name))) add(table, table.name, table.keys, []);
+	return settings;
+}
+/** Whether `name` is `of` or something in it. */
+const isUnder = (name, of) => of.every((part, i) => name[i] === part);
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
+	try {
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/install/codex-plugin-switch.ts
+/** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
+async function isOffInCodex(home, plugin) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
+	if (!marketplace) return false;
+	const text = await fs.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	return [[
+		"plugins",
+		`${name}@${marketplace}`,
+		"enabled"
+	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
+}
+//#endregion
+//#region src/install/folder-gone.ts
+/** True when it is there; false when it isn't, and null when that can't be told. */
+const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
+async function isOnOtherDrive(own, folder) {
+	const [a, b] = await Promise.all([own, folder].map((at) => fs.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
+	return a === null || a !== b;
+}
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (path.dirname(at) === at) return false;
+	}
+}
+//#endregion
+//#region src/wake/lock.ts
+async function readText(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+/** The pid the lock names, or null when there is none or it can't be read. */
+async function lockHolder(file) {
+	return (await readLock(file))?.pid ?? null;
+}
+const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
+async function isHeld$1(file, now = Date.now(), isAlive = alive, rule = {}) {
+	return held(await readLock(file), now, {
+		...rule,
+		isAlive
+	});
+}
+/**
+* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
+* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
+* written into the lock beside the pid.
+*
+* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
+* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
+* remove it, after reading it again to check it is still the lock it judged stale, by its text and
+* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
+* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
+* that crashed holding it, and is cleared.
+*
+* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
+* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
+* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
+* wait, then overwritten, so the plugin's data layer always gets it.
+*/
+async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const body = JSON.stringify({
+		pid,
+		...extra
+	});
+	for (let tries = 0; tries < 5; tries++) {
+		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
+		try {
+			await fs.writeFile(file, body, { flag: "wx" });
+			return true;
+		} catch (err) {
+			if (err.code !== "EEXIST") throw err;
+		}
+		const seen = await readText(file);
+		if (!seen) continue;
+		const lock = parseLock(seen.text, seen.mtimeMs);
+		if (!force && lock?.pid !== pid && held(lock, now, {
+			isAlive,
+			freshMs
+		})) return false;
+		if (!force) {
+			if (!await removeStale(file, seen)) return false;
+			continue;
+		}
+		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
+		try {
+			await fs.rename(file, aside);
+		} catch (err) {
+			if (["ENOENT", ...BUSY$2].includes(err.code ?? "")) continue;
+			throw err;
+		}
+		const moved = await fs.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
+			await fs.link(aside, file).catch(() => {});
+			await fs.rm(aside, { force: true });
+			continue;
+		}
+		await fs.rm(aside, { force: true });
+	}
+	if (!force) return false;
+	await fs.writeFile(file, body);
+	return true;
+}
+const TAKE_STALE_MS = 5e3;
+const BUSY$2 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+/**
+* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
+* another taker holds `.take`. Either way the caller looks again.
+*/
+async function removeStale(file, seen) {
+	const take = `${file}.take`;
+	try {
+		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+	} catch (err) {
+		if (err.code !== "EEXIST") throw err;
+		const st = await fs.stat(take).catch(() => null);
+		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
+		await fs.rm(take, { force: true });
+		return true;
+	}
+	try {
+		const now = await readText(file);
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+	} catch (err) {
+		if (!BUSY$2.includes(err.code ?? "")) throw err;
+	} finally {
+		await fs.rm(take, { force: true });
+	}
+	return true;
+}
+/** Removes the lock if it still names `pid`. */
+async function releaseLock(file, pid) {
+	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+}
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
+//#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Whether a background uninstall is running, or holding off after one failed. */
+const isUninstalling = (claudeDir) => isHeld$1(uninstallLockPath(claudeDir));
+/** How long an install waits for a running background uninstall, and for another install. */
+const INSTALL_WAIT_MS = 15e3;
+//#endregion
+//#region src/install/install-lock.ts
+const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
+const FRESH_MS = 6e4;
+const BUSY$1 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const BUSY_MS = 2e3;
+const lines = /* @__PURE__ */ new Map();
+/**
+* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
+* it is still held then. Two changes of one process run one after the other, so `change` must never
+* wait for another itself.
+*/
+function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
+	const lock = installLockPath(claudeDir);
+	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
+	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
+	lines.set(lock, settled);
+	return mine;
+}
+async function holding(lock, change, waitMs) {
+	let busySince = null;
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
+		try {
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			busySince = null;
+		} catch (err) {
+			busySince ??= Date.now();
+			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+		}
+		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	}
+	try {
+		return await change();
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+//#endregion
+//#region src/install/agents-set-up.ts
+/** Whether the agent has the plugin, on or off, so that what the agents share stays. */
+const isHeld = (state) => state === "enabled" || state === "disabled";
+const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+/** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
+async function withItsDrive(claudeDir, { home, plugin }) {
+	const own = path.dirname(agentsSetUpPath(claudeDir));
+	return {
+		home,
+		plugin,
+		...(await Promise.all([home, plugin].map((at) => isOnOtherDrive(own, at)))).includes(true) && { otherDrive: true }
+	};
+}
+async function readEntries(claudeDir) {
+	const file = await readRecordFile(agentsSetUpPath(claudeDir));
+	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
+	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
+		if (agent === "claude-code") return [];
+		const { home, plugin, otherDrive, isUninstalled } = value ?? {};
+		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
+			home,
+			plugin,
+			...otherDrive && { otherDrive },
+			...isUninstalled && { isUninstalled }
+		} : null]];
+	});
+}
+/** The agents other than Claude Code that Isoplan is set up for; one whose entry can't be read is passed over. */
+async function otherAgents(claudeDir) {
+	return Object.fromEntries((await readEntries(claudeDir)).filter(([, setUp]) => setUp));
+}
+/**
+* Records `agent`, or with null takes its entry out, and the file with the last one. True when that
+* changed it. A damaged file is written anew; one that can't be read is left, and this throws. Call it
+* under the install's lock.
+*/
+async function recordAgent(claudeDir, agent, setUp) {
+	return writeEntry(claudeDir, agent, setUp && await withItsDrive(claudeDir, setUp));
+}
+async function writeEntry(claudeDir, agent, setUp) {
+	const file = agentsSetUpPath(claudeDir);
+	const was = await readRecordFile(file);
+	if (was.kind === "unreadable") throw was.err;
+	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
+	const now = setUp ? {
+		...others,
+		[agent]: setUp
+	} : others;
+	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
+	await fs.rm(file, { force: true });
+	return before !== void 0 || was.kind === "damaged";
+}
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
+async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
+	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (isUninstalled) return "uninstalled";
+	const hasHome = await isThere(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
+}
+/** Whether it still has the plugin, on or off, as far as can be told. */
+const hasPlugin = async (setUp) => isHeld(await setUpState(setUp));
+/**
+* What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+* there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+* damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+* that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+*/
+async function claudeCodeState(place, project) {
+	const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+	const { dataLayer, disabled } = wakeRecordIn(file);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	if (disabled) return null;
+	const hasHooks = await hasWakeHooks({
+		claudeDir: place.claudeDir,
+		settings: path.join(place.claudeDir, "settings.json")
+	});
+	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
+}
+const together = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
+/** The agent's config folders known here, but for the one its entry names: only Codex has more than one. Null when their record can't be read, so any may have the plugin. */
+async function otherHomes(claudeDir, agent, entry) {
+	if (agent !== "codex") return [];
+	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
+}
+async function entryState(claudeDir, agent, entry) {
+	const others = await otherHomes(claudeDir, agent, entry).catch(() => null);
+	return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
+/** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
+async function agentStates(place, project) {
+	const states = {};
+	const claudeCode = await claudeCodeState(place, project);
+	if (claudeCode) states["claude-code"] = claudeCode;
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
+	return states;
+}
+/** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
+async function agentsToName(place) {
+	const states = await agentStates(place);
+	const isOn = Object.values(states).includes("enabled");
+	return SOURCES.filter((agent) => states[agent] === (isOn ? "enabled" : "disabled"));
+}
+//#endregion
+//#region src/runner/codex-record.ts
+const codexRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex.json");
+/** The record; null when there is none that can be used. */
+async function readCodexRecord(claudeDir) {
+	try {
+		const { command, home } = JSON.parse(await fs.readFile(codexRecordPath(claudeDir), "utf8"));
+		return Array.isArray(command) && command.length > 0 && command.every((c) => typeof c === "string" && path.isAbsolute(c)) && !/\.(?:cmd|bat|ps1)$/i.test(command[0]) && typeof home === "string" && path.isAbsolute(home) ? {
+			command,
+			home
+		} : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/codex/hook-tool/hook-entries.ts
+/** The MCP server's name in codex/mcp.json, which hooks and the footer's setting call it by. */
+const SERVER = "isoplan";
+const HOOK_TOOL = "agent_event";
+const EVERY = [
+	"session_id",
+	"hook_event_name",
+	"transcript_path",
+	"cwd",
+	"model"
+];
+const TURN = [...EVERY, "turn_id"];
+const TURN_ALLOWED = [...TURN, "permission_mode"];
+const TOOL = [
+	...TURN_ALLOWED,
+	"tool_name",
+	"tool_input",
+	"tool_use_id"
+];
+const END = [
+	...TURN_ALLOWED,
+	"stop_hook_active",
+	"last_assistant_message"
+];
+const FIELDS$1 = {
+	SessionStart: [
+		...EVERY,
+		"permission_mode",
+		"source"
+	],
+	UserPromptSubmit: [...TURN_ALLOWED, "prompt"],
+	PreToolUse: TOOL,
+	PostToolUse: [...TOOL, "tool_response"],
+	PostModelRequest: [
+		...TURN,
+		"thread_id",
+		"kind",
+		"request_id",
+		"attempt_number",
+		"status",
+		"error",
+		"token_usage",
+		"response_id"
+	],
+	SubagentStart: [
+		...TURN_ALLOWED,
+		"agent_id",
+		"agent_type"
+	],
+	SubagentStop: [
+		...END,
+		"agent_id",
+		"agent_type",
+		"agent_transcript_path"
+	],
+	Stop: END,
+	Interrupt: TURN_ALLOWED,
+	PostCompact: [...TURN, "trigger"]
+};
+const DAY = 86400;
+const seconds = (event) => event === "UserPromptSubmit" ? DAY : event === "Interrupt" ? 1 : 10;
+/** Each event with Isoplan's one entry for it. */
+const HOOK_ENTRIES = Object.fromEntries(Object.entries(FIELDS$1).map(([event, fields]) => [event, {
+	type: "mcp_tool",
+	server: SERVER,
+	tool: HOOK_TOOL,
+	input: Object.fromEntries(fields.map((field) => [field, `\${${field}}`])),
+	statusMessage: "Isoplan",
+	timeout: seconds(event),
+	...event === "UserPromptSubmit" && { additionalContextLimit: 1e4 }
+}]));
+//#endregion
+//#region src/codex/footer/hooks-approval.ts
+/** What Codex's own list of its hooks says of Isoplan's. */
+function whatIs(hooks) {
+	const ours = hooks.filter((hook) => hook.server === "isoplan" && hook.tool === "agent_event");
+	if (!ours.some((hook) => hook.eventName === "userPromptSubmit")) return "missing";
+	if (ours.some((hook) => hook.trustStatus !== "trusted" && hook.trustStatus !== "managed")) return "not-approved";
+	return ours.some((hook) => hook.enabled === false) ? "turned-off" : "approved";
+}
+//#endregion
+//#region src/codex/lines-of.ts
+function onLines(stream, line) {
+	let buffer = "";
+	stream.setEncoding("utf8");
+	stream.on("data", (piece) => {
+		buffer += piece;
+		let nl;
+		while ((nl = buffer.indexOf("\n")) >= 0) {
+			const text = buffer.slice(0, nl).trim();
+			buffer = buffer.slice(nl + 1);
+			if (text) line(text);
+		}
+	});
+}
+//#endregion
+//#region src/codex/mcp/json-rpc.ts
+const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+//#endregion
+//#region src/codex/footer/list-hooks.ts
+const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folder) => {
+	const [program, ...before] = await command() ?? [];
+	if (!program) return null;
+	try {
+		return await ask$1([
+			program,
+			...before,
+			"-c",
+			"features.plugins=false",
+			"app-server"
+		], codexHome, folder, timeoutMs);
+	} catch (err) {
+		log(`Codex couldn't be asked whether Isoplan's hooks may run: ${err.message}`);
+		return null;
+	}
+};
+const LIST = 2;
+function ask$1([program, ...args], codexHome, folder, timeoutMs) {
+	const child = spawn(program, args, {
+		cwd: codexHome,
+		env: {
+			...process.env,
+			CODEX_HOME: codexHome,
+			CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1"
+		},
+		windowsHide: true,
+		stdio: [
+			"pipe",
+			"pipe",
+			"ignore"
+		],
+		timeout: timeoutMs
+	});
+	const answered = new Promise((resolve, reject) => {
+		child.on("error", reject);
+		child.on("exit", () => reject(/* @__PURE__ */ new Error("it ended, or took too long")));
+		child.stdin.on("error", () => {});
+		onLines(child.stdout, (line) => {
+			const { id, result, error } = parsed(line);
+			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
+			if (id !== LIST) return;
+			const [entry] = isObject$1(result) && Array.isArray(result.data) ? result.data : [];
+			if (!isObject$1(entry) || !Array.isArray(entry.hooks)) return reject(/* @__PURE__ */ new Error("it answered something else"));
+			resolve(entry.hooks.filter(isObject$1));
+		});
+	});
+	const say = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+	say({
+		id: 1,
+		method: "initialize",
+		params: {
+			clientInfo: {
+				name: "isoplan",
+				title: "Isoplan",
+				version: "1"
+			},
+			capabilities: { experimentalApi: true }
+		}
+	});
+	say({ method: "initialized" });
+	say({
+		id: LIST,
+		method: "hooks/list",
+		params: { cwds: [folder] }
+	});
+	return answered.finally(() => child.kill());
+}
+function parsed(line) {
+	try {
+		const message = JSON.parse(line);
+		return isObject$1(message) ? message : {};
+	} catch {
+		return {};
+	}
+}
+//#endregion
+//#region src/install/quiet-file.ts
+const QUIET_MS = 300;
+/** For a file with nothing in it, or none at all, which is seldom what its person means it to be. */
+const BLANK_MS = 2e3;
+const GONE_MS = 300;
+const KEEPS_CHANGING = "another program keeps changing it";
+var NotUtf8 = class extends Error {};
+/** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
+async function readPersonsFile(file) {
+	let bytes;
+	try {
+		bytes = await fs.readFile(file);
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	const text = bytes.toString("utf8");
+	if (!Buffer.from(text, "utf8").equals(bytes)) throw new NotUtf8("it isn't written in UTF-8");
+	return text;
+}
+/** The same, once it has stayed as it is for a moment. Throws when that isn't before `until`. */
+async function readQuietFile(file, until) {
+	let seen = null;
+	let since = 0;
+	for (;;) {
+		const text = await readPersonsFile(file).catch((err) => {
+			if (err instanceof NotUtf8) return err;
+			throw err;
+		});
+		const changed = await fs.stat(file).then((stat) => stat.mtimeMs, () => null);
+		const now = Date.now();
+		if (seen === null || String(seen.text) !== String(text) || seen.changed !== changed) {
+			seen = {
+				text,
+				changed
+			};
+			since = now;
+		}
+		const quietMs = Math.max(now - since, changed === null ? 0 : now - changed);
+		const left = (text === null ? GONE_MS : typeof text === "string" && text.trim() === "" ? BLANK_MS : QUIET_MS) - quietMs;
+		if (left <= 0) {
+			if (text instanceof NotUtf8) throw text;
+			return text;
+		}
+		if (now > until) throw new Error(KEEPS_CHANGING);
+		await new Promise((r) => setTimeout(r, Math.min(left, 50)));
+	}
+}
+//#endregion
+//#region src/install/change-file.ts
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+/** In all, as whoever else puts Isoplan in place waits for this. */
+const GIVE_UP_MS = 1e4;
+var ChangedMeanwhile = class extends Error {};
+/**
+* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
+* changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
+* file meanwhile, `change` is asked again.
+*/
+async function changeFile(file, change, backup) {
+	const until = Date.now() + GIVE_UP_MS;
+	for (const one of backup ? [file, backup.file] : [file]) await clearLeftCopies(one);
+	for (let tries = 1;; tries++) try {
+		const was = await readQuietFile(file, until);
+		const now = change(was);
+		if (now === was) return false;
+		const isStill = async () => {
+			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
+		};
+		await notALinkToNothing(file);
+		if (now !== null) await notReadOnly(file);
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
+		if (now === null) {
+			await isStill();
+			await fs.rm(file, { force: true });
+		} else await writeWhole(file, now, { before: isStill });
+		return true;
+	} catch (err) {
+		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
+	}
+}
+/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
+async function notALinkToNothing(file) {
+	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
+	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
+}
+/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
+async function notReadOnly(file) {
+	if (process.platform !== "win32") return;
+	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
+	if (mode !== null && !(mode & 128)) throw new Error("it is read-only");
+}
+/** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
+const isNewEnough = ({ version }) => version !== null && compareVersions(version, "0.178.0") >= 0;
+//#endregion
+//#region src/install/toml-edit.ts
+/** The setting at `name` and what is in it, in every way it may be written; none when there is none, or can't be read. */
+function settingsAt(text, name) {
+	return settingsIn(readToml(text)).filter((setting) => isUnder(setting.name, name));
+}
+const lineEndOf$1 = (text) => text.includes("\r\n") ? "\r\n" : "\n";
+/** Where the line `at` is on ends, before its line end. */
+const endOfLine = (text, at) => {
+	const next = text.indexOf("\n", at);
+	if (next < 0) return text.length;
+	return text[next - 1] === "\r" && next > at ? next - 1 : next;
+};
+const startOfLine = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
+const cut = (text, start, end) => text.slice(0, start) + text.slice(end);
+/**
+* Puts `key = value` (as TOML text) in `table`, a table of the file's top level, where it has no such
+* setting. Throws when the file can't be read, or `table` isn't one.
+*/
+function addSetting(text, table, key, value) {
+	const tables = readToml(text);
+	const settings = settingsIn(tables);
+	if (tables.some((t) => t.isListed && t.name[0] === table && t.name.length === 1)) throw new Error(`${table} is a list of tables`);
+	const nl = lineEndOf$1(text);
+	const added = (at, more, isTableNew = false) => {
+		const edited = text.slice(0, at) + more + text.slice(at);
+		checkOthers(text, edited, [table, key]);
+		return {
+			text: edited,
+			isTableNew
+		};
+	};
+	const below = (start, end, line) => added(endOfLine(text, end), nl + /^[ \t]*/.exec(text.slice(startOfLine(text, start)))[0] + line);
+	const own = tables.find((t) => t.name.length === 1 && t.name[0] === table);
+	if (own) return below(own.keys.at(-1)?.start ?? own.start, own.end, `${key} = ${value}`);
+	const above = settings.filter((s) => s.table === tables[0] && !s.within.length && s.name[0] === table);
+	const whole = above.find((s) => s.name.length === 1);
+	if (whole) {
+		const inline = whole.key.value;
+		if (!inline.keys) throw new Error(`${table} isn't a table`);
+		const after = text[inline.start + 1] === " " ? "" : " ";
+		return added(inline.start + 1, ` ${key} = ${value}${inline.keys.length ? `,${after}` : after}`);
+	}
+	const dotted = above.at(-1)?.key;
+	if (dotted) return below(dotted.start, dotted.value.end, `${table}.${key} = ${value}`);
+	const before = !text || text === "﻿" ? "" : text.endsWith("\n") ? nl : nl + nl;
+	return added(text.length, `${before}[${table}]${nl}${key} = ${value}${nl}`, true);
+}
+/** Takes out the setting at `name`, however it is written; with `emptyTable`, also the heading of a table of that name that is left with nothing in it. */
+function takeOutSetting(text, name, { emptyTable } = {}) {
+	let edited = text;
+	for (;;) {
+		const tables = readToml(edited);
+		const setting = settingsIn(tables).filter((s) => isUnder(s.name, name) && !s.within.some((_, i) => isUnder(inlineName(s, i), name))).at(-1);
+		const heading = tables.filter((t) => t.name.length && !t.isListed && isUnder(t.name, name) && !t.keys.length).at(-1);
+		if (setting) edited = setting.within.length ? cutFromInline(edited, setting) : cutLine(edited, setting.key.start, setting.key.value.end);
+		else if (heading) edited = cutLine(edited, heading.start, heading.end);
+		else break;
+	}
+	if (emptyTable) {
+		const heading = readToml(edited).find((t) => t.name.length === 1 && t.name[0] === emptyTable && !t.isListed && !t.keys.length);
+		if (heading) edited = cutLine(edited, heading.start, heading.end, true);
+	}
+	checkOthers(text, edited, name);
+	return edited;
+}
+const inlineName = ({ table, within }, i) => [...table.name, ...within.slice(0, i + 1).flatMap((key) => key.name)];
+function cutLine(text, start, end, blankToo = false) {
+	const from = startOfLine(text, start);
+	const to = endOfLine(text, end);
+	if (!from) return cut(text, text.startsWith("﻿") ? 1 : 0, to + /^(?:\r?\n)?/.exec(text.slice(to))[0].length);
+	return cut(text, from - (blankToo ? /(?:\r?\n){1,2}$/ : /\r?\n$/).exec(text.slice(0, from))[0].length, to);
+}
+function cutFromInline(text, { key, within }) {
+	const inline = within.at(-1).value;
+	const keys = inline.keys;
+	const i = keys.indexOf(key);
+	if (keys.length === 1) return cut(text, inline.start + 1, inline.end - 1);
+	return i < keys.length - 1 ? cut(text, key.start, keys[i + 1].start) : cut(text, keys[i - 1].value.end, key.value.end);
+}
+/** Throws unless every setting that isn't in `name` is the same, with the same text, in both. */
+function checkOthers(before, after, name) {
+	const others = (text) => {
+		const tables = readToml(text);
+		const isOurs = (at) => isUnder(at, name) || isUnder(name, at);
+		const settings = settingsIn(tables).filter((s) => !isOurs(s.name)).map((s) => `${JSON.stringify(s.name)} = ${text.slice(s.key.value.start, s.key.value.end)}`);
+		const listed = tables.filter((t) => t.isListed).map((t) => `${JSON.stringify(t.name)}: ${text.slice(t.start, t.end)}`);
+		return [...settings, ...listed].join("\n");
+	};
+	if (others(before) !== others(after)) throw new Error("the edit would have changed another setting");
+}
+//#endregion
+//#region src/codex/footer/footer.ts
+const FOOTER_TOOL = "footer";
+//#endregion
+//#region src/codex/install/footer-text.ts
+const TABLE = "tui";
+const KEY = "status_line_provider";
+/** Whose footer the file asks for: nobody has chosen one, Isoplan's, or another of the person's. Throws for a file that can't be read as TOML. */
+function footerIn(text) {
+	const settings = settingsAt(text, [TABLE, KEY]);
+	if (!settings.length) return "none";
+	return settings.some((s) => s.name.length === 3 && s.name[2] === "server" && s.key.value.text === "isoplan") ? "isoplan" : "persons";
+}
+/** The file with Isoplan's footer in it, where none is chosen. */
+const withFooter = (text) => addSetting(text, TABLE, KEY, `{ server = "${SERVER}", tool = "${FOOTER_TOOL}" }`);
+/** The file with Isoplan's footer out of it, the same text when it isn't there; with `isTableOurs`, and the `[tui]` that was made for it when nothing else is in that. */
+const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? takeOutSetting(text, [TABLE, KEY], isTableOurs ? { emptyTable: TABLE } : {}) : text;
+//#endregion
+//#region src/install/json-edit.ts
+/** The file's value, with each part's place in it. Throws when it isn't JSON. */
+function readJson$1(text) {
+	JSON.parse(text);
+	let at = 0;
+	const skip = () => {
+		while (/[\s,:]/.test(text[at] ?? "")) at++;
+	};
+	const string = () => {
+		const match = /"(?:[^"\\]|\\.)*"/y;
+		match.lastIndex = at;
+		match.exec(text);
+		at = match.lastIndex;
+	};
+	const value = () => {
+		skip();
+		const start = at;
+		if (text[at] === "{") {
+			const members = [];
+			for (at++; skip(), text[at] !== "}";) {
+				const from = at;
+				string();
+				const name = JSON.parse(text.slice(from, at));
+				const of = value();
+				members.push({
+					name,
+					start: from,
+					end: of.end,
+					value: of
+				});
+			}
+			return {
+				kind: "object",
+				start,
+				end: ++at,
+				members
+			};
+		}
+		if (text[at] === "[") {
+			const items = [];
+			for (at++; skip(), text[at] !== "]";) items.push(value());
+			return {
+				kind: "array",
+				start,
+				end: ++at,
+				items
+			};
+		}
+		if (text[at] === "\"") string();
+		else while (/[^\s,\]}]/.test(text[at] ?? " ")) at++;
+		return {
+			kind: "scalar",
+			start,
+			end: at
+		};
+	};
+	return value();
+}
+const valueOf = (text, node) => JSON.parse(text.slice(node.start, node.end));
+/** The value of an object's member; undefined when it has none, or `node` isn't one. */
+const memberOf = (node, name) => node?.kind === "object" ? node.members.find((m) => m.name === name)?.value : void 0;
+const lineEndOf = (text) => text.includes("\r\n") ? "\r\n" : "\n";
+const indentAt = (text, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))[0];
+function stepOf(text) {
+	const first = /[{[]\r?\n([ \t]*)/.exec(text);
+	return first ? first[1].slice(indentAt(text, first.index).length) || "  " : text.trim() ? null : "  ";
+}
+const gapOf = (text) => /[,:]\s/.test(text) ? " " : "";
+/** `value` as this file writes one, on lines as far in as `indent` after its first. */
+const written = (text, value, indent) => {
+	const step = stepOf(text);
+	return step === null ? JSON.stringify(value) : JSON.stringify(value, null, step).replaceAll("\n", lineEndOf(text) + indent);
+};
+function putLast(text, box, last, more) {
+	const nl = lineEndOf(text);
+	if (last) {
+		const indent = indentAt(text, last.start);
+		const gap = /\n[ \t]*$/.test(text.slice(box.start, last.start)) ? nl + indent : gapOf(text);
+		return `${text.slice(0, last.end)},${gap}${more(indent)}${text.slice(last.end)}`;
+	}
+	const step = stepOf(text);
+	const outer = indentAt(text, box.start);
+	const inside = step === null ? more("") : nl + outer + step + more(outer + step) + nl + outer;
+	return text.slice(0, box.start + 1) + inside + text.slice(box.end - 1);
+}
+const addItem = (text, array, value) => putLast(text, array, array.items.at(-1), (indent) => written(text, value, indent));
+const addMember = (text, object, name, value) => putLast(text, object, object.members.at(-1), (indent) => `${JSON.stringify(name)}:${stepOf(text) === null ? gapOf(text) : " "}${written(text, value, indent)}`);
+const replaceNode = (text, node, value) => text.slice(0, node.start) + written(text, value, indentAt(text, node.start)) + text.slice(node.end);
+function takeOut(text, box, parts, i) {
+	const [from, to] = parts.length === 1 ? [box.start + 1, box.end - 1] : i === parts.length - 1 ? [parts[i - 1].end, parts[i].end] : [parts[i].start, parts[i + 1].start];
+	return text.slice(0, from) + text.slice(to);
+}
+const takeOutItem = (text, array, i) => takeOut(text, array, array.items, i);
+const takeOutMember = (text, object, name) => takeOut(text, object, object.members, object.members.findIndex((m) => m.name === name));
+//#endregion
+//#region src/codex/install/hooks-text.ts
+/** The group of an event that has only Isoplan's entry in it. */
+const ourGroup = (entry) => ({ hooks: [entry] });
+const EMPTY = { hooks: [] };
+const refuse = (why) => {
+	throw new Error(why);
+};
+function eventsOf(text) {
+	const root = readJson$1(text);
+	if (root.kind !== "object") return refuse("it isn't a JSON object");
+	const once = (object) => new Set(object.members.map((m) => m.name)).size === object.members.length || refuse("a name is in it twice");
+	once(root);
+	const hooks = memberOf(root, "hooks");
+	if (!hooks) return {
+		root,
+		hooks,
+		events: /* @__PURE__ */ new Map()
+	};
+	if (hooks.kind !== "object") return refuse("its \"hooks\" isn't an object");
+	once(hooks);
+	const events = /* @__PURE__ */ new Map();
+	for (const { name, value } of hooks.members) events.set(name, value.kind === "array" ? value : refuse(`its "${name}" isn't a list`));
+	return {
+		root,
+		hooks,
+		events
+	};
+}
+const entriesOf = (group) => {
+	const entries = memberOf(group, "hooks");
+	return entries?.kind === "array" ? entries.items : [];
+};
+const isOurs = (text, entry) => {
+	const { type, server } = valueOf(text, entry) ?? {};
+	return type === "mcp_tool" && server === "isoplan";
+};
+const ourEntries = (text, group) => entriesOf(group).flatMap((entry, i) => isOurs(text, entry) ? [i] : []);
+const isSame = (text, node, value) => JSON.stringify(sorted(valueOf(text, node))) === JSON.stringify(sorted(value));
+const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : value;
+function takeOutOf(text, event, at) {
+	const list = eventsOf(text).events.get(event);
+	const group = list.items[at];
+	const ours = ourEntries(text, group);
+	if (ours.length < entriesOf(group).length) return takeOutItem(text, memberOf(group, "hooks"), ours.at(-1));
+	return at === list.items.length - 1 ? takeOutItem(text, list, at) : replaceNode(text, group, EMPTY);
+}
+function clear(text, event, keep = -1) {
+	for (;;) {
+		const at = (eventsOf(text).events.get(event)?.items ?? []).findLastIndex((group, i) => i !== keep && ourEntries(text, group).length > 0);
+		if (at < 0) return text;
+		text = takeOutOf(text, event, at);
+	}
+}
+/** The file with Isoplan's entries in it, as they are to be: the same text when they are. Null stands for no file. Throws, saying why, for a file that can't be added to. */
+function withOurHooks(file) {
+	let text = file?.trim() ? file : "{\n  \"hooks\": {}\n}\n";
+	const { root, hooks, events } = eventsOf(text);
+	if (!hooks) text = addMember(text, root, "hooks", {});
+	for (const event of events.keys()) if (!Object.hasOwn(HOOK_ENTRIES, event)) text = clear(text, event);
+	for (const [event, entry] of Object.entries(HOOK_ENTRIES)) {
+		const wanted = ourGroup(entry);
+		const groups = () => eventsOf(text).events.get(event)?.items ?? [];
+		const isAlone = (group) => entriesOf(group).length === 1 && ourEntries(text, group).length === 1;
+		const same = groups().findIndex((group) => isSame(text, group, wanted));
+		const at = same >= 0 ? same : groups().findIndex(isAlone);
+		const place = at >= 0 ? at : groups().findLastIndex((group) => isSame(text, group, EMPTY));
+		if (place >= 0 && same < 0) text = replaceNode(text, groups()[place], wanted);
+		text = clear(text, event, place);
+		if (place >= 0) continue;
+		const { hooks, events } = eventsOf(text);
+		const list = events.get(event);
+		text = list ? addItem(text, list, wanted) : addMember(text, hooks, event, [wanted]);
+	}
+	return text;
+}
+/** The file with none of Isoplan's entries in it: the same text when it has none. Throws, saying why, for a file that can't be read. */
+function withoutOurHooks(text) {
+	for (const event of eventsOf(text).events.keys()) {
+		const had = text;
+		text = clear(text, event);
+		if (text !== had && !eventsOf(text).events.get(event).items.length) text = takeOutMember(text, eventsOf(text).hooks, event);
+	}
+	return text;
+}
+/** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
+function ourPlaces(text) {
+	try {
+		return [...eventsOf(text).events].flatMap(([event, list]) => list.items.flatMap((group, i) => ourEntries(text, group).map((j) => `${event.replace(/(?<!^)[A-Z]/g, "_$&").toLowerCase()}:${i}:${j}`)));
+	} catch {
+		return [];
+	}
+}
+/** Whether nothing is left in a file that Isoplan made. */
+const isBare = (text) => isSame(text, readJson$1(text), { hooks: {} });
+//#endregion
+//#region src/codex/install/own-parts.ts
+const hooksPath = (home) => path.join(home, "hooks.json");
+const configPath = (home) => path.join(home, "config.toml");
+const backupOf = (file) => `${file}.before-isoplan`;
+const kept = (file, hasOurs) => ({
+	file: backupOf(file),
+	hasOurs
+});
+const LOOK_AGAIN_MS = 1e3;
+const GONE_RECHECK_MS = 5e3;
+const OUR_HOOKS = /"server"\s*:\s*"isoplan"/;
+const OUR_FOOTER = /status_line_provider[^[]{0,200}["']isoplan["']/;
+/** Whether a file that couldn't be read, or changed, may have Isoplan's part in it: told from its bytes, in whatever it is written. */
+async function mayHold(file, ours) {
+	try {
+		return ours.test((await fs.readFile(file)).toString("latin1").replaceAll("\0", ""));
+	} catch (err) {
+		return err.code !== "ENOENT";
+	}
+}
+const said = (err) => String(err?.message ?? err);
+/**
+* Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
+* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
+* whose folder isn't there now: made anew it would be one without the plugin.
+* A file that can't be changed is left as it is, and `problems` says what the person can do.
+*/
+async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } = {}) {
+	const { home } = setUp;
+	const put = {
+		changes: [],
+		problems: [],
+		hasHooks: false,
+		isNew: false
+	};
+	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere(home) === true && await setUpState(setUp) === "enabled";
+	if (!await mayBe()) return put;
+	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
+		text,
+		wanted: withOurHooks(text)
+	})).catch(() => null);
+	if (hooks && hooks.text === hooks.wanted && (await readCodexFiles(claudeDir))[home]?.isFooterSettled) return {
+		...put,
+		hasHooks: true
+	};
+	const putFooter = () => underInstallLock(claudeDir, async () => {
+		const known = (await readCodexFiles(claudeDir))[home];
+		if (!known) return false;
+		let isTableNew = false;
+		const isChanged = await changeFile(configPath(home), (text) => {
+			if (footerIn(text ?? "") !== "none") return text;
+			const added = withFooter(text ?? "");
+			isTableNew = added.isTableNew;
+			return added.text;
+		}, kept(configPath(home), (text) => footerIn(text) === "isoplan"));
+		await recordCodexFiles(claudeDir, home, {
+			...known,
+			isFooterSettled: true,
+			...isTableNew && { madeTuiTable: true }
+		});
+		return isChanged;
+	});
+	await underInstallLock(claudeDir, async () => {
+		if (!await mayBe()) return;
+		let isMade = false;
+		try {
+			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
+			put.hasHooks = true;
+			if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
+			if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, {
+				...(await readCodexFiles(claudeDir))[home],
+				madeHooksFile: true
+			});
+		} catch (err) {
+			put.problems.push(`Isoplan couldn't add its hooks to ${hooksPath(home)} (${said(err)}), so it hears nothing of your Codex sessions. Put that file right, then close Codex and open it again.`);
+		}
+	});
+	try {
+		if ((await readCodexFiles(claudeDir))[home]?.isFooterSettled) return put;
+		if (await putFooter()) {
+			put.changes.push(`put Isoplan's footer in ${configPath(home)}`);
+			await new Promise((r) => setTimeout(r, lookAgainMs));
+			if (await putFooter()) put.changes.push(`put Isoplan's footer in ${configPath(home)} again, which another program had written over`);
+		}
+	} catch (err) {
+		put.problems.push(`Isoplan couldn't turn on its footer in ${configPath(home)} (${said(err)}).`);
+	}
+	return put;
+}
+/**
+* Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
+* that has them can't be read or written, with that one as it was and the other without them.
+* `isBackSoon`: the plugin is only turned off, so what was settled about the footer stays known.
+*/
+async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
+	return underInstallLock(claudeDir, async () => {
+		const changes = [];
+		const problems = [];
+		const known = (await readCodexFiles(claudeDir))[home];
+		const takeOut = async (file, what, ours, change) => {
+			try {
+				if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text)) changes.push(`took Isoplan's ${what} out of ${file}`);
+			} catch (err) {
+				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
+			}
+			await fs.rm(backupOf(file), { force: true });
+			await clearLeftCopies(backupOf(file), 0);
+		};
+		await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
+			const without = withoutOurHooks(text);
+			return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
+		});
+		let isFooterOurs = false;
+		await takeOut(configPath(home), "footer", OUR_FOOTER, (text) => {
+			isFooterOurs = footerIn(text) === "isoplan";
+			return withoutFooter(text, known?.madeTuiTable ?? false);
+		});
+		if (problems.length) {
+			if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, {
+				...known,
+				isFooterSettled: false,
+				madeTuiTable: false
+			});
+			throw new Error(problems.join("; "));
+		}
+		const { plugin, otherDrive, codex, isFooterSettled } = known ?? {};
+		const left = isBackSoon && plugin ? {
+			plugin,
+			...otherDrive && { otherDrive },
+			codex: codex ?? null,
+			...isFooterSettled && !isFooterOurs && { isFooterSettled }
+		} : null;
+		if (known) await recordCodexFiles(claudeDir, home, left);
+		return changes;
+	});
+}
+async function takeOutOfEach(claudeDir, homes, options) {
+	const changes = [];
+	const problems = [];
+	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said(err)));
+	if (problems.length) throw new Error(problems.join("; "));
+	return changes;
+}
+const hasOwnParts = async (home) => {
+	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
+	try {
+		return ourPlaces(hooks ?? "").length > 0 || footerIn(config ?? "") === "isoplan";
+	} catch {
+		return false;
+	}
+};
+/** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
+async function takeOutWhereOff(claudeDir) {
+	const off = [];
+	for (const one of await codexHomesIn(claudeDir)) if (await setUpState(one) === "disabled" && await hasOwnParts(one.home)) off.push(one.home);
+	return takeOutOfEach(claudeDir, off, { isBackSoon: true });
+}
+/**
+* Takes them out of the files of each CODEX_HOME that no longer has the plugin, while another here still
+* does: what they share stays then, and is recorded as the other's. With none left it is the uninstall's
+* to do (uninstall.ts). As that does, it looks twice, `recheckMs` apart: an update has the plugin's folder
+* gone for a moment.
+*/
+async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
+	const look = async () => {
+		const entry = (await otherAgents(claudeDir)).codex;
+		const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
+		const has = [];
+		const gone = [];
+		for (const one of homes.values()) if (await hasPlugin(one)) has.push(one);
+		else gone.push(one.home);
+		return has.length ? {
+			entry,
+			has,
+			gone
+		} : {
+			entry,
+			has,
+			gone: []
+		};
+	};
+	const before = (await look()).gone;
+	if (!before.length) return [];
+	await new Promise((r) => setTimeout(r, recheckMs));
+	const { entry, has, gone } = await look();
+	const still = gone.filter((home) => before.includes(home));
+	if (entry && still.includes(entry.home)) await underInstallLock(claudeDir, () => recordAgent(claudeDir, "codex", has[0]));
+	return takeOutOfEach(claudeDir, still);
+}
+//#endregion
+//#region src/codex/install/as-connected.ts
+const ANSWER_MS = 15e3;
+/** Puts Isoplan's hooks and footer in Codex's files; says what it did, and what it couldn't. */
+async function putInAsConnected(claudeDir) {
+	const setUp = (await otherAgents(claudeDir)).codex;
+	if (!setUp) return [];
+	const { changes, problems } = await putOwnPartsIn(claudeDir, setUp);
+	return [...changes, ...problems];
+}
+/** What Codex says of Isoplan's hooks now, for a session opened next; null when it can't be asked. */
+async function hooksInCodex(claudeDir) {
+	const [setUp, codex] = [(await otherAgents(claudeDir)).codex, await readCodexRecord(claudeDir)];
+	if (!setUp || codex?.home !== setUp.home) return null;
+	const hooks = await createListHooks({
+		command: async () => codex.command,
+		codexHome: codex.home,
+		timeoutMs: ANSWER_MS,
+		log: () => {}
+	})(codex.home);
+	return hooks && whatIs(hooks);
+}
+/** Whether the person has let Isoplan's hooks run in Codex already, so nothing is left for them to do. */
+const isCodexReady = async (claudeDir) => await hooksInCodex(claudeDir) === "approved";
+//#endregion
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson$1(io, userPath, true)).server;
+	const asked = (await readJson(io, userPath, true)).server;
 	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
@@ -48,7 +1665,7 @@ function officesOf(config) {
 * block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
 */
 async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson$1(io, defaultsPath), await readJson$1(io, userPath, true));
+	return overridden(await readJson(io, defaultsPath), await readJson(io, userPath, true));
 }
 const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function overridden(defaults, user) {
@@ -94,7 +1711,7 @@ function isWebSocketUrl(value) {
 	const url = new URL(value);
 	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
 }
-async function readJson$1(io, p, optional = false) {
+async function readJson(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
 		const text = await io.read(p);
@@ -225,7 +1842,7 @@ function slugify(input) {
 	return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 const captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {};
-function isObject$1(data) {
+function isObject(data) {
 	return typeof data === "object" && data !== null && !Array.isArray(data);
 }
 const allowsEval = /* @__PURE__*/ cached(() => {
@@ -239,12 +1856,12 @@ const allowsEval = /* @__PURE__*/ cached(() => {
 	}
 });
 function isPlainObject(o) {
-	if (isObject$1(o) === false) return false;
+	if (isObject(o) === false) return false;
 	const ctor = o.constructor;
 	if (ctor === void 0) return true;
 	if (typeof ctor !== "function") return true;
 	const prot = ctor.prototype;
-	if (isObject$1(prot) === false) return false;
+	if (isObject(prot) === false) return false;
 	if (Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf") === false) return false;
 	return true;
 }
@@ -2138,7 +3755,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		}
 		return propValues;
 	});
-	const isObject = isObject$1;
+	const isObject$3 = isObject;
 	const catchall = def.catchall;
 	let value;
 	const memo = globalConfig.memoizer;
@@ -2146,7 +3763,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject(input)) {
+		if (!isObject$3(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -2276,7 +3893,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 		return doc.compile();
 	};
 	let fastpass;
-	const isObject = isObject$1;
+	const isObject$4 = isObject;
 	const jit = !globalConfig.jitless;
 	const fastEnabled = jit && allowsEval.value;
 	const catchall = def.catchall;
@@ -2284,7 +3901,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject(input)) {
+		if (!isObject$4(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -2395,7 +4012,7 @@ const $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnio
 	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
-		if (!isObject$1(input)) {
+		if (!isObject(input)) {
 			payload.issues.push({
 				code: "invalid_type",
 				expected: "object",
@@ -5749,7 +7366,12 @@ const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -7904,7 +9526,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -9592,6 +11214,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9599,7 +11227,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11070,434 +12699,6 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
-//#region src/wake/lock.ts
-async function readText(file) {
-	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
-		return {
-			text,
-			mtimeMs: st.mtimeMs
-		};
-	} catch {
-		return null;
-	}
-}
-function parseLock(text, mtimeMs) {
-	try {
-		const { pid, until, ...extra } = JSON.parse(text);
-		return {
-			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
-			until: typeof until === "number" ? until : null,
-			mtimeMs,
-			extra
-		};
-	} catch {
-		return null;
-	}
-}
-async function readLock(file) {
-	const r = await readText(file);
-	return r && parseLock(r.text, r.mtimeMs);
-}
-/** The pid the lock names, or null when there is none or it can't be read. */
-async function lockHolder(file) {
-	return (await readLock(file))?.pid ?? null;
-}
-const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
-/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
-async function isHeld(file, now = Date.now(), isAlive = alive, rule = {}) {
-	return held(await readLock(file), now, {
-		...rule,
-		isAlive
-	});
-}
-/**
-* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
-* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
-* written into the lock beside the pid.
-*
-* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
-* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
-* remove it, after reading it again to check it is still the lock it judged stale, by its text and
-* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
-* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
-* that crashed holding it, and is cleared.
-*
-* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
-* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
-* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
-* wait, then overwritten, so the plugin's data layer always gets it.
-*/
-async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const body = JSON.stringify({
-		pid,
-		...extra
-	});
-	for (let tries = 0; tries < 5; tries++) {
-		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
-		try {
-			await fs.writeFile(file, body, { flag: "wx" });
-			return true;
-		} catch (err) {
-			if (err.code !== "EEXIST") throw err;
-		}
-		const seen = await readText(file);
-		if (!seen) continue;
-		const lock = parseLock(seen.text, seen.mtimeMs);
-		if (!force && lock?.pid !== pid && held(lock, now, {
-			isAlive,
-			freshMs
-		})) return false;
-		if (!force) {
-			if (!await removeStale(file, seen)) return false;
-			continue;
-		}
-		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
-		try {
-			await fs.rename(file, aside);
-		} catch (err) {
-			if (["ENOENT", ...BUSY].includes(err.code ?? "")) continue;
-			throw err;
-		}
-		const moved = await fs.readFile(aside, "utf8").catch(() => null);
-		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
-		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
-			await fs.link(aside, file).catch(() => {});
-			await fs.rm(aside, { force: true });
-			continue;
-		}
-		await fs.rm(aside, { force: true });
-	}
-	if (!force) return false;
-	await fs.writeFile(file, body);
-	return true;
-}
-const TAKE_STALE_MS = 5e3;
-const BUSY = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-/**
-* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
-* another taker holds `.take`. Either way the caller looks again.
-*/
-async function removeStale(file, seen) {
-	const take = `${file}.take`;
-	try {
-		await fs.writeFile(take, String(process.pid), { flag: "wx" });
-	} catch (err) {
-		if (err.code !== "EEXIST") throw err;
-		const st = await fs.stat(take).catch(() => null);
-		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
-		await fs.rm(take, { force: true });
-		return true;
-	}
-	try {
-		const now = await readText(file);
-		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
-	} catch (err) {
-		if (!BUSY.includes(err.code ?? "")) throw err;
-	} finally {
-		await fs.rm(take, { force: true });
-	}
-	return true;
-}
-/** Removes the lock if it still names `pid`. */
-async function releaseLock(file, pid) {
-	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
-}
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err.code === "EPERM";
-	}
-}
-//#endregion
-//#region src/data-layer/pairing.ts
-/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
-const WRITE_FRESH_MS = 1e4;
-const WRITE_WAIT_MS = 1e4;
-const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
-/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
-function entryUnder(all, server, key) {
-	const first = all.accounts[key];
-	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
-}
-/**
-* The key the machine's pairing with `server` is kept under, looked up for the Claude login
-* `account`: the login's own while its entry holds a credential, else that of another login's entry
-* that does (with several, the one renewed most recently), else the login's own, where a new
-* pairing goes.
-*/
-function pairingKey(all, server, account) {
-	if (entryUnder(all, server, account)?.credential) return account;
-	let best;
-	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
-		const entry = entryUnder(all, server, key);
-		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
-			key,
-			renewed: entry.tokenExpires ?? 0
-		};
-	}
-	return best?.key ?? account;
-}
-/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
-function pairingEntry(all, server, account) {
-	return entryUnder(all, server, pairingKey(all, server, account));
-}
-/**
-* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
-* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
-* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
-* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
-* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
-*/
-function withPairingEntry(all, server, account, entry, legacy) {
-	const key = pairingKey(all, server, account);
-	if (legacy && !all.offices?.[server]?.[key]) return {
-		...all,
-		accounts: {
-			...all.accounts,
-			[key]: entry
-		}
-	};
-	return {
-		...all,
-		offices: {
-			...all.offices,
-			[server]: {
-				...all.offices?.[server],
-				[key]: entry
-			}
-		}
-	};
-}
-const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
-const postJson = async (url, body) => {
-	const response = await fetch(url, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-		redirect: "error",
-		signal: AbortSignal.timeout(15e3)
-	});
-	const value = await response.json().catch(() => ({}));
-	return {
-		status: response.status,
-		body: value && typeof value === "object" ? value : {}
-	};
-};
-/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
-function httpUrl(server, sub) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/$/, "") + sub;
-	url.search = "";
-	return url.toString();
-}
-async function readPairing(file) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
-	} catch {
-		return { accounts: {} };
-	}
-}
-/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
-async function writePairing(file, value) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
-	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-	try {
-		await fs.rename(temp, file);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const queues = /* @__PURE__ */ new Map();
-/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
-async function locked(file, writeLock, pid, isAlive, change) {
-	const run = async () => {
-		const until = Date.now() + WRITE_WAIT_MS;
-		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
-			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
-			await new Promise((r) => setTimeout(r, 25));
-		}
-		try {
-			const { write, result } = change(await readPairing(file));
-			if (write) await writePairing(file, write);
-			return result;
-		} finally {
-			await releaseLock(writeLock, pid).catch(() => {});
-		}
-	};
-	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
-	queues.set(file, next.catch(() => {}));
-	return next;
-}
-/** The machine's own id, made the first time it pairs and kept in pairing.json. */
-function machineIdOf(file, writeLock, pid = process.pid, isAlive = alive) {
-	return locked(file, writeLock, pid, isAlive, (all) => {
-		if (all.machine) return {
-			write: null,
-			result: all.machine
-		};
-		const made = randomBytes(16).toString("base64url");
-		return {
-			write: {
-				...all,
-				machine: made
-			},
-			result: made
-		};
-	});
-}
-/**
-* Keeps `credential`, got some other way than this file's callback (src/connect), as the machine's
-* for `server`, under the key pairingKey finds: it replaces the entry's credential, and the token
-* and any link waiting go with the old one, since the server ended that pairing when it made this
-* one.
-*/
-function keepCredential({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, credential) {
-	return locked(file, writeLock, pid, isAlive, (all) => {
-		const { token: _, tokenExpires: __, waiting: ___, email: ____, ...rest } = pairingEntry(all, server, account) ?? { server };
-		return {
-			write: withPairingEntry(all, server, account, {
-				...rest,
-				credential
-			}, legacy),
-			result: void 0
-		};
-	});
-}
-//#endregion
-//#region src/install/state.ts
-/** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
-const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
-/** The folders $CLAUDE_CODE_PLUGIN_DIRS names. */
-const pluginDirsOf = (env) => (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path.delimiter).filter(Boolean);
-/** The system folder Claude Code reads managed-settings.json from. */
-function managedDir(platform) {
-	if (platform === "win32") return "C:\\Program Files\\ClaudeCode";
-	if (platform === "darwin") return "/Library/Application Support/ClaudeCode";
-	return "/etc/claude-code";
-}
-/** A path as compared: resolved, with forward slashes, and on Windows and macOS without regard to case. */
-function normalPath(p, platform = process.platform) {
-	const resolved = path.resolve(p).replace(/\\/g, "/");
-	return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
-}
-function cacheParts(cache, file) {
-	const relative = path.relative(cache, path.resolve(file));
-	if (path.isAbsolute(relative)) return null;
-	const parts = relative.split(path.sep);
-	return parts.length >= 4 && parts[0] !== ".." ? parts : null;
-}
-async function realCacheParts(plugins, file) {
-	const cache = await fs.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
-	return {
-		cache,
-		parts: cacheParts(cache, await fs.realpath(file).catch(() => file))
-	};
-}
-const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
-const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
-/** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
-async function installs(plugins) {
-	const record = await readJson(path.join(plugins, "installed_plugins.json"));
-	const list = record?.plugins;
-	if (record?.version !== 2 || !isObject(list) || !Object.values(list).every(Array.isArray)) return null;
-	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
-		const e = isObject(entry) ? entry : {};
-		const text = (key) => typeof e[key] === "string" ? e[key] : null;
-		return {
-			id,
-			scope: text("scope"),
-			projectPath: text("projectPath"),
-			installPath: text("installPath"),
-			version: text("version"),
-			lastUpdated: text("lastUpdated")
-		};
-	}));
-}
-/** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
-async function enabledIn(file, id) {
-	const value = (await readJson(file))?.enabledPlugins;
-	return isObject(value) && typeof value[id] === "boolean" ? value[id] : null;
-}
-/**
-* What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
-* folder) the project's settings and installs count too; without, only the machine's: the
-* managed files, the user's settings, and every install.
-*/
-async function pluginState(place, dataLayer, project) {
-	const { parts } = await realCacheParts(place.plugins, dataLayer);
-	if (!parts) return "enabled";
-	const id = `${parts[1]}@${parts[0]}`;
-	const name = nameOf(id);
-	const all = await installs(place.plugins);
-	let ids = [id];
-	if (all) {
-		const mine = all.filter((i) => nameOf(i.id) === name);
-		if (!mine.length) return await isInPluginDirs(place.pluginDirs ?? [], name) ? "enabled" : "uninstalled";
-		const here = mine.filter((i) => appliesTo(i, project));
-		if (!here.length) return "disabled";
-		ids = [...new Set(here.map((i) => i.id))];
-	}
-	return (await Promise.all(ids.map((one) => enabledFor(place, one, project)))).includes(true) ? "enabled" : "disabled";
-}
-async function enabledFor(place, id, project) {
-	const managed = await Promise.all((await managedFiles(place.managed)).map((file) => enabledIn(file, id)));
-	if (managed.includes(false)) return false;
-	if (managed.includes(true)) return true;
-	for (const file of await ownFiles(place, project)) {
-		const enabled = await enabledIn(file, id);
-		if (enabled !== null) return enabled;
-	}
-	return true;
-}
-async function isInPluginDirs(dirs, name) {
-	for (const dir of dirs) if ((await readJson(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
-	return false;
-}
-async function managedFiles(managed) {
-	const dropIns = await fs.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
-	return [path.join(managed, "managed-settings.json"), ...dropIns];
-}
-async function ownFiles({ claudeDir }, project) {
-	const files = [];
-	if (project) {
-		const root = await gitRoot(project);
-		if (root && normalPath(root) !== normalPath(project)) files.push(path.join(root, ".claude", "settings.local.json"));
-		files.push(path.join(project, ".claude", "settings.local.json"), path.join(project, ".claude", "settings.json"));
-	}
-	files.push(path.join(claudeDir, "settings.json"));
-	return files;
-}
-async function gitRoot(dir) {
-	for (let at = path.resolve(dir);; at = path.dirname(at)) {
-		if (await fs.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
-		if (path.dirname(at) === at) return null;
-	}
-}
-const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-async function readJson(file) {
-	try {
-		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-		return isObject(value) ? value : null;
-	} catch {
-		return null;
-	}
-}
-//#endregion
-//#region src/wake/wake.ts
-const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
-//#endregion
 //#region src/runner/environment.ts
 const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
 /** The recorded environment, or null when there is none, or it doesn't parse, so the starter's is used. */
@@ -11697,6 +12898,130 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/runner/start-outside-caller.ts
+const DETACHED_PROCESS = 8;
+const WMI_MS = 2e4;
+const WMI_START = `$want = $input | ConvertFrom-Json
+$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = [string[]]$want.env }
+$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $want.command; CurrentDirectory = $want.cwd; ProcessStartupInformation = $startup }
+"started $($made.ReturnValue)"`;
+/** One argument of a Windows command line, quoted as Windows programs read it (CommandLineToArgvW): backslashes before a quote are doubled. */
+const windowsArgument = (arg) => arg && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
+const asciiJson = (value) => JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** Has Windows start `file args`; false when it wouldn't, or didn't say in time. */
+function startThroughWindows(file, args, cwd, env, powershell, waitMs) {
+	const want = {
+		command: [file, ...args].map(windowsArgument).join(" "),
+		cwd,
+		env: Object.entries(env).flatMap(([name, value]) => value === void 0 || name.startsWith("=") ? [] : [`${name}=${value}`])
+	};
+	return new Promise((resolve) => {
+		let said = "";
+		const shell = spawn(powershell, [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			WMI_START
+		], {
+			windowsHide: true,
+			stdio: [
+				"pipe",
+				"pipe",
+				"ignore"
+			],
+			timeout: waitMs
+		});
+		shell.on("error", () => resolve(false)).on("close", () => resolve(said.trim() === "started 0"));
+		shell.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
+		shell.stdin.on("error", () => {}).end(asciiJson(want) + "\n");
+	});
+}
+const startAsChild = (file, args, cwd, env) => spawn(file, args, {
+	cwd,
+	env,
+	detached: true,
+	stdio: "ignore",
+	windowsHide: true
+}).on("error", () => {}).unref();
+/** Starts `file args` in `cwd`, hidden, where the caller's end doesn't end it; settles once it has been started. */
+async function startProgramOutsideCaller(file, args, cwd, env, { platform = process.platform, powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), waitMs = WMI_MS } = {}) {
+	if (platform === "win32" && await startThroughWindows(file, args, cwd, env, powershell, waitMs)) return "outside";
+	startAsChild(file, args, cwd, env);
+	return "child";
+}
+/**
+* Starts `node <args>` in `cwd` with `env` (else this process's) where the caller's end doesn't end
+* it: `StartOptions.spawn` for what runs inside Codex. A caller that is about to exit waits for it.
+*/
+const startOutsideCaller = (args, cwd, env, options) => startProgramOutsideCaller(process.execPath, args, cwd, env ?? process.env, options);
+/** Opens the desktop app the same way (`StartOptions.open`), since it is the runner where it is installed. */
+function openAppOutsideCaller(app, claudeDir, options) {
+	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
+	return startProgramOutsideCaller(file, args, claudeDir, env, options);
+}
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		menuCommand: "/isoplan:menu",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		runnerLog: "runner.log",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		menuCommand: "$isoplan:menu",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		runnerLog: "its log",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows your person a link to pair it, under the prompt or with their next one; once they open it and approve it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows your person a link to pair it again, under the prompt or with their next one.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows your person a link to pair it, under the prompt or with their next one. Ask them to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
 //#region src/connect/dialog.ts
 const exec = (file, args, env) => new Promise((resolve) => {
 	let stdout = "";
@@ -11881,30 +13206,15 @@ async function unregisterLoginItem(h) {
 	return [];
 }
 //#endregion
-//#region src/install/install.ts
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+//#region src/install/runner-copy.ts
 /** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
 const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
 const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
-/** The uninstall's lock, which also holds off a retry once one has failed. */
-const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
-/** The data layer wake.json records; null when there is none. */
-async function recordedDataLayer(claudeDir) {
-	try {
-		const { dataLayer } = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8"));
-		return typeof dataLayer === "string" ? dataLayer : null;
-	} catch {
-		return null;
-	}
-}
-/** What Claude Code says of the plugin whose data layer wake.json records (state.ts); enabled when none is recorded. */
-async function recordedState(paths, cwd) {
-	const dataLayer = await recordedDataLayer(paths.claudeDir);
-	return dataLayer ? pluginState(paths, dataLayer, cwd) : "enabled";
-}
-/** Whether a background uninstall is running, or holding off after one failed. */
-const isUninstalling = (claudeDir) => isHeld(uninstallLockPath(claudeDir));
+/** The runner's copy, which wake.json names. */
+const runnerScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js"));
+//#endregion
+//#region src/install/stop-runner.ts
 /**
 * Ends the runner its lock names, and waits up to `waitMs` for it to exit; its worker and forks
 * follow its supervisor. One whose lock is stale (not kept fresh, after a sleep, say) is ended only
@@ -11919,7 +13229,7 @@ async function stopOurRunner(claudeDir, { isAlive = alive, kill = killTree, now 
 	if (!lock || !pid || !isAlive(pid)) return false;
 	if (now() - lock.mtimeMs >= 9e4) {
 		const command = commandOf ? await commandOf(pid) : null;
-		const ours = [path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js")), (await recordedApp(claudeDir))?.dir].filter((p) => !!p).map((p) => normalPath(p).toLowerCase());
+		const ours = [runnerScriptPath(claudeDir), (await recordedApp(claudeDir))?.dir].filter((p) => !!p).map((p) => normalPath(p).toLowerCase());
 		if (!command || !ours.some((p) => command.replace(/\\/g, "/").toLowerCase().includes(p))) return false;
 	}
 	try {
@@ -11972,14 +13282,17 @@ async function processCommand(pid, platform = process.platform) {
 }
 //#endregion
 //#region src/wake/outside.ts
-async function startFromOutside({ paths, spawn, login, isAlive }) {
+async function startFromOutside({ paths, spawn, login, open, isAlive }) {
 	const { claudeDir } = paths;
-	const state = await recordedState(paths).catch(() => "enabled");
-	if (state === "uninstalled") {
+	const states = Object.values(await agentStates(paths).catch(() => ({})));
+	if (states.includes("uninstalled")) {
 		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-		return "uninstalling";
+		if (!states.some(isHeld)) return "uninstalling";
 	}
-	if (state === "disabled") return "disabled";
+	if (states.length && !states.includes("enabled")) {
+		for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);
+		return "disabled";
+	}
 	if (login && !await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"))) {
 		await unregisterLoginItem({
 			...login,
@@ -11991,7 +13304,167 @@ async function startFromOutside({ paths, spawn, login, isAlive }) {
 	return startRunner({
 		claudeDir,
 		spawn,
+		open,
 		...isAlive && { isAlive }
+	});
+}
+//#endregion
+//#region src/data-layer/pairing.ts
+/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
+const WRITE_FRESH_MS = 1e4;
+const WRITE_WAIT_MS = 1e4;
+const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
+/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
+function entryUnder(all, server, key) {
+	const first = all.accounts[key];
+	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
+}
+/**
+* The key the machine's pairing with `server` is kept under, looked up for the Claude login
+* `account`: the login's own while its entry holds a credential, else that of another login's entry
+* that does (with several, the one renewed most recently), else the login's own, where a new
+* pairing goes.
+*/
+function pairingKey(all, server, account) {
+	if (entryUnder(all, server, account)?.credential) return account;
+	let best;
+	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
+		const entry = entryUnder(all, server, key);
+		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
+			key,
+			renewed: entry.tokenExpires ?? 0
+		};
+	}
+	return best?.key ?? account;
+}
+/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
+function pairingEntry(all, server, account) {
+	return entryUnder(all, server, pairingKey(all, server, account));
+}
+/**
+* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
+* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
+* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
+* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
+* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
+*/
+function withPairingEntry(all, server, account, entry, legacy) {
+	const key = pairingKey(all, server, account);
+	if (legacy && !all.offices?.[server]?.[key]) return {
+		...all,
+		accounts: {
+			...all.accounts,
+			[key]: entry
+		}
+	};
+	return {
+		...all,
+		offices: {
+			...all.offices,
+			[server]: {
+				...all.offices?.[server],
+				[key]: entry
+			}
+		}
+	};
+}
+const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
+const postJson = async (url, body) => {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(15e3)
+	});
+	const value = await response.json().catch(() => ({}));
+	return {
+		status: response.status,
+		body: value && typeof value === "object" ? value : {}
+	};
+};
+/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
+function httpUrl(server, sub) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/$/, "") + sub;
+	url.search = "";
+	return url.toString();
+}
+async function readPairing(file) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
+	} catch {
+		return { accounts: {} };
+	}
+}
+/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
+async function writePairing(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+	try {
+		await fs.rename(temp, file);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const queues = /* @__PURE__ */ new Map();
+/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
+async function locked(file, writeLock, pid, isAlive, change) {
+	const run = async () => {
+		const until = Date.now() + WRITE_WAIT_MS;
+		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
+			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			const { write, result } = change(await readPairing(file));
+			if (write) await writePairing(file, write);
+			return result;
+		} finally {
+			await releaseLock(writeLock, pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+/** The machine's own id, made the first time it pairs and kept in pairing.json. */
+function machineIdOf(file, writeLock, pid = process.pid, isAlive = alive) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		if (all.machine) return {
+			write: null,
+			result: all.machine
+		};
+		const made = randomBytes(16).toString("base64url");
+		return {
+			write: {
+				...all,
+				machine: made
+			},
+			result: made
+		};
+	});
+}
+/**
+* Keeps `credential`, got some other way than this file's callback (src/connect), as the machine's
+* for `server`, under the key pairingKey finds: it replaces the entry's credential, and the token
+* and any link waiting go with the old one, since the server ended that pairing when it made this
+* one.
+*/
+function keepCredential({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, credential) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		const { token: _, tokenExpires: __, waiting: ___, email: ____, ...rest } = pairingEntry(all, server, account) ?? { server };
+		return {
+			write: withPairingEntry(all, server, account, {
+				...rest,
+				credential
+			}, legacy),
+			result: void 0
+		};
 	});
 }
 //#endregion
@@ -12083,8 +13556,32 @@ function withOffice(user, config, link) {
 	};
 }
 //#endregion
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. `ready`: those whose person has let Isoplan's hooks run already, as with a second office. */
+function connectWords(agents, ready = []) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const toApprove = agents.filter((agent) => !ready.includes(agent)).map(agentWords);
+	const names = words.map((w) => w.name);
+	const readyNames = names.filter((name) => !toApprove.some((w) => w.approveHooks && w.name === name));
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		ready: readyNames.join(" and "),
+		report: readyNames.length ? `${readyNames.join(" and ")} ${readyNames.length === 1 ? "reports" : "report"}` : "",
+		stillToDo: toApprove.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
+}
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
 //#region src/connect/connect.ts
-const TITLE = "Connect Claude Code to Isoplan";
 /** How much of an office's own message is shown. */
 const MAX_SAID = 200;
 /** config.write.lock: free once this old, and waited for at most this long. */
@@ -12106,11 +13603,11 @@ async function connect(text, o) {
 		await releaseLock(lock, process.pid).catch(() => {});
 	}
 }
-async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, post = postJson }) {
+async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, words = CLAUDE_CODE_CONNECT_WORDS, post = postJson }) {
 	const link = parseLink(text);
 	const fail = async (why, host) => {
 		log(`not connected: ${why}`);
-		await tell(TITLE, `Claude Code wasn't connected${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
+		await tell(words.title, `${words.wasnt}${host ? ` to ${host}` : ""}: ${why}. Nothing was changed.`, true);
 		return false;
 	};
 	if (typeof link === "string") return fail(link);
@@ -12131,13 +13628,13 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	} catch (err) {
 		return fail(`the office couldn't be reached (${String(err?.message ?? err)})`, link.host);
 	}
-	const who = await account();
+	const who = await account(whose.person);
 	const file = pairingPath(claudeDir);
 	const writeLock = pairingWriteLockPath(claudeDir);
 	const replaces = !!pairingEntry(await readPairing(file), link.server, who.id)?.credential;
 	let yes;
 	try {
-		yes = await ask(TITLE, dialogText(link.host, whose, replaces));
+		yes = await ask(words.title, dialogText(link.host, whose, replaces, words));
 	} catch (err) {
 		return fail(`the confirmation couldn't be shown (${String(err?.message ?? err)})`, link.host);
 	}
@@ -12172,7 +13669,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 	} catch (err) {
 		const why = String(err?.message ?? err);
 		log(`paired by ${link.server}, but its credential couldn't be saved: ${why}`);
-		await tell(TITLE, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so Claude Code can't report to it. Press Connect Claude Code on ${link.host} in the browser again.`, true);
+		await tell(words.title, `${link.host} paired this computer, but its credential couldn't be saved here (${why}), so ${words.agents} can't report to it. Press ${words.connectButton} on ${link.host} in the browser again.`, true);
 		return false;
 	}
 	let added;
@@ -12185,24 +13682,24 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 			server: link.server
 		});
 		log(`paired with ${link.server}, but couldn't add it to config.json: ${why}`);
-		await tell(TITLE, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
+		await tell(words.title, `This computer is paired with ${link.host}, but the office couldn't be added to ${userPath} (${why}). Add this entry to "servers" there, keeping any already there, then start a new session:\n\n${line}`, true);
 		return false;
 	}
 	log(`connected to ${link.server} as ${whose.email}${added ? ", added to config.json" : ""}`);
 	for (const change of await restart().catch((err) => [`couldn't stop the running data layers: ${String(err?.message ?? err)}`])) log(change);
-	await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. Claude Code reports to it from your next prompt.`);
+	await tell("Isoplan", `Connected to ${link.host} as ${whose.person}.${words.report && ` ${words.report} to it from your next prompt.`}${words.stillToDo}`);
 	return true;
 }
 /**
 * What the person is asked. A link can come from someone else, so the host and the person this
 * computer will report as come first, and the last line says when to connect.
 */
-function dialogText(host, whose, replaces) {
+function dialogText(host, whose, replaces, words = CLAUDE_CODE_CONNECT_WORDS) {
 	return [
 		`Connect this computer to ${host} as ${whose.person} (${whose.email})?`,
 		...replaces ? [`This replaces its current pairing with ${host}.`] : [],
 		"",
-		"Only connect if you just pressed Connect Claude Code there."
+		`Only connect if you just pressed ${words.connectButton} there.`
 	].join("\n");
 }
 /** The person's config.json, or {} when there is none; rejects with why when it isn't a JSON object. */
@@ -12276,6 +13773,21 @@ async function stopReporting(claudeDir, { isAlive = alive, commandOf = processCo
 	return stopped;
 }
 //#endregion
+//#region src/connect/offices-here.ts
+/** The account this computer pairs as. `claudeJson` is Claude Code's .claude.json, which need not be there. */
+const accountHere = (claudeJson) => accountOf({
+	readText: (p) => fs.readFile(p, "utf8").catch(() => null),
+	run: nodeIo().run
+}, claudeJson, os.homedir());
+async function officesHere(claudeDir, claudeJson, config) {
+	const [pairing, who] = await Promise.all([readPairing(pairingPath(claudeDir)), accountHere(claudeJson)]);
+	return officesOf(config).map((o) => ({
+		label: o.label,
+		server: o.server,
+		connected: !!pairingEntry(pairing, o.server, who.id)?.credential
+	}));
+}
+//#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */
 function floorUrl(server) {
@@ -12286,8 +13798,16 @@ function floorUrl(server) {
 	url.hash = "";
 	return url.toString();
 }
-/** /isoplan:connect's and /isoplan:repos's answer. */
-const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
+notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
 //#region src/connect/status.ts
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
@@ -12338,15 +13858,16 @@ async function waitForResult(read, run, { waitMs = WAIT_MS, everyMs = 1e3, now =
 	}
 	return null;
 }
-const again = (host) => `press Connect Claude Code on ${host} in the browser to try again`;
+const againOn = (host, words) => `press ${words.connectButton} on ${host} in the browser to try again`;
 /** The sentence for `result` (null: no answer yet) of connecting to the office at `host`. */
-function resultSentence(result, host) {
-	if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type /isoplan:connect to check.`;
-	const not = (why) => `Not connected to ${host}, because ${why}; ${again(host)}.`;
+function resultSentence(result, host, words = CLAUDE_CODE_CONNECT_WORDS) {
+	const again = againOn(host, words);
+	if (!result) return `The window on this computer asking to connect to ${host} hasn't been answered yet: answer it, then type ${words.connectCommand} to check.`;
+	const not = (why) => `Not connected to ${host}, because ${why}; ${again}.`;
 	switch (result.kind) {
-		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New Claude Code sessions on this computer in its repos report to it from now on.`;
+		case "connected": return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}.${words.ready && ` New ${words.ready} sessions on this computer in its repos report to it from now on.`}${words.stillToDo}`;
 		case "cancelled": return not("the window was cancelled or ran out of time");
-		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press Connect Claude Code on ${host} in the browser for a new one.`;
+		case "gone": return `Not connected to ${host}, because the link has expired or was already used; press ${words.connectButton} on ${host} in the browser for a new one.`;
 		case "busy": return `Not connected to ${host}, because another window asking to connect is already open on this computer; answer that one first.`;
 		case "unfinished": return `${host} paired this computer, but it couldn't finish setting up here; the window that opened says what to do.`;
 		case "unreachable": return not("the office couldn't be reached");
@@ -12354,7 +13875,7 @@ function resultSentence(result, host) {
 		case "settings": return not("Isoplan's settings on this computer couldn't be read");
 		case "refused": return not("the office refused the link");
 		case "failed": return not("something went wrong on this computer");
-		case "died": return `Not connected to ${host}, because the window didn't open; ${again(host)}.`;
+		case "died": return `Not connected to ${host}, because the window didn't open; ${again}.`;
 	}
 }
 const named = (o) => {
@@ -12363,11 +13884,11 @@ const named = (o) => {
 };
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 /** Whether this computer is connected, and to which offices; any it lists but isn't connected to after. */
-function statusSentence(offices) {
+function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
 	const yes = offices.filter((o) => o.connected).map(named);
 	const no = offices.filter((o) => !o.connected).map(named);
-	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} Connect Claude Code.`;
-	if (!offices.length) return NOT_CONNECTED_SENTENCE;
+	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} ${words.connectButton}.`;
+	if (!offices.length) return notConnectedSentence(words);
 	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
 	const also = no.length ? ` It isn't connected to ${list(no)}. ${connect(offices.filter((o) => !o.connected))}` : "";
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
@@ -12383,10 +13904,15 @@ const link = process.env[ENV] ?? process.argv[mode ? 3 : 2];
 const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
 const logFile = path.join(claudeDir, "isoplan", "logs", "connect.log");
 const defaultsPath = path.join(here, "..", "config.json");
-const account = () => accountOf({
-	readText: (p) => fs.readFile(p, "utf8").catch(() => null),
-	run: nodeIo().run
-}, claudeJson, os.homedir());
+const paths = {
+	claudeDir,
+	settings: path.join(claudeDir, "settings.json"),
+	plugins: pluginsDir(claudeDir, process.env),
+	managed: managedDir(process.platform),
+	pluginDirs: pluginDirsOf(process.env)
+};
+const agents = await agentsToName(paths).catch(() => []);
+const words = connectWords(agents, link && !isStartRunnerLink(link) && agents.includes("codex") && await isCodexReady(claudeDir).catch(() => false) ? ["codex"] : []);
 const startDetached = (link, run) => {
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
 		detached: true,
@@ -12403,6 +13929,12 @@ const startDetached = (link, run) => {
 	child.on("exit", () => running = false).on("error", () => running = false);
 	return () => running;
 };
+const putCodexIn = async () => agents.includes("codex") ? putInAsConnected(claudeDir).catch((err) => [`couldn't put Isoplan's hooks in Codex: ${String(err?.message ?? err)}`]) : [];
+const startAgain = async () => agents.some((agent) => agent !== "claude-code") ? [STARTED[await startFromOutside({
+	paths,
+	spawn: startOutsideCaller,
+	open: openAppOutsideCaller
+})]] : [];
 const log = (text) => {
 	fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${run ? `${runTag(run)} ` : ""}${text}\n`)).catch(() => {});
 };
@@ -12410,7 +13942,7 @@ const STARTED = {
 	started: "Started Isoplan on this computer.",
 	running: "Isoplan was already running on this computer.",
 	"held-off": "Isoplan is holding off on this computer for up to an hour (the office didn't want it, or it kept stopping); see runner.log beside this log.",
-	"not-installed": "Isoplan isn't set up on this computer yet: start Claude Code once, so the plugin sets itself up.",
+	"not-installed": `Isoplan isn't set up on this computer yet: start ${words.anyAgent} once, so the plugin sets itself up.`,
 	disabled: "Isoplan's plugin is turned off on this computer, so nothing was started.",
 	uninstalling: "Isoplan's plugin was uninstalled, so it is being taken off this computer.",
 	off: "Isoplan no longer starts when you log in on this computer."
@@ -12424,39 +13956,28 @@ if (link && !mode && isStartRunnerLink(link)) {
 		windowsHide: true
 	}).on("error", () => {}).unref();
 	const said = STARTED[await startFromOutside({
-		paths: {
-			claudeDir,
-			settings: path.join(claudeDir, "settings.json"),
-			plugins: pluginsDir(claudeDir, process.env),
-			managed: managedDir(process.platform),
-			pluginDirs: pluginDirsOf(process.env)
-		},
+		paths,
 		spawn: hidden
 	})];
 	log(`isoplan://start-runner: ${said}`);
 	process.stdout.write(said + "\n");
 } else if (mode === "--status") {
-	const offices = officesOf(await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json")));
-	const [pairing, who] = await Promise.all([readPairing(pairingPath(claudeDir)), account()]);
-	process.stdout.write(statusSentence(offices.map((o) => ({
-		label: o.label,
-		server: o.server,
-		connected: !!pairingEntry(pairing, o.server, who.id)?.credential
-	}))) + "\n");
+	const config = await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json"));
+	process.stdout.write(statusSentence(await officesHere(claudeDir, claudeJson, config), words) + "\n");
 } else if (mode === "--wait" && link) {
 	const parsed = parseLink(link);
 	if (typeof parsed === "string") {
-		process.stdout.write(`Not connected, because ${parsed}; press Connect Claude Code on the Isoplan page to try again.\n`);
+		process.stdout.write(`Not connected, because ${parsed}; press ${words.connectButton} on the Isoplan page to try again.\n`);
 		process.exitCode = 1;
 	} else {
 		const id = randomBytes(8).toString("hex");
 		const result = await waitForResult(() => fs.readFile(logFile, "utf8").catch(() => ""), id, { alive: startDetached(link, id) });
-		process.stdout.write(resultSentence(result, parsed.host) + "\n");
+		process.stdout.write(resultSentence(result, parsed.host, words) + "\n");
 		if (result?.kind !== "connected") process.exitCode = 1;
 	}
 } else if (!process.env[ENV] && link) {
 	startDetached(link);
-	process.stdout.write(`A window is opening on this computer to connect Claude Code to Isoplan: answer it there. Run this only once. What happens is written to ${logFile}.\n`);
+	process.stdout.write(`A window is opening on this computer to connect ${words.agents} to Isoplan: answer it there. Run this only once. What happens is written to ${logFile}.\n`);
 } else if (!link) {
 	process.stderr.write("usage: node connect.js [--wait] <isoplan://connect?...>, node connect.js isoplan://start-runner, or node connect.js --status\n");
 	process.exitCode = 2;
@@ -12464,16 +13985,27 @@ if (link && !mode && isStartRunnerLink(link)) {
 	await connect(link, {
 		claudeDir,
 		defaultsPath,
-		account,
+		account: async (person) => {
+			const who = await accountHere(claudeJson);
+			return who.name || !agents.length || agents.includes("claude-code") ? who : {
+				...who,
+				name: person
+			};
+		},
 		machine: os.hostname(),
 		ask: (title, text) => ask(process.platform, title, text),
 		tell: (title, text, problem) => tell(process.platform, title, text, problem),
-		restart: () => stopReporting(claudeDir),
-		log
+		restart: async () => [
+			...await stopReporting(claudeDir),
+			...await putCodexIn(),
+			...await startAgain()
+		],
+		log,
+		words
 	});
 } catch (err) {
 	log(`couldn't connect: ${String(err?.stack ?? err)}`);
-	await tell(process.platform, "Connect Claude Code to Isoplan", `Claude Code wasn't connected: ${String(err?.message ?? err)}`, true).catch(() => {});
+	await tell(process.platform, words.title, `${words.wasnt}: ${String(err?.message ?? err)}`, true).catch(() => {});
 	process.exitCode = 1;
 }
 //#endregion

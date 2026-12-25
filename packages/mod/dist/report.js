@@ -5644,12 +5644,21 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -7804,7 +7813,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -9492,6 +9501,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9499,7 +9514,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -10942,6 +10958,46 @@ function readLines(socket, onLine, maxBytes = 1 << 20) {
 const writeLine = (socket, value) => {
 	if (!socket.destroyed && socket.writable) socket.write(JSON.stringify(value) + "\n");
 };
+//#endregion
+//#region src/agent-words.ts
+const CLAUDE_CODE_WORDS = {
+	name: "Claude Code",
+	connectButton: "Connect Claude Code",
+	connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+	approveHooks: null,
+	connectCommand: "/isoplan:connect",
+	handoverCommand: "/isoplan:handover",
+	settingsCommand: "/isoplan:settings",
+	peopleCommand: "/isoplan:people",
+	reposCommand: "/isoplan:repos",
+	menuCommand: "/isoplan:menu",
+	takeCommand: (code) => `/isoplan:take ${code}`,
+	menuPlace: "in the Isoplan band above the prompt",
+	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+	reload: "type /reload-plugins",
+	runner: "Isoplan's runner",
+	runnerLog: "runner.log",
+	installRunner: "run the plugin's install script",
+	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+	handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+	receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+	receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+	receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+	ownNewSession: "a new Claude Code session of this same person's",
+	askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+	editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+};
+//#endregion
+//#region src/ask/ask.ts
+/** What the agent is told when the office server won't let this session in (pairing, #23), in its own words for where the link to pair is. */
+const refusedIn = (words) => ({
+	"not-paired": words.askNotPaired,
+	"pairing-ended": words.askPairingEnded,
+	"forged-hello": "The office server refused this session: it belongs to someone else's machine in the office, so it can't ask from here."
+});
+refusedIn(CLAUDE_CODE_WORDS);
 [
 	"Report your task to your lead, once, when you are done or can't go on. It ends your attempt at the task: you can send nothing more for it.",
 	"- outcome: succeeded only when the task is done; failed otherwise. Never hide a failure in the prose.",

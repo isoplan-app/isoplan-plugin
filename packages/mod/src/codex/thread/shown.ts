@@ -1,0 +1,101 @@
+// What Isoplan has to show in a session's footer: the one state that the footer draws (footer/) and
+// everyone else fills in. Who fills in what is said at each part, and nobody changes another's.
+//
+// It is only what this process was last told, so it can be lost: Isoplan's app says it all again to a
+// server that has just started. Nothing here waits for anything, so a read of the footer never does.
+
+import type { RejectedHandover, WaitingHandover } from "../../band/handover-rows.js";
+import type { MenuScreen } from "../../band/menu-screen.js";
+import type { RemindLaterChoice } from "../../band/remind-later.js";
+import type { ConflictReport } from "../../hooks/conflict-notice.js";
+import type { PairLine, StatusLine } from "../../lines.js";
+
+/**
+ * How this session reaches Isoplan's app on this computer. `held-off` and `not-installed`: it isn't
+ * running and won't be started now. `too-old`: it is from before Codex sessions, so nothing of this one is
+ * sent to it. `elsewhere`: the session is open in another window, which has it.
+ */
+export type AppLink = "connecting" | "up" | "down" | "held-off" | "not-installed" | "too-old" | "too-old-in-claude-code" | "elsewhere";
+
+/**
+ * Whether the person has let Isoplan's hooks run, which Codex asks as it opens: until they have, nothing
+ * typed reaches Isoplan. `partly-approved`: they let some of them, so Isoplan hears a part of the session.
+ * `turned-off`: they let them, and turned one off in Codex's /hooks since.
+ */
+export type HooksState = "unknown" | "missing" | "not-approved" | "partly-approved" | "turned-off" | "approved";
+
+/** A menu shown as a numbered list, where Codex can't show one worked with arrows. */
+export interface ShownList {
+  screen: MenuScreen;
+  /** Which page is shown, from 0 and counting on: `0` turns it, and past the last it is the first again. */
+  page: number;
+  /** The change that waits to be confirmed by typing a code only the person can see: what it asks, and the code. */
+  confirm: { question: string; code: string } | null;
+}
+
+export interface Shown {
+  // From Isoplan's app, by runner-link/lines.ts.
+  app: AppLink;
+  /** The app is there and doesn't answer (runner-link/app-silence.ts), whatever `app` last was. */
+  isAppSilent: boolean;
+  /** Whether this computer is connected to an office at all; null until that is known. */
+  isConnected: boolean | null;
+  /** Each office's last word on this session, by its server, and its link to pair this computer where it waits for that. */
+  offices: Map<string, StatusLine>;
+  pairings: Map<string, PairLine>;
+  /** The handovers waiting for this person, by office; null until Isoplan's app has said. */
+  waiting: Map<string, WaitingHandover[]> | null;
+  /** One goes with the person's next prompt after the footer has shown it (`isSeen`): it is told to one session, once. */
+  rejected: (RejectedHandover & { isSeen?: true })[];
+  remindChoices: RemindLaterChoice[];
+  /** This is the first session of this computer's that an office shows: what to try next is said in it, until its person tries it (prompt/commands.ts). */
+  isFirst: boolean;
+  /** A newer version of the plugin is here than this session runs. */
+  hasNewerPlugin: boolean;
+
+  // From install/ and footer/hooks-approval.ts.
+  /** Set when this Codex is too old for Isoplan: its version. */
+  codexTooOld: string | null;
+  hooks: HooksState;
+
+  // From menus/.
+  list: ShownList | null;
+
+  // From menus/, take/ and tools/: what is being done now ("Taking Sam's handover…"), and one line on
+  // how the last thing went, until the person's next prompt.
+  doing: string | null;
+  said: string | null;
+
+  // From tools/.
+  /** The last conflict its agent settled, until the person's next prompt. */
+  conflict: ConflictReport | null;
+}
+
+export const nothingShown = (): Shown => ({
+  app: "connecting",
+  isAppSilent: false,
+  isConnected: null,
+  offices: new Map(),
+  pairings: new Map(),
+  waiting: null,
+  rejected: [],
+  remindChoices: [],
+  isFirst: false,
+  hasNewerPlugin: false,
+  codexTooOld: null,
+  hooks: "unknown",
+  list: null,
+  doing: null,
+  said: null,
+  conflict: null,
+});
+
+/** The person has sent a prompt: what was there to be read under it has been. */
+export function personHasRead(shown: Shown): void {
+  shown.said = null;
+  shown.conflict = null;
+  shown.rejected = shown.rejected.filter((r) => !r.isSeen);
+}
+
+/** The handovers waiting, every office's together. */
+export const waitingHandovers = (shown: Pick<Shown, "waiting">): WaitingHandover[] => [...(shown.waiting?.values() ?? [])].flat();

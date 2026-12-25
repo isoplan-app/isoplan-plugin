@@ -1,0 +1,99 @@
+// `agent_event`: the tool each of Codex's hooks calls (hook-entries.ts), and through which all that
+// happens in a session reaches Isoplan. A prompt of the person's is offered to Isoplan's own steps first
+// (prompt/chain.ts); what goes on to the model, and everything else, is told to Isoplan's app.
+//
+// - It is the person's own prompt only when it was typed in the session's own thread. A prompt in a
+//   subagent's thread is its lead's model talking to it, and goes straight on.
+// - It never fails: Codex would show the person a failed hook, for each thing the agent does.
+// - A stopped call gets no answer (mcp/server.ts), but a prompt that had already reached the model is told
+//   to the app all the same.
+
+import type { AgentEvent } from "../../data-layer/agent-events/event.js";
+import type { AgentAnswer } from "../../pipe/pipe.js";
+import type { Tool, ToolCall } from "../mcp/tools.js";
+import { runSteps } from "../prompt/chain.js";
+import type { PromptStep, Used } from "../prompt/step.js";
+import { typedBy } from "../prompt/typed-by.js";
+import { personHasRead } from "../thread/shown.js";
+import { isFresh, type Thread, type Threads } from "../thread/thread.js";
+import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
+import { HOOK_TOOL } from "./hook-entries.js";
+import { readEvent } from "./read-event.js";
+import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
+
+export interface AgentEventToolOptions {
+  threads: Threads;
+  steps: readonly PromptStep[];
+  /** A hook of the thread's came, with the session it is of and, on some, the session's folder: its link is made if it has none (runner-link/link.ts). */
+  seen(thread: Thread): void;
+  /** The person typed a prompt in a session that Codex reads no footer of Isoplan's in (window/window-open.ts). */
+  typedIn?(thread: Thread): void;
+  tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
+  log(text: string): void;
+  now?: () => number;
+}
+
+/** The events whose `cwd` is the session's folder; a tool call's is the folder it runs in. */
+const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]);
+/** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
+const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
+
+export function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+  /** Tells the app, and answers with what it says and the lines that wait for the person. */
+  async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
+    const answer = await tellApp(thread, event);
+    if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
+    return { ...answer, notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n") };
+  }
+
+  async function answer(args: Record<string, unknown>, call: ToolCall): Promise<string> {
+    const event = readEvent(args, call.thread, now());
+    if (!event) return NOTHING;
+    const thread = threads.of(event.thread);
+    thread.session = event.session;
+    const isLeads = event.thread === event.session;
+    const { cwd } = event.data;
+    if (isLeads && SAYS_FOLDER.has(event.event) && typeof cwd === "string" && cwd) thread.folder = cwd;
+    // Esc on a prompt that Isoplan has, in a session nothing was asked of yet: the app would take it for the end of a turn, and none began.
+    if (event.event === "Interrupt" && isLeads && isFresh(thread)) return NOTHING;
+    seen(thread);
+    if (event.event !== "UserPromptSubmit" || !isLeads) {
+      if (isLeads) turnSeen(thread, event);
+      return hookAnswer(event.event, await tell(thread, event));
+    }
+
+    thread.promptAt = event.at;
+    personHasRead(thread.shown);
+    const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
+    let by: ReturnType<typeof typedBy> | null = null;
+    const typed = () => (by ??= typedBy(transcript, turn));
+    if (typedIn && thread.readAt === null) void typed().then((who) => who === "person" && typedIn(thread));
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed }, log);
+    if (used?.to === "person") {
+      const end = endOfTurn(thread, event);
+      if (!end) return usedUp(used.say);
+      await tell(thread, end);
+      return usedUp(`${used.say}\n${AGENT_STOPPED_TEXT}`);
+    }
+    thread.isPrompted = true;
+    turnSeen(thread, event);
+    // Shown with the prompt, before what the app says.
+    if (used?.to === "on") thread.toSay.push(used.say);
+    if (used?.to === "model") return hookAnswer(event.event, { context: used.context, ...(used.say && { notice: used.say }) });
+    return hookAnswer(event.event, await tell(thread, event));
+  }
+  return {
+    name: HOOK_TOOL,
+    title: "Isoplan",
+    description: "Called by Codex's own hooks, never by you.",
+    inputSchema: { type: "object", additionalProperties: true },
+    isCodexsOwn: true,
+    isReadOnly: true,
+    run: async (args, call) => ({
+      text: await answer(args, call).catch((err: unknown) => {
+        log(`a hook failed: ${String((err as Error)?.stack ?? err)}`);
+        return NOTHING;
+      }),
+    }),
+  };
+}

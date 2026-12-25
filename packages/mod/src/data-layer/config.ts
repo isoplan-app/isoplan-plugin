@@ -34,6 +34,16 @@ export interface Config {
   gitCacheSeconds: number;
   /** A session folder git can't place is a workspace when it holds between one and this many repos directly. */
   workspaceRepos: number;
+  /** How long what is known of a session that a coding agent's hooks tell of is kept after it was last heard of (agent-events/saved-state.ts). */
+  agentSessionKeepDays: number;
+  /** Such a session has ended once its agent's connection to the runner has been gone for this long. */
+  agentGoneSeconds: number;
+  /** It has ended too once its footer, which its agent draws about once a second while the session is open, hasn't been for this long. */
+  footerQuietSeconds: number;
+  /** An agent of it whose model call failed has ended its turn once nothing has followed for this long (agent-events/turns.ts). Codex makes the call again within seconds, unless it has no network or its server asks for a longer wait. */
+  failedCallSeconds: number;
+  /** The session is open on a screen now when its footer was drawn, or its agent did something, within this long. */
+  footerFreshSeconds: number;
   /** How often the list of repos the office takes is checked again (approved.ts). */
   approvedRefreshMinutes: number;
   /** A copy of that list not confirmed by the server for this long approves nothing. */
@@ -60,6 +70,29 @@ export interface Config {
   remindLaterTomorrowHour: number;
   /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
   handoverAskableDays: number;
+  /** How long a hook of Codex's is held for Isoplan's app to answer it; Codex itself gives most of them 10 s. */
+  codexHookAnswerSeconds: number;
+  /** How often Isoplan's app is told that a Codex session is still on a screen: more often than `footerFreshSeconds`. */
+  codexFooterTellSeconds: number;
+  /**
+   * The room Isoplan's part of Codex's footer keeps to, for all but what the person must see whole: Codex
+   * gives a footer four rows at most and says nothing of the window's size, so this is for the narrowest
+   * one it should read on, and leaves the last row to Codex's own items.
+   */
+  codexFooterRows: number;
+  codexFooterColumns: number;
+  /** How long Codex may take to say whether the person let Isoplan's hooks run, and how soon it is asked again when it couldn't. */
+  codexHooksCheckSeconds: number;
+  /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
+  codexToolAnswerMaxBytes: number;
+  /** The longest a menu of Isoplan's in Codex waits for an office or for Isoplan's app: to read the settings, and for a change. */
+  codexMenuWaitSeconds: number;
+  /** How long the code that confirms a settings change can be typed, where Codex shows Isoplan's menus as numbered lists. */
+  codexConfirmCodeSeconds: number;
+  /** How long a Codex session's first prompt is held, for a person with a footer of their own, until it is known whether a handover waits. */
+  codexFirstPromptWaitSeconds: number;
+  /** While one waits, how often Codex is asked whether such a person has opened a session that could take it. */
+  codexPopupLookSeconds: number;
 }
 
 export interface ConfigIo {

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawn } from "node:child_process";
-import { createWriteStream, statSync } from "node:fs";
+import fs$1, { createWriteStream, statSync } from "node:fs";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -5746,12 +5746,21 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -7906,7 +7915,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -9594,6 +9603,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9601,7 +9616,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11033,52 +11049,32 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
-//#region src/connect/dialog.ts
-const exec = (file, args, env) => new Promise((resolve) => {
-	let stdout = "";
-	const child = spawn(file, args, {
-		windowsHide: true,
-		stdio: [
-			"ignore",
-			"pipe",
-			"ignore"
-		],
-		env: env ? {
-			...process.env,
-			...env
-		} : process.env
-	});
-	child.stdout.on("data", (chunk) => stdout += String(chunk));
-	child.on("error", () => resolve({
-		code: null,
-		stdout
-	}));
-	child.on("close", (code) => resolve({
-		code,
-		stdout
-	}));
-});
-[
-	"$ErrorActionPreference = 'Stop'",
-	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
-	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
-	"[System.Windows.Forms.Application]::EnableVisualStyles()",
-	"$f = New-Object System.Windows.Forms.Form",
-	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
-	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
-	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
-	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
-	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
-	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
-	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
-	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
-	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
-	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
-	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
-	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
-	"$r = $f.ShowDialog(); $timer.Stop()",
-	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
-].join("\n");
+//#region src/runner/claude-binary.ts
+const claudeBinaryPath = (claudeDir) => path.join(claudeDir, "isoplan", "claude-binary.json");
+const isFile = (p) => fs.stat(p).then((s) => s.isFile(), () => false);
+/**
+* The `claude` binary's path: PATH first, then where Claude Code's installers put it. On Windows
+* an npm install leaves only a claude.cmd shim, which can't be run without a shell, so its cli.js
+* is used instead (run with node). Null when none is found.
+*/
+async function findClaude(env, platform, home, exists = isFile) {
+	const windows = platform === "win32";
+	const join = windows ? path.win32.join : path.posix.join;
+	const dirs = (Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "").split(windows ? ";" : ":").filter(Boolean);
+	const candidates = windows ? [...dirs.map((d) => join(d, "claude.exe")), join(home, ".local", "bin", "claude.exe")] : [
+		...dirs.map((d) => join(d, "claude")),
+		join(home, ".local", "bin", "claude"),
+		join(home, ".claude", "local", "claude"),
+		"/opt/homebrew/bin/claude",
+		"/usr/local/bin/claude"
+	];
+	for (const candidate of candidates) if (await exists(candidate)) return candidate;
+	if (windows) for (const d of dirs) {
+		const cli = join(d, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+		if (await exists(join(d, "claude.cmd")) && await exists(cli)) return cli;
+	}
+	return null;
+}
 //#endregion
 //#region src/wake/lock.ts
 async function readText(file) {
@@ -11160,7 +11156,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs.readFile(aside, "utf8").catch(() => null);
@@ -11177,7 +11173,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY = [
+const BUSY$1 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -11201,7 +11197,7 @@ async function removeStale(file, seen) {
 		const now = await readText(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY.includes(err.code ?? "")) throw err;
+		if (!BUSY$1.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs.rm(take, { force: true });
 	}
@@ -11228,8 +11224,44 @@ function alive(pid) {
 	}
 }
 //#endregion
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
+		};
+	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
 //#region src/wake/wake.ts
+const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
 const wakeRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.json");
+/** What wake.json says, each part null or false when it doesn't, or can't be read. */
+const readWakeRecord = async (claudeDir) => wakeRecordIn(await readRecordFile(wakeRecordPath(claudeDir)));
+/** The same of a wake.json that has been read, for a caller that has to tell one that says nothing from one that can't be read. */
+function wakeRecordIn(file) {
+	const { dataLayer, runner, disabled } = file.kind === "read" ? file.record : {};
+	const text = (value) => typeof value === "string" ? value : null;
+	return {
+		dataLayer: text(dataLayer),
+		runner: text(runner),
+		disabled: disabled === true
+	};
+}
 //#endregion
 //#region src/runner/environment.ts
 const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
@@ -11430,6 +11462,765 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 	return true;
 }
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs$1.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
+//#region src/install/whole-file.ts
+/** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
+async function readSettings(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return {};
+		throw err;
+	}
+	let value;
+	try {
+		value = JSON.parse(text.replace(/^\uFEFF/, ""));
+	} catch {
+		throw new Error(`${file} isn't valid JSON; left it alone`);
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
+	return value;
+}
+/** Writes a JSON file whole, as two-space JSON. */
+const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
+/** Writes `text` unless the file holds it already; true when it wrote. */
+async function writeIfChanged(file, text) {
+	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
+	await writeWhole(file, text);
+	return true;
+}
+const targetOf = (file) => fs.realpath(file).catch(() => file);
+/**
+* Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
+* so the link stays and the file it points at is replaced; the file's mode is kept.
+*/
+async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+	const target = await targetOf(file);
+	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.isoplan-${process.pid}`;
+	try {
+		await fs.writeFile(temp, text, mode === void 0 ? {} : { mode: mode & 511 });
+		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
+		await moveOver(temp, target, before);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const PASSING = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+async function moveOver(temp, target, before) {
+	for (let tries = 1;; tries++) {
+		await before?.();
+		try {
+			return await fs.rename(temp, target);
+		} catch (err) {
+			if (tries >= TRIES || !PASSING.includes(err.code ?? "")) throw err;
+			await new Promise((r) => setTimeout(r, 50 * tries));
+		}
+	}
+}
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+/** Each CODEX_HOME there as an agent's entry has it. */
+const codexHomesIn = async (claudeDir) => Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin, otherDrive }]) => ({
+	home,
+	plugin,
+	...otherDrive && { otherDrive }
+}));
+//#endregion
+//#region src/install/state.ts
+/** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
+const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
+/** The folders $CLAUDE_CODE_PLUGIN_DIRS names. */
+const pluginDirsOf = (env) => (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path.delimiter).filter(Boolean);
+/** The system folder Claude Code reads managed-settings.json from. */
+function managedDir(platform) {
+	if (platform === "win32") return "C:\\Program Files\\ClaudeCode";
+	if (platform === "darwin") return "/Library/Application Support/ClaudeCode";
+	return "/etc/claude-code";
+}
+/** A path as compared: resolved, with forward slashes, and on Windows and macOS without regard to case. */
+function normalPath(p, platform = process.platform) {
+	const resolved = path.resolve(p).replace(/\\/g, "/");
+	return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+}
+function cacheParts(cache, file) {
+	const relative = path.relative(cache, path.resolve(file));
+	if (path.isAbsolute(relative)) return null;
+	const parts = relative.split(path.sep);
+	return parts.length >= 4 && parts[0] !== ".." ? parts : null;
+}
+async function realCacheParts(plugins, file) {
+	const cache = await fs.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
+	return {
+		cache,
+		parts: cacheParts(cache, await fs.realpath(file).catch(() => file))
+	};
+}
+const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
+const KEY_FILES = [
+	["dist", "data-layer.js"],
+	["dist", "wake.js"],
+	["dist", "hooks.js"],
+	[".claude-plugin", "plugin.json"]
+];
+/**
+* The data layer of the newest copy of its plugin Claude Code records for a session in `project`
+* (`appliesTo`, as `pluginState` counts installs): by version when every one is x.y.z, else by
+* which was updated last (`newestFirst`), counting only a folder that holds KEY_FILES and whose
+* plugin.json names the recorded version (a plugin.json naming none counts, its version came from
+* elsewhere). `dataLayer` itself when that copy is its own folder, when it is outside the cache, or
+* when no record reads. A data layer this doesn't return is outdated: an update put another version
+* on disk, which the session loads at its next start or /reload-plugins.
+*/
+async function newestDataLayer(plugins, dataLayer, project) {
+	const { cache, parts } = await realCacheParts(plugins, dataLayer);
+	if (!parts) return dataLayer;
+	const id = `${parts[1]}@${parts[0]}`;
+	const root = await realPath(path.join(cache, ...parts.slice(0, 3)));
+	const recorded = newestFirst((await installs(plugins) ?? []).filter((i) => i.id === id && i.installPath && appliesTo(i, project)));
+	for (const install of recorded) {
+		if (await realPath(install.installPath) === root) return dataLayer;
+		if (await isComplete(install)) return path.join(install.installPath, ...parts.slice(3));
+	}
+	return dataLayer;
+}
+/**
+* Installs newest first, in one order for the whole list: by semantic version when every install's
+* version is one (a pre-release below its release), else by `lastUpdated`, latest first.
+*/
+function newestFirst(list) {
+	const versions = list.map((i) => semver(i.version));
+	if (!versions.every(Boolean)) return [...list].sort((a, b) => (b.lastUpdated ?? "").localeCompare(a.lastUpdated ?? ""));
+	return list.map((install, k) => ({
+		install,
+		v: versions[k]
+	})).sort((a, b) => compareSemver(b.v, a.v)).map((x) => x.install);
+}
+const semver = (version) => {
+	const m = version ? /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version) : null;
+	return m ? {
+		core: [
+			Number(m[1]),
+			Number(m[2]),
+			Number(m[3])
+		],
+		pre: m[4] ? m[4].split(".") : null
+	} : null;
+};
+function compareSemver(a, b) {
+	for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+	if (!a.pre || !b.pre) return (a.pre ? -1 : 0) - (b.pre ? -1 : 0);
+	for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+		const [x, y] = [a.pre[i], b.pre[i]];
+		if (x === y) continue;
+		const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+		if (nx && ny) return Number(x) - Number(y);
+		if (nx !== ny) return nx ? -1 : 1;
+		return x < y ? -1 : 1;
+	}
+	return a.pre.length - b.pre.length;
+}
+/** Two versions of the plugin in semantic version order: below, equal to or above 0, as sort takes it. 0 too when either is missing or isn't x.y.z, so neither counts as newer. */
+function compareVersions(a, b) {
+	const [x, y] = [semver(a), semver(b)];
+	return x && y ? compareSemver(x, y) : 0;
+}
+async function isComplete(install) {
+	for (const file of KEY_FILES) if (!await fs.stat(path.join(install.installPath, ...file)).then((s) => s.isFile(), () => false)) return false;
+	const manifest = await readJson(path.join(install.installPath, ".claude-plugin", "plugin.json"));
+	return !!manifest && (typeof manifest.version !== "string" || manifest.version === install.version);
+}
+const realPath = async (p) => normalPath(await fs.realpath(p).catch(() => p));
+const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
+/** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
+async function installs(plugins) {
+	const record = await readJson(path.join(plugins, "installed_plugins.json"));
+	const list = record?.plugins;
+	if (record?.version !== 2 || !isObject(list) || !Object.values(list).every(Array.isArray)) return null;
+	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
+		const e = isObject(entry) ? entry : {};
+		const text = (key) => typeof e[key] === "string" ? e[key] : null;
+		return {
+			id,
+			scope: text("scope"),
+			projectPath: text("projectPath"),
+			installPath: text("installPath"),
+			version: text("version"),
+			lastUpdated: text("lastUpdated")
+		};
+	}));
+}
+/** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
+async function enabledIn(file, id) {
+	const value = (await readJson(file))?.enabledPlugins;
+	return isObject(value) && typeof value[id] === "boolean" ? value[id] : null;
+}
+/**
+* What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
+* folder) the project's settings and installs count too; without, only the machine's: the
+* managed files, the user's settings, and every install.
+*/
+async function pluginState(place, dataLayer, project) {
+	const { parts } = await realCacheParts(place.plugins, dataLayer);
+	if (!parts) return "enabled";
+	const id = `${parts[1]}@${parts[0]}`;
+	const name = nameOf(id);
+	const all = await installs(place.plugins);
+	let ids = [id];
+	if (all) {
+		const mine = all.filter((i) => nameOf(i.id) === name);
+		if (!mine.length) return await isInPluginDirs(place.pluginDirs ?? [], name) ? "enabled" : "uninstalled";
+		const here = mine.filter((i) => appliesTo(i, project));
+		if (!here.length) return "disabled";
+		ids = [...new Set(here.map((i) => i.id))];
+	}
+	return (await Promise.all(ids.map((one) => enabledFor(place, one, project)))).includes(true) ? "enabled" : "disabled";
+}
+async function enabledFor(place, id, project) {
+	const managed = await Promise.all((await managedFiles(place.managed)).map((file) => enabledIn(file, id)));
+	if (managed.includes(false)) return false;
+	if (managed.includes(true)) return true;
+	for (const file of await ownFiles(place, project)) {
+		const enabled = await enabledIn(file, id);
+		if (enabled !== null) return enabled;
+	}
+	return true;
+}
+async function isInPluginDirs(dirs, name) {
+	for (const dir of dirs) if ((await readJson(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
+	return false;
+}
+async function managedFiles(managed) {
+	const dropIns = await fs.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
+	return [path.join(managed, "managed-settings.json"), ...dropIns];
+}
+async function ownFiles({ claudeDir }, project) {
+	const files = [];
+	if (project) {
+		const root = await gitRoot(project);
+		if (root && normalPath(root) !== normalPath(project)) files.push(path.join(root, ".claude", "settings.local.json"));
+		files.push(path.join(project, ".claude", "settings.local.json"), path.join(project, ".claude", "settings.json"));
+	}
+	files.push(path.join(claudeDir, "settings.json"));
+	return files;
+}
+async function gitRoot(dir) {
+	for (let at = path.resolve(dir);; at = path.dirname(at)) {
+		if (await fs.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
+		if (path.dirname(at) === at) return null;
+	}
+}
+const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+async function readJson(file) {
+	try {
+		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+		return isObject(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/install/claude-wake-hooks.ts
+const WAKE_EVENTS = ["UserPromptSubmit", "Stop"];
+const TIMEOUT_SECONDS = 10;
+/**
+* The hook's command. Shell form, quoted, with forward slashes, so Git Bash, PowerShell and sh all
+* read the path the same way.
+*/
+const wakeCommand = (script) => `node "${script.replace(/\\/g, "/")}"`;
+/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
+function nodeScriptOf(command) {
+	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
+	return m ? m[1] ?? m[2] ?? m[3] : null;
+}
+const isWakeFor = (claudeDir) => {
+	const script = normalPath(wakeScriptPath(claudeDir));
+	return (hook) => {
+		const command = hook?.command;
+		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
+		return runs !== null && normalPath(runs) === script;
+	};
+};
+/** Throws when settings.json can't be merged into, for an install to know before it writes anything. */
+const checkWakeHooks = async (place) => void await withWakeHooks(place);
+/**
+* Adds the hooks, or updates them, and says what it changed. settings.json is read again here, just
+* before it is written: an install may have waited for another one since it checked, and what
+* another program saved there meanwhile is kept.
+*/
+async function putInWakeHooks(place) {
+	const { current, done } = await withWakeHooks(place);
+	if (done.length) await writeSettings(place.settings, current);
+	return done;
+}
+async function withWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings);
+	const hooks = current.hooks ??= {};
+	if (typeof hooks !== "object" || Array.isArray(hooks)) throw new Error(`${settings}: "hooks" isn't an object; left it alone`);
+	const want = {
+		type: "command",
+		command: wakeCommand(wakeScriptPath(claudeDir)),
+		timeout: TIMEOUT_SECONDS
+	};
+	const done = [];
+	for (const event of WAKE_EVENTS) {
+		const groups = hooks[event] ??= [];
+		if (!Array.isArray(groups)) throw new Error(`${settings}: hooks.${event} isn't a list; left it alone`);
+		let found = false;
+		let changed = false;
+		const kept = groups.filter((group) => {
+			const list = group?.hooks;
+			if (!Array.isArray(list) || !list.some(isWake)) return true;
+			group.hooks = list.flatMap((hook) => {
+				if (!isWake(hook)) return [hook];
+				if (found) {
+					changed = true;
+					return [];
+				}
+				found = true;
+				if (JSON.stringify(hook) !== JSON.stringify(want)) changed = true;
+				return [want];
+			});
+			return group.hooks.length > 0;
+		});
+		if (!found) kept.push({ hooks: [want] });
+		hooks[event] = kept;
+		if (!found) done.push(`added the wake hook to ${settings} on ${event}`);
+		else if (changed) done.push(`updated the wake hook in ${settings} on ${event}`);
+	}
+	return {
+		current,
+		done
+	};
+}
+/** Whether settings.json has a wake hook of this config folder's; null when it can't be read. */
+async function hasWakeHooks({ claudeDir, settings }) {
+	const isWake = isWakeFor(claudeDir);
+	const current = await readSettings(settings).catch(() => null);
+	if (!current) return null;
+	const { hooks } = current;
+	return !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+}
+//#endregion
+//#region src/install/toml-text.ts
+const BLANK = /(?:\s|#[^\n]*)*/y;
+const NAME = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
+const LONG_STRING = /"""(?:[^\\]|\\[^])*?"{3,5}(?!")|'''[^]*?'{3,5}(?!')/y;
+const STRING = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y;
+const DATE_AND_TIME = /\d{4}-\d\d-\d\d \d\d:[\d:.Z+-]+/y;
+const WORD = /[^\s,\]}#"'{[=]+/y;
+const REST_OF_LINE = /[ \t]*(?:#[^\n]*)?(?=\r?\n|$)/y;
+const ESCAPES = {
+	b: "\b",
+	t: "	",
+	n: "\n",
+	f: "\f",
+	r: "\r",
+	e: "\x1B",
+	"\"": "\"",
+	"\\": "\\"
+};
+const unescape = (text) => text.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|(.))/g, (as, u, U, x, c) => c === void 0 ? String.fromCodePoint(parseInt(u ?? U ?? x, 16)) : ESCAPES[c] ?? as);
+const unquote = (text) => text.startsWith("\"") ? unescape(text.slice(1, -1)) : text.startsWith("'") ? text.slice(1, -1) : text;
+/** The file's tables in their order, first what is above all of them. Throws where the text can't be read as TOML. */
+function readToml(text) {
+	let at = 0;
+	const eat = (pattern) => {
+		pattern.lastIndex = at;
+		const match = pattern.exec(text);
+		if (match) at = pattern.lastIndex;
+		return match && match[0];
+	};
+	const need = (pattern) => {
+		const taken = eat(pattern);
+		if (taken === null) throw new Error(`not TOML at ${at}`);
+		return taken;
+	};
+	const name = () => {
+		const parts = [];
+		do
+			parts.push(unquote(need(NAME).trim()));
+		while (eat(/\./y));
+		return parts;
+	};
+	const key = () => {
+		const start = at;
+		const parts = name();
+		need(/=[ \t]*/y);
+		return {
+			name: parts,
+			start,
+			value: value()
+		};
+	};
+	const value = () => {
+		const start = at;
+		if (eat(LONG_STRING) !== null) return {
+			start,
+			end: at
+		};
+		const string = eat(STRING);
+		if (string !== null) return {
+			start,
+			end: at,
+			text: unquote(string)
+		};
+		if (eat(/\{/y)) {
+			const keys = [];
+			while (eat(BLANK), !eat(/\}/y)) {
+				keys.push(key());
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\})/y);
+			}
+			return {
+				start,
+				end: at,
+				keys
+			};
+		}
+		if (eat(/\[/y)) {
+			while (eat(BLANK), !eat(/\]/y)) {
+				value();
+				eat(BLANK);
+				if (!eat(/,/y)) need(/(?=\])/y);
+			}
+			return {
+				start,
+				end: at
+			};
+		}
+		const word = eat(DATE_AND_TIME) ?? need(WORD);
+		return {
+			start,
+			end: at,
+			.../^(?:true|false)$/.test(word) && { isTrue: word === "true" }
+		};
+	};
+	eat(/\uFEFF/y);
+	let table = {
+		name: [],
+		isListed: false,
+		start: at,
+		end: at,
+		keys: []
+	};
+	const tables = [table];
+	while (eat(BLANK), at < text.length) {
+		const start = at;
+		if (eat(/\[/y)) {
+			const isListed = eat(/\[/y) !== null;
+			const parts = name();
+			need(isListed ? /\]\]/y : /\]/y);
+			tables.push(table = {
+				name: parts,
+				isListed,
+				start,
+				end: at,
+				keys: []
+			});
+		} else {
+			table.keys.push(key());
+			table.end = at;
+		}
+		need(REST_OF_LINE);
+	}
+	return tables;
+}
+/** Every setting, an inline table before what is in it. What is in a list of tables has no name of its own, and is left out. */
+function settingsIn(tables) {
+	const settings = [];
+	const add = (table, at, keys, within) => {
+		for (const key of keys) {
+			const name = [...at, ...key.name];
+			settings.push({
+				name,
+				key,
+				table,
+				within
+			});
+			if (key.value.keys) add(table, name, key.value.keys, [...within, key]);
+		}
+	};
+	const listed = tables.filter((t) => t.isListed).map((t) => t.name);
+	for (const table of tables) if (!listed.some((name) => isUnder(table.name, name))) add(table, table.name, table.keys, []);
+	return settings;
+}
+/** Whether `name` is `of` or something in it. */
+const isUnder = (name, of) => of.every((part, i) => name[i] === part);
+//#endregion
+//#region src/install/toml-flag.ts
+/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
+function tomlFlag(text, wanted) {
+	try {
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/install/codex-plugin-switch.ts
+/** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
+async function isOffInCodex(home, plugin) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(plugin) ?? [];
+	if (!marketplace) return false;
+	const text = await fs.readFile(path.join(home, "config.toml"), "utf8").catch(() => "");
+	return [[
+		"plugins",
+		`${name}@${marketplace}`,
+		"enabled"
+	], ["features", "plugins"]].some((flag) => tomlFlag(text, flag) === false);
+}
+//#endregion
+//#region src/install/folder-gone.ts
+/** True when it is there; false when it isn't, and null when that can't be told. */
+const isThere = (at) => fs.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+/** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
+async function isOnOtherDrive(own, folder) {
+	const [a, b] = await Promise.all([own, folder].map((at) => fs.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
+	return a === null || a !== b;
+}
+/** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
+async function isBehindDeadLink(folder) {
+	for (let at = path.resolve(folder);; at = path.dirname(at)) {
+		if (await fs.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (path.dirname(at) === at) return false;
+	}
+}
+//#endregion
+//#region src/install/uninstall-lock.ts
+/** The uninstall's lock, which also holds off a retry once one has failed, with the `agent` whose uninstall it was. */
+const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
+/** Where an uninstall in the background says what stopped it. */
+const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
+/** The agent whose failed uninstall holds off a retry now, by a name this version may not know; null when none does. One that names none is of a version that knew Claude Code alone. */
+async function heldOffFor(claudeDir) {
+	const lock = await readLock(uninstallLockPath(claudeDir));
+	if (!lock?.until || lock.until <= Date.now()) return null;
+	return typeof lock.extra.agent === "string" ? lock.extra.agent : "claude-code";
+}
+/** How long an install waits for a running background uninstall, and for another install. */
+const INSTALL_WAIT_MS = 15e3;
+/** True once no background uninstall is running, waiting up to `waitMs`. A failed one's hold-off doesn't count: it isn't running. */
+async function waitForUninstall(claudeDir, waitMs) {
+	const file = uninstallLockPath(claudeDir);
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 250))) {
+		const pid = (await readLock(file))?.pid;
+		if (!pid || !alive(pid)) return true;
+		if (Date.now() >= until) return false;
+	}
+}
+//#endregion
+//#region src/install/install-lock.ts
+const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
+const FRESH_MS = 6e4;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const BUSY_MS = 2e3;
+const lines = /* @__PURE__ */ new Map();
+/**
+* Runs `change` holding the install's lock, waiting up to `waitMs` for another process's; throws when
+* it is still held then. Two changes of one process run one after the other, so `change` must never
+* wait for another itself.
+*/
+function underInstallLock(claudeDir, change, waitMs = INSTALL_WAIT_MS) {
+	const lock = installLockPath(claudeDir);
+	const mine = (lines.get(lock) ?? Promise.resolve()).then(() => holding(lock, change, waitMs));
+	const settled = mine.catch(() => {}).then(() => lines.get(lock) === settled && lines.delete(lock));
+	lines.set(lock, settled);
+	return mine;
+}
+async function holding(lock, change, waitMs) {
+	let busySince = null;
+	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
+		try {
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			busySince = null;
+		} catch (err) {
+			busySince ??= Date.now();
+			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+		}
+		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
+	}
+	try {
+		return await change();
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+//#endregion
+//#region src/install/agents-set-up.ts
+const agentsSetUpPath = (claudeDir) => path.join(claudeDir, "isoplan", "agents-set-up.json");
+/** `setUp` as it is recorded, with what the drives say of it now. Isoplan's own folder has to be there. */
+async function withItsDrive(claudeDir, { home, plugin }) {
+	const own = path.dirname(agentsSetUpPath(claudeDir));
+	return {
+		home,
+		plugin,
+		...(await Promise.all([home, plugin].map((at) => isOnOtherDrive(own, at)))).includes(true) && { otherDrive: true }
+	};
+}
+async function readEntries(claudeDir) {
+	const file = await readRecordFile(agentsSetUpPath(claudeDir));
+	if (isUnknown(file)) return SOURCES.flatMap((agent) => agent === "claude-code" ? [] : [[agent, null]]);
+	return Object.entries(file.kind === "read" ? file.record : {}).flatMap(([agent, value]) => {
+		if (agent === "claude-code") return [];
+		const { home, plugin, otherDrive, isUninstalled } = value ?? {};
+		return [[agent, typeof home === "string" && typeof plugin === "string" ? {
+			home,
+			plugin,
+			...otherDrive && { otherDrive },
+			...isUninstalled && { isUninstalled }
+		} : null]];
+	});
+}
+/**
+* Records `agent`, or with null takes its entry out, and the file with the last one. True when that
+* changed it. A damaged file is written anew; one that can't be read is left, and this throws. Call it
+* under the install's lock.
+*/
+async function recordAgent(claudeDir, agent, setUp) {
+	return writeEntry(claudeDir, agent, setUp && await withItsDrive(claudeDir, setUp));
+}
+async function writeEntry(claudeDir, agent, setUp) {
+	const file = agentsSetUpPath(claudeDir);
+	const was = await readRecordFile(file);
+	if (was.kind === "unreadable") throw was.err;
+	const { [agent]: before, ...others } = was.kind === "read" ? was.record : {};
+	const now = setUp ? {
+		...others,
+		[agent]: setUp
+	} : others;
+	if (Object.keys(now).length) return writeIfChanged(file, JSON.stringify(now, null, 2) + "\n");
+	await fs.rm(file, { force: true });
+	return before !== void 0 || was.kind === "damaged";
+}
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
+async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
+	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (isUninstalled) return "uninstalled";
+	const hasHome = await isThere(home);
+	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
+	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
+	if (otherDrive) return "enabled";
+	return normalPath(home) === normalPath(codexHomeOf({}, os.homedir())) ? "uninstalled" : "gone";
+}
+/**
+* What Claude Code says of the plugin, for a session in `project`; null when Isoplan isn't set up
+* there: never installed, uninstalled or opted out. A wake.json that names no data layer may have been
+* damaged, and written anew since by another agent's install, so its wake hooks are looked for before
+* that counts as none. Which copy of the plugin they were for isn't known then, so it counts as enabled.
+*/
+async function claudeCodeState(place, project) {
+	const file = await readRecordFile(wakeRecordPath(place.claudeDir));
+	const { dataLayer, disabled } = wakeRecordIn(file);
+	if (dataLayer) return pluginState(place, dataLayer, project);
+	if (disabled) return null;
+	const hasHooks = await hasWakeHooks({
+		claudeDir: place.claudeDir,
+		settings: path.join(place.claudeDir, "settings.json")
+	});
+	return hasHooks || hasHooks === null && isUnknown(file) ? "enabled" : null;
+}
+const together = (states) => [
+	"enabled",
+	"disabled",
+	"uninstalled"
+].find((state) => states.includes(state)) ?? "gone";
+/** The agent's config folders known here, but for the one its entry names: only Codex has more than one. Null when their record can't be read, so any may have the plugin. */
+async function otherHomes(claudeDir, agent, entry) {
+	if (agent !== "codex") return [];
+	if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+	return (await codexHomesIn(claudeDir)).filter(({ home }) => home !== entry.home);
+}
+async function entryState(claudeDir, agent, entry) {
+	const others = await otherHomes(claudeDir, agent, entry).catch(() => null);
+	return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
+/** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
+async function agentStates(place, project) {
+	const states = {};
+	const claudeCode = await claudeCodeState(place, project);
+	if (claudeCode) states["claude-code"] = claudeCode;
+	for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
+	return states;
+}
+//#endregion
+//#region src/connect/dialog.ts
+const exec = (file, args, env) => new Promise((resolve) => {
+	let stdout = "";
+	const child = spawn(file, args, {
+		windowsHide: true,
+		stdio: [
+			"ignore",
+			"pipe",
+			"ignore"
+		],
+		env: env ? {
+			...process.env,
+			...env
+		} : process.env
+	});
+	child.stdout.on("data", (chunk) => stdout += String(chunk));
+	child.on("error", () => resolve({
+		code: null,
+		stdout
+	}));
+	child.on("close", (code) => resolve({
+		code,
+		stdout
+	}));
+});
+[
+	"$ErrorActionPreference = 'Stop'",
+	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
+	"[System.Windows.Forms.Application]::EnableVisualStyles()",
+	"$f = New-Object System.Windows.Forms.Form",
+	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
+	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
+	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
+	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
+	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
+	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
+	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
+	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
+	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
+	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
+	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
+	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
+	"$r = $f.ShowDialog(); $timer.Stop()",
+	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
+].join("\n");
+//#endregion
 //#region src/install/app.ts
 const desktopAppLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "desktop-app.lock");
 /** Where the app goes for this person, the folder its archive holds at its top, and the program to start in it. */
@@ -11620,32 +12411,96 @@ async function stopApp(o, isAlive, now) {
 	for (const until = now() + (o.exitMs ?? 1e4); isAlive(pid) && now() < until;) await new Promise((r) => setTimeout(r, 100));
 }
 //#endregion
-//#region src/runner/claude-binary.ts
-const claudeBinaryPath = (claudeDir) => path.join(claudeDir, "isoplan", "claude-binary.json");
-const isFile = (p) => fs.stat(p).then((s) => s.isFile(), () => false);
-/**
-* The `claude` binary's path: PATH first, then where Claude Code's installers put it. On Windows
-* an npm install leaves only a claude.cmd shim, which can't be run without a shell, so its cli.js
-* is used instead (run with node). Null when none is found.
-*/
-async function findClaude(env, platform, home, exists = isFile) {
-	const windows = platform === "win32";
-	const join = windows ? path.win32.join : path.posix.join;
-	const dirs = (Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "").split(windows ? ";" : ":").filter(Boolean);
-	const candidates = windows ? [...dirs.map((d) => join(d, "claude.exe")), join(home, ".local", "bin", "claude.exe")] : [
-		...dirs.map((d) => join(d, "claude")),
-		join(home, ".local", "bin", "claude"),
-		join(home, ".claude", "local", "claude"),
-		"/opt/homebrew/bin/claude",
-		"/usr/local/bin/claude"
-	];
-	for (const candidate of candidates) if (await exists(candidate)) return candidate;
-	if (windows) for (const d of dirs) {
-		const cli = join(d, "node_modules", "@anthropic-ai", "claude-code", "cli.js");
-		if (await exists(join(d, "claude.cmd")) && await exists(cli)) return cli;
-	}
-	return null;
+//#region src/install/claude-binary-record.ts
+const kept = (binary) => `kept ${binary}, which doesn't parse: it may have been edited by hand`;
+/** Records the binary `findClaude` finds, over none or an install's own; says what it changed. A hook's PATH may not name it, so it is found now. */
+async function recordClaudeBinary(claudeDir, findClaude) {
+	const binary = claudeBinaryPath(claudeDir);
+	const kind = await binaryRecord(binary);
+	if (kind === "broken") return [kept(binary)];
+	const claude = findClaude && (kind === "none" || kind === "auto") ? await findClaude() : null;
+	return claude && await writeIfChanged(binary, JSON.stringify({
+		path: claude,
+		auto: true
+	}, null, 2) + "\n") ? [`recorded the claude binary at ${claude}`] : [];
 }
+async function binaryRecord(file) {
+	let text;
+	try {
+		text = await fs.readFile(file, "utf8");
+	} catch {
+		return "none";
+	}
+	try {
+		const record = JSON.parse(text);
+		if (record?.auto === true) return "auto";
+		return typeof record?.path === "string" && record.path !== "" ? "hand" : "broken";
+	} catch {
+		return "broken";
+	}
+}
+const WORDS = {
+	"claude-code": {
+		name: "Claude Code",
+		connectButton: "Connect Claude Code",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+		approveHooks: null,
+		connectCommand: "/isoplan:connect",
+		handoverCommand: "/isoplan:handover",
+		settingsCommand: "/isoplan:settings",
+		peopleCommand: "/isoplan:people",
+		reposCommand: "/isoplan:repos",
+		menuCommand: "/isoplan:menu",
+		takeCommand: (code) => `/isoplan:take ${code}`,
+		menuPlace: "in the Isoplan band above the prompt",
+		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+		reload: "type /reload-plugins",
+		runner: "Isoplan's runner",
+		runnerLog: "runner.log",
+		installRunner: "run the plugin's install script",
+		askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+		askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+		handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+		receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+		receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+		receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+		ownNewSession: "a new Claude Code session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+		editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+	},
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		menuCommand: "$isoplan:menu",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		runnerLog: "its log",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows your person a link to pair it, under the prompt or with their next one; once they open it and approve it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows your person a link to pair it again, under the prompt or with their next one.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows your person a link to pair it, under the prompt or with their next one. Ask them to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
 //#endregion
 //#region src/install/hidden-launch.ts
 /** wscript.exe, by its full path, so no other program of that name is found first. */
@@ -11757,9 +12612,9 @@ const macScript = (node, script) => [
 	"end open location",
 	""
 ].join("\n");
-const exists = (file) => fs.stat(file).then(() => true, () => false);
+const exists$1 = (file) => fs.stat(file).then(() => true, () => false);
 /** Whether a registration naming this node and this handler still works: both are there. */
-const works = async (paths) => !!paths && typeof paths.node === "string" && typeof paths.script === "string" && await exists(paths.node) && await exists(paths.script);
+const works = async (paths) => !!paths && typeof paths.node === "string" && typeof paths.script === "string" && await exists$1(paths.node) && await exists$1(paths.script);
 /** A desktop entry's Exec argument, quoted as the Desktop Entry spec asks, then escaped as its strings are. */
 const execArg = (value) => `"${value.replace(/(["`$\\])/g, "\\$1")}"`.replace(/\\/g, "\\\\");
 /** The Linux desktop entry. */
@@ -11936,194 +12791,6 @@ async function register$1(given) {
 		return [`registered isoplan:// links to open ${h.script}, through ${file}`];
 	}
 	return [];
-}
-//#endregion
-//#region src/install/state.ts
-/** Claude Code's plugins folder: $CLAUDE_CODE_PLUGIN_CACHE_DIR when it is set, else <claude dir>/plugins. */
-const pluginsDir = (claudeDir, env) => env.CLAUDE_CODE_PLUGIN_CACHE_DIR || path.join(claudeDir, "plugins");
-/** The folders $CLAUDE_CODE_PLUGIN_DIRS names. */
-const pluginDirsOf = (env) => (env.CLAUDE_CODE_PLUGIN_DIRS ?? "").split(path.delimiter).filter(Boolean);
-/** The system folder Claude Code reads managed-settings.json from. */
-function managedDir(platform) {
-	if (platform === "win32") return "C:\\Program Files\\ClaudeCode";
-	if (platform === "darwin") return "/Library/Application Support/ClaudeCode";
-	return "/etc/claude-code";
-}
-/** A path as compared: resolved, with forward slashes, and on Windows and macOS without regard to case. */
-function normalPath(p, platform = process.platform) {
-	const resolved = path.resolve(p).replace(/\\/g, "/");
-	return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
-}
-function cacheParts(cache, file) {
-	const relative = path.relative(cache, path.resolve(file));
-	if (path.isAbsolute(relative)) return null;
-	const parts = relative.split(path.sep);
-	return parts.length >= 4 && parts[0] !== ".." ? parts : null;
-}
-async function realCacheParts(plugins, file) {
-	const cache = await fs.realpath(path.join(plugins, "cache")).catch(() => path.join(plugins, "cache"));
-	return {
-		cache,
-		parts: cacheParts(cache, await fs.realpath(file).catch(() => file))
-	};
-}
-const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
-const KEY_FILES = [
-	["dist", "data-layer.js"],
-	["dist", "wake.js"],
-	["dist", "hooks.js"],
-	[".claude-plugin", "plugin.json"]
-];
-/**
-* The data layer of the newest copy of its plugin Claude Code records for a session in `project`
-* (`appliesTo`, as `pluginState` counts installs): by version when every one is x.y.z, else by
-* which was updated last (`newestFirst`), counting only a folder that holds KEY_FILES and whose
-* plugin.json names the recorded version (a plugin.json naming none counts, its version came from
-* elsewhere). `dataLayer` itself when that copy is its own folder, when it is outside the cache, or
-* when no record reads. A data layer this doesn't return is outdated: an update put another version
-* on disk, which the session loads at its next start or /reload-plugins.
-*/
-async function newestDataLayer(plugins, dataLayer, project) {
-	const { cache, parts } = await realCacheParts(plugins, dataLayer);
-	if (!parts) return dataLayer;
-	const id = `${parts[1]}@${parts[0]}`;
-	const root = await realPath(path.join(cache, ...parts.slice(0, 3)));
-	const recorded = newestFirst((await installs(plugins) ?? []).filter((i) => i.id === id && i.installPath && appliesTo(i, project)));
-	for (const install of recorded) {
-		if (await realPath(install.installPath) === root) return dataLayer;
-		if (await isComplete(install)) return path.join(install.installPath, ...parts.slice(3));
-	}
-	return dataLayer;
-}
-/**
-* Installs newest first, in one order for the whole list: by semantic version when every install's
-* version is one (a pre-release below its release), else by `lastUpdated`, latest first.
-*/
-function newestFirst(list) {
-	const versions = list.map((i) => semver(i.version));
-	if (!versions.every(Boolean)) return [...list].sort((a, b) => (b.lastUpdated ?? "").localeCompare(a.lastUpdated ?? ""));
-	return list.map((install, k) => ({
-		install,
-		v: versions[k]
-	})).sort((a, b) => compareSemver(b.v, a.v)).map((x) => x.install);
-}
-const semver = (version) => {
-	const m = version ? /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(version) : null;
-	return m ? {
-		core: [
-			Number(m[1]),
-			Number(m[2]),
-			Number(m[3])
-		],
-		pre: m[4] ? m[4].split(".") : null
-	} : null;
-};
-function compareSemver(a, b) {
-	for (let i = 0; i < 3; i++) if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
-	if (!a.pre || !b.pre) return (a.pre ? -1 : 0) - (b.pre ? -1 : 0);
-	for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
-		const [x, y] = [a.pre[i], b.pre[i]];
-		if (x === y) continue;
-		const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
-		if (nx && ny) return Number(x) - Number(y);
-		if (nx !== ny) return nx ? -1 : 1;
-		return x < y ? -1 : 1;
-	}
-	return a.pre.length - b.pre.length;
-}
-async function isComplete(install) {
-	for (const file of KEY_FILES) if (!await fs.stat(path.join(install.installPath, ...file)).then((s) => s.isFile(), () => false)) return false;
-	const manifest = await readJson(path.join(install.installPath, ".claude-plugin", "plugin.json"));
-	return !!manifest && (typeof manifest.version !== "string" || manifest.version === install.version);
-}
-const realPath = async (p) => normalPath(await fs.realpath(p).catch(() => p));
-const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
-/** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
-async function installs(plugins) {
-	const record = await readJson(path.join(plugins, "installed_plugins.json"));
-	const list = record?.plugins;
-	if (record?.version !== 2 || !isObject(list) || !Object.values(list).every(Array.isArray)) return null;
-	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
-		const e = isObject(entry) ? entry : {};
-		const text = (key) => typeof e[key] === "string" ? e[key] : null;
-		return {
-			id,
-			scope: text("scope"),
-			projectPath: text("projectPath"),
-			installPath: text("installPath"),
-			version: text("version"),
-			lastUpdated: text("lastUpdated")
-		};
-	}));
-}
-/** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
-async function enabledIn(file, id) {
-	const value = (await readJson(file))?.enabledPlugins;
-	return isObject(value) && typeof value[id] === "boolean" ? value[id] : null;
-}
-/**
-* What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
-* folder) the project's settings and installs count too; without, only the machine's: the
-* managed files, the user's settings, and every install.
-*/
-async function pluginState(place, dataLayer, project) {
-	const { parts } = await realCacheParts(place.plugins, dataLayer);
-	if (!parts) return "enabled";
-	const id = `${parts[1]}@${parts[0]}`;
-	const name = nameOf(id);
-	const all = await installs(place.plugins);
-	let ids = [id];
-	if (all) {
-		const mine = all.filter((i) => nameOf(i.id) === name);
-		if (!mine.length) return await isInPluginDirs(place.pluginDirs ?? [], name) ? "enabled" : "uninstalled";
-		const here = mine.filter((i) => appliesTo(i, project));
-		if (!here.length) return "disabled";
-		ids = [...new Set(here.map((i) => i.id))];
-	}
-	return (await Promise.all(ids.map((one) => enabledFor(place, one, project)))).includes(true) ? "enabled" : "disabled";
-}
-async function enabledFor(place, id, project) {
-	const managed = await Promise.all((await managedFiles(place.managed)).map((file) => enabledIn(file, id)));
-	if (managed.includes(false)) return false;
-	if (managed.includes(true)) return true;
-	for (const file of await ownFiles(place, project)) {
-		const enabled = await enabledIn(file, id);
-		if (enabled !== null) return enabled;
-	}
-	return true;
-}
-async function isInPluginDirs(dirs, name) {
-	for (const dir of dirs) if ((await readJson(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
-	return false;
-}
-async function managedFiles(managed) {
-	const dropIns = await fs.readdir(path.join(managed, "managed-settings.d")).then((names) => names.filter((n) => n.endsWith(".json")).map((n) => path.join(managed, "managed-settings.d", n)), () => []);
-	return [path.join(managed, "managed-settings.json"), ...dropIns];
-}
-async function ownFiles({ claudeDir }, project) {
-	const files = [];
-	if (project) {
-		const root = await gitRoot(project);
-		if (root && normalPath(root) !== normalPath(project)) files.push(path.join(root, ".claude", "settings.local.json"));
-		files.push(path.join(project, ".claude", "settings.local.json"), path.join(project, ".claude", "settings.json"));
-	}
-	files.push(path.join(claudeDir, "settings.json"));
-	return files;
-}
-async function gitRoot(dir) {
-	for (let at = path.resolve(dir);; at = path.dirname(at)) {
-		if (await fs.stat(path.join(at, ".git")).then(() => true, () => false)) return at;
-		if (path.dirname(at) === at) return null;
-	}
-}
-const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-async function readJson(file) {
-	try {
-		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-		return isObject(value) ? value : null;
-	} catch {
-		return null;
-	}
 }
 //#endregion
 //#region src/install/login-item.ts
@@ -12327,10 +12994,7 @@ async function unregisterLoginItem(h) {
 	return [];
 }
 //#endregion
-//#region src/install/install.ts
-const WAKE_EVENTS = ["UserPromptSubmit", "Stop"];
-const TIMEOUT_SECONDS = 10;
-const wakeScriptPath = (claudeDir) => path.join(claudeDir, "isoplan", "wake.mjs");
+//#region src/install/runner-copy.ts
 /** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
 const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
 const RUNNER_FILES = [
@@ -12339,6 +13003,7 @@ const RUNNER_FILES = [
 	"secret-patterns.json",
 	"personal-data-patterns.json",
 	"prompts/instructions.md",
+	"prompts/instructions-codex.md",
 	"prompts/question.md",
 	"prompts/brief.md",
 	"prompts/spin-off.md",
@@ -12375,35 +13040,146 @@ const RUNNER_FILES = [
 	"prompts/employee-builder-session.md",
 	"prompts/employee-builder-from-suggestion.md",
 	"prompts/employee-builder-system.md",
+	"prompts/conflict-check-tool.md",
+	"prompts/conflict-line.md",
+	"prompts/late-reply-line.md",
+	"prompts/note-nothing-left.md",
+	"prompts/hand-over-tool.md",
+	"prompts/taken-by-key.md",
+	"prompts/taken-after-esc.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];
-/** The link handler's copy, which the operating system runs for an isoplan:// link. */
-const connectScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/connect.js"));
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
 const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
-/** The uninstall's lock, which also holds off a retry once one has failed. */
-const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
-/** Where an uninstall in the background says what stopped it. */
-const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
-/**
-* The hook's command. Shell form, quoted, with forward slashes, so Git Bash, PowerShell and sh all
-* read the path the same way.
-*/
-const wakeCommand = (script) => `node "${script.replace(/\\/g, "/")}"`;
-/** The script a hook command runs with node, as `node "<script>"` or `node <script>`; null for any other command. */
-function nodeScriptOf(command) {
-	const m = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(command);
-	return m ? m[1] ?? m[2] ?? m[3] : null;
-}
-const isWakeFor = (claudeDir) => {
-	const script = normalPath(wakeScriptPath(claudeDir));
-	return (hook) => {
-		const command = hook?.command;
-		const runs = typeof command === "string" ? nodeScriptOf(command) : null;
-		return runs !== null && normalPath(runs) === script;
+/** The runner's copy, which wake.json names. */
+const runnerScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/runner.js"));
+/** The link handler's copy, which the operating system runs for an isoplan:// link. */
+const connectScriptPath = (claudeDir) => path.join(runnerAppDir(claudeDir), copiedAs("dist/connect.js"));
+const copiedFromPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "copied-from.json");
+/** The agent's copy of the plugin in the folder `root`. Each agent reads a plugin.json of its own there; Codex takes Claude Code's when it has none. */
+async function pluginCopy(agent, root) {
+	for (const folder of agent === "codex" ? [".codex-plugin", ".claude-plugin"] : [".claude-plugin"]) {
+		const version = await fs.readFile(path.join(root, folder, "plugin.json"), "utf8").then((text) => JSON.parse(text).version).catch(() => null);
+		if (typeof version === "string") return {
+			agent,
+			version
+		};
+	}
+	return {
+		agent,
+		version: null
 	};
-};
+}
+/** The copy of the plugin the runner in place came from; null when none is there, or an earlier version put it there. */
+async function runnerCopiedFrom(claudeDir) {
+	try {
+		const { agent, version, code } = JSON.parse(await fs.readFile(copiedFromPath(claudeDir), "utf8"));
+		if (typeof agent !== "string" || typeof code !== "string" || code !== await runnerCode(runnerScriptPath(claudeDir))) return null;
+		return {
+			agent,
+			version: typeof version === "string" ? version : null
+		};
+	} catch {
+		return null;
+	}
+}
+/** Whether the runner in place is another agent's, from a newer version of the plugin than `mine`. */
+async function isNewerInPlace(claudeDir, mine) {
+	const there = await runnerCopiedFrom(claudeDir);
+	return !!there && there.agent !== mine.agent && compareVersions(mine.version, there.version) < 0;
+}
+/** Whether `mine` replaces the copy that came from `there` (the rules above). */
+function replaces(mine, there) {
+	if (!there || there.agent === mine.agent) return true;
+	const order = compareVersions(mine.version, there.version);
+	return order > 0 || order === 0 && mine.agent === "claude-code";
+}
+/**
+* Copies the runner's files from the plugin's folder `root`, and records whose they are; true when
+* any changed. Call it under the install's lock, and only for a copy that `replaces` the one in
+* place. Every file is read before one is written: Codex removes a version's folder as it updates
+* the plugin, though a session is still running from it, and half a copy would be left.
+*/
+async function copyRunner(claudeDir, root, mine) {
+	const texts = await Promise.all(RUNNER_FILES.map((file) => fs.readFile(path.join(root, file), "utf8")));
+	let copied = false;
+	for (const [i, file] of RUNNER_FILES.entries()) if (await writeIfChanged(path.join(runnerAppDir(claudeDir), copiedAs(file)), texts[i])) copied = true;
+	await writeIfChanged(copiedFromPath(claudeDir), JSON.stringify({
+		agent: mine.agent,
+		version: mine.version,
+		code: await runnerCode(runnerScriptPath(claudeDir))
+	}, null, 2) + "\n");
+	return copied;
+}
+//#endregion
+//#region src/install/machine-part.ts
+/**
+* Copies the runner and wake.mjs into place, unless another agent's newer copy of the plugin put them there
+* (runner-copy.ts), and records who installed them. Says what it changed.
+*/
+async function putMachineFiles({ claudeDir, by, runnerFrom, wakeSource, waitMs = INSTALL_WAIT_MS }) {
+	return underInstallLock(claudeDir, async () => {
+		const changes = [];
+		const script = wakeScriptPath(claudeDir);
+		const mine = runnerFrom ? await pluginCopy(by.agent, runnerFrom) : null;
+		const isOurs = !mine || replaces(mine, await runnerCopiedFrom(claudeDir));
+		if (runnerFrom && mine && isOurs && await copyRunner(claudeDir, runnerFrom, mine)) changes.push(`copied the runner to ${runnerAppDir(claudeDir)}`);
+		if ((isOurs || !await exists(script)) && await writeIfChanged(script, await fs.readFile(wakeSource, "utf8"))) changes.push(`copied the wake hook to ${script}`);
+		const runner = runnerFrom ? runnerScriptPath(claudeDir) : void 0;
+		if (by.agent === "claude-code") {
+			const record = {
+				dataLayer: by.dataLayer,
+				...runner && { runner }
+			};
+			if (await writeRecord(claudeDir, record)) changes.push(`recorded the data layer at ${by.dataLayer}${runner ? ` and the runner at ${runner}` : ""}`);
+			return changes;
+		}
+		const wake = await readRecordFile(wakeRecordPath(claudeDir));
+		if (wake.kind === "unreadable") throw wake.err;
+		const { dataLayer, disabled } = wakeRecordIn(wake);
+		if (runner && await writeRecord(claudeDir, disabled ? {
+			disabled,
+			runner
+		} : dataLayer ? {
+			dataLayer,
+			runner
+		} : { runner })) changes.push(`recorded the runner at ${runner}`);
+		if (await recordAgent(claudeDir, by.agent, by.setUp)) changes.push(`recorded that Isoplan is set up for ${agentWords(by.agent).name}, whose plugin is in ${by.setUp.plugin}`);
+		return changes;
+	}, waitMs);
+}
+const writeRecord = (claudeDir, record) => writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n");
+/** Clears what an uninstall that failed, or whose process has gone, left: its lock and log. `agent`'s plugin is wanted after all; another agent's uninstall that failed still holds off, and its log says why. */
+async function clearFailedUninstall(claudeDir, agent) {
+	const failed = await heldOffFor(claudeDir);
+	if (failed && failed !== agent) return [];
+	const changes = [];
+	for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
+	return changes;
+}
+/** Registers the link handler and the login item with the operating system, where each is given its place; says what it changed. The files they run are in place by now. */
+async function registerWithSystem({ claudeDir, runnerFrom, linkHandler, loginItem }) {
+	const changes = [];
+	if (linkHandler) changes.push(...await registerLinkHandler({
+		...linkHandler,
+		claudeDir,
+		script: connectScriptPath(claudeDir)
+	}).catch((err) => [`couldn't register isoplan:// links: ${String(err?.message ?? err)}`]));
+	if (loginItem) {
+		const item = {
+			...loginItem,
+			claudeDir,
+			script: wakeScriptPath(claudeDir)
+		};
+		const on = await startsAtLogin(path.join(runnerFrom, "runner.json"), path.join(claudeDir, "isoplan", "runner.json"));
+		changes.push(...await (on ? registerLoginItem(item) : unregisterLoginItem(item)).catch((err) => [`couldn't ${on ? "set the runner to start" : "take out the runner's start"} at login: ${String(err?.message ?? err)}`]));
+	}
+	return changes;
+}
+const exists = (file) => fs.stat(file).then(() => true, () => false);
+//#endregion
+//#region src/install/install.ts
 /**
 * Copies `wakeSource` (dist/wake.js) into place, records `dataLayer`, and adds or updates the hooks.
 * With `runnerFrom` (the plugin's folder) it copies the runner too, and records the copy.
@@ -12418,174 +13194,148 @@ const isWakeFor = (claudeDir) => {
 * which go now, since the plugin is wanted after all.
 */
 async function installWake(paths, dataLayer, wakeSource, { auto = false, runnerFrom, findClaude, waitMs = INSTALL_WAIT_MS, linkHandler, loginItem } = {}) {
-	const { claudeDir, settings } = paths;
-	if (auto && await isOptedOut(claudeDir)) return finishOptOut(paths);
+	const { claudeDir } = paths;
+	if (auto && (await readWakeRecord(claudeDir)).disabled) return finishOptOut(paths);
 	if (auto && await pluginState(paths, dataLayer) === "uninstalled") return [];
 	if (!await waitForUninstall(claudeDir, waitMs)) {
 		if (auto) return [];
 		throw new Error(`an uninstall is running (${uninstallLockPath(claudeDir)}); try again once it is done`);
 	}
-	const isWake = isWakeFor(claudeDir);
-	const current = await readSettings(settings);
-	const script = wakeScriptPath(claudeDir);
-	const hooks = current.hooks ??= {};
-	if (typeof hooks !== "object" || Array.isArray(hooks)) throw new Error(`${settings}: "hooks" isn't an object; left it alone`);
-	const want = {
-		type: "command",
-		command: wakeCommand(script),
-		timeout: TIMEOUT_SECONDS
-	};
-	const done = [];
-	for (const event of WAKE_EVENTS) {
-		const groups = hooks[event] ??= [];
-		if (!Array.isArray(groups)) throw new Error(`${settings}: hooks.${event} isn't a list; left it alone`);
-		let found = false;
-		let changed = false;
-		const kept = groups.filter((group) => {
-			const list = group?.hooks;
-			if (!Array.isArray(list) || !list.some(isWake)) return true;
-			group.hooks = list.flatMap((hook) => {
-				if (!isWake(hook)) return [hook];
-				if (found) {
-					changed = true;
-					return [];
-				}
-				found = true;
-				if (JSON.stringify(hook) !== JSON.stringify(want)) changed = true;
-				return [want];
-			});
-			return group.hooks.length > 0;
-		});
-		if (!found) kept.push({ hooks: [want] });
-		hooks[event] = kept;
-		if (!found) done.push(`added the wake hook to ${settings} on ${event}`);
-		else if (changed) done.push(`updated the wake hook in ${settings} on ${event}`);
-	}
-	const changes = [];
-	let runner;
-	if (runnerFrom) {
-		const app = runnerAppDir(claudeDir);
-		let copied = false;
-		for (const file of RUNNER_FILES) if (await writeIfChanged(path.join(app, copiedAs(file)), await fs.readFile(path.join(runnerFrom, file), "utf8"))) copied = true;
-		runner = path.join(app, copiedAs("dist/runner.js"));
-		if (copied) changes.push(`copied the runner to ${app}`);
-	}
-	const record = runner ? {
-		dataLayer,
-		runner
-	} : { dataLayer };
-	await fs.mkdir(path.dirname(script), { recursive: true });
-	if (await writeIfChanged(script, await fs.readFile(wakeSource, "utf8"))) changes.push(`copied the wake hook to ${script}`);
-	if (await writeIfChanged(wakeRecordPath(claudeDir), JSON.stringify(record, null, 2) + "\n")) changes.push(`recorded the data layer at ${dataLayer}${runner ? ` and the runner at ${runner}` : ""}`);
-	const binary = claudeBinaryPath(claudeDir);
-	const kind = await binaryRecord(binary);
-	if (kind === "broken") changes.push(`kept ${binary}, which doesn't parse: it may have been edited by hand`);
-	const claude = findClaude && (kind === "none" || kind === "auto") ? await findClaude() : null;
-	if (claude && await writeIfChanged(binary, JSON.stringify({
-		path: claude,
-		auto: true
-	}, null, 2) + "\n")) changes.push(`recorded the claude binary at ${claude}`);
-	for (const file of [uninstallLogPath(claudeDir), uninstallLockPath(claudeDir)]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall that didn't finish`);
-	if (runnerFrom && linkHandler) changes.push(...await registerLinkHandler({
-		...linkHandler,
-		claudeDir,
-		script: connectScriptPath(claudeDir)
-	}).catch((err) => [`couldn't register isoplan:// links: ${String(err?.message ?? err)}`]));
-	if (runnerFrom && loginItem) {
-		const item = {
-			...loginItem,
+	await checkWakeHooks(paths);
+	return [
+		...await putMachineFiles({
 			claudeDir,
-			script
-		};
-		const on = await startsAtLogin(path.join(runnerFrom, "runner.json"), path.join(claudeDir, "isoplan", "runner.json"));
-		changes.push(...await (on ? registerLoginItem(item) : unregisterLoginItem(item)).catch((err) => [`couldn't ${on ? "set the runner to start" : "take out the runner's start"} at login: ${String(err?.message ?? err)}`]));
-	}
-	if (done.length) await writeSettings(settings, current);
-	return [...changes, ...done];
+			by: {
+				agent: "claude-code",
+				dataLayer
+			},
+			runnerFrom,
+			wakeSource,
+			waitMs
+		}),
+		...await recordClaudeBinary(claudeDir, findClaude),
+		...await clearFailedUninstall(claudeDir, "claude-code"),
+		...runnerFrom ? await registerWithSystem({
+			claudeDir,
+			runnerFrom,
+			linkHandler,
+			loginItem
+		}) : [],
+		...await putInWakeHooks(paths)
+	];
 }
-/** How long an install waits for a running background uninstall. */
-const INSTALL_WAIT_MS = 15e3;
-async function waitForUninstall(claudeDir, waitMs) {
-	const file = uninstallLockPath(claudeDir);
-	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 250))) {
-		const pid = (await readLock(file))?.pid;
-		if (!pid || !alive(pid)) return true;
-		if (Date.now() >= until) return false;
-	}
-}
-async function finishOptOut({ claudeDir, settings }) {
-	const isWake = isWakeFor(claudeDir);
-	const hooks = await readSettings(settings).then((current) => current.hooks, () => void 0);
-	const named = !!hooks && typeof hooks === "object" && Object.values(hooks).some((groups) => Array.isArray(groups) && groups.some((g) => Array.isArray(g?.hooks) && g.hooks.some(isWake)));
+async function finishOptOut(paths) {
+	const { claudeDir } = paths;
+	if (await hasWakeHooks(paths) || !await waitForUninstall(claudeDir, 0)) return [];
 	const changes = [];
-	if (named || !await waitForUninstall(claudeDir, 0)) return changes;
+	const left = Object.keys(await agentStates(paths)).filter((agent) => agent !== "claude-code").length ? [] : [wakeScriptPath(claudeDir)];
 	for (const file of [
-		wakeScriptPath(claudeDir),
+		...left,
 		uninstallLogPath(claudeDir),
 		uninstallLockPath(claudeDir)
 	]) if (await fs.rm(file).then(() => true, () => false)) changes.push(`removed ${file}, left by an uninstall`);
 	return changes;
 }
-async function binaryRecord(file) {
-	let text;
-	try {
-		text = await fs.readFile(file, "utf8");
-	} catch {
-		return "none";
+//#endregion
+//#region src/install/machine-start.ts
+/** Starts `node <args>` detached and hidden, without waiting for it. */
+const spawnHidden = (args, dir, env) => spawn(process.execPath, args, {
+	cwd: dir,
+	env,
+	detached: true,
+	stdio: "ignore",
+	windowsHide: true
+}).on("error", () => {}).unref();
+/**
+* Where this machine finds the claude binary, and keeps the isoplan:// link handler and the login item (src/install).
+* With $ISOPLAN_NO_OS_REGISTRATION set, as a test that runs a bundle sets it, neither is named, so the
+* install registers nothing with the operating system: no registry key, LaunchAgent or desktop entry
+* of the person running the tests is touched.
+*/
+const systemPlaces = () => ({
+	findClaude: () => findClaude(process.env, process.platform, os.homedir()),
+	...process.env.ISOPLAN_NO_OS_REGISTRATION ? {} : {
+		linkHandler: {
+			platform: process.platform,
+			home: os.homedir(),
+			dataHome: process.env.XDG_DATA_HOME,
+			node: process.execPath
+		},
+		loginItem: {
+			platform: process.platform,
+			home: os.homedir(),
+			configHome: process.env.XDG_CONFIG_HOME,
+			uid: process.getuid?.(),
+			node: process.execPath
+		}
 	}
-	try {
-		const record = JSON.parse(text);
-		if (record?.auto === true) return "auto";
-		return typeof record?.path === "string" && record.path !== "" ? "hand" : "broken";
-	} catch {
-		return "broken";
-	}
+});
+/** This computer, for the desktop app. */
+const appComputer = () => ({
+	platform: process.platform,
+	arch: process.arch,
+	home: os.homedir(),
+	env: process.env
+});
+/**
+* The machine's part of a current copy of the plugin's start (the hooks module's end of the pipe, src/pipe/main.ts): the wake hook and the runner's copy
+* (src/install), then the runner (src/runner/start.ts), which replaces one running older code. The
+* runner answers for the machine's rooms and reports every session. Not
+* while the plugin is disabled for the machine, though a session's project enables it; and not once
+* Claude Code was opted out (wake.ts), though another agent has a runner here. Then, in the
+* background (`app`), the desktop app this version names, which takes over from the node runner once
+* it is in place.
+*/
+function startMachine(o) {
+	const { claudeDir } = o.place;
+	const self = path.join(o.here, "data-layer.js");
+	const root = path.join(o.here, "..");
+	const install = () => installWake({
+		...o.place,
+		settings: path.join(claudeDir, "settings.json")
+	}, self, path.join(o.here, "wake.js"), {
+		auto: true,
+		runnerFrom: root,
+		findClaude: o.findClaude,
+		linkHandler: o.linkHandler,
+		loginItem: o.loginItem
+	});
+	const start = async () => {
+		if (await pluginState(o.place, self) !== "enabled") return null;
+		return (await readWakeRecord(claudeDir)).disabled ? "not-installed" : startRunner({
+			claudeDir,
+			spawn: o.spawn,
+			open: o.open
+		});
+	};
+	return inOrder({
+		...o,
+		claudeDir,
+		root,
+		copy: () => pluginCopy("claude-code", root),
+		install,
+		start,
+		failed: "couldn't install the wake hook"
+	});
 }
-async function isOptedOut(claudeDir) {
-	try {
-		return JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8")).disabled === true;
-	} catch {
-		return false;
-	}
-}
-/** The settings as an object; {} when there is no file yet. A leading byte order mark is skipped. Throws when it isn't a JSON object. */
-async function readSettings(file) {
-	let text;
-	try {
-		text = await fs.readFile(file, "utf8");
-	} catch (err) {
-		if (err.code === "ENOENT") return {};
-		throw err;
-	}
-	let value;
-	try {
-		value = JSON.parse(text.replace(/^﻿/, ""));
-	} catch {
-		throw new Error(`${file} isn't valid JSON; left it alone`);
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${file} isn't a JSON object; left it alone`);
-	return value;
-}
-/** Writes the settings whole, as two-space JSON. */
-const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
-async function writeIfChanged(file, text) {
-	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
-	return true;
-}
-async function writeWhole(file, text) {
-	const target = await fs.realpath(file).catch(() => file);
-	const mode = (await fs.stat(target).catch(() => null))?.mode;
-	await fs.mkdir(path.dirname(target), { recursive: true });
-	const temp = `${target}.isoplan-${process.pid}`;
-	try {
-		await fs.writeFile(temp, text);
-		if (mode !== void 0) await fs.chmod(temp, mode & 4095);
-		await fs.rename(temp, target);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
+function inOrder(o) {
+	const said = (err) => String(err?.message ?? err);
+	const installed = o.install().then((changes) => changes.forEach((text) => o.log(text)), (err) => o.log(`${o.failed}: ${said(err)}`));
+	const started = installed.then(o.start).catch(() => null);
+	return {
+		installed,
+		started,
+		app: started.then(async (runner) => {
+			if (!o.app || runner === null || await isNewerInPlace(o.claudeDir, await o.copy())) return;
+			const { changes } = await installApp({
+				...o.app,
+				claudeDir: o.claudeDir,
+				from: o.root
+			});
+			changes.forEach((text) => o.log(text));
+			if (changes.length) await o.start();
+		}).catch((err) => o.log(`couldn't install the desktop app: ${said(err)}`))
+	};
 }
 //#endregion
 //#region src/pipe/pipe.ts
@@ -12679,87 +13429,6 @@ JSON.stringify({ disableAllHooks: true });
 //#endregion
 //#region src/data-layer/report-session.ts
 const LOG_CAP_BYTES = 65536;
-/** Starts `node <args>` detached and hidden, without waiting for it. */
-const spawnHidden = (args, dir, env) => spawn(process.execPath, args, {
-	cwd: dir,
-	env,
-	detached: true,
-	stdio: "ignore",
-	windowsHide: true
-}).on("error", () => {}).unref();
-/**
-* Where this machine finds the claude binary, and keeps the isoplan:// link handler and the login item (src/install).
-* With $ISOPLAN_NO_OS_REGISTRATION set, as a test that runs a bundle sets it, neither is named, so the
-* install registers nothing with the operating system: no registry key, LaunchAgent or desktop entry
-* of the person running the tests is touched.
-*/
-const systemPlaces = () => ({
-	findClaude: () => findClaude(process.env, process.platform, os.homedir()),
-	...process.env.ISOPLAN_NO_OS_REGISTRATION ? {} : {
-		linkHandler: {
-			platform: process.platform,
-			home: os.homedir(),
-			dataHome: process.env.XDG_DATA_HOME,
-			node: process.execPath
-		},
-		loginItem: {
-			platform: process.platform,
-			home: os.homedir(),
-			configHome: process.env.XDG_CONFIG_HOME,
-			uid: process.getuid?.(),
-			node: process.execPath
-		}
-	}
-});
-/** This computer, for the desktop app. */
-const appComputer = () => ({
-	platform: process.platform,
-	arch: process.arch,
-	home: os.homedir(),
-	env: process.env
-});
-/**
-* The machine's part of a current copy of the plugin's start (the hooks module's end of the pipe, src/pipe/main.ts): the wake hook and the runner's copy
-* (src/install), then the runner (src/runner/start.ts), which replaces one running older code. The
-* runner answers for the machine's rooms and reports every session. Not
-* while the plugin is disabled for the machine, though a session's project enables it. Then, in the
-* background (`app`), the desktop app this version names, which takes over from the node runner once
-* it is in place.
-*/
-function startMachine(o) {
-	const self = path.join(o.here, "data-layer.js");
-	const installed = installWake({
-		...o.place,
-		settings: path.join(o.place.claudeDir, "settings.json")
-	}, self, path.join(o.here, "wake.js"), {
-		auto: true,
-		runnerFrom: path.join(o.here, ".."),
-		findClaude: o.findClaude,
-		linkHandler: o.linkHandler,
-		loginItem: o.loginItem
-	}).then((changes) => changes.forEach((text) => o.log(text)), (err) => o.log(`couldn't install the wake hook: ${String(err?.message ?? err)}`));
-	const started = installed.then(async () => await pluginState(o.place, self) === "enabled" ? startRunner({
-		claudeDir: o.place.claudeDir,
-		spawn: o.spawn
-	}) : null).catch(() => null);
-	return {
-		installed,
-		started,
-		app: started.then(async (runner) => {
-			if (!o.app || runner === null) return;
-			const { changes } = await installApp({
-				...o.app,
-				claudeDir: o.place.claudeDir,
-				from: path.join(o.here, "..")
-			});
-			changes.forEach((text) => o.log(text));
-			if (changes.length) await startRunner({
-				claudeDir: o.place.claudeDir,
-				spawn: o.spawn
-			});
-		}).catch((err) => o.log(`couldn't install the desktop app: ${String(err?.message ?? err)}`))
-	};
-}
 /**
 * Where a session the runner reports says what it does: its log lines, the office's errors and
 * pairing links, in <claude dir>/isoplan/logs/<session>.log; the rest is for a hooks module, so dropped.
@@ -12961,6 +13630,8 @@ async function pipeMain(argv, appDir) {
 		...systemPlaces(),
 		app: appComputer()
 	}).started;
+	const isOptedOut = async () => (await readWakeRecord(claudeDir)).disabled;
+	const readInfo = async (dir) => await isOptedOut() ? null : readPipeInfo(dir);
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
 	const retryMs = async () => (await config()).runnerRetrySeconds * 1e3;
@@ -12980,6 +13651,7 @@ async function pipeMain(argv, appDir) {
 		session,
 		cwd,
 		started,
+		readInfo,
 		waitMs: c.noticesWaitSeconds * 1e3,
 		retryMs: c.runnerRetrySeconds * 1e3,
 		out: (line) => noticed || out(line)
@@ -13016,10 +13688,11 @@ async function pipeMain(argv, appDir) {
 		},
 		out,
 		goOn,
-		startRunner: () => startRunner({
+		startRunner: async () => await isOptedOut() ? "not-installed" : startRunner({
 			claudeDir,
 			spawn: spawnHidden
 		}),
+		readInfo,
 		say: said.say,
 		retryMs
 	});

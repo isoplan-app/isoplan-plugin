@@ -12,6 +12,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { bareId } from "@isoplan/protocol/session-id";
 import type { PairLine } from "../lines.js";
 
 export const statusPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "runner", "status.json");
@@ -135,8 +136,6 @@ export function createStatus({ file, offices, pid = process.pid, now = Date.now 
   };
 }
 
-const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
-
 /**
  * The sessions for the menu: each one reported now (its transcript's id and folder), and each process
  * of the runner's still running (registry.ts). A driven session or a take's first turn is headless,
@@ -156,9 +155,9 @@ export function sessionsSeen(
 ): SessionSeen[] {
   const closeOf = (r: (typeof records)[number]) => (r.kind === "driven" ? r.session : `pid:${r.pid}`);
   // A fork goes by its lead's driven name, when its lead is a driven session that has one.
-  const drivenNames = new Map(records.flatMap((r) => (r.kind === "driven" && r.driven?.name ? [[uuidOf(r.session), r.driven.name] as const] : [])));
-  const nameOf = (r: (typeof records)[number]) => r.driven?.name || drivenNames.get(uuidOf(r.session)) || titles.get(uuidOf(r.session)) || path.basename(r.folder);
-  const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [uuidOf(r.session), r]));
+  const drivenNames = new Map(records.flatMap((r) => (r.kind === "driven" && r.driven?.name ? [[bareId(r.session), r.driven.name] as const] : [])));
+  const nameOf = (r: (typeof records)[number]) => r.driven?.name || drivenNames.get(bareId(r.session)) || titles.get(bareId(r.session)) || path.basename(r.folder);
+  const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [bareId(r.session), r]));
   const listed = new Set<(typeof records)[number]>();
   const seen: SessionSeen[] = reported.map(({ session, cwd }) => {
     const r = own.get(session);
@@ -167,7 +166,7 @@ export function sessionsSeen(
     return { name: nameOf(r), headless: true, close: closeOf(r), folder: r.folder, id: session, ...(r.pid !== null && { pid: r.pid }) };
   });
   for (const r of records)
-    if (r.pid !== null && !listed.has(r)) seen.push({ name: nameOf(r), headless: true, close: closeOf(r), ...(r.kind === "fork" && { fork: true }), folder: r.folder, id: uuidOf(r.session), pid: r.pid });
+    if (r.pid !== null && !listed.has(r)) seen.push({ name: nameOf(r), headless: true, close: closeOf(r), ...(r.kind === "fork" && { fork: true }), folder: r.folder, id: bareId(r.session), pid: r.pid });
   return seen.sort((a, b) => a.name.localeCompare(b.name) || Number(b.headless) - Number(a.headless));
 }
 
@@ -185,7 +184,7 @@ export async function closeProcess<R extends { kind: "driven" | "fork" | "deskto
   const record = records.find((r) => r.kind !== "driven" && r.pid !== null && `pid:${r.pid}` === close);
   if (!record) return null;
   const pid = record.pid!;
-  const id = uuidOf(record.session);
+  const id = bareId(record.session);
   if (record.kind === "desktop-read") o.closing.add(id);
   o.kill(pid);
   for (const until = Date.now() + o.waitMs; o.alive(pid) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));

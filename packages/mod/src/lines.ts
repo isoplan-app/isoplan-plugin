@@ -5,6 +5,7 @@
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
 import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+import type { ConflictReport } from "./hooks/conflict-notice.js";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -14,12 +15,14 @@ import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMess
  * machine's link to pair it (the last `pair` line) waits to be clicked. `taken`: the session belongs to
  * someone else on the office, so it isn't reported. `insecure`: the server is plain ws:// to another
  * machine, so nothing is sent to it. `not-shared`: session sharing is off for this office
- * (isoplan-app#466), so nothing is sent to it.
+ * (isoplan-app#466), so nothing is sent to it. `source-not-taken`: the office is from before sessions of
+ * this one's coding agent, and needs updating to take them, so nothing is sent to it (isoplan-app#489);
+ * never said of a Claude Code session.
  */
 export interface StatusLine {
   type: "status";
   server: string;
-  state: "waiting" | "connecting" | "connected" | "disconnected" | "not-wanted" | "not-approved" | "no-list" | "pairing" | "taken" | "insecure" | "not-shared";
+  state: "waiting" | "connecting" | "connected" | "disconnected" | "not-wanted" | "not-approved" | "no-list" | "pairing" | "taken" | "insecure" | "not-shared" | "source-not-taken";
   /** The office's short name from config.json (#105), for the status line. */
   label?: string;
   /** With `insecure`: there is no list of this office's to tell whether it takes the session's repo. */
@@ -255,7 +258,8 @@ export interface ConnectionLine {
 
 /**
  * The first session this person's Claude Code reports to an office (data-layer/introduced.ts): its
- * status line says once how to hand work over and change the office's settings from a session.
+ * status line says once how to hand work over and change the office's settings from a session. The
+ * first of another coding agent's is told so too, for its footer.
  */
 export interface IntroduceLine {
   type: "introduce";
@@ -394,6 +398,21 @@ export interface EmployeeCreationSuggestionEndedLine {
   id: string;
 }
 
+/** A conflict that a subagent of the session settled (runner/conflict-settled-by-subagent.ts), for its person: sent only to a session of an agent other than Claude Code, whose subagents run in processes of their own. */
+export interface ConflictSettledLine {
+  type: "conflict-settled";
+  report: ConflictReport;
+}
+
+/**
+ * A note waits for the session's agent, which may be started for it only while the session is open on a
+ * screen: sent only to a session of an agent other than Claude Code, whose footer Isoplan doesn't see
+ * drawn. Its MCP server answers with an `agent-window` where it can tell that it is.
+ */
+export interface IsWindowOpenLine {
+  type: "is-window-open";
+}
+
 /** A problem worth a line in the debug log. */
 export interface LogLine {
   type: "log";
@@ -422,7 +441,7 @@ export interface TitleReply {
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  */
-export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictSettledLine | IsWindowOpenLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

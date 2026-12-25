@@ -48,6 +48,7 @@ import { projectId, type HandoffRepo } from "@isoplan/protocol";
 import { killTree } from "../runner/claude.js";
 import { pathKey } from "../data-layer/git.js";
 import type { RemoteNames } from "../data-layer/remote-names.js";
+import { copyIndex } from "./index-copy.js";
 
 /** A new handoff id: short, and safe in a branch name. */
 export const newHandoffId = () => randomBytes(5).toString("hex");
@@ -601,7 +602,7 @@ async function commitIn(run: RunGit, repo: PreparedRepo, id: string, index: stri
   }
 
   const real = path.resolve(dir, await must(["rev-parse", "--git-path", "index"]));
-  const copied = await fs.copyFile(real, index).then(() => true, () => false);
+  const copied = await copyIndex(real, index);
   const withIndex = { GIT_INDEX_FILE: index };
   if (!copied) await must(["read-tree", "HEAD"], "failed", withIndex);
   await must(["add", "-u", "--", ":/"], "failed", withIndex);

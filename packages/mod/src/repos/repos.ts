@@ -14,6 +14,7 @@
 // Nothing the office says is passed on, and no token or credential is ever printed.
 
 import type { Project } from "@isoplan/protocol";
+import { CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { createApproved, getJson, type Get } from "../data-layer/approved.js";
 import { httpUrl, keepToken, pairingEntry, postJson, readPairing, RENEW_EARLY_MS, type Pairing, type Post } from "../data-layer/pairing.js";
 import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
@@ -63,17 +64,17 @@ export async function checkOffice(options: { server: string; file: string; pairi
   return { kind: asked === "pairing" ? "not-paired" : asked };
 }
 
-/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. */
-export function sentence(label: string, answer: Answer, projects: readonly Project[], workspace: boolean, server?: string): string {
+/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. `words`: the coding agent's it is said in. */
+export function sentence(label: string, answer: Answer, projects: readonly Project[], workspace: boolean, server?: string, words = CLAUDE_CODE_WORDS): string {
   switch (answer.kind) {
     case "plain":
       return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
     case "not-paired":
-      return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} Connect Claude Code.`;
+      return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} ${words.connectButton}.`;
     case "too-old":
       return `${label} is too old to say which repos it takes, so nothing is sent to it: it needs updating.`;
     case "unreachable":
-      return `Couldn't reach ${label} to ask which repos it takes: try /isoplan:repos again in a minute.`;
+      return `Couldn't reach ${label} to ask which repos it takes: try ${words.reposCommand} again in a minute.`;
   }
   if (!projects.length) return `Git couldn't read the repos in this folder, so nothing of this session is sent to ${label}.`;
   const home = projects.find((p) => answer.repos.has(p.id.toLowerCase()));

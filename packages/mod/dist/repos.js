@@ -2,482 +2,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
-//#region src/data-layer/approved-file.ts
-/** The folder of what is kept for one office server alone: its list, and its pairing's lock. Named by a hash of its address. */
-const officeDir = (claudeDir, server) => path.join(claudeDir, "isoplan", "offices", createHash("sha256").update(server).digest("hex").slice(0, 12));
-const approvedPath = (claudeDir, server) => path.join(officeDir(claudeDir, server), "approved.json");
-const isFile = (v) => !!v && typeof v.server === "string" && typeof v.version === "string" && typeof v.fetched === "number" && typeof v.checked === "number" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
-/** approved.json, for `server` when given; null when there is none, or it is another server's. */
-async function readApproved(file, server) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return isFile(value) && (server === void 0 || value.server === server) ? value : null;
-	} catch {
-		return null;
-	}
-}
-/** The approved repos' ids, lower case, while the copy is younger than `maxAgeMs`; null after, or with none. */
-function freshRepos(copy, maxAgeMs, now) {
-	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
-}
-//#endregion
-//#region src/wake/lock.ts
-const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
-async function readText(file) {
-	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
-		return {
-			text,
-			mtimeMs: st.mtimeMs
-		};
-	} catch {
-		return null;
-	}
-}
-function parseLock(text, mtimeMs) {
-	try {
-		const { pid, until, ...extra } = JSON.parse(text);
-		return {
-			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
-			until: typeof until === "number" ? until : null,
-			mtimeMs,
-			extra
-		};
-	} catch {
-		return null;
-	}
-}
-async function readLock(file) {
-	const r = await readText(file);
-	return r && parseLock(r.text, r.mtimeMs);
-}
-/** The pid the lock names, or null when there is none or it can't be read. */
-async function lockHolder(file) {
-	return (await readLock(file))?.pid ?? null;
-}
-const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
-/**
-* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
-* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
-* written into the lock beside the pid.
-*
-* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
-* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
-* remove it, after reading it again to check it is still the lock it judged stale, by its text and
-* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
-* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
-* that crashed holding it, and is cleared.
-*
-* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
-* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
-* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
-* wait, then overwritten, so the plugin's data layer always gets it.
-*/
-async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const body = JSON.stringify({
-		pid,
-		...extra
-	});
-	for (let tries = 0; tries < 5; tries++) {
-		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
-		try {
-			await fs.writeFile(file, body, { flag: "wx" });
-			return true;
-		} catch (err) {
-			if (err.code !== "EEXIST") throw err;
-		}
-		const seen = await readText(file);
-		if (!seen) continue;
-		const lock = parseLock(seen.text, seen.mtimeMs);
-		if (!force && lock?.pid !== pid && held(lock, now, {
-			isAlive,
-			freshMs
-		})) return false;
-		if (!force) {
-			if (!await removeStale(file, seen)) return false;
-			continue;
-		}
-		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
-		try {
-			await fs.rename(file, aside);
-		} catch (err) {
-			if (["ENOENT", ...BUSY].includes(err.code ?? "")) continue;
-			throw err;
-		}
-		const moved = await fs.readFile(aside, "utf8").catch(() => null);
-		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
-		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
-			await fs.link(aside, file).catch(() => {});
-			await fs.rm(aside, { force: true });
-			continue;
-		}
-		await fs.rm(aside, { force: true });
-	}
-	if (!force) return false;
-	await fs.writeFile(file, body);
-	return true;
-}
-const TAKE_STALE_MS = 5e3;
-const BUSY = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-/**
-* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
-* another taker holds `.take`. Either way the caller looks again.
-*/
-async function removeStale(file, seen) {
-	const take = `${file}.take`;
-	try {
-		await fs.writeFile(take, String(process.pid), { flag: "wx" });
-	} catch (err) {
-		if (err.code !== "EEXIST") throw err;
-		const st = await fs.stat(take).catch(() => null);
-		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
-		await fs.rm(take, { force: true });
-		return true;
-	}
-	try {
-		const now = await readText(file);
-		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
-	} catch (err) {
-		if (!BUSY.includes(err.code ?? "")) throw err;
-	} finally {
-		await fs.rm(take, { force: true });
-	}
-	return true;
-}
-/** Removes the lock if it still names `pid`. */
-async function releaseLock(file, pid) {
-	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
-}
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err.code === "EPERM";
-	}
-}
-/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
-const WRITE_FRESH_MS = 1e4;
-const WRITE_WAIT_MS = 1e4;
-const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
-/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
-function entryUnder(all, server, key) {
-	const first = all.accounts[key];
-	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
-}
-/**
-* The key the machine's pairing with `server` is kept under, looked up for the Claude login
-* `account`: the login's own while its entry holds a credential, else that of another login's entry
-* that does (with several, the one renewed most recently), else the login's own, where a new
-* pairing goes.
-*/
-function pairingKey(all, server, account) {
-	if (entryUnder(all, server, account)?.credential) return account;
-	let best;
-	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
-		const entry = entryUnder(all, server, key);
-		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
-			key,
-			renewed: entry.tokenExpires ?? 0
-		};
-	}
-	return best?.key ?? account;
-}
-/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
-function pairingEntry(all, server, account) {
-	return entryUnder(all, server, pairingKey(all, server, account));
-}
-/**
-* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
-* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
-* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
-* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
-* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
-*/
-function withPairingEntry(all, server, account, entry, legacy) {
-	const key = pairingKey(all, server, account);
-	if (legacy && !all.offices?.[server]?.[key]) return {
-		...all,
-		accounts: {
-			...all.accounts,
-			[key]: entry
-		}
-	};
-	return {
-		...all,
-		offices: {
-			...all.offices,
-			[server]: {
-				...all.offices?.[server],
-				[key]: entry
-			}
-		}
-	};
-}
-const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
-const postJson = async (url, body) => {
-	const response = await fetch(url, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-		redirect: "error",
-		signal: AbortSignal.timeout(15e3)
-	});
-	const value = await response.json().catch(() => ({}));
-	return {
-		status: response.status,
-		body: value && typeof value === "object" ? value : {}
-	};
-};
-/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
-function httpUrl(server, sub) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/$/, "") + sub;
-	url.search = "";
-	return url.toString();
-}
-async function readPairing(file) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
-	} catch {
-		return { accounts: {} };
-	}
-}
-/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
-async function writePairing(file, value) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
-	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-	try {
-		await fs.rename(temp, file);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const queues = /* @__PURE__ */ new Map();
-/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
-async function locked(file, writeLock, pid, isAlive, change) {
-	const run = async () => {
-		const until = Date.now() + WRITE_WAIT_MS;
-		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
-			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
-			await new Promise((r) => setTimeout(r, 25));
-		}
-		try {
-			const { write, result } = change(await readPairing(file));
-			if (write) await writePairing(file, write);
-			return result;
-		} finally {
-			await releaseLock(writeLock, pid).catch(() => {});
-		}
-	};
-	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
-	queues.set(file, next.catch(() => {}));
-	return next;
-}
-/**
-* Keeps an access token renewed with `used` outside createPairing (/isoplan:repos, src/repos), as
-* its renewal does: only while the entry still holds that credential. The server keeps a few live
-* tokens per pairing, the newest, so one renewed and not kept would push out the one sessions use.
-*/
-function keepToken({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, used, token, tokenExpires) {
-	return locked(file, writeLock, pid, isAlive, (all) => {
-		const entry = pairingEntry(all, server, account);
-		return {
-			write: entry?.credential === used ? withPairingEntry(all, server, account, {
-				...entry,
-				token,
-				tokenExpires
-			}, legacy) : null,
-			result: void 0
-		};
-	});
-}
-//#endregion
-//#region src/data-layer/approved.ts
-const getJson = async (url, headers) => {
-	const response = await fetch(url, {
-		headers,
-		signal: AbortSignal.timeout(15e3)
-	});
-	return {
-		status: response.status,
-		body: response.status === 200 || response.status === 401 ? await response.json().catch(() => null) : null
-	};
-};
-/** While the machine waits to be paired the list is asked for again this soon, and after a failure this soon. */
-const PAIR_POLL_MS = 5e3;
-const RETRY_MS$1 = 3e4;
-/** A rename the file system refuses for a moment (a scanner holding the file, on Windows) is tried this often. */
-const RENAME_TRIES = 5;
-const isList = (value) => {
-	const v = value;
-	return !!v && typeof v.version === "string" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
-};
-/** Whether `a` is a later list than `b`: a newer version, by when it was first had, or the same one confirmed later. */
-const later = (a, b) => !b || (a.version !== b.version ? a.fetched > b.fetched : a.checked > b.checked);
-/** Written whole, through a temp file, so a reader never sees half of it; owner-only. A refused rename is tried again, then thrown. */
-async function writeFile(file, value) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
-	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-	for (let i = 0;; i++) try {
-		await fs.rename(temp, file);
-		return;
-	} catch (err) {
-		const code = err.code;
-		if (i + 1 < RENAME_TRIES && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-			await new Promise((r) => setTimeout(r, 25 * 2 ** i));
-			continue;
-		}
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get = (url, headers) => getJson(url, headers), now = Date.now }) {
-	let list = null;
-	let problem = "unreachable";
-	let nextAt = -Infinity;
-	let failedAt = -Infinity;
-	let busy = null;
-	let queued = null;
-	let said = "";
-	const listeners = /* @__PURE__ */ new Set();
-	const take = (value) => {
-		const changed = list?.version !== value.version;
-		list = value;
-		problem = null;
-		nextAt = value.checked + refreshMs;
-		if (changed) for (const listener of [...listeners]) listener();
-	};
-	const tell = (text) => {
-		if (text !== said) log(text);
-		said = text;
-	};
-	async function keep(mine) {
-		const theirs = await readApproved(file, server);
-		const kept = theirs && !later(mine, theirs) ? theirs.version === mine.version ? {
-			...theirs,
-			checked: Math.max(theirs.checked, mine.checked)
-		} : theirs : mine;
-		take(kept);
-		if (kept === theirs) return;
-		await writeFile(file, kept).catch((err) => tell(`couldn't keep the office's list of repos in ${file}: ${String(err?.message ?? err)}`));
-	}
-	async function check(ask) {
-		const shared = await readApproved(file, server);
-		if (shared && shared.checked > failedAt && later(shared, list)) take(shared);
-		if (!ask && now() < nextAt) return null;
-		let token;
-		try {
-			token = pairing ? await pairing.token() : void 0;
-		} catch (err) {
-			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
-			problem = "unreachable";
-			failedAt = now();
-			nextAt = failedAt + RETRY_MS$1;
-			return "unreachable";
-		}
-		if (token === null) {
-			problem = "pairing";
-			failedAt = now();
-			nextAt = failedAt + PAIR_POLL_MS;
-			return "pairing";
-		}
-		const headers = {};
-		if (token) headers.authorization = `Bearer ${token}`;
-		if (list) headers["if-none-match"] = `"${list.version}"`;
-		let answer;
-		try {
-			answer = await get(httpUrl(server, "/repos"), headers);
-		} catch (err) {
-			answer = {
-				status: 0,
-				body: String(err?.message ?? err)
-			};
-		}
-		const code = answer.body?.code;
-		const at = now();
-		if (answer.status === 304 && list) {
-			said = "";
-			await keep({
-				...list,
-				checked: at
-			});
-			return "listed";
-		}
-		if (answer.status === 200 && isList(answer.body)) {
-			said = "";
-			const same = list?.version === answer.body.version;
-			await keep({
-				server,
-				version: answer.body.version,
-				repos: answer.body.repos,
-				fetched: same ? list.fetched : at,
-				checked: at
-			});
-			return "listed";
-		}
-		failedAt = at;
-		if (answer.status === 401 && pairing && (code === "not-paired" || code === "pairing-ended" || code === "token-expired")) {
-			await pairing.refused(code, token).catch(() => {});
-			problem = "pairing";
-			nextAt = at + (code === "token-expired" || !token ? 0 : PAIR_POLL_MS);
-			return "pairing";
-		}
-		if (answer.status === 404) {
-			tell(`${server} is too old to say which repos its office takes, so nothing is sent to it; it needs updating`);
-			list = null;
-			problem = "too-old";
-			nextAt = at + refreshMs;
-			return "too-old";
-		}
-		tell(`couldn't read which repos the office takes from ${server}: ${answer.status ? `it answered ${answer.status}` : String(answer.body)}`);
-		problem = "unreachable";
-		nextAt = at + RETRY_MS$1;
-		return "unreachable";
-	}
-	function run(force, ask = false) {
-		if (force) nextAt = -Infinity;
-		if (busy) {
-			if (!force) return busy;
-			if (ask) return busy.then(() => run(true, true));
-			queued ??= busy.then(() => {
-				queued = null;
-				return run(true);
-			});
-			return queued;
-		}
-		busy = check(ask).catch((err) => {
-			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
-			return "unreachable";
-		}).finally(() => busy = null);
-		return busy;
-	}
-	return {
-		repos: () => freshRepos(list, maxAgeMs, now()),
-		version: () => list?.version ?? null,
-		problem: () => list && !freshRepos(list, maxAgeMs, now()) ? "unreachable" : list ? null : problem,
-		refresh: (force = false) => run(force).then(() => {}),
-		ask: () => run(true, true).then((asked) => asked ?? "unreachable"),
-		onChange(listener) {
-			listeners.add(listener);
-			return () => void listeners.delete(listener);
-		}
-	};
-}
-//#endregion
+import { createHash, randomBytes } from "node:crypto";
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
@@ -575,160 +102,6 @@ async function readJson(io, p, optional = false) {
 	} catch (err) {
 		if (optional) return {};
 		throw err;
-	}
-}
-//#endregion
-//#region src/data-layer/git.ts
-/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
-function isWindowsPath(p) {
-	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
-}
-function isAbsolute(p) {
-	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
-}
-/**
-* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
-* The root keeps its slash ("C:/", "/").
-*/
-function normalize(p) {
-	let s = p.replace(/\\/g, "/");
-	let prefix = "";
-	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
-	if (drive) {
-		prefix = drive[1].toUpperCase() + ":/";
-		s = s.slice(drive[0].length);
-	} else if (s.startsWith("//")) {
-		prefix = "//";
-		s = s.slice(2);
-	} else if (s.startsWith("/")) {
-		prefix = "/";
-		s = s.slice(1);
-	}
-	const out = [];
-	for (const part of s.split("/")) {
-		if (part === "" || part === ".") continue;
-		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
-		else if (part !== ".." || !prefix) out.push(part);
-	}
-	return prefix + out.join("/") || ".";
-}
-/** A comparison key: normalised, and case-folded for Windows paths (case-insensitive there). */
-function pathKey(p) {
-	const n = normalize(p);
-	return isWindowsPath(p) || /^[A-Z]:\//.test(n) ? n.toLowerCase() : n;
-}
-function join(base, rel) {
-	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
-}
-function dirname(p) {
-	const n = normalize(p);
-	const i = n.lastIndexOf("/");
-	if (i < 0) return ".";
-	if (i === 0) return "/";
-	if (/^[A-Z]:$/.test(n.slice(0, i))) return n.slice(0, i + 1);
-	return n.slice(0, i);
-}
-/**
-* `p` relative to `root` with forward slashes, or null when `p` is not inside `root`. Windows
-* paths compare case-insensitively; the relative part keeps `p`'s own spelling, so whoever
-* matches files by name compares them case-insensitively too.
-*/
-function relativeTo(root, p) {
-	const win = isWindowsPath(root) || isWindowsPath(p);
-	const r = normalize(root);
-	const n = normalize(p);
-	const rk = win ? r.toLowerCase() : r;
-	const nk = win ? n.toLowerCase() : n;
-	const base = rk.endsWith("/") ? rk : rk + "/";
-	if (!nk.startsWith(base)) return null;
-	return n.slice(base.length);
-}
-/**
-* Answers are cached per folder and looked up again once older than `maxAgeMs` at `now`, so
-* worktrees added or removed and branches switched show up. Calls that pass the same `now` share
-* one answer per folder. Without options an answer is kept for the life of the returned object. A
-* folder git can't place resolves to null.
-*/
-function createGit(io) {
-	const cache = /* @__PURE__ */ new Map();
-	return { resolve(dir, { now = 0, maxAgeMs = Infinity } = {}) {
-		const key = pathKey(dir);
-		const hit = cache.get(key);
-		if (hit && now - hit.at <= maxAgeMs) return hit.result;
-		const result = resolveUncached(io, dir).catch(() => null);
-		cache.set(key, {
-			at: now,
-			result
-		});
-		return result;
-	} };
-}
-async function resolveUncached(io, dir) {
-	if (io.run) {
-		const viaCommand = await fromCommand(io.run, dir).catch(() => null);
-		if (viaCommand) return viaCommand;
-	}
-	return fromFiles(io, dir);
-}
-async function fromCommand(run, dir) {
-	const where = await run([
-		"git",
-		"rev-parse",
-		"--path-format=absolute",
-		"--show-toplevel",
-		"--git-common-dir"
-	], { cwd: dir });
-	if (!where || where.code !== 0) return null;
-	const [toplevel, commonDir] = where.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-	if (!toplevel || !commonDir) return null;
-	const head = await Promise.resolve().then(() => run([
-		"git",
-		"rev-parse",
-		"--abbrev-ref",
-		"HEAD"
-	], { cwd: dir })).catch(() => null);
-	const name = head && head.code === 0 ? head.stdout.trim() : "";
-	return {
-		toplevel: normalize(toplevel),
-		commonDir: normalize(commonDir),
-		branch: name && name !== "HEAD" ? name : null
-	};
-}
-async function fromFiles(io, dir) {
-	const self = await io.stat(dir);
-	if (!self || !self.isDir) return null;
-	let at = normalize(dir);
-	for (;;) {
-		const dotGit = join(at, ".git");
-		const s = await io.stat(dotGit);
-		if (s) {
-			let gitDir = dotGit;
-			let commonDir = dotGit;
-			if (!s.isDir) {
-				const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await io.read(dotGit));
-				if (!pointer) return null;
-				gitDir = join(at, pointer[1]);
-				const common = await readOptional(io, join(gitDir, "commondir"));
-				commonDir = common ? join(gitDir, common.trim()) : gitDir;
-			}
-			const head = await readOptional(io, join(gitDir, "HEAD")) || "";
-			const ref = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(head);
-			return {
-				toplevel: at,
-				commonDir,
-				branch: ref ? ref[1] : null
-			};
-		}
-		const up = dirname(at);
-		if (up === at) return null;
-		at = up;
-	}
-}
-async function readOptional(io, p) {
-	try {
-		return await io.stat(p) ? await io.read(p) : null;
-	} catch {
-		return null;
 	}
 }
 //#endregion
@@ -6370,12 +5743,21 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$1 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -8530,7 +7912,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -10218,6 +9600,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -10225,7 +9613,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11586,6 +10975,160 @@ function splitRemote(remote) {
 }
 new Set(JOB_BUILT_IN_TOOLS);
 //#endregion
+//#region src/data-layer/git.ts
+/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
+function isWindowsPath(p) {
+	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
+}
+function isAbsolute(p) {
+	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
+}
+/**
+* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
+* The root keeps its slash ("C:/", "/").
+*/
+function normalize(p) {
+	let s = p.replace(/\\/g, "/");
+	let prefix = "";
+	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
+	if (drive) {
+		prefix = drive[1].toUpperCase() + ":/";
+		s = s.slice(drive[0].length);
+	} else if (s.startsWith("//")) {
+		prefix = "//";
+		s = s.slice(2);
+	} else if (s.startsWith("/")) {
+		prefix = "/";
+		s = s.slice(1);
+	}
+	const out = [];
+	for (const part of s.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
+		else if (part !== ".." || !prefix) out.push(part);
+	}
+	return prefix + out.join("/") || ".";
+}
+/** A comparison key: normalised, and case-folded for Windows paths (case-insensitive there). */
+function pathKey(p) {
+	const n = normalize(p);
+	return isWindowsPath(p) || /^[A-Z]:\//.test(n) ? n.toLowerCase() : n;
+}
+function join(base, rel) {
+	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
+}
+function dirname(p) {
+	const n = normalize(p);
+	const i = n.lastIndexOf("/");
+	if (i < 0) return ".";
+	if (i === 0) return "/";
+	if (/^[A-Z]:$/.test(n.slice(0, i))) return n.slice(0, i + 1);
+	return n.slice(0, i);
+}
+/**
+* `p` relative to `root` with forward slashes, or null when `p` is not inside `root`. Windows
+* paths compare case-insensitively; the relative part keeps `p`'s own spelling, so whoever
+* matches files by name compares them case-insensitively too.
+*/
+function relativeTo(root, p) {
+	const win = isWindowsPath(root) || isWindowsPath(p);
+	const r = normalize(root);
+	const n = normalize(p);
+	const rk = win ? r.toLowerCase() : r;
+	const nk = win ? n.toLowerCase() : n;
+	const base = rk.endsWith("/") ? rk : rk + "/";
+	if (!nk.startsWith(base)) return null;
+	return n.slice(base.length);
+}
+/**
+* Answers are cached per folder and looked up again once older than `maxAgeMs` at `now`, so
+* worktrees added or removed and branches switched show up. Calls that pass the same `now` share
+* one answer per folder. Without options an answer is kept for the life of the returned object. A
+* folder git can't place resolves to null.
+*/
+function createGit(io) {
+	const cache = /* @__PURE__ */ new Map();
+	return { resolve(dir, { now = 0, maxAgeMs = Infinity } = {}) {
+		const key = pathKey(dir);
+		const hit = cache.get(key);
+		if (hit && now - hit.at <= maxAgeMs) return hit.result;
+		const result = resolveUncached(io, dir).catch(() => null);
+		cache.set(key, {
+			at: now,
+			result
+		});
+		return result;
+	} };
+}
+async function resolveUncached(io, dir) {
+	if (io.run) {
+		const viaCommand = await fromCommand(io.run, dir).catch(() => null);
+		if (viaCommand) return viaCommand;
+	}
+	return fromFiles(io, dir);
+}
+async function fromCommand(run, dir) {
+	const where = await run([
+		"git",
+		"rev-parse",
+		"--path-format=absolute",
+		"--show-toplevel",
+		"--git-common-dir"
+	], { cwd: dir });
+	if (!where || where.code !== 0) return null;
+	const [toplevel, commonDir] = where.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+	if (!toplevel || !commonDir) return null;
+	const head = await Promise.resolve().then(() => run([
+		"git",
+		"rev-parse",
+		"--abbrev-ref",
+		"HEAD"
+	], { cwd: dir })).catch(() => null);
+	const name = head && head.code === 0 ? head.stdout.trim() : "";
+	return {
+		toplevel: normalize(toplevel),
+		commonDir: normalize(commonDir),
+		branch: name && name !== "HEAD" ? name : null
+	};
+}
+async function fromFiles(io, dir) {
+	const self = await io.stat(dir);
+	if (!self || !self.isDir) return null;
+	let at = normalize(dir);
+	for (;;) {
+		const dotGit = join(at, ".git");
+		const s = await io.stat(dotGit);
+		if (s) {
+			let gitDir = dotGit;
+			let commonDir = dotGit;
+			if (!s.isDir) {
+				const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await io.read(dotGit));
+				if (!pointer) return null;
+				gitDir = join(at, pointer[1]);
+				const common = await readOptional(io, join(gitDir, "commondir"));
+				commonDir = common ? join(gitDir, common.trim()) : gitDir;
+			}
+			const head = await readOptional(io, join(gitDir, "HEAD")) || "";
+			const ref = /^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(head);
+			return {
+				toplevel: at,
+				commonDir,
+				branch: ref ? ref[1] : null
+			};
+		}
+		const up = dirname(at);
+		if (up === at) return null;
+		at = up;
+	}
+}
+async function readOptional(io, p) {
+	try {
+		return await io.stat(p) ? await io.read(p) : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/data-layer/ssh-host-alias.ts
 const LOOKUP_MS = 3e3;
 const OVER_443 = {
@@ -11803,6 +11346,551 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
+//#region src/wake/lock.ts
+const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
+async function readText(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+/** The pid the lock names, or null when there is none or it can't be read. */
+async function lockHolder(file) {
+	return (await readLock(file))?.pid ?? null;
+}
+const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/**
+* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
+* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
+* written into the lock beside the pid.
+*
+* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
+* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
+* remove it, after reading it again to check it is still the lock it judged stale, by its text and
+* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
+* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
+* that crashed holding it, and is cleared.
+*
+* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
+* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
+* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
+* wait, then overwritten, so the plugin's data layer always gets it.
+*/
+async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const body = JSON.stringify({
+		pid,
+		...extra
+	});
+	for (let tries = 0; tries < 5; tries++) {
+		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
+		try {
+			await fs.writeFile(file, body, { flag: "wx" });
+			return true;
+		} catch (err) {
+			if (err.code !== "EEXIST") throw err;
+		}
+		const seen = await readText(file);
+		if (!seen) continue;
+		const lock = parseLock(seen.text, seen.mtimeMs);
+		if (!force && lock?.pid !== pid && held(lock, now, {
+			isAlive,
+			freshMs
+		})) return false;
+		if (!force) {
+			if (!await removeStale(file, seen)) return false;
+			continue;
+		}
+		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
+		try {
+			await fs.rename(file, aside);
+		} catch (err) {
+			if (["ENOENT", ...BUSY].includes(err.code ?? "")) continue;
+			throw err;
+		}
+		const moved = await fs.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
+			await fs.link(aside, file).catch(() => {});
+			await fs.rm(aside, { force: true });
+			continue;
+		}
+		await fs.rm(aside, { force: true });
+	}
+	if (!force) return false;
+	await fs.writeFile(file, body);
+	return true;
+}
+const TAKE_STALE_MS = 5e3;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+/**
+* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
+* another taker holds `.take`. Either way the caller looks again.
+*/
+async function removeStale(file, seen) {
+	const take = `${file}.take`;
+	try {
+		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+	} catch (err) {
+		if (err.code !== "EEXIST") throw err;
+		const st = await fs.stat(take).catch(() => null);
+		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
+		await fs.rm(take, { force: true });
+		return true;
+	}
+	try {
+		const now = await readText(file);
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+	} catch (err) {
+		if (!BUSY.includes(err.code ?? "")) throw err;
+	} finally {
+		await fs.rm(take, { force: true });
+	}
+	return true;
+}
+/** Removes the lock if it still names `pid`. */
+async function releaseLock(file, pid) {
+	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+}
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
+//#endregion
+//#region src/session-folder.ts
+async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
+	const session = env.CLAUDE_CODE_SESSION_ID;
+	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
+	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
+}
+//#endregion
+//#region src/agent-words.ts
+const CLAUDE_CODE_WORDS = {
+	name: "Claude Code",
+	connectButton: "Connect Claude Code",
+	connectGuideUrl: "https://docs.isoplan.app/guides/connect-claude-code",
+	approveHooks: null,
+	connectCommand: "/isoplan:connect",
+	handoverCommand: "/isoplan:handover",
+	settingsCommand: "/isoplan:settings",
+	peopleCommand: "/isoplan:people",
+	reposCommand: "/isoplan:repos",
+	menuCommand: "/isoplan:menu",
+	takeCommand: (code) => `/isoplan:take ${code}`,
+	menuPlace: "in the Isoplan band above the prompt",
+	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
+	addRepoHint: "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.",
+	reload: "type /reload-plugins",
+	runner: "Isoplan's runner",
+	runnerLog: "runner.log",
+	installRunner: "run the plugin's install script",
+	askNotPaired: "This machine isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows a link to pair it in Claude Code's status line; once the person clicks it and approves it in the browser, ask again.",
+	askPairingEnded: "This machine's pairing with the office has ended (it was revoked, or the machine was away too long), so the earlier session can't be asked from here. Isoplan shows a link to pair it again in Claude Code's status line.",
+	handoverNotPaired: "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.",
+	receiversTakeCommand: (code) => `/isoplan:take ${code}`,
+	receiverIsOffered: "a new Claude Code session there also offers it above the prompt",
+	receiverWillSee: (repo) => `They will see it above the prompt of a new Claude Code session in ${repo}, and on the floor.`,
+	ownNewSession: "a new Claude Code session of this same person's",
+	askTool: "the Isoplan ask_earlier_session tool (ask_room in older Isoplan plugins)",
+	editingBeside: (dir) => `To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.`
+};
+const WORDS = {
+	"claude-code": CLAUDE_CODE_WORDS,
+	codex: {
+		name: "Codex",
+		connectButton: "Connect Codex",
+		connectGuideUrl: "https://docs.isoplan.app/guides/connect-codex",
+		approveHooks: "close Codex, open it again and choose \"Trust all and continue\"",
+		connectCommand: "$isoplan:connect",
+		handoverCommand: "$isoplan:handover",
+		settingsCommand: "$isoplan:settings",
+		peopleCommand: "$isoplan:people",
+		reposCommand: "$isoplan:repos",
+		menuCommand: "$isoplan:menu",
+		takeCommand: (code) => `$isoplan:take ${code}`,
+		menuPlace: "in Isoplan's footer under the prompt",
+		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
+		addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
+		reload: "close Codex and open it again",
+		runner: "the Isoplan app",
+		runnerLog: "its log",
+		installRunner: "close Codex and open it again",
+		askNotPaired: "This computer isn't paired with the office yet, so the earlier session can't be asked from here. Isoplan shows your person a link to pair it, under the prompt or with their next one; once they open it and approve it in the browser, ask again.",
+		askPairingEnded: "This computer's pairing with the office has ended (it was revoked, or the computer was away too long), so the earlier session can't be asked from here. Isoplan shows your person a link to pair it again, under the prompt or with their next one.",
+		handoverNotPaired: "This computer needs pairing with the office before it takes this: Isoplan shows your person a link to pair it, under the prompt or with their next one. Ask them to open it and approve it in the browser, then try this again.",
+		receiversTakeCommand: (code) => `$isoplan:take ${code} in Codex, or /isoplan:take ${code} in Claude Code,`,
+		receiverIsOffered: "a new session there also offers it beside the prompt",
+		receiverWillSee: (repo) => `They will see it beside the prompt of a new session in ${repo}, and on the floor.`,
+		ownNewSession: "a new session of this same person's",
+		askTool: "the Isoplan ask_earlier_session tool",
+		editingBeside: () => "Codex may ask them before you edit there, or refuse it, as that folder is outside this session's own."
+	}
+};
+/** The words for a session of `source`. */
+const agentWords = (source) => WORDS[source];
+//#endregion
+//#region src/data-layer/approved-file.ts
+/** The folder of what is kept for one office server alone: its list, and its pairing's lock. Named by a hash of its address. */
+const officeDir = (claudeDir, server) => path.join(claudeDir, "isoplan", "offices", createHash("sha256").update(server).digest("hex").slice(0, 12));
+const approvedPath = (claudeDir, server) => path.join(officeDir(claudeDir, server), "approved.json");
+const isFile = (v) => !!v && typeof v.server === "string" && typeof v.version === "string" && typeof v.fetched === "number" && typeof v.checked === "number" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
+/** approved.json, for `server` when given; null when there is none, or it is another server's. */
+async function readApproved(file, server) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return isFile(value) && (server === void 0 || value.server === server) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** The approved repos' ids, lower case, while the copy is younger than `maxAgeMs`; null after, or with none. */
+function freshRepos(copy, maxAgeMs, now) {
+	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
+}
+/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
+const WRITE_FRESH_MS = 1e4;
+const WRITE_WAIT_MS = 1e4;
+const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
+/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
+function entryUnder(all, server, key) {
+	const first = all.accounts[key];
+	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
+}
+/**
+* The key the machine's pairing with `server` is kept under, looked up for the Claude login
+* `account`: the login's own while its entry holds a credential, else that of another login's entry
+* that does (with several, the one renewed most recently), else the login's own, where a new
+* pairing goes.
+*/
+function pairingKey(all, server, account) {
+	if (entryUnder(all, server, account)?.credential) return account;
+	let best;
+	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
+		const entry = entryUnder(all, server, key);
+		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
+			key,
+			renewed: entry.tokenExpires ?? 0
+		};
+	}
+	return best?.key ?? account;
+}
+/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
+function pairingEntry(all, server, account) {
+	return entryUnder(all, server, pairingKey(all, server, account));
+}
+/**
+* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
+* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
+* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
+* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
+* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
+*/
+function withPairingEntry(all, server, account, entry, legacy) {
+	const key = pairingKey(all, server, account);
+	if (legacy && !all.offices?.[server]?.[key]) return {
+		...all,
+		accounts: {
+			...all.accounts,
+			[key]: entry
+		}
+	};
+	return {
+		...all,
+		offices: {
+			...all.offices,
+			[server]: {
+				...all.offices?.[server],
+				[key]: entry
+			}
+		}
+	};
+}
+const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
+const postJson = async (url, body) => {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(15e3)
+	});
+	const value = await response.json().catch(() => ({}));
+	return {
+		status: response.status,
+		body: value && typeof value === "object" ? value : {}
+	};
+};
+/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
+function httpUrl(server, sub) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/$/, "") + sub;
+	url.search = "";
+	return url.toString();
+}
+async function readPairing(file) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
+	} catch {
+		return { accounts: {} };
+	}
+}
+/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
+async function writePairing(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+	try {
+		await fs.rename(temp, file);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const queues = /* @__PURE__ */ new Map();
+/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
+async function locked(file, writeLock, pid, isAlive, change) {
+	const run = async () => {
+		const until = Date.now() + WRITE_WAIT_MS;
+		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
+			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			const { write, result } = change(await readPairing(file));
+			if (write) await writePairing(file, write);
+			return result;
+		} finally {
+			await releaseLock(writeLock, pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+/**
+* Keeps an access token renewed with `used` outside createPairing (/isoplan:repos, src/repos), as
+* its renewal does: only while the entry still holds that credential. The server keeps a few live
+* tokens per pairing, the newest, so one renewed and not kept would push out the one sessions use.
+*/
+function keepToken({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, used, token, tokenExpires) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		const entry = pairingEntry(all, server, account);
+		return {
+			write: entry?.credential === used ? withPairingEntry(all, server, account, {
+				...entry,
+				token,
+				tokenExpires
+			}, legacy) : null,
+			result: void 0
+		};
+	});
+}
+//#endregion
+//#region src/data-layer/approved.ts
+const getJson = async (url, headers) => {
+	const response = await fetch(url, {
+		headers,
+		signal: AbortSignal.timeout(15e3)
+	});
+	return {
+		status: response.status,
+		body: response.status === 200 || response.status === 401 ? await response.json().catch(() => null) : null
+	};
+};
+/** While the machine waits to be paired the list is asked for again this soon, and after a failure this soon. */
+const PAIR_POLL_MS = 5e3;
+const RETRY_MS$1 = 3e4;
+/** A rename the file system refuses for a moment (a scanner holding the file, on Windows) is tried this often. */
+const RENAME_TRIES = 5;
+const isList = (value) => {
+	const v = value;
+	return !!v && typeof v.version === "string" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
+};
+/** Whether `a` is a later list than `b`: a newer version, by when it was first had, or the same one confirmed later. */
+const later = (a, b) => !b || (a.version !== b.version ? a.fetched > b.fetched : a.checked > b.checked);
+/** Written whole, through a temp file, so a reader never sees half of it; owner-only. A refused rename is tried again, then thrown. */
+async function writeFile(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+	for (let i = 0;; i++) try {
+		await fs.rename(temp, file);
+		return;
+	} catch (err) {
+		const code = err.code;
+		if (i + 1 < RENAME_TRIES && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+			await new Promise((r) => setTimeout(r, 25 * 2 ** i));
+			continue;
+		}
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get = (url, headers) => getJson(url, headers), now = Date.now }) {
+	let list = null;
+	let problem = "unreachable";
+	let nextAt = -Infinity;
+	let failedAt = -Infinity;
+	let busy = null;
+	let queued = null;
+	let said = "";
+	const listeners = /* @__PURE__ */ new Set();
+	const take = (value) => {
+		const changed = list?.version !== value.version;
+		list = value;
+		problem = null;
+		nextAt = value.checked + refreshMs;
+		if (changed) for (const listener of [...listeners]) listener();
+	};
+	const tell = (text) => {
+		if (text !== said) log(text);
+		said = text;
+	};
+	async function keep(mine) {
+		const theirs = await readApproved(file, server);
+		const kept = theirs && !later(mine, theirs) ? theirs.version === mine.version ? {
+			...theirs,
+			checked: Math.max(theirs.checked, mine.checked)
+		} : theirs : mine;
+		take(kept);
+		if (kept === theirs) return;
+		await writeFile(file, kept).catch((err) => tell(`couldn't keep the office's list of repos in ${file}: ${String(err?.message ?? err)}`));
+	}
+	async function check(ask) {
+		const shared = await readApproved(file, server);
+		if (shared && shared.checked > failedAt && later(shared, list)) take(shared);
+		if (!ask && now() < nextAt) return null;
+		let token;
+		try {
+			token = pairing ? await pairing.token() : void 0;
+		} catch (err) {
+			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
+			problem = "unreachable";
+			failedAt = now();
+			nextAt = failedAt + RETRY_MS$1;
+			return "unreachable";
+		}
+		if (token === null) {
+			problem = "pairing";
+			failedAt = now();
+			nextAt = failedAt + PAIR_POLL_MS;
+			return "pairing";
+		}
+		const headers = {};
+		if (token) headers.authorization = `Bearer ${token}`;
+		if (list) headers["if-none-match"] = `"${list.version}"`;
+		let answer;
+		try {
+			answer = await get(httpUrl(server, "/repos"), headers);
+		} catch (err) {
+			answer = {
+				status: 0,
+				body: String(err?.message ?? err)
+			};
+		}
+		const code = answer.body?.code;
+		const at = now();
+		if (answer.status === 304 && list) {
+			said = "";
+			await keep({
+				...list,
+				checked: at
+			});
+			return "listed";
+		}
+		if (answer.status === 200 && isList(answer.body)) {
+			said = "";
+			const same = list?.version === answer.body.version;
+			await keep({
+				server,
+				version: answer.body.version,
+				repos: answer.body.repos,
+				fetched: same ? list.fetched : at,
+				checked: at
+			});
+			return "listed";
+		}
+		failedAt = at;
+		if (answer.status === 401 && pairing && (code === "not-paired" || code === "pairing-ended" || code === "token-expired")) {
+			await pairing.refused(code, token).catch(() => {});
+			problem = "pairing";
+			nextAt = at + (code === "token-expired" || !token ? 0 : PAIR_POLL_MS);
+			return "pairing";
+		}
+		if (answer.status === 404) {
+			tell(`${server} is too old to say which repos its office takes, so nothing is sent to it; it needs updating`);
+			list = null;
+			problem = "too-old";
+			nextAt = at + refreshMs;
+			return "too-old";
+		}
+		tell(`couldn't read which repos the office takes from ${server}: ${answer.status ? `it answered ${answer.status}` : String(answer.body)}`);
+		problem = "unreachable";
+		nextAt = at + RETRY_MS$1;
+		return "unreachable";
+	}
+	function run(force, ask = false) {
+		if (force) nextAt = -Infinity;
+		if (busy) {
+			if (!force) return busy;
+			if (ask) return busy.then(() => run(true, true));
+			queued ??= busy.then(() => {
+				queued = null;
+				return run(true);
+			});
+			return queued;
+		}
+		busy = check(ask).catch((err) => {
+			tell(`couldn't read which repos the office takes: ${String(err?.message ?? err)}`);
+			return "unreachable";
+		}).finally(() => busy = null);
+		return busy;
+	}
+	return {
+		repos: () => freshRepos(list, maxAgeMs, now()),
+		version: () => list?.version ?? null,
+		problem: () => list && !freshRepos(list, maxAgeMs, now()) ? "unreachable" : list ? null : problem,
+		refresh: (force = false) => run(force).then(() => {}),
+		ask: () => run(true, true).then((asked) => asked ?? "unreachable"),
+		onChange(listener) {
+			listeners.add(listener);
+			return () => void listeners.delete(listener);
+		}
+	};
+}
+//#endregion
 //#region src/data-layer/home.ts
 /** The projects `folder` may report as, and whether it is a workspace. */
 async function candidatesOf(folder, io) {
@@ -11961,14 +12049,41 @@ async function writeEntry(file, id, entry) {
 /** The resolver a one-shot command uses: it only reads the cache. */
 const cachedRemoteNames = (claudeDir) => remoteNames({ file: remoteNamesPath(claudeDir) });
 //#endregion
-//#region src/session-folder.ts
-async function sessionFolder(claudeDir, env = process.env, cwd = process.cwd()) {
-	const session = env.CLAUDE_CODE_SESSION_ID;
-	const locked = session && /^[\w-]+$/.test(session) ? (await readLock(lockPath(claudeDir, session)))?.extra.cwd : void 0;
-	return typeof locked === "string" && locked ? locked : env.CLAUDE_PROJECT_DIR || cwd;
+//#region src/connect/words.ts
+const either = (names) => names.join(" or ");
+/** The words for `agents`; Claude Code's when none is given. `ready`: those whose person has let Isoplan's hooks run already, as with a second office. */
+function connectWords(agents, ready = []) {
+	const words = (agents.length ? agents : ["claude-code"]).map(agentWords);
+	const toApprove = agents.filter((agent) => !ready.includes(agent)).map(agentWords);
+	const names = words.map((w) => w.name);
+	const readyNames = names.filter((name) => !toApprove.some((w) => w.approveHooks && w.name === name));
+	const isOne = words.length === 1;
+	const all = names.join(" and ");
+	return {
+		agents: all,
+		title: `Connect ${all} to Isoplan`,
+		connectButton: either(words.map((w) => w.connectButton)),
+		connectCommand: isOne ? words[0].connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
+		anyAgent: either(names),
+		wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
+		ready: readyNames.join(" and "),
+		report: readyNames.length ? `${readyNames.join(" and ")} ${readyNames.length === 1 ? "reports" : "report"}` : "",
+		stillToDo: toApprove.map((w) => w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "").join("")
+	};
 }
+/** The words of a computer with only Claude Code's plugin. */
+const CLAUDE_CODE_CONNECT_WORDS = connectWords(["claude-code"]);
+//#endregion
+//#region src/connect/not-connected.ts
+/** Where a new office is made: isoplan.app's Get started. */
+const START_URL = "https://accounts.isoplan.app/start?plan=free";
+/** The status line of a session on such a computer, after what names Isoplan in it. */
+const notConnectedStatus = (words) => `not connected · start an office at ${START_URL}, or open your team's office and press ${words.connectButton}`;
+/** The same as a sentence. */
+const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
+notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 /** /isoplan:connect's and /isoplan:repos's answer. */
-const NOT_CONNECTED_SENTENCE = `This computer isn't connected to an Isoplan office yet. Start one at https://accounts.isoplan.app/start?plan=free, or open your team's office in the browser and press Connect Claude Code.`;
+const NOT_CONNECTED_SENTENCE = notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
 //#region src/lead/text.ts
 /** The office's floor, by its data-layer address: its http address, with `/`. */
@@ -12016,13 +12131,13 @@ async function checkOffice(options) {
 	};
 	return { kind: asked === "pairing" ? "not-paired" : asked };
 }
-/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. */
-function sentence(label, answer, projects, workspace, server) {
+/** The sentence for one office, named by `label`, about this folder's `projects` (one repo, or a workspace's); `server`, its data-layer address, gives the link to add a repo it doesn't take. `words`: the coding agent's it is said in. */
+function sentence(label, answer, projects, workspace, server, words = CLAUDE_CODE_WORDS) {
 	switch (answer.kind) {
 		case "plain": return `${label} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`;
-		case "not-paired": return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} Connect Claude Code.`;
+		case "not-paired": return `This computer isn't connected to ${label}, so nothing of this session is sent to it. Connecting is done once, in the browser: ${server ? `open ${floorUrl(server)} and press` : "on the office's Isoplan page, press"} ${words.connectButton}.`;
 		case "too-old": return `${label} is too old to say which repos it takes, so nothing is sent to it: it needs updating.`;
-		case "unreachable": return `Couldn't reach ${label} to ask which repos it takes: try /isoplan:repos again in a minute.`;
+		case "unreachable": return `Couldn't reach ${label} to ask which repos it takes: try ${words.reposCommand} again in a minute.`;
 	}
 	if (!projects.length) return `Git couldn't read the repos in this folder, so nothing of this session is sent to ${label}.`;
 	const home = projects.find((p) => answer.repos.has(p.id.toLowerCase()));
@@ -12038,25 +12153,19 @@ function sentence(label, answer, projects, workspace, server) {
 /** Said in place of every office's sentence when config.json names no office. */
 const NO_OFFICE = NOT_CONNECTED_SENTENCE;
 //#endregion
-//#region src/repos/main.ts
-const here = path.dirname(fileURLToPath(import.meta.url));
-const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
-const userConfigPath = path.join(claudeDir, "isoplan", "config.json");
-const logFile = path.join(claudeDir, "isoplan", "logs", "repos.log");
-const log = (text) => {
-	fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${text}\n`)).catch(() => {});
-};
-const io = nodeIo();
-const mine = await fs.readFile(userConfigPath, "utf8").then((t) => JSON.parse(t), () => null) ?? {};
-if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") process.stdout.write(NO_OFFICE + "\n");
-else {
-	const config = await loadConfig(io, path.join(here, "..", "config.json"), userConfigPath);
+//#region src/repos/check-here.ts
+/** A sentence for each office; null when this computer is connected to none. */
+async function checkReposHere({ claudeDir, claudeJson, folder, config: readConfig, log, words = CLAUDE_CODE_WORDS }) {
+	const mine = await fs.readFile(path.join(claudeDir, "isoplan", "config.json"), "utf8").then((t) => JSON.parse(t), () => null) ?? {};
+	if (!(Array.isArray(mine.servers) && mine.servers.length) && typeof mine.server !== "string") return null;
+	const io = nodeIo();
+	const config = await readConfig();
 	const account = await accountOf({
 		readText: (p) => fs.readFile(p, "utf8").catch(() => null),
 		run: io.run
 	}, claudeJson, os.homedir());
-	const { projects, workspace } = await candidatesOf(await sessionFolder(claudeDir), machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
-	const lines = await Promise.all(officesOf(config).map(async (office) => {
+	const { projects, workspace } = await candidatesOf(folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(claudeDir)));
+	return Promise.all(officesOf(config).map(async (office) => {
 		const answer = office.plainRefused ? { kind: "plain" } : await checkOffice({
 			server: office.server,
 			file: approvedPath(claudeDir, office.server),
@@ -12071,9 +12180,24 @@ else {
 			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
 			log
 		});
-		return sentence(office.label, answer, projects, workspace, office.server);
+		return sentence(office.label, answer, projects, workspace, office.server, words);
 	}));
-	process.stdout.write(lines.join("\n") + "\n");
 }
+//#endregion
+//#region src/repos/main.ts
+const here = path.dirname(fileURLToPath(import.meta.url));
+const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
+const logFile = path.join(claudeDir, "isoplan", "logs", "repos.log");
+const log = (text) => {
+	fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${text}\n`)).catch(() => {});
+};
+const lines = await checkReposHere({
+	claudeDir,
+	claudeJson,
+	folder: await sessionFolder(claudeDir),
+	config: () => loadConfig(nodeIo(), path.join(here, "..", "config.json"), path.join(claudeDir, "isoplan", "config.json")),
+	log
+});
+process.stdout.write((lines ?? [NO_OFFICE]).join("\n") + "\n");
 //#endregion
 export {};

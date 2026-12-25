@@ -1,12 +1,14 @@
 # Isoplan plugin
 
-Isoplan is a live view of every agent working across a team, drawn as an office floor. This repo holds the open part of it: the Claude Code plugin that streams each session's facts to a team's office server, and the wire protocol between them. Both are MIT, so anyone can check exactly what runs on their machine and what it sends.
+Isoplan is a live view of every agent working across a team, drawn as an office floor. This repo holds the open part of it: the plugin for Claude Code and OpenAI Codex that streams each session's facts to a team's office server, and the wire protocol between them. Both are MIT, so anyone can check exactly what runs on their machine and what it sends.
 
 The office server and the floor are a separate, proprietary product.
 
 ## Install the plugin
 
 No office yet? Start one at https://accounts.isoplan.app/start?plan=free. Joining your team's office? Use the invite link your admin sent.
+
+Using Codex? See [Codex](#codex): it installs and connects a little differently. The rest of this section is about Claude Code.
 
 This repo is a Claude Code plugin marketplace. In Claude Code:
 
@@ -76,7 +78,140 @@ Run `/isoplan:repos` in it. It asks every office the session reports to (each in
 
 `/isoplan:settings` (or `/isoplan:menu`) opens the office's settings in the band above the prompt; `/isoplan:people` opens its people. Move with ↑ and ↓, pick with Enter, go back with ← or Back, close with Esc. An admin can add or remove repos, and invite, revoke or remove people; an invite's link shows there to copy, as on the floor. A member is told which admins to ask. Running an Isoplan command in a repo no office takes offers an admin to add it there first. Only a pick in the band changes anything: the agent can't, whatever a file tells it. Everything here can be done on the floor too.
 
+## Codex
+
+Isoplan does in Codex what it does in Claude Code: your sessions and their subagents show on the floor, work is handed over and taken in both directions between the two, and your agent hears when someone else's changed the same lines. It needs Codex 0.178.0 or newer in a terminal (not its editor extension), Node.js 22.13 or newer on `PATH`, and git. It works on a computer without Claude Code, and beside it.
+
+### Install and connect in Codex
+
+1. In a terminal, not in Codex:
+
+   ```
+   codex plugin marketplace add isoplan-app/isoplan-plugin
+   codex plugin add isoplan@isoplan
+   ```
+
+2. Open Codex once. Isoplan sets up its part of the computer, with no window. It writes nothing to Codex's own settings until the computer is connected to an office.
+3. On your office's page open **Settings → Connect agents** and press **Connect Codex**. The same dialog as for Claude Code asks whether to connect this computer (see [Install the plugin](#install-the-plugin)).
+4. Close Codex and open it again. It says **Hooks need review**, since Isoplan's hooks are new to it: choose **Trust all and continue**. Codex asks this once, and not again when Isoplan updates.
+
+Isoplan then shows under the prompt, and the session on the floor from its next message. A computer that is connected already, from Claude Code, needs no step 3. `$isoplan:connect` says which offices this computer is connected to and what is still missing, and `$isoplan:connect <link>` connects with a link from the floor where the browser can't open Isoplan.
+
+Until the hooks are approved, Isoplan can't act on what you type. After **Continue without trusting**, Codex asks again the next time it opens. Let only some of them run and Isoplan gets only a part of the session, which it says under the prompt.
+
+### Commands
+
+Codex's commands start with `$`, and it lists them as you type: the first Enter picks one, the next sends it.
+
+| In Claude Code | In Codex | What it does |
+|---|---|---|
+| `/isoplan:connect [link]` | `$isoplan:connect [link]` | Connects this computer, or says which offices it is connected to. |
+| `/isoplan:handover <name>` | `$isoplan:handover <name>` | Hands this session's work over, to a person or to `me`; with `: <task>` after the name, as a spin-off. |
+| `/isoplan:take <code>` | `$isoplan:take <code>` | Takes a handover. |
+| `/isoplan:settings`, `/isoplan:menu` | `$isoplan:settings`, `$isoplan:menu` | Opens the office's settings. While a handover waits for you, `$isoplan:menu` shows what you can do with it first, with the settings among its choices. |
+| `/isoplan:people` | `$isoplan:people` | Opens the office's people. |
+| `/isoplan:repos` | `$isoplan:repos` | Asks each office now whether it takes this repo. |
+| `/isoplan:review-expert-suggestion` | Claude Code only | Opens the review of a suggested expert. |
+
+A handover waiting for you shows under the prompt of a new session in its repo, with a number for each thing you can do: `1` takes it, `2` reminds you later and `3` rejects it. Type one and press Enter. Once you have asked the session for something, a number alone goes to your agent, and `$isoplan:menu` shows the handover instead.
+
+Settings open as a menu worked with the arrow keys. Where Codex can't show one, since its approvals are turned off, Isoplan lists the choices under the prompt with numbers, and asks you to type a short code shown there before it changes anything. So your agent can't change a setting: not with a tool of Isoplan's, not by posing as a hook, and not by queueing itself a message. One limit can't be designed out, in Codex or in Claude Code: a program your agent runs with full access to the computer is running as you, and can do what you can.
+
+When someone else's agent changes the lines yours changed, or answers what it asked them, an agent that has nothing to do is started for it, with one line that says why. Never after you pressed Esc, and never in a window that is closed. A note it wasn't started for goes with your next prompt.
+
+Running a session from the floor, sending it messages and answering its questions there are for Claude Code's sessions only, and so are experts, employees and the sessions your leads start. A Codex session on the floor says **Watching only**.
+
+### With a footer of your own
+
+Isoplan leaves your footer alone, so what it would say there comes another way: a waiting handover as a menu before a session's first prompt goes on, and the link to pair this computer, an update that is needed and a rejected handover as a line beside your next prompt, once.
+
+Your agent is started for a note here too, while Isoplan can tell that its window is open. Codex doesn't say which window shows a session, which leaves two limits: when any other Codex window was closed since you last typed in this one, starting it takes about a minute longer; and a session you just left with `/new` counts as open for up to a minute more.
+
+### What it writes, and where
+
+In Codex's own folder (`~/.codex`, or `$CODEX_HOME`), only once this computer is connected to an office:
+
+| File | What Isoplan writes |
+|---|---|
+| `hooks.json` | One entry for each of ten events, after any that are there: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostModelRequest`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt` and `PostCompact`. Each calls Isoplan's own MCP server; none runs a shell command. |
+| `config.toml` | `status_line_provider = { server = "isoplan", tool = "footer" }` under `[tui]`, which shows Isoplan under the prompt with Codex's model and folder. Only when no other is set: a footer of your own stays, and so does Codex's own once you choose it. `/statusline` changes it at any time. |
+
+Everything else in both files stays as it is, and each file as it was before Isoplan's part went in is kept beside it, as `hooks.json.before-isoplan` and `config.toml.before-isoplan`, until that part is taken out. Isoplan waits until no other program is writing the file, and looks once more right before it replaces it; there is no lock that every program knows, so on a Mac a change saved in that same instant can be lost. A file that is a link to one that isn't there now is left alone.
+
+If you keep hooks of your own in `config.toml`, Codex says **1 warning** each time it opens from then on: it finds hooks in both files, and would rather have them in one. Both run. Move yours to `hooks.json` and it goes.
+
+Codex itself keeps the plugin under `plugins/cache/isoplan/` there, and names it in `config.toml`. With a Codex older than 0.178.0 Isoplan writes neither, and says so.
+
+The computer's part is the one Claude Code's plugin uses, in `~/.claude/isoplan/` (`$CLAUDE_CONFIG_DIR/isoplan/` when that is set), on a computer with no Claude Code too: the app that reports your sessions (see [The runner](#the-runner)), the pairing, the `isoplan://` link handler and the login item. Codex's plugin never touches Claude Code's `settings.json`. In that folder it adds:
+
+- `agents-set-up.json`: that Isoplan is set up for Codex, and where;
+- `codex.json`: where this computer's Codex and its folder are;
+- `codex-files.json`: what Isoplan put in Codex's two files, so that it takes out no more than that, and doesn't put a footer back that you took out;
+- `agent-sessions/codex/`: what Isoplan knows of each session, for `agentSessionKeepDays`, so nothing is lost when it starts again. It holds up to 200 letters and digits from the start of each prompt, to tell whether the name Codex gave the session is something you typed. These files never leave the computer.
+
+With both plugins on a computer there is still one app, one pairing and one connection to each office. Where their versions differ, the newer one's app runs. Only a plugin for Claude Code from before Codex doesn't know that, and puts its own app back each time a Claude Code session starts: Codex then says under the prompt that Isoplan in Claude Code needs updating.
+
+With more than one `$CODEX_HOME` on a computer each has Isoplan's plugin and part of its own, and they share the rest. Isoplan stays on the computer until the last of them, and Claude Code, no longer has the plugin.
+
+### Updates in Codex
+
+Codex looks for a new version of the plugin each time it opens, and installs it in the background. A session keeps the version it opened with, so Isoplan says under the prompt to close Codex and open it again. To look at once, run `codex plugin marketplace upgrade isoplan` in a terminal.
+
+### Turn it off or remove it in Codex
+
+**Turn it off** in Codex (`enabled = false` under `[plugins."isoplan@isoplan"]` in its `config.toml`) and its sessions stop reporting. Within about a minute Isoplan takes its hooks and its footer out of Codex's files, and puts them in again once the plugin is on and Codex is opened. The app on this computer then stops, unless Claude Code has the plugin on. If the app wasn't running, they go when you next log in.
+
+**Remove it**, in a terminal:
+
+```
+codex plugin remove isoplan@isoplan
+```
+
+Codex takes out the plugin and leaves the hooks and the footer setting, so Isoplan takes those out itself, within a minute or two: its own entries only, with `codex.json`, `codex-files.json` and `agent-sessions/codex/`. Open Codex before that and it may say **Status line unavailable** or **Hook failed**. Where another tool's hooks come after Isoplan's in `hooks.json`, an empty `{ "hooks": [] }` stays in their place: Codex remembers your approval of a hook by its position, and would ask about theirs again.
+
+Before you delete a folder that is your `$CODEX_HOME`, or the project it is in, remove the plugin with that command, and wait until Isoplan's entries have gone from the `hooks.json` in it. Isoplan can't tell a folder that was deleted from one that was renamed or moved, so on its own that takes nothing off this computer: its app only stops, unless another agent has the plugin on. If the folder has gone already, add the plugin to Codex again, open Codex once and remove it. A `$CODEX_HOME` on another drive than Isoplan's own folder counts as having the plugin for as long as it isn't there, as that drive may only be unplugged.
+
+It is the Isoplan app on this computer that does this. If it wasn't running as you removed the plugin, log out of the computer and in again, which starts it, or run `node ~/.claude/isoplan/wake.mjs --login`.
+
+Where `hooks.json` or `config.toml` can't be read, say because of a comment in `hooks.json`, Isoplan leaves its part in that file, takes the rest out and tries again a day later; `~/.claude/isoplan/uninstall.log` says which file it was.
+
+While Claude Code has the plugin, everything the two share stays, and this computer stays connected. With the last one gone the rest goes too, except the files you write (see [Disable or uninstall](#disable-or-uninstall)). It works the other way round as well: uninstall Claude Code's, and Codex's goes on.
+
+`codex plugin marketplace remove isoplan` takes the marketplace out of Codex.
+
+### If something is wrong in Codex
+
+- **Nothing happens when you press Connect Codex**: check `node --version`, then open Codex, wait a few seconds and press it again.
+- **Status line unavailable**: Codex couldn't start Isoplan, most often because it can't find Node.js. Install it, run `codex app-server daemon stop` in a terminal, so that Codex's background server sees the new `PATH`, and open Codex again.
+- **A command of Isoplan's only gets an answer from your agent**: something is still missing, which that answer names: a newer Codex, an office, or your approval of the hooks.
+- **Hook failed** several times with each prompt, and **Initializing status line…** under it: Isoplan's plugin is off for this project or this run alone (`plugins = false` or `enabled = false` in the project's `.codex/config.toml`, or `codex --disable plugins`), while its hooks, in Codex's own folder, are for every project. Codex has no way to tie a hook to its plugin. Leave the plugin on there, or turn it off for all of Codex.
+- **The Isoplan app on this computer doesn't answer**: it is there but stuck. Your agent goes on without it, and what it did reaches the office once the app answers. If it stays, log out of the computer and in again, which starts Isoplan afresh.
+- **Nothing under the prompt**: Isoplan's footer isn't the one in use. Pick it with `/statusline`.
+- Anything else: `~/.claude/isoplan/logs/codex.log` and `runner.log` beside it say what went wrong.
+
+These keys of `packages/mod/config.json` are Codex's, and can be overridden in `~/.claude/isoplan/config.json` like the others:
+
+| Key | Default | What |
+|---|---|---|
+| `agentSessionKeepDays` | 14 | How long what is known of a session is kept after it was last heard of. |
+| `agentGoneSeconds` | 10 | A session has ended once Codex's connection to Isoplan has been gone this long, |
+| `footerQuietSeconds` | 30 | or once its footer, which Codex draws about once a second while the session is open, hasn't been drawn for this long. |
+| `footerFreshSeconds` | 5 | A session is on a screen now when its footer was drawn within this long, or, with a footer of your own, when Isoplan found its window open. |
+| `codexFooterTellSeconds` | 3 | How often Isoplan is told that a session is still on a screen. |
+| `failedCallSeconds` | 45 | An agent whose model call failed has ended its turn once nothing has followed for this long. |
+| `codexHookAnswerSeconds` | 8 | How long a hook waits for Isoplan's answer. Codex gives most of them 10 seconds. |
+| `codexToolAnswerMaxBytes` | 38000 | The most a tool of Isoplan's answers with. Codex cuts the middle out of a longer answer without saying so. |
+| `codexFooterRows` | 2 | How many rows Isoplan keeps to under the prompt, so that Codex's own model and folder have room too. What you have to see or press is always shown whole. |
+| `codexFooterColumns` | 48 | How wide those rows are taken to be. Codex doesn't say how wide its window is, so this is for a narrow one. |
+| `codexHooksCheckSeconds` | 10 | How long Codex may take to say whether you let Isoplan's hooks run, and how soon it is asked again. |
+| `codexMenuWaitSeconds` | 60 | The longest a menu waits for an office's answer. |
+| `codexConfirmCodeSeconds` | 120 | How long the code that confirms a settings change can be typed. |
+| `codexFirstPromptWaitSeconds` | 3 | With a footer of your own: how long a session's first prompt is held to see whether a handover waits for you. |
+| `codexPopupLookSeconds` | 4 | With a footer of your own, while a handover waits: how often Isoplan looks for a new session of yours to show it in. Where Codex's background server doesn't answer, ever less often, up to 64 times this. |
+
 ## Disable or uninstall
+
+This section is about Claude Code; for Codex see [Turn it off or remove it in Codex](#turn-it-off-or-remove-it-in-codex).
 
 Claude Code runs nothing of a plugin's when you disable or uninstall it, so the hook in your settings looks for itself, each time a session takes a prompt, at what Claude Code records: `installed_plugins.json`, and `enabledPlugins` in your settings, the project's settings and a `managed-settings.json` file (not managed settings from MDM or the claude.ai console, which it can't read). The project is the session's `CLAUDE_PROJECT_DIR`, or its folder. An install at project or local scope counts only for that project's sessions.
 
@@ -152,9 +287,10 @@ The runner reads these files. Each file in `~/.claude/isoplan/` is optional:
 
 | File | What |
 |---|---|
-| `packages/mod/runner.json`, overridden per key by `~/.claude/isoplan/runner.json` | The fork's model (`claudeModel`, Opus by default); the model that names a session started from the floor (`namingModel`, Haiku), how long it may take (`namingTimeoutSeconds`, 60) and the most words the name may have (`namingMaxWords`, 6, at least 3); the caps on answers per session per hour and per machine per day; the machine's daily token budget, and the weight of each kind of token in it (a cache write costs more than plain input, a cache read far less); the timeouts, including git's for a handoff (`gitTimeoutSeconds`) and a worktree setup script's default (`setupTimeoutMinutes`), how long and in how many turns a take into the Claude app may read the brief (`desktopReadTimeoutMinutes`, `desktopReadMaxTurns`) and how long it may run in all before the app is no longer opened (`desktopTakeBudgetMinutes`), and how long any take may run before it is given up (`takeCapMinutes`); how far back the runner looks for your clone of a repo (`cloneSearchDays`); how many folders down from a session's folder a handoff looks for repos (`repoSearchDepth`, 3); how long an agent waits when it asks the earlier session after a handoff: `askPolls` times `askPollSeconds`, for the office's news of the question (nothing polls), before it is told to carry on; whether the runner starts when you log in (`startAtLogin`, true); and, for sessions driven from the floor, how long one may sit idle before its process is closed (`drivenIdleMinutes`, 30), how many may be held per project (`drivenPerProject`, 4), how long a process gets to finish when it is closed or taken back (`drivenCloseSeconds`, 30), how long it may take to start on an instruction (`drivenStartSeconds`, 120), how long a permission request waits for your answer from the floor before it is denied (`drivenPromptMinutes`, 10), how often the runner checks again which folders a new session can start in (`repoFoldersCheckMinutes`, 5), and how often, at most, it lists each repo's remote branches again and sends them when they changed (`branchRefreshMinutes`, 5); when to suggest creating an expert, and with which model (`expertCreationSuggestions`, see Expert creation suggestions); employees' defaults and settings (`employees`, see Employees); and where new clones of Isoplan's own and experts' clones go (`clonesFolder`, empty: under `~/.claude/isoplan/`), an absolute path, read as the runner starts (one that isn't absolute is ignored and the runner log says so): new ones go in its `clones/` and `experts/<name>/read`, and those made earlier stay where they are, since an expert's trunks resume only from their folder. |
+| `packages/mod/runner.json`, overridden per key by `~/.claude/isoplan/runner.json` | The fork's model (`claudeModel`, Opus by default); the model that names a session started from the floor (`namingModel`, Haiku), how long it may take (`namingTimeoutSeconds`, 60) and the most words the name may have (`namingMaxWords`, 6, at least 3); the caps on answers per session per hour and per machine per day; the machine's daily token budget, and the weight of each kind of token in it (a cache write costs more than plain input, a cache read far less); the timeouts, including git's for a handoff (`gitTimeoutSeconds`) and a worktree setup script's default (`setupTimeoutMinutes`), how long and in how many turns a take into the Claude app may read the brief (`desktopReadTimeoutMinutes`, `desktopReadMaxTurns`) and how long it may run in all before the app is no longer opened (`desktopTakeBudgetMinutes`), and how long any take may run before it is given up (`takeCapMinutes`); how far back the runner looks for your clone of a repo (`cloneSearchDays`); how many folders down from a session's folder a handoff looks for repos (`repoSearchDepth`, 3); for a session of another coding agent than Claude Code, how long a take by a key pressed may keep you waiting (`takeByKeySeconds`, 110), how long the text a take gives its agent may be before the end of the brief goes in a file instead (`takenTextMaxBytes`, 36000), and how long a check for a conflict in git may take (`conflictCheckSeconds`, 60); such a session answers questions with the model it works with itself, never with `claudeModel`; how long an agent waits when it asks the earlier session after a handoff: `askPolls` times `askPollSeconds`, for the office's news of the question (nothing polls), before it is told to carry on; whether the runner starts when you log in (`startAtLogin`, true); and, for sessions driven from the floor, how long one may sit idle before its process is closed (`drivenIdleMinutes`, 30), how many may be held per project (`drivenPerProject`, 4), how long a process gets to finish when it is closed or taken back (`drivenCloseSeconds`, 30), how long it may take to start on an instruction (`drivenStartSeconds`, 120), how long a permission request waits for your answer from the floor before it is denied (`drivenPromptMinutes`, 10), how often the runner checks again which folders a new session can start in (`repoFoldersCheckMinutes`, 5), and how often, at most, it lists each repo's remote branches again and sends them when they changed (`branchRefreshMinutes`, 5); when to suggest creating an expert, and with which model (`expertCreationSuggestions`, see Expert creation suggestions); employees' defaults and settings (`employees`, see Employees); and where new clones of Isoplan's own and experts' clones go (`clonesFolder`, empty: under `~/.claude/isoplan/`), an absolute path, read as the runner starts (one that isn't absolute is ignored and the runner log says so): new ones go in its `clones/` and `experts/<name>/read`, and those made earlier stay where they are, since an expert's trunks resume only from their folder. |
+| `packages/mod/config.json`, overridden per key by `~/.claude/isoplan/config.json` | What every session is reported by; your file names your offices too. For the sessions of a coding agent whose own hooks tell Isoplan of them, which is Codex: how long what is known of a session is kept after it was last heard of (`agentSessionKeepDays`, 14), in days, after which it can't be asked about its work either; and in seconds, how long a session is still taken to be open once its link to the runner has gone (`agentGoneSeconds`, 10) or once its footer isn't drawn any more (`footerQuietSeconds`, 30), how recently that footer must have been drawn, or its window found open where the footer is the person's own, for the session to count as on a screen now, so that it can be given a note or a handover (`footerFreshSeconds`, 5), and after how long with nothing following it a model call that failed has ended the turn (`failedCallSeconds`, 45). For Codex alone: how many seconds one of its hooks is held for Isoplan's answer (`codexHookAnswerSeconds`, 8; Codex itself gives most of them 10), how often, in seconds, the runner is told that a session is still on a screen (`codexFooterTellSeconds`, 3; keep it under `footerFreshSeconds`), and the most bytes one of Isoplan's tools answers the model with, since Codex cuts the middle out of a longer answer without saying so (`codexToolAnswerMaxBytes`, 38000). The rest of Codex's keys are listed under [If something is wrong in Codex](#if-something-is-wrong-in-codex). |
 | `packages/mod/secret-patterns.json`, plus `~/.claude/isoplan/secret-patterns.json` | The secret scan's patterns, as `{ "patterns": [{ "name", "regex", "flags"? }] }`. Your file adds patterns; it can't remove the plugin's. While your file can't be read, or has a pattern that doesn't compile, every answer, brief and report is held. |
-| `packages/mod/prompts/` | What the fork is told: `instructions.md` first, the same every time so the lead's context is reused from cache, then `question.md`, `brief.md`, or `spin-off.md` for a brief written for a spin-off's task. |
+| `packages/mod/prompts/` | What the fork is told: `instructions.md` first, the same every time so the lead's context is reused from cache, then `question.md`, `brief.md`, or `spin-off.md` for a brief written for a spin-off's task. A Codex session is told both in one prompt, with `instructions-codex.md` around the second. |
 | `~/.claude/isoplan/claude-binary.json` | The `claude` binary the fork runs, `{ "path": "..." }`, which install finds and records. Set it by hand if install can't find it; a path set by hand, without `"auto": true`, is kept by later installs. |
 
 The caps are counted on each machine: someone with two machines has two of each.
@@ -441,6 +577,8 @@ Nothing at all of a session in a repo the office doesn't take. An admin lists th
 
 For a repo the office takes, by default only facts: which sessions and agents are running and what kind of work each is doing, in which repository and branch, which files they touched, when they wait, and, per folder, how much they read and searched there (counts, tokens, minutes and corrections, never what they read or searched for). Session-derived text leaves only in named cases, each kept by the server for a set period and then deleted: an agent's final report (up to 20,000 characters: a longer one is cut short, its start kept), questions an agent asks its owner, the questions, answers and briefs of work that was handed over, an expert's definition (see Experts; a question to an expert and its answer never leave the computer), the task a lead starts a session for (see Sessions your leads start), and an expert creation suggestion's draft: its key, subject, folder and proof question with its answer, checked for secrets first (see Expert creation suggestions). A report, and a question an agent asks you, is checked for secrets on your machine before it is sent, as answers, briefs and experts' definitions are. A report that matches stays a placeholder, a note saying it is held, until you release it from the floor; with several offices, a release on one office's floor lets it out to that office alone, and the others keep the placeholder until it is released on theirs. A question that matches is answered in the terminal. A pattern you add after a report went out can't recall it.
 
+A Codex session sends the same facts under the same rules. Its name goes only when it isn't something you typed: Codex names a session by its first prompt until it has written a title, and until then the session goes by its branch.
+
 An agent often works in more than one repo: editing files with Edit or Write, or with shell commands (Bash, zsh, PowerShell or cmd) that cd somewhere else or point a tool at another folder (`git -C`, `npm --prefix`, `pnpm -C`, `make -C`). The plugin works out which repo each file and command is in, but a file, command or subagent's worktree in a repo other than the session's own leaves your machine only when the office it reports to holds that repo, and only to an office server that says it reads them: when it lets a session in, the server names the office's repos (and, of repos with no remote, only this machine's). Everything else stays on the machine, as before. A session in a plain folder above several repos (a workspace, holding between one and `workspaceRepos` repos, never your home folder or one above it) is reported like a repo with no remote: its project is the folder's path on this machine, lower-cased on Windows and macOS. It reports once the office takes any repo inside it, as the first of those by name (its session stands in that repo's district), and sends only its work inside repos the office takes, each named by its repo; its own files, outside every repo, stay on the machine, and the folder's own path is never sent. A hand-over from it takes only the repos the office takes, and names the others to you alone.
 
 The desktop app reports its own errors, those its main process doesn't catch and those of its windows, to every office this computer is paired with (`/data-layer/errors`, beside the `server` address, with that office's pairing token). A report holds the error's message and its stack's frames, never source lines, with your home folder and user name, absolute paths (cut to their last segment, so `take.ts:120:5` stays), email addresses, URL queries and anything like a token taken out, then checked for secrets with every match cut out; while the secret patterns can't be read, nothing is sent. With it go the app's version and the computer's system (windows, mac or linux). One error is sent at most once a minute, and at most ten in a minute in all; a report an office doesn't take is dropped, never sent again, and `app.log` says so once for each new reason.
@@ -450,7 +588,9 @@ The desktop app reports its own errors, those its main process doesn't catch and
 | Path | What |
 |---|---|
 | `packages/mod/commands/` | The plugin's commands: `/isoplan:handover` and `/isoplan:take`, which run `dist/handoff.js`, `/isoplan:connect`, which runs `dist/connect.js`, `/isoplan:repos`, which runs `dist/repos.js`, and `/isoplan:review-expert-suggestion`, which runs `dist/review-expert-creation-suggestion.js`. |
-| `packages/mod/` | The Claude Code plugin. Its bundle in `dist/` is committed, so the plugin runs from a checkout with no install step; rebuild it with every change to `src/`. |
+| `packages/mod/.codex-plugin/`, `packages/mod/codex/` | What Codex reads of the plugin: its manifest, the MCP server's entry and the commands. `codex/skills/` is built from `codex/skill-texts/`. |
+| `packages/mod/kit-codex/` | The tests that run the built plugin in a real Codex, with a folder and a model of their own. `check-this-mac.sh` runs them on a Mac, with one line in Terminal ([docs/mac-test.md](docs/mac-test.md#codex-by-hand)). |
+| `packages/mod/` | The plugin, for Claude Code and Codex. Its bundle in `dist/` is committed, so the plugin runs from a checkout with no install step; rebuild it with every change to `src/`. |
 | `packages/protocol/` | The wire protocol, published to npm as [`@isoplan/protocol`](https://www.npmjs.com/package/@isoplan/protocol). |
 | `.claude-plugin/marketplace.json` | The marketplace listing. |
 
@@ -462,12 +602,13 @@ Needs Node 22.13+ and pnpm.
 pnpm install
 pnpm build        # protocol to dist/, plugin bundle to packages/mod/dist/
 pnpm test
+pnpm --filter @isoplan/mod test:codex   # the built plugin in a real Codex, fetched once into a cache folder
 pnpm isoplan-install / pnpm isoplan-uninstall
 ```
 
 ## Release
 
-The plugin's version in `packages/mod/.claude-plugin/plugin.json` is the release gate: commits on main reach nobody until it changes. Once a change has run on the dogfooding machine, release it: bump that `version` (and `packages/mod/package.json`'s to match, which Claude Code doesn't read), rebuild `dist/`, and merge to main. Every install picks it up within `updateCheckHours`, through the plugin's own check or Claude Code's auto-update (see Updates). Set the version only in `plugin.json`, never in the plugin's entry in `.claude-plugin/marketplace.json` too: Claude Code takes `plugin.json`'s without a warning, so a second copy only goes stale. Rebuild `dist/` with every change to `src/`, since the plugin runs it as committed.
+The plugin's version in `packages/mod/.claude-plugin/plugin.json` is the release gate: commits on main reach nobody until it changes. Once a change has run on the dogfooding machine, release it: bump that `version`, and the same in `packages/mod/.codex-plugin/plugin.json`, which is Codex's (and `packages/mod/package.json`'s to match, which neither reads), rebuild `dist/`, and merge to main. Every install picks it up within `updateCheckHours`, through the plugin's own check or Claude Code's auto-update (see Updates). Set the version only in `plugin.json`, never in the plugin's entry in `.claude-plugin/marketplace.json` too: Claude Code takes `plugin.json`'s without a warning, so a second copy only goes stale. Rebuild `dist/` with every change to `src/`, since the plugin runs it as committed.
 
 To release the protocol, set its version in `packages/protocol/package.json`, and publish a GitHub release for the tag `protocol-v<version>`, such as `protocol-v0.3.0`. That runs `.github/workflows/publish-protocol.yml`, which fails unless the tag matches the package's version, waits for approval if the `npm-publish` environment asks for it, and publishes `@isoplan/protocol` to npm unless that version is there already. It uses npm trusted publishing, so no npm token is stored in the repository, and each version carries a provenance statement. Releases for other tags publish nothing.
 

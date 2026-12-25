@@ -16,6 +16,11 @@
   "tailBytes": 1048576,
   "gitCacheSeconds": 60,
   "workspaceRepos": 12,
+  "agentSessionKeepDays": 14,
+  "agentGoneSeconds": 10,
+  "footerQuietSeconds": 30,
+  "footerFreshSeconds": 5,
+  "failedCallSeconds": 45,
   "approvedRefreshMinutes": 5,
   "approvedMaxAgeMinutes": 15,
   "updateCheckHours": 6,
@@ -24,5 +29,15 @@
   "noticesWaitSeconds": 10,
   "remindLaterMinutes": [15, 60, 240],
   "remindLaterTomorrowHour": 9,
-  "handoverAskableDays": 7
+  "handoverAskableDays": 7,
+  "codexHookAnswerSeconds": 8,
+  "codexFooterTellSeconds": 3,
+  "codexFooterRows": 2,
+  "codexFooterColumns": 48,
+  "codexHooksCheckSeconds": 10,
+  "codexToolAnswerMaxBytes": 38000,
+  "codexMenuWaitSeconds": 60,
+  "codexConfirmCodeSeconds": 120,
+  "codexFirstPromptWaitSeconds": 3,
+  "codexPopupLookSeconds": 4
 }

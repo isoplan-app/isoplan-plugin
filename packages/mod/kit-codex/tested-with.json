@@ -1,0 +1,5 @@
+{
+  "codex": "0.180.0",
+  "node-pty": "1.1.0",
+  "@xterm/headless": "6.0.0"
+}

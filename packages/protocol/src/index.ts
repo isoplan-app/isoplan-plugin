@@ -20,5 +20,6 @@ export * from "./flowchart-values.js";
 export * from "./job-templates/outreach.js";
 export * from "./messages.js";
 export * from "./project-id.js";
+export * from "./session-id.js";
 export * from "./step-in-a-trial-run.js";
 export * from "./tool-name-in-words.js";

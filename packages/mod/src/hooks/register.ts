@@ -201,6 +201,8 @@
 // Isoplan command that needs the office to take this repo, an admin is offered to add it there (#515).
 
 import type { AskedMessage, AttemptRightsMessage, ConflictMessage, ExpertRight, GateMessage, LeadMessage, LeadQuestionMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+// By its own path, which has no zod in it: this module is loaded into every session.
+import { leadId, sessionId } from "@isoplan/protocol/session-id";
 import { ASK_LEAD_TOOL_DESCRIPTION, leadEndText, leadMessageText, leadQuestionText, MESSAGE_TOOL_DESCRIPTION, NO_LEAD, NO_LOCAL_QUESTION, REPLY_TOOL_DESCRIPTION } from "../ask/lead-text.js";
 import { expertText, lateExpertText, mayBeAskedText } from "../ask/expert-text.js";
 import { endText, MAX_WAIT_MS } from "../ask/text.js";
@@ -213,7 +215,10 @@ import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
-import { ARMED_HINT, BACK_LABEL, BAND_LABEL, SETTINGS_OPENED_TEXT, bandRows, CLOSE_LABEL, CONFIRM_REJECT_LABEL, DISMISS_LABEL, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, KEEP_LABEL, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPEN_SUMMARY_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECT_LABEL, REJECTING_TEXT, rejectionWords, rejectQuestion, REMIND_LATER_LABEL, remindLaterChoices, remindQuestion, STARTING_TEXT, SUMMARY_LABEL, summaryLink, TAKE_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
+import { CLAUDE_CODE_WORDS } from "../agent-words.js";
+import { createHandoverMenu, type HandoverMenuItem } from "../band/handover-menu.js";
+import { earlierCopyText, introduceText, officeText, OTHER_WINDOW_TEXT, pairText, runnerDownText, updatedText } from "../band/status-text.js";
+import { ARMED_HINT, BAND_LABEL, SETTINGS_OPENED_TEXT, bandRows, DOUBLE_TAP_MS, elsewhereText, isoplanBlue, menuDetail, menuKeys, menuTitle, NEXT_LABEL, NOTICES_TITLE, OK_LABEL, OPTIONS_HINT, OPTIONS_LABEL, PREVIOUS_LABEL, REJECTING_TEXT, rejectionWords, remindLaterChoices, STARTING_TEXT, SUMMARY_LABEL, takeText, TAKING_TEXT, type RemindLaterChoice } from "./band.js";
 import { closeSettings, offerBeforeCommand, openSettings, settingsDrawn, settingsEdit, settingsForgotten, settingsKey, settingsKeyCame, settingsOpen } from "./settings-menu.js";
 import { terminalDrawsLinks } from "./terminal-links.js";
 import type { CommandRunInput, CommandRunResult, Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
@@ -308,11 +313,7 @@ let remindChoices: RemindLaterChoice[] = []; // the menu's remind-me-later choic
 // One 0 typed into the empty prompt, when, and the hint's wait: a second 0 within DOUBLE_TAP_MS opens the menu.
 let zeroAt: number | null = null;
 let zeroArmed: { cancel(): void } | null = null;
-// The band's menu, open: which handover of its list (`at`), which list of choices, and the one ❯ marks.
-let menu: { at: number; view: "actions" | "reject" | "later"; cursor: number } | null = null;
 const remindedLater = new Map<string, { cancel(): void }>(); // the handovers hidden here from a pick until its time, each with its wait
-// The handover the band shows of those this session can take, by take code, and where it was in their list: one that goes is followed by the next.
-let shownTake: { code: string; index: number } | null = null;
 // The handovers this person made that were rejected, sent to this session, until its person clicks OK, by id (isoplan-app#469).
 const rejections = new Map<string, HandoverRejectedLine>();
 // Whether this session id is fresh: no turn of its own yet, which its transcript says
@@ -320,6 +321,8 @@ const rejections = new Map<string, HandoverRejectedLine>();
 // one; null until read, and false where it can't be. Only a fresh session offers to take a handover
 // here: in one with other work the take would land in the middle of it (isoplan-app#469).
 let fresh: boolean | null = null;
+// The band's menu of the handovers, and which of those this session can take the band shows (band/handover-menu.ts).
+const handoverMenu = createHandoverMenu(() => ({ waiting: waitingNow(), fresh: fresh === true, rejected: [...rejections.values()], remindChoices, taking, rejecting }));
 let freshAsked = false; // the band asked the transcript, for this session id
 let freshReads = 0; // which read of the transcript is the latest: an older one's answer is passed over
 // The experts each office server last said this session may ask, by its address ("" from a line that names none).
@@ -433,7 +436,7 @@ export function register(on: On): void {
     on("prompt.edit", async ($, e, next) => {
       const kept = settingsEdit($, e);
       if (kept) return kept;
-      if (menu && e.inputText) {
+      if (handoverMenu.shown() && e.inputText) {
         closeMenu($);
         return next(e);
       }
@@ -445,7 +448,7 @@ export function register(on: On): void {
       return next(e);
     });
     // While the menu is open the prompt's arrows, Enter and Escape are its: the box is empty then.
-    on("ui.key", ($, e, next) => (e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : menu && menuKey($, e.key)) ? {} : next(e)));
+    on("ui.key", ($, e, next) => (e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : menuKey($, e.key)) ? {} : next(e)));
   } catch {
     // Options alone opens the menu.
   }
@@ -459,19 +462,19 @@ export function register(on: On): void {
     // The engine reads each hook where it is registered: a function literal, with $ handed only to named functions.
     on("command.run", { command: "isoplan:settings" }, ($) => {
       introduced($);
-      menu = null;
+      handoverMenu.close();
       openSettings($, "home");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:menu" }, ($) => {
       introduced($);
-      menu = null;
+      handoverMenu.close();
       openSettings($, "home");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:people" }, ($) => {
       introduced($);
-      menu = null;
+      handoverMenu.close();
       openSettings($, "people");
       return { text: SETTINGS_OPENED_TEXT, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
@@ -479,10 +482,10 @@ export function register(on: On): void {
       introduced($);
       const said = await offerBeforeCommand($, e.command, e.args);
       if (said) {
-        menu = null;
+        handoverMenu.close();
         return { ...said, isTextDisplayOnly: true };
       }
-      menu = null;
+      handoverMenu.close();
       openSettings($, "repos");
       return next(e);
     }).catch(($, e, next) => next(e));
@@ -490,13 +493,13 @@ export function register(on: On): void {
       introduced($);
       const said = await offerBeforeCommand($, e.command, e.args);
       if (!said) return next(e);
-      menu = null;
+      handoverMenu.close();
       return { ...said, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
     on("command.run", { command: "isoplan:review-expert-suggestion" }, async ($, e, next) => {
       const said = await offerBeforeCommand($, e.command, e.args);
       if (!said) return next(e);
-      menu = null;
+      handoverMenu.close();
       return { ...said, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
   } catch {
@@ -543,7 +546,7 @@ export function register(on: On): void {
       void checkSession($);
       void sendWindow($);
       if (!lead || r.deny || r.isError) return r;
-      const agent = e.agentId ? "claude-code:" + e.agentId : lead;
+      const agent = e.agentId ? sessionId("claude-code", e.agentId) : lead;
       // A message from the lead waits for the turn to end, once turn events say when that is.
       const all = notes.get(agent) ?? [];
       const waiting = all.filter((n) => !n.turnEnd || mainTurn === null);
@@ -819,12 +822,11 @@ async function run($: Host): Promise<void> {
       zeroArmed?.cancel();
       zeroArmed = null;
       zeroAt = null;
-      menu = null;
+      handoverMenu.forget();
       settingsForgotten();
       introducing = false;
       for (const wait of remindedLater.values()) wait.cancel();
       remindedLater.clear();
-      shownTake = null;
       redraw($);
       notes.clear();
       reports.clear();
@@ -855,7 +857,7 @@ async function run($: Host): Promise<void> {
     openExpertSetUpOffers.clear();
     openEmployeeCreationSuggestions.clear();
     running = session;
-    lead = `claude-code:${session}:lead`;
+    lead = leadId("claude-code", session);
     let switched = false;
     const switching = new Promise<null>((resolve) => {
       stop = () => {
@@ -936,7 +938,8 @@ function handle($: Host, text: string): void {
     case "status":
       // A link to pair is shown only while the office waits for it.
       if (line.state !== "pairing") pairings.delete(line.server);
-      offices.set(line.server, officeText(line));
+      if (line.state === "connected") lastError = null;
+      offices.set(line.server, officeText(line, pairings.get(line.server)));
       show($, statusText());
       break;
     case "updated":
@@ -954,7 +957,7 @@ function handle($: Host, text: string): void {
       openExpertSetUpOffers.clear();
       openEmployeeCreationSuggestions.clear();
       builderToolsForgotten();
-      show($, line.state === "down" ? RUNNER_DOWN_TEXT[line.held ?? "starting"] : statusText());
+      show($, line.state === "down" ? runnerDownText(CLAUDE_CODE_WORDS, line.held) : statusText());
       runnerHeld = line.state === "down" && !!line.held;
       redraw($);
       break;
@@ -1113,16 +1116,10 @@ function show($: Host, text: string | undefined): void {
 }
 
 // Claude Code puts `isoplan:` (the plugin's name) before the line, so none of it names Isoplan first.
-const UPDATED_TEXT = "type /reload-plugins to update";
-const RUNNER_DOWN_TEXT = {
-  starting: "this session isn't reaching the office until Isoplan's runner is back; starting it",
-  "held-off": "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
-  "not-installed": "this session isn't reaching the office: Isoplan's runner isn't installed; run the plugin's install script",
-};
-const EARLIER_TEXT = "an earlier copy of Isoplan reports this session until this window reloads: type /reload-plugins";
-const OTHER_WINDOW_TEXT = "this session is reported from its other window";
+const UPDATED_TEXT = updatedText(CLAUDE_CODE_WORDS);
+const EARLIER_TEXT = earlierCopyText(CLAUDE_CODE_WORDS);
 // Once on this computer, beside the first office a session connects to (isoplan-app#526).
-export const INTRODUCE_TEXT = "hand work over with /isoplan:handover, and change repos and people with /isoplan:settings";
+export const INTRODUCE_TEXT = introduceText(CLAUDE_CODE_WORDS);
 
 // One of the commands the introduction names ran: the status line drops it.
 function introduced($: Host): void {
@@ -1271,26 +1268,26 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
     const keys = e.surface === "terminal" ? [Text({ dimColor: true, children: [settings.keys] })] : [];
     return fit([Text({ children: [settings.title] }), ...settings.detail.map((d) => Text({ dimColor: true, children: [d] })), ...typing, ...said, ...link, ...choiceRows(settings.items, settings.cursor), ...keys]);
   }
-  const open = menuNow();
+  const open = handoverMenu.shown();
   if (open) {
-    const { list, w, at, items, cursor } = open;
+    const { list, handover: w, at, items, cursor } = open;
     const stepping = list.length > 1;
     const arrow = (key: string, label: string, by: number) => (clicks ? Button({ key, label, plain: true, onPress: () => stepMenu($, by) }) : Text({ children: [label] }));
     const header = w
       ? line("menu-handover", [...(stepping ? [arrow("menu-previous", PREVIOUS_LABEL, -1), Text({ children: ["  "] })] : []), Text({ children: [menuTitle(w)] }), ...(stepping ? [Text({ children: ["  "] }), arrow("menu-next", NEXT_LABEL, 1)] : []), Text({ children: [`   ${at + 1}/${list.length}`] })])
       : Text({ children: [NOTICES_TITLE] });
     const detail = w ? [Text({ dimColor: true, children: [menuDetail(w, open.takes.length > 0), ...link(w.link)] })] : rejectionRows(false);
-    const question = w && menu!.view === "reject" ? [Text({ children: [rejectQuestion(w)] })] : w && menu!.view === "later" ? [Text({ children: [remindQuestion(w)] })] : [];
+    const question = open.question === null ? [] : [Text({ children: [open.question] })];
     const choices = items.map((item, i) =>
-      line(`menu-row-${item.value}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({ key: `menu-${item.value}`, label: item.label, plain: true, children: [Text({ bold: i === cursor, children: [item.label] })], onPress: () => pickMenu($, item.value) })]),
+      line(`menu-row-${item.value}`, [Text({ children: [i === cursor ? "❯ " : "  "] }), Button({ key: `menu-${item.value}`, label: item.label, plain: true, children: [Text({ bold: i === cursor, children: [item.label] })], onPress: () => pickMenu($, item) })]),
     );
-    const keys = e.surface === "terminal" ? [Text({ dimColor: true, children: [menuKeys(stepping && menu!.view === "actions")] })] : [];
+    const keys = e.surface === "terminal" ? [Text({ dimColor: true, children: [menuKeys(stepping && open.view === "actions")] })] : [];
     return fit([header, ...detail, ...question, ...choices, ...keys, ...(w ? rejectionRows(true) : [])]);
   }
   const hint = () => [Text({ dimColor: true, children: [zeroArmed ? ARMED_HINT : OPTIONS_HINT] }), ...(clicks ? [between(), Button({ key: "options", label: OPTIONS_LABEL, onPress: () => openMenu($) })] : [])];
   const hintRow = () => line("options-hint", hint());
   const takes = rows.find((row) => row.kind === "takes")?.takes ?? [];
-  const shown = takes.length ? showing(takes) : null;
+  const shown = takes.length ? handoverMenu.showing(takes) : null;
   // Without a handover shown, the hint is a row after the lines of those waiting elsewhere, else after the rejections.
   const lastElsewhere = rows.findLastIndex((row) => row.kind === "elsewhere");
   const hintAt = shown ? -1 : lastElsewhere >= 0 ? lastElsewhere : rows.findLastIndex((row) => row.kind === "rejected");
@@ -1327,114 +1324,54 @@ function armZero($: Host, now: number): void {
   redraw($);
 }
 
-// The menu as it stands: the handovers it steps through (those this session can take, when it is
-// fresh and has any, else all), the one shown, and its choices with the one ❯ marks; null when closed.
-function menuNow() {
-  if (!menu) return null;
-  const waiting = waitingNow();
-  const takes = fresh === true ? waiting.filter((w) => w.here) : [];
-  const list = takes.length ? takes : waiting;
-  const at = list.length ? menu.at % list.length : 0;
-  const w = list[at];
-  const item = (value: string, label: string) => ({ value, label });
-  const items = !w
-    ? [...(rejections.size ? [item("dismiss", DISMISS_LABEL)] : []), item("close", CLOSE_LABEL)]
-    : menu.view === "reject"
-      ? [item("keep", KEEP_LABEL), item("confirm-reject", CONFIRM_REJECT_LABEL)]
-      : menu.view === "later"
-        ? [...remindChoices.map((choice, i) => item(`later-${i}`, choice.label)), item("back", BACK_LABEL)]
-        : [
-            ...(takes.length && !taking.has(w.code) ? [item("take", TAKE_LABEL)] : []),
-            ...(summaryLink(w, takes.length > 0) ? [item("open", OPEN_SUMMARY_LABEL)] : []),
-            ...(w.rejectable && w.id && !rejecting.has(w.id) ? [item("reject", REJECT_LABEL)] : []),
-            ...(w.id && remindChoices.length ? [item("later", REMIND_LATER_LABEL)] : []),
-            ...(rejections.size ? [item("dismiss", DISMISS_LABEL)] : []),
-            item("close", CLOSE_LABEL),
-          ];
-  return { list, takes, at, w, items, cursor: Math.min(menu.cursor, items.length - 1) };
-}
-
 function openMenu($: Host): void {
   if (settingsOpen()) closeSettings($);
   zeroArmed?.cancel();
   zeroArmed = null;
   zeroAt = null;
-  const waiting = waitingNow();
-  const takes = fresh === true ? waiting.filter((w) => w.here) : [];
-  menu = { at: takes.length ? showing(takes).at : 0, view: "actions", cursor: 0 };
+  handoverMenu.open();
   redraw($);
 }
 
 function closeMenu($: Host): void {
-  menu = null;
+  handoverMenu.close();
   redraw($);
 }
 
 // A key at the prompt while the menu is open: whether the menu took it.
 function menuKey($: Host, key: string): boolean {
-  const open = menuNow();
-  if (!open || !menu) return false;
-  const n = open.items.length;
-  if (key === "up" || key === "down") menu.cursor = (open.cursor + (key === "up" ? n - 1 : 1)) % n;
+  const open = handoverMenu.shown();
+  if (!open) return false;
+  if (key === "up" || key === "down") handoverMenu.move(key === "up" ? -1 : 1);
   else if (key === "left" || key === "right") {
-    if (menu.view === "actions") stepMenu($, key === "left" ? -1 : 1);
-  } else if (key === "return") pickMenu($, open.items[open.cursor]!.value);
-  else if (key === "escape") menu = null;
+    if (open.view === "actions") handoverMenu.step(key === "left" ? -1 : 1);
+  } else if (key === "return") pickMenu($, open.items[open.cursor]!);
+  else if (key === "escape") handoverMenu.close();
   else return false;
   redraw($);
   return true;
 }
 
-// ‹ and ›: the menu shows the handover before or after, round from either end, and the band with it.
+// ‹ and ›: the menu shows the handover before or after, and the band with it.
 function stepMenu($: Host, by: number): void {
-  const open = menuNow();
-  if (!open || !menu || open.list.length < 2) return;
-  menu = { at: (open.at + by + open.list.length) % open.list.length, view: "actions", cursor: 0 };
-  if (open.takes.length) step($, open.takes, menu.at);
+  handoverMenu.step(by);
   redraw($);
 }
 
-// A choice of the menu. An action closes it; Reject and Remind me later open their own choices.
-function pickMenu($: Host, value: string): void {
-  const open = menuNow();
-  if (!open || !menu) return;
-  const { w } = open;
-  if (value === "reject" || value === "later") menu = { ...menu, view: value, cursor: 0 };
-  else if (value === "keep" || value === "back") menu = { ...menu, view: "actions", cursor: 0 };
-  else if (value === "dismiss") {
-    rejections.clear();
-    menu = w ? { ...menu, cursor: 0 } : null;
-  } else {
-    menu = null;
-    if (value === "take" && w) void takeHere($, w);
-    const summary = w && summaryLink(w, open.takes.length > 0);
-    if (value === "open" && summary) void openSummary($, summary);
-    if (value === "confirm-reject" && w?.id) void rejectHere($, w.id);
-    const choice = value.startsWith("later-") ? remindChoices[Number(value.slice("later-".length))] : undefined;
-    if (choice && w?.id) void remindLater($, [w.id], choice);
-  }
+// A choice of the menu, and what it has this module do.
+function pickMenu($: Host, item: HandoverMenuItem): void {
+  const action = handoverMenu.pick(item);
+  if (action?.do === "take") void takeHere($, action.handover);
+  else if (action?.do === "open") void openSummary($, action.url);
+  else if (action?.do === "reject") void rejectHere($, action.id);
+  else if (action?.do === "remind") void remindLater($, [action.id], action.choice);
+  else if (action?.do === "dismiss") rejections.clear();
   redraw($);
 }
 
 // OK on a rejection, where a click reaches it: the rejections go.
 function dismiss($: Host): void {
   rejections.clear();
-  redraw($);
-}
-
-// The handover shown of those this session can take: the one shown before while it is still there,
-// whatever came meanwhile; else the one after it, which took its place (the first, after the last).
-function showing<T extends { code: string }>(takes: T[]): { w: T; at: number } {
-  let at = takes.findIndex((w) => w.code === shownTake?.code);
-  if (at < 0) at = (shownTake?.index ?? 0) % takes.length;
-  shownTake = { code: takes[at]!.code, index: at };
-  return { w: takes[at]!, at };
-}
-
-// Previous and next: the handover at `at` of those this session can take, round from either end.
-function step($: Host, takes: { code: string }[], at: number): void {
-  const i = (at + takes.length) % takes.length;
-  shownTake = { code: takes[i]!.code, index: i };
   redraw($);
 }
 
@@ -1999,40 +1936,6 @@ async function runAsk($: Host, tool: string, args: string[], text: string, faile
     return { result: `${failed} (Node.js is needed on PATH).`, isError: true };
   }
 }
-
-// One office's part of the status line, by its label.
-function officeText(line: StatusLine): string | undefined {
-  const label = line.label ?? line.server;
-  switch (line.state) {
-    case "waiting":
-      return `${label} ready`; // paired, with nothing to report until the first prompt
-    case "connecting":
-      return `${label} connecting…`;
-    case "connected":
-      lastError = null;
-      return `${label} ✓`;
-    // Outside the office Isoplan shows nothing: nothing of the session is sent, and the developer's
-    // own work isn't interrupted. The data layer's log still says why.
-    case "not-wanted":
-    case "not-approved":
-    case "no-list":
-      return undefined;
-    case "taken":
-      return `${label}: this session belongs to someone else on the office, so it isn't reported`;
-    case "not-shared":
-      return `${label}: session sharing is off, so this session isn't sent`;
-    case "insecure":
-      return `${label}: not reporting: ${line.server} is plain ws:// to another machine${line.unchecked ? " (whether its office takes this repo can't be checked)" : ""}; use wss://, or set "allowPlainWs": true in config.json`;
-    case "pairing": {
-      const pairing = pairings.get(line.server);
-      return pairing ? pairText(pairing) : `${label} waiting for this machine to be paired`;
-    }
-    case "disconnected":
-      return `${label} can't be reached; retrying in ${Math.max(1, Math.round((line.retryInMs ?? 0) / 1000))}s`;
-  }
-}
-
-const pairText = (line: PairLine) => `${line.label ?? line.server}: Pair this machine: ${line.url}`;
 
 // The office's text, cut to NOTE_MAX, then prompts/conflict.md whole, which can call for conflict_resolved.
 function addNote($: Host, line: ConflictMessage): void {

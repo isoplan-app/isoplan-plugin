@@ -24,6 +24,12 @@
 //   for this session's project only: it starts nothing (the runner doesn't report the session
 //   either). Enabled again, the next prompt starts the runner again.
 //
+// Another agent's plugin may share the computer (src/install/agents-set-up.ts). The runner is then
+// that agent's too: Claude Code's being disabled leaves it running, and its uninstall takes out
+// Claude Code's part alone. The other agent's plugin being uninstalled is noticed here as well, and
+// with it turned off there and Claude Code's gone or off, the runner stops. The runner runs this itself
+// then, with no session, where Claude Code has no hook to (src/runner/uninstalled-plugins.ts).
+//
 //   node <claude dir>/isoplan/wake.mjs --uninstall
 //
 // The login item (src/install/login-item.ts) runs it as this person logs in, with no hook and no
@@ -36,6 +42,8 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexOwnParts } from "../codex/install/own-parts.js";
+import { agentStates } from "../install/agents-set-up.js";
 import { isUninstalling, processCommand, recordedState, runnerAppDir, settleMs, stopOurRunner, uninstallInBackground } from "../install/install.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { startRunner } from "../runner/start.js";
@@ -77,7 +85,9 @@ const loginItem = { platform: process.platform, home: os.homedir(), configHome: 
 if (process.argv.includes("--uninstall")) {
   const settle = await settleMs(claudeDir, path.join(runnerAppDir(claudeDir), "config.json"));
   const linkHandler = { platform: process.platform, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME };
-  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, linkHandler, loginItem }).catch(() => {});
+  // A test that runs this sets it, so the operating system is left alone, as by an install (src/install/machine-start.ts).
+  const places = process.env.ISOPLAN_NO_OS_REGISTRATION ? {} : { linkHandler, loginItem };
+  await uninstallInBackground(paths, { settleMs: settle, runner: { commandOf: processCommand, waitMs: RUNNER_EXIT_MS }, ownParts: { codex: codexOwnParts(claudeDir) }, ...places }).catch(() => {});
   process.exit(0);
 }
 if (process.argv.includes("--login")) {
@@ -89,13 +99,17 @@ const cwd = cwdOf(input);
 // Claude Code gives a hook the session's project folder; the session's own folder stands in without it.
 const project = process.env.CLAUDE_PROJECT_DIR || cwd;
 const session = await recordedState(paths, project).catch(() => "enabled" as const);
-if (session === "uninstalled") {
+const others = Object.entries(await agentStates(paths).catch(() => ({}))).flatMap(([agent, state]) => (agent === "claude-code" ? [] : [state]));
+if (session === "uninstalled" || others.includes("uninstalled")) {
   // Started in the config folder, never inside the isoplan folder it removes.
   if (!(await isUninstalling(claudeDir))) start([self, "--uninstall"], claudeDir);
-  process.exit(0);
+  if (session === "uninstalled") {
+    if (others.includes("disabled") && !others.includes("enabled")) await stopOurRunner(claudeDir).catch(() => {});
+    process.exit(0);
+  }
 }
 const machine = project ? await recordedState(paths).catch(() => "enabled" as const) : session;
-if (machine === "disabled") await stopOurRunner(claudeDir).catch(() => {});
+if (machine === "disabled" && !others.includes("enabled")) await stopOurRunner(claudeDir).catch(() => {});
 // The machine's runner, which reports the sessions and answers for its rooms, is started again if it isn't running.
 if (session === "enabled" && machine === "enabled") await startRunner({ claudeDir, spawn: start }).catch(() => {});
 process.exit(0);

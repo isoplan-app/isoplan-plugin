@@ -1,7 +1,8 @@
 // The person's handovers each office tells the runner of. Session sharing itself is gone
 // (isoplan-app#480, isoplan-app ADR 0018): every session goes to the offices that take its repo. An
-// office still sends `session-sharing`, to runners from before, and it is ignored here; the runner's
-// hello still says `sessionSharing`, as a server sends `handovers` only to a runner that does.
+// office still sends `session-sharing`, to runners from before, and it is ignored here, though it also
+// says which coding agents the office takes (sources-offices-take.ts); the runner's hello still says
+// `sessionSharing`, as a server sends `handovers` only to a runner that does.
 //
 // An office's `handovers` says which handovers wait for this person, which they made, and which they
 // took. The waiting ones go to every session's hooks module, for the band above its prompt, each saying whether
@@ -32,6 +33,7 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { PROTOCOL_VERSION, type AskRightsMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type HandoversMessage, type SessionSharingMessage } from "@isoplan/protocol";
+import { bareId } from "@isoplan/protocol/session-id";
 import type { DataLayerLine, HandoversWaitingLine, SessionNotice } from "../lines.js";
 import { handoverPageLink } from "./take-in-session.js";
 
@@ -73,7 +75,6 @@ type Reminders = Record<string, { server: string; until: number }>;
 // `since`: when its hooks module started, in ms; `rejections`: it shows a handover's rejection.
 type Hooks = { session: string; cwd: string; since: number; rejections: boolean; send(line: DataLayerLine): void };
 
-const bare = (session: string) => session.replace(/^claude-code:/, "");
 // setTimeout's longest wait; a reminder further off is waited for in steps.
 const LONGEST_TIMER_MS = 2 ** 31 - 1;
 // A take code as the office compares them: upper case, without its dash.
@@ -88,7 +89,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     for (const r of handovers.get(server)?.rejected ?? []) {
       if (!rejectionsShown.has(r.id)) {
         const hooked = o.hooked();
-        const giving = hooked.find((h) => h.session === bare(r.session));
+        const giving = hooked.find((h) => h.session === bareId(r.session));
         const at = Date.parse(r.at);
         const target = giving ? (giving.rejections ? giving : null) : (hooked.find((h) => h.rejections && h.since > at) ?? null);
         if (!target) continue;
@@ -101,7 +102,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
   const waitingLine = async (server: string, session: string, cwd: string): Promise<HandoversWaitingLine> => {
     const message = handovers.get(server);
     const rejectable = message?.rejected !== undefined;
-    const givenHere = new Set(message?.given.filter((g) => bare(g.session) === session).map((g) => g.id));
+    const givenHere = new Set(message?.given.filter((g) => bareId(g.session) === session).map((g) => g.id));
     const waiting = (message?.waiting ?? []).filter((w) => !givenHere.has(w.id) && !reminders[w.id]);
     const projects = waiting.length ? await o.projectsOf(cwd).catch(() => []) : [];
     return {
@@ -115,7 +116,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
     };
   };
   const rights = (server: string, session: string): DataLayerLine[] =>
-    (handovers.get(server)?.took ?? []).filter((t) => bare(t.session) === session).map((t) => ({ type: "ask-rights", v: PROTOCOL_VERSION, room: t.room, owner: t.owner, granted: t.granted, server }) satisfies AskRightsMessage & { server: string });
+    (handovers.get(server)?.took ?? []).filter((t) => bareId(t.session) === session).map((t) => ({ type: "ask-rights", v: PROTOCOL_VERSION, room: t.room, owner: t.owner, granted: t.granted, server }) satisfies AskRightsMessage & { server: string });
   const notices = async (session: string, cwd: string): Promise<SessionNotice[]> => {
     const lines = await Promise.all([...handovers.keys()].map((server) => waitingLine(server, session, cwd)));
     return lines.flatMap((line) => line.waiting.map((w) => ({ kind: "handover-waiting" as const, server: line.server, ...w })));
@@ -182,7 +183,7 @@ export async function openSessionSharing(o: SessionSharingOptions): Promise<Sess
       let until: number | null = null;
       for (const message of handovers.values())
         for (const given of message.given) {
-          if (bare(given.session) !== session) continue;
+          if (bareId(given.session) !== session) continue;
           const end = given.open ? Infinity : given.takenAt ? Date.parse(given.takenAt) + askableDays * DAY : null;
           if (end !== null && (until === null || end > until)) until = end;
         }
