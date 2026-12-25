@@ -169,7 +169,7 @@ codex plugin remove isoplan@isoplan
 
 Codex takes out the plugin and leaves the hooks and the footer setting, so Isoplan takes those out itself, within a minute or two: its own entries only, with `codex.json`, `codex-files.json` and `agent-sessions/codex/`. Open Codex before that and it may say **Status line unavailable** or **Hook failed**. Where another tool's hooks come after Isoplan's in `hooks.json`, an empty `{ "hooks": [] }` stays in their place: Codex remembers your approval of a hook by its position, and would ask about theirs again.
 
-It is the Isoplan app on this computer that does this. If you quit it before you removed the plugin, open Isoplan again, log in to the computer again, or run `node ~/.claude/isoplan/wake.mjs --login`.
+It is the Isoplan app on this computer that does this. If it wasn't running as you removed the plugin, log out of the computer and in again, which starts it, or run `node ~/.claude/isoplan/wake.mjs --login`.
 
 Where `hooks.json` or `config.toml` can't be read, say because of a comment in `hooks.json`, Isoplan leaves its part in that file, takes the rest out and tries again a day later; `~/.claude/isoplan/uninstall.log` says which file it was.
 
@@ -183,7 +183,7 @@ While Claude Code has the plugin, everything the two share stays, and this compu
 - **Status line unavailable**: Codex couldn't start Isoplan, most often because it can't find Node.js. Install it, run `codex app-server daemon stop` in a terminal, so that Codex's background server sees the new `PATH`, and open Codex again.
 - **A command of Isoplan's only gets an answer from your agent**: something is still missing, which that answer names: a newer Codex, an office, or your approval of the hooks.
 - **Hook failed** several times with each prompt, and **Initializing status line…** under it: Isoplan's plugin is off for this project or this run alone (`plugins = false` or `enabled = false` in the project's `.codex/config.toml`, or `codex --disable plugins`), while its hooks, in Codex's own folder, are for every project. Codex has no way to tie a hook to its plugin. Leave the plugin on there, or turn it off for all of Codex.
-- **The Isoplan app on this computer doesn't answer**: it is there but stuck. Your agent goes on without it, and what it did reaches the office once the app answers. If it stays, quit Isoplan from its menu and open it again.
+- **The Isoplan app on this computer doesn't answer**: it is there but stuck. Your agent goes on without it, and what it did reaches the office once the app answers. If it stays, log out of the computer and in again, which starts Isoplan afresh.
 - **Nothing under the prompt**: Isoplan's footer isn't the one in use. Pick it with `/statusline`.
 - Anything else: `~/.claude/isoplan/logs/codex.log` and `runner.log` beside it say what went wrong.
 
