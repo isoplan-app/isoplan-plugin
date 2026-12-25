@@ -1,5 +1,6 @@
 // The commands Isoplan carries out itself, with no turn of the model's, and who does each. One it doesn't
-// (`handover`) goes on to the model with its skill's text, which Codex adds (codex/skill-texts).
+// (`handover`) goes on to the model with its skill's text, which Codex adds (codex/skill-texts). One that the
+// one-time introduction is about ends it, as in Claude Code: the person has found them.
 
 import { commandIn, type CommandName } from "./for-isoplan.js";
 import type { PersonsPrompt, PromptStep, Used } from "./step.js";
@@ -9,9 +10,13 @@ export type CommandDone = (prompt: PersonsPrompt, args: string) => Promise<Used 
 
 export type CommandsDoneHere = Record<Exclude<CommandName, "handover">, CommandDone>;
 
+/** Handing over, and the settings by any of their names (introduceText, band/status-text.ts). */
+const INTRODUCED = new Set<CommandName>(["handover", "settings", "menu", "people", "repos"]);
+
 export const commandsStep =
   (commands: CommandsDoneHere): PromptStep =>
   (prompt) => {
     const command = commandIn(prompt.text);
+    if (command && INTRODUCED.has(command.name)) prompt.thread.shown.isFirst = false;
     return command && command.name !== "handover" ? commands[command.name](prompt, command.args) : null;
   };

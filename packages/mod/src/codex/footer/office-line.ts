@@ -67,6 +67,6 @@ export function officePieces(shown: Shown, { alone }: { alone: boolean }): Piece
     .map((text) => ({ text: theirs(text, Infinity) }));
 }
 
-/** Said on this computer once, in the first session an office shows, until its person's next prompt. */
+/** Said on this computer once, in the first session an office shows (`Shown.isFirst`). */
 export const introducePiece = (): Piece => must(introduceText(CODEX_WORDS));
 export const updatedPiece = (): Piece => ({ text: updatedText(CODEX_WORDS) });

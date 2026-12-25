@@ -45,7 +45,7 @@ export interface Shown {
   /** One goes with the person's next prompt after the footer has shown it (`isSeen`): it is told to one session, once. */
   rejected: (RejectedHandover & { isSeen?: true })[];
   remindChoices: RemindLaterChoice[];
-  /** This is the first session of this computer's that an office shows: what to try next is said once. */
+  /** This is the first session of this computer's that an office shows: what to try next is said in it, until its person tries it (prompt/commands.ts). */
   isFirst: boolean;
   /** A newer version of the plugin is here than this session runs. */
   hasNewerPlugin: boolean;

@@ -6,7 +6,7 @@ import { commandsStep, type CommandsDoneHere } from "./commands.js";
 import { commandIn, isForIsoplan, numberIn } from "./for-isoplan.js";
 import type { PersonsPrompt } from "./step.js";
 
-const prompt = (text: string) => ({ text }) as PersonsPrompt;
+const prompt = (text: string, shown = { isFirst: true }) => ({ text, thread: { shown } }) as PersonsPrompt;
 
 test("a command is one only at the start of the prompt, by its own name, typed or picked from Codex's list", () => {
   expect(commandIn("$isoplan:take ABCD-EFGH")).toEqual({ name: "take", args: "ABCD-EFGH" });
@@ -40,4 +40,16 @@ test("handover goes to the model; every other command is carried out here", asyn
   expect(await step(prompt("$isoplan:handover Sam"))).toBeNull();
   expect(await step(prompt("hello"))).toBeNull();
   expect(await step(prompt("$isoplan:connect isoplan://connect?x"))).toEqual({ to: "person", say: "isoplan://connect?x" });
+});
+
+test("what to try next is said until the person hands over or opens the settings, by any of their names", async () => {
+  const done = async () => null;
+  const step = commandsStep({ settings: done, menu: done, people: done, repos: done, take: done, connect: done });
+  const isStillSaid = async (text: string) => {
+    const shown = { isFirst: true };
+    await step(prompt(text, shown));
+    return shown.isFirst;
+  };
+  for (const other of ["hello", "$isoplan:take ABCD-EFGH", "$isoplan:connect"]) expect(await isStillSaid(other), other).toBe(true);
+  for (const tried of ["$isoplan:handover Sam", "$isoplan:settings", "$isoplan:menu", "$isoplan:people", "$isoplan:repos"]) expect(await isStillSaid(tried), tried).toBe(false);
 });
