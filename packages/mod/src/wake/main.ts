@@ -26,7 +26,9 @@
 //
 // Another agent's plugin may share the computer (src/install/agents-set-up.ts). The runner is then
 // that agent's too: Claude Code's being disabled leaves it running, and its uninstall takes out
-// Claude Code's part alone. The other agent's plugin being uninstalled is noticed here as well.
+// Claude Code's part alone. The other agent's plugin being uninstalled is noticed here as well, and
+// with it turned off there and Claude Code's gone or off, the runner stops. The runner runs this itself
+// then, with no session, where Claude Code has no hook to (src/runner/uninstalled-plugins.ts).
 //
 //   node <claude dir>/isoplan/wake.mjs --uninstall
 //
@@ -100,7 +102,10 @@ const others = Object.entries(await agentStates(paths).catch(() => ({}))).flatMa
 if (session === "uninstalled" || others.includes("uninstalled")) {
   // Started in the config folder, never inside the isoplan folder it removes.
   if (!(await isUninstalling(claudeDir))) start([self, "--uninstall"], claudeDir);
-  if (session === "uninstalled") process.exit(0);
+  if (session === "uninstalled") {
+    if (others.includes("disabled") && !others.includes("enabled")) await stopOurRunner(claudeDir).catch(() => {});
+    process.exit(0);
+  }
 }
 const machine = project ? await recordedState(paths).catch(() => "enabled" as const) : session;
 if (machine === "disabled" && !others.includes("enabled")) await stopOurRunner(claudeDir).catch(() => {});

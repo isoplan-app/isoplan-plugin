@@ -175,6 +175,19 @@ test("Codex installed again during its uninstall keeps what is there", async () 
   expect(await c.codex.start("0.31.0")).toBe("started");
 });
 
+test("Codex's plugin turned off is still set up here, and not on: what the agents share stays, and its start runs nothing", async () => {
+  const c = await both();
+  c.codex.turn("off");
+  expect(await agentStates(c.paths)).toEqual({ "claude-code": "enabled", codex: "disabled" });
+  expect(await agentsWithPluginOn(c.paths)).toEqual(["claude-code"]);
+  c.claude.uninstall();
+  await c.inBackground();
+  expect(c.files()).toEqual(BOTH);
+  expect(await c.codex.start("0.31.0")).toBeNull();
+  c.codex.turn("on");
+  expect(await c.codex.start("0.31.0")).toBe("running");
+});
+
 test("a session of a plugin that has gone installs nothing", async () => {
   const c = computer();
   c.codex.install("0.31.0");
@@ -190,6 +203,10 @@ test("Codex's plugin counts as uninstalled only once its folder is known to be g
   const setUp = c.codex.setUp();
   expect(setUp).toEqual({ home: c.codexHome, plugin: path.join(c.codexHome, "plugins", "cache", "isoplan", "isoplan") });
   c.codex.install("0.32.0");
+  expect(await setUpState(setUp)).toBe("enabled");
+  c.write(path.join(c.codexHome, "config.toml"), "[features]\nplugins = false\n");
+  expect(await setUpState(setUp)).toBe("disabled");
+  c.codex.turn("on");
   expect(await setUpState(setUp)).toBe("enabled");
   c.codex.uninstall();
   expect(await setUpState(setUp)).toBe("uninstalled");

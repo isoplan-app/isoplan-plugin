@@ -103,7 +103,13 @@ test("the script answers for the agents set up, with no config folder, no Claude
   c.codex.install("0.31.0");
   await c.codex.start("0.31.0");
   expect(status()).toBe(notConnectedSentence(codex));
+  // Off, it is still the one that is here to connect: Claude Code has no Isoplan.
+  c.codex.turn("off");
+  expect(status()).toBe(notConnectedSentence(codex));
+  c.codex.turn("on");
   c.claude.install("0.31.0");
   await c.claude.start("0.31.0");
   expect(status()).toBe(notConnectedSentence(both));
+  c.codex.turn("off");
+  expect(status()).toBe(notConnectedSentence(connectWords(["claude-code"])));
 });

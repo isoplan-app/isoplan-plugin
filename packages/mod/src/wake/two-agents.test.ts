@@ -6,7 +6,7 @@ import { beforeAll, expect, test } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { runnerAppDir, wakeScriptPath } from "../install/install.js";
 import { computer } from "../install/two-agents-fixture.js";
-import { uninstallIfGone } from "../runner/uninstalled-plugins.js";
+import { stopIfAllOff, uninstallIfGone } from "../runner/uninstalled-plugins.js";
 import { startFromOutside } from "./outside.js";
 
 // The wake hook's own script, as install copies it into place.
@@ -96,6 +96,45 @@ test("where only Codex has the plugin, the runner notices that it has gone; Clau
   other.claude.uninstall();
   expect(await uninstallIfGone(other.paths, (args) => asked.push(args))).toBe(false);
 });
+
+test("with the plugin off in every agent the runner stops, and nothing starts it until it is on again", async () => {
+  const c = await machine({ claude: false });
+  const stop = () => stopIfAllOff(c.paths, (args, cwd) => void spawnSync(process.execPath, args, { cwd, env: { ...process.env, ISOPLAN_NO_OS_REGISTRATION: "1" }, windowsHide: true, timeout: 20000 }));
+  expect(await stop()).toBe(false);
+  c.codex.turn("off");
+  expect(await stop()).toBe(true);
+  await until(() => !c.isRunning(), "the runner stopped");
+  expect(await c.outside()).toBe("disabled");
+  expect(await c.codex.start("0.31.0")).toBeNull();
+  c.codex.turn("on");
+  expect(await c.outside()).toBe("started");
+}, 60000);
+
+test("the plugin off in Codex leaves the runner to Claude Code for as long as it is on there", async () => {
+  const c = await machine();
+  const asked: string[][] = [];
+  const look = () => stopIfAllOff(c.paths, (args) => asked.push(args));
+  c.codex.turn("off");
+  expect(await look()).toBe(false);
+  expect(await c.outside()).toBe("running");
+  c.disable();
+  expect(await look()).toBe(true);
+  expect(asked).toEqual([[wakeScriptPath(c.claudeDir)]]);
+  // As a prompt in Claude Code does.
+  expect(c.prompt()).toMatchObject({ status: 0, stdout: "" });
+  await until(() => !c.isRunning(), "the runner stopped");
+  // Uninstalled there, and off in Codex; also where that uninstall failed, and holds off.
+  const gone = await machine();
+  gone.write(path.join(gone.isoplan, "uninstall.json"), JSON.stringify({ pid: 0, until: Date.now() + 3600000 }));
+  gone.codex.turn("off");
+  gone.claude.uninstall();
+  expect(gone.prompt()).toMatchObject({ status: 0, stdout: "" });
+  await until(() => !gone.isRunning(), "the runner stopped");
+  const alone = await machine();
+  alone.disable();
+  alone.codex.uninstall();
+  expect(await stopIfAllOff(alone.paths, (args) => asked.push(args))).toBe(false);
+}, 60000);
 
 test("the last agent's plugin gone, the uninstall the runner starts ends the runner, outlives it, and takes everything out", async () => {
   const c = await machine({ claude: false });

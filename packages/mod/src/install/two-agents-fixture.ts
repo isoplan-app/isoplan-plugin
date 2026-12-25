@@ -84,6 +84,8 @@ export function computer() {
       },
       /** `codex plugin remove`: the plugin's whole folder goes. */
       uninstall: () => fs.rmSync(path.dirname(codexCopy("0")), { recursive: true, force: true }),
+      /** The plugin turned off, or on again, in Codex: only its config.toml changes. */
+      turn: (to: "on" | "off") => write(path.join(codexHome, "config.toml"), `model = "gpt"\n\n[plugins."isoplan@isoplan"]\nenabled = ${to === "on"}\n`),
       setUp: () => codexSetUp(codexHome, codexCopy("0")),
       root: codexCopy,
       start: (version: string) => settled(startMachineFor({ agent: "codex", claudeDir, setUp: codexSetUp(codexHome, codexCopy(version)), root: codexCopy(version), ...alone })),

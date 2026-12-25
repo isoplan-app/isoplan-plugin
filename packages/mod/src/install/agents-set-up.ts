@@ -10,6 +10,7 @@
 // `codex plugin remove` takes the plugin's folder away and leaves the marketplace's (run on 0.180.0),
 // and an update moves versions about inside it. An update can also have the folder gone for a
 // moment, so whoever acts on "uninstalled" looks again a few seconds later (uninstallInBackground).
+// Turned off in Codex the folder stays, and Codex's config.toml says so (codex-plugin-switch.ts).
 //
 // As for Claude Code, unknown never counts as uninstalled, since an uninstall removes everything: a
 // folder that can't be looked at, or one on a drive that isn't there now, is taken as still installed,
@@ -23,6 +24,7 @@ import { SOURCES, type Source } from "@isoplan/protocol/session-id";
 import { isUnknown, readRecordFile } from "../wake/record-file.js";
 import { wakeRecordIn, wakeRecordPath } from "../wake/wake.js";
 import { hasWakeHooks } from "./claude-wake-hooks.js";
+import { isOffInCodex } from "./codex-plugin-switch.js";
 import { pluginState, type Place, type PluginState } from "./state.js";
 import { writeIfChanged } from "./whole-file.js";
 
@@ -85,9 +87,9 @@ export async function recordAgent(claudeDir: string, agent: OtherAgent, setUp: A
 // Whether the folder is there; null when it can't be told.
 const isThere = (dir: string) => fs.stat(dir).then(() => true, (err: NodeJS.ErrnoException) => (err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null));
 
-/** Whether an agent other than Claude Code still has the plugin. */
-export async function setUpState({ home, plugin }: AgentSetUp): Promise<"enabled" | "uninstalled"> {
-  if ((await isThere(plugin)) !== false) return "enabled";
+/** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
+export async function setUpState({ home, plugin }: AgentSetUp): Promise<PluginState> {
+  if ((await isThere(plugin)) !== false) return (await isOffInCodex(home, plugin)) ? "disabled" : "enabled";
   // Its config folder may be gone with it; the folder that held that must be there, or the drive may only be away.
   return (await isThere(path.dirname(home))) ? "uninstalled" : "enabled";
 }
@@ -126,8 +128,15 @@ export async function recordedState(place: Place, project?: string): Promise<Plu
   return (await claudeCodeState(place, project)) ?? ((await readEntries(place.claudeDir)).length ? "disabled" : "enabled");
 }
 
-/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order: what Isoplan's text on this computer names (src/connect/words.ts). */
+/** The agents that have the plugin on here now, of those this version knows, in SOURCES' order. */
 export async function agentsWithPluginOn(place: Place): Promise<Source[]> {
   const states = await agentStates(place);
   return SOURCES.filter((agent) => states[agent] === "enabled");
+}
+
+/** The agents Isoplan's text on this computer names (src/connect/words.ts): those that have the plugin on, or, with it off in all of them, those that have it. */
+export async function agentsToName(place: Place): Promise<Source[]> {
+  const states = await agentStates(place);
+  const isOn = Object.values(states).includes("enabled");
+  return SOURCES.filter((agent) => states[agent] === (isOn ? "enabled" : "disabled"));
 }

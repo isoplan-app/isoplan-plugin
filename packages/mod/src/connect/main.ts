@@ -40,7 +40,7 @@ import { loadConfig, officesOf } from "../data-layer/config.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { pairingEntry, pairingPath, readPairing } from "../data-layer/pairing.js";
-import { agentsWithPluginOn } from "../install/agents-set-up.js";
+import { agentsToName } from "../install/agents-set-up.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
 import { startFromOutside, type FromOutside } from "../wake/outside.js";
@@ -61,7 +61,7 @@ const logFile = path.join(claudeDir, "isoplan", "logs", "connect.log");
 const defaultsPath = path.join(here, "..", "config.json");
 const account = () => accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: nodeIo().run }, claudeJson, os.homedir());
 const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
-const agents = await agentsWithPluginOn(paths).catch((): Source[] => []);
+const agents = await agentsToName(paths).catch((): Source[] => []);
 const words = connectWords(agents);
 const startDetached = (link: string, run?: string) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], { detached: true, windowsHide: true, stdio: "ignore", env: { ...process.env, [ENV]: link, ...(run && { [RUN_ENV]: run }) } });

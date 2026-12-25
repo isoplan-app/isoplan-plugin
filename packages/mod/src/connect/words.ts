@@ -1,6 +1,6 @@
 // What connecting this computer calls the coding agents on it, and what it tells their person to press
 // and type. A computer is connected once, whichever agent's button on the office's page was pressed,
-// so its text names every agent that has the plugin on here (agentsWithPluginOn,
+// so its text names every agent that has the plugin on here (agentsToName,
 // src/install/agents-set-up.ts), in each one's own words (src/agent-words.ts). With Claude Code
 // alone, or no plugin found, it is what it always said. Kept free of node's modules, since the
 // hooks module's bundle carries it.
