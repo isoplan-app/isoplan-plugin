@@ -53,7 +53,7 @@ async function codexHere(answer: string | null = "connected to wss://office.team
 
 test("a link starts the program beside Isoplan's app, with the link out of sight of its command line, and says what is still to be done", async () => {
   const c = await codexHere();
-  expect(await c.connect()).toBe(`Connected to office.team.com as sam@team.com. New Codex sessions on this computer in its repos report to it from now on. ${APPROVE}`);
+  expect(await c.connect()).toBe(`Connected to office.team.com as sam@team.com. ${APPROVE}`);
   expect(c.started).toHaveLength(1);
   const [{ args, cwd, env }] = c.started as [(typeof c.started)[0]];
   expect([args, cwd]).toEqual([[connectScriptPath(c.claudeDir)], c.claudeDir]);

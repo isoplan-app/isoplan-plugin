@@ -32,7 +32,7 @@ test("where only Codex has the plugin, nothing said while connecting names Claud
     ...[[], [office], [office, { ...office, connected: true }]].map((offices) => statusSentence(offices, codex)),
   ];
   expect(said.filter((text) => /Claude|\/isoplan:/.test(text))).toEqual([]);
-  expect(resultSentence({ kind: "connected", email: null }, "office.team.com", codex)).toBe(`Connected to office.team.com. New Codex sessions on this computer in its repos report to it from now on. ${TRUST}`);
+  expect(resultSentence({ kind: "connected", email: null }, "office.team.com", codex)).toBe(`Connected to office.team.com. ${TRUST}`);
   expect(resultSentence(null, "office.team.com", codex)).toContain("then type $isoplan:connect to check.");
 });
 
@@ -46,13 +46,12 @@ test("with a second office, an agent whose hooks run already has nothing left to
   const connected = (agents: Parameters<typeof connectWords>[0]) => resultSentence({ kind: "connected", email: null }, "office.team.com", connectWords(agents, ["codex"]));
   expect(connected(["codex"])).toBe("Connected to office.team.com. New Codex sessions on this computer in its repos report to it from now on.");
   expect(connected(["claude-code", "codex"])).toBe("Connected to office.team.com. New Claude Code and Codex sessions on this computer in its repos report to it from now on.");
-  expect({ ...both, stillToDo: "" }).toEqual(connectWords(["claude-code", "codex"], ["codex"]));
 });
 
 test("connecting works where ~/.claude has never been made, and says it for the agents that are there", async () => {
   for (const [words, report, wasnt] of [
-    [codex, `Codex reports to it from your next prompt. ${TRUST}`, "Codex wasn't connected"],
-    [both, `Claude Code and Codex report to it from your next prompt. ${TRUST}`, "Claude Code and Codex weren't connected"],
+    [codex, TRUST, "Codex wasn't connected"],
+    [both, `Claude Code reports to it from your next prompt. ${TRUST}`, "Claude Code and Codex weren't connected"],
   ] as const) {
     const claudeDir = path.join(tempRoot(), ".claude");
     const told: string[] = [];

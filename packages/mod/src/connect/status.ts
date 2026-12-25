@@ -81,7 +81,7 @@ export function resultSentence(result: Result | null, host: string, words = CLAU
   const not = (why: string) => `Not connected to ${host}, because ${why}; ${again}.`;
   switch (result.kind) {
     case "connected":
-      return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}. New ${words.agents} sessions on this computer in its repos report to it from now on.${words.stillToDo}`;
+      return `Connected to ${host}${result.email ? ` as ${result.email}` : ""}.${words.ready && ` New ${words.ready} sessions on this computer in its repos report to it from now on.`}${words.stillToDo}`;
     case "cancelled":
       return not("the window was cancelled or ran out of time");
     case "gone":

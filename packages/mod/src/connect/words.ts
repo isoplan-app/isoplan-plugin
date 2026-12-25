@@ -19,8 +19,10 @@ export interface ConnectWords {
   connectCommand: string;
   /** How a new computer is set up, as the end of "start ... once": "Claude Code or Codex". */
   anyAgent: string;
-  /** That the agents weren't connected, and that they report, with the verb their number takes. */
+  /** That the agents weren't connected, with the verb their number takes. */
   wasnt: string;
+  /** Those of them that report as soon as the computer is connected, and that they do; "" when none does before its person has done something. */
+  ready: string;
   report: string;
   /** What is still to be done once connected, as sentences to add to that, each after a space; "" when nothing is. */
   stillToDo: string;
@@ -33,6 +35,7 @@ export function connectWords(agents: readonly Source[], ready: readonly Source[]
   const words: AgentWords[] = (agents.length ? agents : (["claude-code"] as const)).map(agentWords);
   const toApprove = agents.filter((agent) => !ready.includes(agent)).map(agentWords);
   const names = words.map((w) => w.name);
+  const readyNames = names.filter((name) => !toApprove.some((w) => w.approveHooks && w.name === name));
   const isOne = words.length === 1;
   const all = names.join(" and ");
   return {
@@ -42,7 +45,8 @@ export function connectWords(agents: readonly Source[], ready: readonly Source[]
     connectCommand: isOne ? words[0]!.connectCommand : either(words.map((w) => `${w.connectCommand} in ${w.name}`)),
     anyAgent: either(names),
     wasnt: `${all} ${isOne ? "wasn't" : "weren't"} connected`,
-    report: `${all} ${isOne ? "reports" : "report"}`,
+    ready: readyNames.join(" and "),
+    report: readyNames.length ? `${readyNames.join(" and ")} ${readyNames.length === 1 ? "reports" : "report"}` : "",
     stillToDo: toApprove.map((w) => (w.approveHooks ? ` For ${w.name} to report, first ${w.approveHooks}.` : "")).join(""),
   };
 }

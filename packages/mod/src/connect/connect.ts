@@ -141,7 +141,7 @@ async function connectOne(text: string, { claudeDir, defaultsPath, account, mach
   }
   log(`connected to ${link.server} as ${whose.email}${added ? ", added to config.json" : ""}`);
   for (const change of await restart().catch((err: unknown) => [`couldn't stop the running data layers: ${String((err as Error)?.message ?? err)}`])) log(change);
-  await tell("Isoplan", `Connected to ${link.host} as ${whose.person}. ${words.report} to it from your next prompt.${words.stillToDo}`);
+  await tell("Isoplan", `Connected to ${link.host} as ${whose.person}.${words.report && ` ${words.report} to it from your next prompt.`}${words.stillToDo}`);
   return true;
 }
 
