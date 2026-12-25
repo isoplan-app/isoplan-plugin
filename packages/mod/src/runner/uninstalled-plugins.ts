@@ -10,9 +10,10 @@
 // that doesn't reach it (start-outside-caller.ts).
 //
 // What Isoplan has in Codex's own files also goes while the plugin is off there, before the runner stops:
-// Codex would tell the person at each hook that it fails (src/codex/install/own-parts.ts).
+// Codex would tell the person at each hook that it fails (src/codex/install/own-parts.ts). So does what
+// it has in the files of one CODEX_HOME that no longer has the plugin, while another still does.
 
-import { takeOutWhereOff } from "../codex/install/own-parts.js";
+import { takeOutWhereGone, takeOutWhereOff } from "../codex/install/own-parts.js";
 import { agentStates } from "../install/agents-set-up.js";
 import { wakeScriptPath } from "../install/machine-part.js";
 import type { Place } from "../install/state.js";
@@ -45,8 +46,13 @@ export async function stopIfAllOff(place: Place, start: (args: string[], cwd: st
 
 /** Looks every minute, for as long as the runner runs. */
 export function watchForUninstalledPlugins(place: Place, log: (text: string) => void): void {
+  // A file that can't be changed is tried again each time, and said once.
+  let failed: string[] = [];
   const look = async () => {
-    (await takeOutWhereOff(place.claudeDir).catch((err: unknown) => [String((err as Error)?.message ?? err)])).forEach(log);
+    const failing: string[] = [];
+    for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(place.claudeDir).then((changes) => changes.forEach(log), (err: unknown) => failing.push(String((err as Error)?.message ?? err)));
+    failing.filter((why) => !failed.includes(why)).forEach(log);
+    failed = failing;
     if (await uninstallIfGone(place)) return log("a coding agent no longer has the Isoplan plugin: taking out what was set up for it");
     if (await stopIfAllOff(place)) log("the Isoplan plugin is turned off in every coding agent on this computer: stopping");
   };

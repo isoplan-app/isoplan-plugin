@@ -16,7 +16,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setUpState, type AgentSetUp } from "../../install/agents-set-up.js";
+import { otherAgents, recordAgent, setUpState, type AgentSetUp } from "../../install/agents-set-up.js";
 import { changeFile, type KeptBeside } from "../../install/change-file.js";
 import { underInstallLock } from "../../install/install-lock.js";
 import { readPersonsFile } from "../../install/quiet-file.js";
@@ -32,6 +32,7 @@ const kept = (file: string, hasOurs: (text: string) => boolean): KeptBeside => (
 
 // Codex writes its settings whole too, from what it read a moment earlier, so as it opens it may write over a footer just put in.
 const LOOK_AGAIN_MS = 1000;
+const GONE_RECHECK_MS = 5000;
 
 export interface OwnPartsPut {
   /** What was changed, for Isoplan's log. */
@@ -42,6 +43,20 @@ export interface OwnPartsPut {
   hasHooks: boolean;
   /** They were put in or changed now, so Codex asks the person about them the next time it opens. */
   isNew: boolean;
+}
+
+// What Isoplan's part looks like in a file that can't be read as what it is.
+const OUR_HOOKS = /"server"\s*:\s*"isoplan"/;
+const OUR_FOOTER = /status_line_provider[^[]{0,200}["']isoplan["']/;
+
+/** Whether a file that couldn't be read, or changed, may have Isoplan's part in it: told from its bytes, in whatever it is written. */
+async function mayHold(file: string, ours: RegExp): Promise<boolean> {
+  try {
+    // In UTF-16 each character of these is one byte beside an empty one.
+    return ours.test((await fs.readFile(file)).toString("latin1").replaceAll("\0", ""));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
+  }
 }
 
 const said = (err: unknown) => String((err as Error)?.message ?? err);
@@ -115,35 +130,52 @@ export async function putOwnPartsIn(claudeDir: string, setUp: AgentSetUp, { look
 
 /**
  * Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
- * can't be read or written, with that one as it was. `isBackSoon`: the plugin is only turned off, so
- * what was settled about the footer stays known.
+ * that has them can't be read or written, with that one as it was and the other without them.
+ * `isBackSoon`: the plugin is only turned off, so what was settled about the footer stays known.
  */
 export async function takeOwnPartsOut(claudeDir: string, home: string, { isBackSoon = false } = {}): Promise<string[]> {
   return underInstallLock(claudeDir, async () => {
     const changes: string[] = [];
+    const problems: string[] = [];
     const known = (await readCodexFiles(claudeDir))[home];
-    const takeOut = async (file: string, what: string, change: (text: string) => string | null) => {
-      // One without a word of Isoplan's isn't read any further: it needn't even be one Codex can read.
-      const isOut = await changeFile(file, (text) => (text?.includes("isoplan") ? change(text) : text)).catch((err: unknown) => {
-        throw new Error(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
-      });
-      if (isOut) changes.push(`took Isoplan's ${what} out of ${file}`);
+    const takeOut = async (file: string, what: string, ours: RegExp, change: (text: string) => string | null) => {
+      try {
+        // One without a word of Isoplan's isn't read any further: it needn't even be one Codex can read.
+        if (await changeFile(file, (text) => (text?.includes("isoplan") ? change(text) : text))) changes.push(`took Isoplan's ${what} out of ${file}`);
+      } catch (err) {
+        // Nor does one nobody can read keep the rest in, unless Isoplan's part is what would stay in it.
+        if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
+      }
       await fs.rm(backupOf(file), { force: true });
     };
-    await takeOut(hooksPath(home), "hooks", (text) => {
+    await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
       const without = withoutOurHooks(text);
       return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
     });
     let isFooterOurs = false as boolean;
-    await takeOut(configPath(home), "footer", (text) => {
+    await takeOut(configPath(home), "footer", OUR_FOOTER, (text) => {
       isFooterOurs = footerIn(text) === "isoplan";
       return withoutFooter(text, known?.madeTuiTable ?? false);
     });
+    if (problems.length) {
+      // The footer is out, and may go in again; what is left is asked for again with the next removal.
+      if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, { ...known, isFooterSettled: false, madeTuiTable: false });
+      throw new Error(problems.join("; "));
+    }
     const { plugin, codex, isFooterSettled } = known ?? {};
     const left: CodexFiles | null = isBackSoon && plugin ? { plugin, codex: codex ?? null, ...(isFooterSettled && !isFooterOurs && { isFooterSettled }) } : null;
     if (known) await recordCodexFiles(claudeDir, home, left);
     return changes;
   });
+}
+
+// The parts of each of `homes` out; one that can't be had out keeps none of the others in, and is thrown about in the end.
+async function takeOutOfEach(claudeDir: string, homes: Iterable<string>, options?: { isBackSoon: boolean }): Promise<string[]> {
+  const changes: string[] = [];
+  const problems: string[] = [];
+  for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err: unknown) => problems.push(said(err)));
+  if (problems.length) throw new Error(problems.join("; "));
+  return changes;
 }
 
 /** For uninstall.ts, as Codex no longer has the plugin: out of the files of each CODEX_HOME that hasn't. */
@@ -152,9 +184,7 @@ export const codexOwnParts =
   async (setUp: AgentSetUp): Promise<string[]> => {
     const homes = new Set([setUp.home]);
     for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) if ((await setUpState({ home, plugin })) === "uninstalled") homes.add(home);
-    const changes: string[] = [];
-    for (const home of homes) changes.push(...(await takeOwnPartsOut(claudeDir, home)));
-    return changes;
+    return takeOutOfEach(claudeDir, homes);
   };
 
 // Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run.
@@ -169,9 +199,32 @@ const hasOwnParts = async (home: string) => {
 
 /** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
 export async function takeOutWhereOff(claudeDir: string): Promise<string[]> {
-  const changes: string[] = [];
-  for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) {
-    if ((await setUpState({ home, plugin })) === "disabled" && (await hasOwnParts(home))) changes.push(...(await takeOwnPartsOut(claudeDir, home, { isBackSoon: true })));
-  }
-  return changes;
+  const off: string[] = [];
+  for (const [home, { plugin }] of Object.entries(await readCodexFiles(claudeDir))) if ((await setUpState({ home, plugin })) === "disabled" && (await hasOwnParts(home))) off.push(home);
+  return takeOutOfEach(claudeDir, off, { isBackSoon: true });
+}
+
+/**
+ * Takes them out of the files of each CODEX_HOME that no longer has the plugin, while another here still
+ * does: what they share stays then, and is recorded as the other's. With none left it is the uninstall's
+ * to do (uninstall.ts). As that does, it looks twice, `recheckMs` apart: an update has the plugin's folder
+ * gone for a moment.
+ */
+export async function takeOutWhereGone(claudeDir: string, recheckMs = GONE_RECHECK_MS): Promise<string[]> {
+  const look = async () => {
+    const entry = (await otherAgents(claudeDir)).codex;
+    const homes = { ...(entry && { [entry.home]: entry.plugin }), ...Object.fromEntries(Object.entries(await readCodexFiles(claudeDir)).map(([home, { plugin }]) => [home, plugin])) };
+    const has: AgentSetUp[] = [];
+    const gone: string[] = [];
+    for (const [home, plugin] of Object.entries(homes)) if ((await setUpState({ home, plugin })) === "uninstalled") gone.push(home);
+      else has.push({ home, plugin });
+    return has.length ? { entry, has, gone } : { entry, has, gone: [] };
+  };
+  const before = (await look()).gone;
+  if (!before.length) return [];
+  await new Promise((r) => setTimeout(r, recheckMs));
+  const { entry, has, gone } = await look();
+  const still = gone.filter((home) => before.includes(home));
+  if (entry && still.includes(entry.home)) await underInstallLock(claudeDir, () => recordAgent(claudeDir, "codex", has[0]!));
+  return takeOutOfEach(claudeDir, still);
 }

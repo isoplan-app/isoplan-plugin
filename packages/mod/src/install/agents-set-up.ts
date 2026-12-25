@@ -12,6 +12,10 @@
 // moment, so whoever acts on "uninstalled" looks again a few seconds later (uninstallInBackground).
 // Turned off in Codex the folder stays, and Codex's config.toml says so (codex-plugin-switch.ts).
 //
+// A person may have more than one CODEX_HOME, for work and their own say, each with plugins of its own.
+// The entry names the one that opened last; codex-files.json (src/codex/install/files-record.ts) has
+// them all, and Codex has the plugin for as long as one of them does.
+//
 // As for Claude Code, unknown never counts as uninstalled, since an uninstall removes everything: a
 // folder that can't be looked at, or one on a drive that isn't there now, is taken as still installed,
 // and so is every agent that a record which can't be read may name.
@@ -21,6 +25,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { SOURCES, type Source } from "@isoplan/protocol/session-id";
+import { codexFilesPath, readCodexFiles } from "../codex/install/files-record.js";
 import { isUnknown, readRecordFile } from "../wake/record-file.js";
 import { wakeRecordIn, wakeRecordPath } from "../wake/wake.js";
 import { hasWakeHooks } from "./claude-wake-hooks.js";
@@ -109,12 +114,26 @@ async function claudeCodeState(place: Place, project?: string): Promise<PluginSt
   return hasHooks || (hasHooks === null && isUnknown(file)) ? "enabled" : null;
 }
 
+// What an agent's config folders say together: they share what Isoplan has on the computer, so one that has it on is enough.
+const together = (states: PluginState[]): PluginState => (["enabled", "disabled"] as const).find((state) => states.includes(state)) ?? "uninstalled";
+
+/** Codex's config folders known here, but for the one its entry names; null when their record can't be read, so any may have the plugin. */
+async function otherCodexHomes(claudeDir: string, entry: AgentSetUp): Promise<AgentSetUp[] | null> {
+  if (isUnknown(await readRecordFile(codexFilesPath(claudeDir)))) return null;
+  return Object.entries(await readCodexFiles(claudeDir)).flatMap(([home, { plugin }]) => (home === entry.home ? [] : [{ home, plugin }]));
+}
+
+async function entryState(claudeDir: string, agent: OtherAgent, entry: AgentSetUp): Promise<PluginState> {
+  const others = agent === "codex" ? await otherCodexHomes(claudeDir, entry).catch(() => null) : [];
+  return others ? together(await Promise.all([entry, ...others].map(setUpState))) : "enabled";
+}
+
 /** Each agent Isoplan is set up for here, and what it says of the plugin; for Claude Code as `pluginState` does, for a session in `project`. */
 export async function agentStates(place: Place, project?: string): Promise<Partial<Record<Source, PluginState>>> {
   const states: Partial<Record<Source, PluginState>> = {};
   const claudeCode = await claudeCodeState(place, project);
   if (claudeCode) states["claude-code"] = claudeCode;
-  for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await setUpState(setUp) : "enabled";
+  for (const [agent, setUp] of await readEntries(place.claudeDir)) states[agent] = setUp ? await entryState(place.claudeDir, agent, setUp) : "enabled";
   return states;
 }
 

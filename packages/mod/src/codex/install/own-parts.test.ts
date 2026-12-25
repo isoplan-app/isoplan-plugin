@@ -4,12 +4,13 @@ import path from "node:path";
 import { build } from "rolldown";
 import { expect, test } from "vitest";
 import { modDir, tempRoot } from "../../data-layer/fixture.js";
+import { agentStates, otherAgents } from "../../install/agents-set-up.js";
 import { computer } from "../../install/two-agents-fixture.js";
 import { uninstallInBackground } from "../../install/uninstall.js";
 import { HOOK_ENTRIES } from "../hook-tool/hook-entries.js";
 import { codexFilesPath, readCodexFiles } from "./files-record.js";
 import { ourPlaces } from "./hooks-text.js";
-import { codexOwnParts, configPath, hooksPath, putOwnPartsIn, recordCodex, takeOutWhereOff } from "./own-parts.js";
+import { codexOwnParts, configPath, hooksPath, putOwnPartsIn, recordCodex, takeOutWhereGone, takeOutWhereOff } from "./own-parts.js";
 
 const CONFIG = `# mine
 model = "gpt-5.5"
@@ -182,12 +183,43 @@ test("hooks.json with Isoplan's in it that was broken since holds the uninstall 
   expect(fs.readFileSync(path.join(c.isoplan, "uninstall.log"), "utf8")).toContain(`couldn't take Isoplan's hooks out of ${hooksPath(c.home)}`);
 });
 
-test("after codex plugin remove the uninstall leaves nothing, in each CODEX_HOME that no longer has it, and a reinstall is as the first time", async () => {
+test.each<[string, string | Buffer]>([
+  ["with a comment that names Isoplan", '{ "hooks": {} } // not isoplan'],
+  ["in the computer's own characters", Buffer.from('{ "hooks": { "Stop": [] }, "description": "\u00e9 isoplan" }', "latin1")],
+  ["in UTF-16", Buffer.from('\ufeff{ "hooks": {} }', "utf16le")],
+])("a hooks.json that nobody can read %s, and that has none of Isoplan's hooks, doesn't keep the footer in", async (_which, hooks) => {
+  const c = await codexHere({ hooks: null });
+  fs.writeFileSync(hooksPath(c.home), hooks);
+  expect((await c.putIn()).problems).toHaveLength(1);
+  expect(c.config()).toContain(FOOTER);
+  expect(await c.takeOut()).toEqual([`took Isoplan's footer out of ${configPath(c.home)}`]);
+  expect(c.config()).toBe(CONFIG);
+  expect(fs.readFileSync(hooksPath(c.home))).toEqual(Buffer.from(hooks as never));
+  expect(await readCodexFiles(c.claudeDir)).toEqual({});
+});
+
+test("one with Isoplan's hooks in it says so, and only it stays: the footer goes, and comes back with the plugin", async () => {
+  const c = await codexHere();
+  await c.putIn();
+  const hooks = c.hooks()!;
+  fs.writeFileSync(hooksPath(c.home), Buffer.from(`\ufeff${hooks}`, "utf16le"));
+  await expect(c.takeOut()).rejects.toThrow(`couldn't take Isoplan's hooks out of ${hooksPath(c.home)}: it isn't written in UTF-8`);
+  expect(c.config()).toBe(CONFIG);
+  expect(Object.keys(await readCodexFiles(c.claudeDir))).toEqual([c.home]);
+  // Its person puts it right, and has the plugin still.
+  c.write(hooksPath(c.home), hooks);
+  expect((await c.putIn()).changes).toEqual([`put Isoplan's footer in ${configPath(c.home)}`]);
+  expect(await c.takeOut()).toHaveLength(2);
+});
+
+test("codex plugin remove in one CODEX_HOME takes Isoplan out of its files alone, and out of the computer once no other has it; a reinstall is as the first time", async () => {
   const c = await codexHere();
   await c.codex.start("0.31.0");
   await c.putIn();
   const first = [c.hooks(), c.config()];
-  // A second CODEX_HOME, whose plugin has gone too, and a third that still has it.
+  c.write(path.join(c.isoplan, "pairing.json"), "{}");
+  const uninstall = () => uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ownParts: { codex: codexOwnParts(c.claudeDir) } });
+  // A second CODEX_HOME, whose plugin goes too, and a third that still has it.
   const homes = ["second", "third"].map((name) => path.join(c.root, name));
   for (const home of homes) {
     const setUp = { home, plugin: path.join(home, "plugins", "cache", "isoplan", "isoplan") };
@@ -197,11 +229,26 @@ test("after codex plugin remove the uninstall leaves nothing, in each CODEX_HOME
   }
   fs.rmSync(path.join(homes[0]!, "plugins"), { recursive: true });
   c.codex.uninstall();
-  await uninstallInBackground(c.paths, { recheckMs: 0, runner: { waitMs: 5000 }, ownParts: { codex: codexOwnParts(c.claudeDir) } });
+  const shared = c.files();
+  // Whoever looks for uninstalled plugins finds Codex to have it still.
+  expect((await agentStates(c.paths)).codex).toBe("enabled");
+  await uninstall();
+  expect(c.files()).toEqual(shared);
+  expect(await takeOutWhereGone(c.claudeDir, 0)).toHaveLength(4);
   expect([c.hooks(), c.config()]).toEqual([HOOKS, CONFIG]);
   expect(fs.existsSync(hooksPath(homes[0]!))).toBe(false);
   expect(ourPlaces(fs.readFileSync(hooksPath(homes[1]!), "utf8"))).not.toEqual([]);
   expect(Object.keys(await readCodexFiles(c.claudeDir))).toEqual([homes[1]]);
+  expect((await otherAgents(c.claudeDir)).codex?.home).toBe(homes[1]);
+  expect(c.files()).toEqual(shared);
+  expect(await takeOutWhereGone(c.claudeDir, 0)).toEqual([]);
+
+  fs.rmSync(path.join(homes[1]!, "plugins"), { recursive: true });
+  // With none left it is the uninstall's.
+  expect(await takeOutWhereGone(c.claudeDir, 0)).toEqual([]);
+  await uninstall();
+  expect(fs.existsSync(hooksPath(homes[1]!))).toBe(false);
+  expect(c.files()).toBeNull();
 
   c.codex.install("0.31.0");
   await recordCodex(c.claudeDir, c.codex.setUp(), "0.180.0");
