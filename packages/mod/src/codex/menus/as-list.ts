@@ -1,5 +1,6 @@
 // Works a menu as a numbered list, where Codex shows none worked with arrows (its approvals are off): the
 // list is in the footer (`Shown.list`), and the person types a number as a prompt, which goes no further.
+// The footer is small, so what a screen says beside its choices is in the line Codex shows for that prompt.
 // A person with a footer of their own gets the list in the line Codex shows for such a prompt, which its
 // model is never sent.
 //
@@ -13,7 +14,7 @@
 // list or not. And as Codex may not say, a choice that changes a setting always waits for a code that only
 // the person sees (one-time-code.ts): one try, for a short time, for that change alone.
 
-import type { MenuItem } from "../../band/menu-screen.js";
+import type { MenuItem, MenuScreen } from "../../band/menu-screen.js";
 import { MORE_NUMBER } from "../../band/numbered-list.js";
 import type { CodexParts } from "../parts.js";
 import { commandIn, numberIn } from "../prompt/for-isoplan.js";
@@ -59,13 +60,13 @@ function unask(thread: Thread, list: OpenList): void {
   if (thread.shown.list) thread.shown.list.confirm = null;
 }
 
-/** Shows `menu` as a list from now on. `said`: what the person is told beside it, and `inFooter` where that has the list. */
-export function openAsList(parts: CodexParts, prompt: PersonsPrompt, menu: OpenMenu, said: string[], inFooter: string): Promise<Used> {
+/** Shows `menu` as a list from now on. `said`: what the person is told beside it, and `whereText` too where the footer has the list. */
+export function openAsList(parts: CodexParts, prompt: PersonsPrompt, menu: OpenMenu, said: string[], whereText: string): Promise<Used> {
   closeList(prompt.thread);
   const list: OpenList = { menu, asked: null, hasAsked: false };
   lists.set(prompt.thread, list);
   redrawList(prompt.thread, menu);
-  return answer(parts, prompt, list, said, [...said, inFooter]);
+  return answer(parts, prompt, list, said, { whereText });
 }
 
 /** What a prompt typed while a list is open does to it; null when none is, or it isn't for the list. */
@@ -117,27 +118,34 @@ async function pickOrAsk(parts: CodexParts, prompt: PersonsPrompt, list: OpenLis
   list.asked = { item, code, hasRunOut: false, timer };
   list.hasAsked = true;
   if (thread.shown.list) thread.shown.list.confirm = { question: item.settingChange, code };
-  return answer(parts, prompt, list, [], [CONFIRM_IN_FOOTER_TEXT]);
+  return answer(parts, prompt, list, [], { whereText: CONFIRM_IN_FOOTER_TEXT });
 }
 
 async function pick(parts: CodexParts, prompt: PersonsPrompt, list: OpenList, item: MenuItem): Promise<Used> {
   const used = await list.menu.pick(item, prompt);
   if (used) return used;
-  const kept = list.menu.kept();
-  const screen = list.menu.screen();
-  // The screen says it itself, where all of it is in one message.
-  const said = screen?.said && [screen.said.text, screen.said.link].filter(Boolean).join(" ");
-  return answer(parts, prompt, list, kept.filter((line) => line !== said), kept.length || !said ? kept : [said]);
+  // Its screen may say it itself.
+  const said = saidOn(list.menu.screen());
+  return answer(parts, prompt, list, list.menu.kept().filter((line) => line !== said));
 }
+
+const saidOn = (screen: MenuScreen | null) => (screen?.said ? [screen.said.text, screen.said.link].filter(Boolean).join(" ") : null);
 
 // The prompt is used up. With the list in the footer the person sees it there, and here a line on what
 // they did; else all of it is in what they see of the prompt. That is for them alone: `codex exec` prints
 // it to whoever ran it, which may be the agent.
-async function answer(parts: CodexParts, prompt: PersonsPrompt, { menu }: OpenList, said: string[], inFooter = said): Promise<Used> {
+async function answer(parts: CodexParts, prompt: PersonsPrompt, { menu }: OpenList, said: string[], { whereText }: { whereText?: string } = {}): Promise<Used> {
   const { list } = prompt.thread.shown;
   const person = (lines: string[]): Used => ({ to: "person", say: lines.join("\n") });
-  if (!list) return person(inFooter.length ? inFooter : [menu.leftText]);
-  if (isFooterOnScreen(prompt.thread, await parts.config())) return person(inFooter.length ? inFooter : [list.screen.title]);
+  if (!list) return person(said.length ? said : [menu.leftText]);
+  if (isFooterOnScreen(prompt.thread, await parts.config())) {
+    const { screen } = list;
+    const beside = [saidOn(screen), ...screen.detail, screen.link].filter((line) => line !== null);
+    // Said here, so the footer has room for the choices, until the menu changes.
+    list.screen = { ...screen, said: null, detail: [], link: null };
+    const hasOwnLine = said.length > 0 || saidOn(screen) !== null || whereText !== undefined;
+    return person([...(hasOwnLine ? said : [screen.title]), ...beside, ...(whereText ? [whereText] : [])]);
+  }
   if ((await prompt.typedBy()) === "person") return person([...said, listText(list)]);
   closeList(prompt.thread);
   return person([NOT_HERE_TEXT]);

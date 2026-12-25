@@ -192,11 +192,11 @@ test("a session opened again has no list, and a code of before is worth nothing 
   expect(again.changes).toEqual([]);
 });
 
-test("a change that failed says why, in the list and in the prompt's line, and nothing is kept of it", async () => {
+test("a change that failed says why above the prompt, and nothing is kept of it", async () => {
   const session = await testSession({ change: () => ({ text: "Couldn't reach the office: try again in a moment.", failed: true }) });
   await said(session, await atAddRepo(session));
   expect(await said(session, code(session))).toContain("Couldn't reach the office");
-  expect(session.thread.shown.list!.screen.said?.text).toContain("Couldn't reach the office");
+  expect(session.thread.shown.list!.screen.items.length).toBeGreaterThan(1);
 });
 
 test("an app that doesn't answer holds the person's prompt for a limited time", async () => {

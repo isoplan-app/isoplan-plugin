@@ -68,3 +68,12 @@ test("the menu command has the handover first and the settings with it; without 
   await without.type("$isoplan:menu");
   expect(without.thread.shown.list!.screen.title).toBe("Settings");
 });
+
+test("what the menu says beside its choices is above the prompt: the footer has room for the choices alone", async () => {
+  const session = await withHandover();
+  const used = await session.type("$isoplan:menu");
+  const { screen } = session.thread.shown.list!;
+  expect(screen).toMatchObject({ title: expect.stringContaining("Sam"), said: null, detail: [], link: null });
+  expect(screen.items[0]!.label).toMatch(/^Take it/);
+  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Take it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
+});
