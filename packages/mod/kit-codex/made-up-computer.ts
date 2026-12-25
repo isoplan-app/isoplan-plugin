@@ -21,18 +21,43 @@ export interface Computer {
   git(...args: string[]): string;
 }
 
-/** On a Mac the usual temp folder is too deep for Codex's and Isoplan's sockets, whose paths may have 103 characters. */
-const temp = () => fs.realpathSync(process.platform === "darwin" ? "/tmp" : os.tmpdir());
+/** ISOPLAN_KIT_TEMP names another. On a Mac the usual temp folder is too deep for Codex's and Isoplan's sockets, whose paths may have 103 characters. */
+const temp = () => fs.realpathSync(process.env.ISOPLAN_KIT_TEMP || (process.platform === "darwin" ? "/tmp" : os.tmpdir()));
 
 /** A proxy that isn't there, for all but this computer itself. */
 const OFFLINE = { HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1,localhost" };
 
-/** PATH without the folders that have the person's own Claude Code: Isoplan's app would run it. */
-const withoutClaude = (list: string) =>
-  list
-    .split(path.delimiter)
-    .filter((folder) => !["claude", "claude.exe", "claude.cmd"].some((name) => fs.existsSync(path.join(folder, name))))
-    .join(path.delimiter);
+/** What is of the coding agent, the tests, the network or the terminal they were started in. */
+const NOT_ITS_OWN = /^(CLAUDE|CODEX|ORCA|OPENAI|ANTHROPIC|ISOPLAN|VITEST|NODE_|TERM|COLORTERM|LC_TERMINAL|ITERM|TMUX|STY$|ZELLIJ|KITTY|WEZTERM|GHOSTTY|WT_|VSCODE|NO_COLOR|FORCE_COLOR|CLICOLOR|CI$|SSH_(CLIENT|CONNECTION|TTY)$)|_PROXY$/i;
+/** The terminal it has instead, which screen.ts stands in for. Without colours Codex draws its prompt another way. */
+const TERMINAL = { TERM: "xterm-256color", COLORTERM: "truecolor" };
+
+const CLAUDE = ["claude", "claude.exe", "claude.cmd"];
+/** Where Isoplan's app looks for it when PATH has none, outside of the home folder (src/runner/claude-binary.ts). */
+const CLAUDE_BESIDE_PATH = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
+/**
+ * PATH without the person's own Claude Code, which Isoplan's app would run. On Windows a folder that has it
+ * is left out. Elsewhere one of links to all else in it, made in `made`, comes in its place, as Homebrew's
+ * has Node.js and git too; and where it would be found without PATH, one that does nothing is found first.
+ */
+function withoutClaude(list: string, made: string): string {
+  const folder = (name: string) => {
+    fs.mkdirSync(path.join(made, name), { recursive: true });
+    return path.join(made, name);
+  };
+  const folders = list.split(path.delimiter).flatMap((from, i) => {
+    if (!CLAUDE.some((name) => fs.existsSync(path.join(from, name)))) return [from];
+    if (process.platform === "win32") return [];
+    const links = folder(String(i));
+    for (const name of fs.readdirSync(from)) if (!CLAUDE.includes(name)) fs.symlinkSync(path.join(from, name), path.join(links, name));
+    return [links];
+  });
+  if (CLAUDE_BESIDE_PATH.some((file) => fs.existsSync(file))) {
+    folders.unshift(folder("no-claude"));
+    fs.writeFileSync(path.join(folders[0]!, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  return folders.join(path.delimiter);
+}
 
 /** `codexFolder` is what CODEX_HOME is called. */
 export function makeComputer({ codexFolder = "cx" }: { codexFolder?: string } = {}): Computer {
@@ -45,9 +70,9 @@ export function makeComputer({ codexFolder = "cx" }: { codexFolder?: string } = 
   const user = folder("u");
   const [codexHome, claudeDir, repo] = [folder(codexFolder), folder("cl"), folder("app")];
   const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !/^(CLAUDE|CODEX|ORCA|OPENAI|ANTHROPIC|ISOPLAN|VITEST|NODE_)|_PROXY$/i.test(name)) env[name] = value;
-  for (const name of Object.keys(env)) if (name.toUpperCase() === "PATH") env[name] = withoutClaude(env[name]!);
-  Object.assign(env, { HOME: user, USERPROFILE: user, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, ISOPLAN_NO_OS_REGISTRATION: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"), GIT_TERMINAL_PROMPT: "0", ...OFFLINE });
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !NOT_ITS_OWN.test(name)) env[name] = value;
+  for (const name of Object.keys(env)) if (name.toUpperCase() === "PATH") env[name] = withoutClaude(env[name]!, path.join(root, "path"));
+  Object.assign(env, { HOME: user, USERPROFILE: user, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, ISOPLAN_NO_OS_REGISTRATION: "1", GIT_CONFIG_GLOBAL: path.join(root, "gitconfig"), GIT_TERMINAL_PROMPT: "0", ...TERMINAL, ...OFFLINE });
   fs.writeFileSync(env.GIT_CONFIG_GLOBAL!, "[user]\n\tname = Sam\n\temail = sam@example.com\n[core]\n\tautocrlf = false\n[protocol \"https\"]\n\tallow = never\n");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, windowsHide: true, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "voucher-fix");

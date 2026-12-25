@@ -9,6 +9,8 @@ export const KEYS = { enter: "\r", esc: "\x1b", up: "\x1b[A", down: "\x1b[B", ta
 
 export interface Screen {
   readonly pid: number;
+  /** Just after it was opened, in ms. */
+  readonly startedBy: number;
   /** What is on the screen now, and with `all` what has scrolled off it too. */
   text(all?: boolean): string;
   /** The lines under the prompt: Isoplan's footer or Codex's own, and Codex's hints. */
@@ -36,6 +38,7 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
   const { codex, pty, Terminal } = getCodex();
   const terminal = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 1000 });
   const codexProcess = pty.spawn(codex, args, { cols, rows, cwd: repo, env });
+  const startedBy = Date.now();
   let isGone = false;
   codexProcess.onExit(() => (isGone = true));
   codexProcess.onData((data) => terminal.write(data));
@@ -72,6 +75,7 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
   };
   return {
     pid: codexProcess.pid,
+    startedBy,
     text,
     footer() {
       const shown = text().split("\n");

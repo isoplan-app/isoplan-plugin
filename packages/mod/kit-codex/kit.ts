@@ -17,7 +17,7 @@ import { makeCodexHome, type CodexHomeOptions } from "./codex-home.js";
 import { connectComputer, isoplanApp, type IsoplanApp } from "./isoplan-app.js";
 import { makeComputer, type Computer } from "./made-up-computer.js";
 import { startOffice, type Office, type OfficeOptions } from "./office.js";
-import { processesHere, stillRunning, withDescendants, type ProcessHere } from "./processes.js";
+import { processesHere, stillRunning, thoseRunning, withDescendants, type ProcessHere } from "./processes.js";
 import { holdRunnersPlace, stopInstalledApp } from "./runners-place.js";
 import { KEYS, openScreen, sleep, type Screen } from "./screen.js";
 import { startModel, type ScriptedModel, type Step } from "./scripted-model.js";
@@ -66,7 +66,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
     const all = processesHere();
     // Codex's background server outlives the window that started it, and runs from a copy in this test's own Codex home.
     const background = all.filter(({ command }) => command.toLowerCase().includes(computer.codexHome.toLowerCase()));
-    return withDescendants([...screens, ...background].map(({ pid }) => pid), since, all);
+    return withDescendants([...thoseRunning(screens, all), ...background].map(({ pid }) => pid), since, all);
   };
 
   onTestFinished(async () => {

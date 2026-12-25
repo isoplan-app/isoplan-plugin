@@ -58,6 +58,8 @@ model_reasoning_effort = "medium"
 ${APPROVALS[o.approvals ?? "never"]}
 sandbox_mode = "${o.sandbox ?? "danger-full-access"}"
 check_for_update_on_startup = false
+cli_auth_credentials_store = "file"
+mcp_oauth_credentials_store = "file"
 ${o.top ?? ""}
 
 [model_providers.standin]
