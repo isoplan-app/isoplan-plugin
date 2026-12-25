@@ -47,6 +47,7 @@ export interface CodexKit {
 }
 
 export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[]> = {}): Promise<CodexKit> {
+  const since = Date.now();
   const computer = makeComputer();
   const model = await startModel(scripts);
   const office = await startOffice(o.office || {});
@@ -57,7 +58,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
     const all = processesHere();
     // Codex's background server outlives the window that started it, and runs from a copy in this test's own Codex home.
     const background = all.filter(({ command }) => command.toLowerCase().includes(computer.codexHome.toLowerCase()));
-    return withDescendants([...screens, ...background].map(({ pid }) => pid), all);
+    return withDescendants([...screens, ...background].map(({ pid }) => pid), since, all);
   };
 
   onTestFinished(async () => {
