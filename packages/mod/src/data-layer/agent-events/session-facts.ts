@@ -31,8 +31,8 @@ export const leadWorking = (state: SessionState, now: number, config: Pick<Confi
   return lead.turn.open && now - lead.lastAt <= config.stalledMinutes * 60000 && !endedInFailure(lead, now, config, state.ready);
 };
 
-/** The facts, or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
-export async function sessionFacts(state: SessionState, now: number, config: FactsConfig, where: Where, place: Attribution): Promise<Facts | null> {
+/** The facts for an office of the repo at `where`, `wasHere` saying when the session was in it; or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
+export async function sessionFacts(state: SessionState, now: number, config: FactsConfig, where: Where, place: Attribution, wasHere: (at: number) => boolean): Promise<Facts | null> {
   if (!state.prompted) return null;
   const idleMs = config.idleMinutes * 60000;
   const quiet = now - state.lastAt;
@@ -44,7 +44,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
   const { source } = state;
   const id = sessionId(source, state.id);
   const lead = leadId(source, state.id);
-  const title = titleOf(state);
+  const title = wasHere(state.name.at) ? titleOf(state) : null;
   const facts: Facts = {
     session: {
       id,
@@ -69,7 +69,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
   // With the lights off, whoever was there when the session went quiet stays.
   const from = lit ? now : state.lastAt;
   const inView = Object.values(state.agents)
-    .filter((a) => a !== main && from - a.lastAt <= viewMs(config))
+    .filter((a) => a !== main && from - a.lastAt <= viewMs(config) && wasHere(a.lastAt))
     .sort((a, b) => a.firstAt - b.firstAt);
   const spawns = matchSpawns(state);
   const factId = (agent: string | null): string => (agent !== null && inView.some((a) => a.id === agent) ? sessionId(source, agent) : lead);
@@ -87,7 +87,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
       session: id,
       startedBy: agent === main ? null : factId(starter),
       agentType: agent.agentType,
-      task: spawn?.task ?? null,
+      task: spawn && wasHere(spawn.at) ? spawn.task : null,
       status,
       statusSince: iso(since),
       lastActive: iso(agent.lastAt),
@@ -96,7 +96,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
     });
     if (agent !== main && live) facts.waits.push({ waiter: factId(starter), on: own, since: iso(agent.turn.openedAt) });
     // What it said last. The lead's is for its owner alone, which the server sees to.
-    if (agent.answer && (agent === main || !live)) facts.reports.push(cutReport({ agent: own, at: iso(agent.answer.at), text: agent.answer.text } satisfies ReportFact));
+    if (agent.answer && wasHere(agent.answer.at) && (agent === main || !live)) facts.reports.push(cutReport({ agent: own, at: iso(agent.answer.at), text: agent.answer.text } satisfies ReportFact));
     await addFiles(facts.edits, own, agent.edits, [PATCH_TOOL, ...config.shellTools], now, config, place, true);
     await addFiles(facts.reads, own, agent.reads, config.shellTools, now, config, place);
   }

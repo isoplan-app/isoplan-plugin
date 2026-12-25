@@ -26,10 +26,10 @@ export function promptsMissed(state: SessionState): void {
   if (titleOf(state) === null) state.fromStart = false;
 }
 
-/** The coding agent shows the session under `name` now. */
-export function nameSeen(state: SessionState, name: string | null): void {
+/** The coding agent shows the session under `name`, as read at `at`. */
+export function nameSeen(state: SessionState, name: string | null, at: number): void {
   const text = name?.replace(/\s+/g, " ").trim() || null;
-  state.name.current = text;
+  if (text !== state.name.current) Object.assign(state.name, { current: text, at });
   // Until every prompt so far is known, a name can't be told from one: it may be the first prompt of a
   // session resumed or forked from one the runner never saw, or of one still on its way here.
   if (text && state.name.unsure === null && !(state.fromStart && state.name.prompts.length)) state.name.unsure = text;

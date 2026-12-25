@@ -11,6 +11,7 @@ import type { Config } from "../config.js";
 import { normalize } from "../git.js";
 import { createWorkspaceCheck, type WorkspaceIo } from "../workspace-folder.js";
 import type { AgentEvent } from "./event.js";
+import { wasHere } from "./folders.js";
 import { isSessionName, savedStates } from "./saved-state.js";
 import { leadWorking, sessionFacts, viewMs } from "./session-facts.js";
 import { leadOf, newSession, type NotesState, type SessionState } from "./session-state.js";
@@ -115,7 +116,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       const state = of(session, at);
       const shown = () => JSON.stringify([state.name, state.contextWindow, state.used, state.ready?.is]);
       const before = shown();
-      nameSeen(state, name);
+      nameSeen(state, name, at);
       state.used = used;
       if (ready !== undefined && at >= (state.ready?.at ?? 0)) state.ready = { is: ready, at };
       if (contextWindow !== null && Number.isSafeInteger(contextWindow) && contextWindow > 0) state.contextWindow = contextWindow;
@@ -144,7 +145,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
         cache: places,
         now,
       });
-      return { ...none(), facts: await sessionFacts(state, now, config, where, place), workspace };
+      return { ...none(), facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve)), workspace };
     },
     state: (session) => states.get(session) ?? null,
     async lead(session) {

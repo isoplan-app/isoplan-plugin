@@ -96,6 +96,8 @@ export interface Spawn {
 /** The name the coding agent gives the session, and what a person typed, to tell the two apart (title.ts). */
 export interface NameState {
   current: string | null;
+  /** When that was first seen. */
+  at: number;
   /** The name as first seen while the prompts so far weren't all known: it may be one of them. */
   unsure: string | null;
   /** The start of each prompt, for telling whether a name is one (prompt-names.ts). Never sent. */
@@ -134,6 +136,9 @@ export interface SessionState {
   prompted: boolean;
   /** The session's folder; null until an event names it. */
   folder: string | null;
+  /** When it was last named, and the folders before it, each with when the session had left it, oldest first (folders.ts). */
+  folderAt: number;
+  left: { folder: string; at: number }[];
   lastAt: number;
   name: NameState;
   /** Its model's context window in tokens; null until the agent shows it. */
@@ -156,8 +161,10 @@ export const newSession = (source: Source, id: string, at: number): SessionState
   fromStart: false,
   prompted: false,
   folder: null,
+  folderAt: 0,
+  left: [],
   lastAt: at,
-  name: { current: null, unsure: null, prompts: [] },
+  name: { current: null, at: 0, unsure: null, prompts: [] },
   contextWindow: null,
   used: null,
   ready: null,

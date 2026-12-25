@@ -4,10 +4,10 @@
 
 import { MAX_REPORT_LENGTH } from "@isoplan/protocol";
 import type { Config } from "../config.js";
-import { normalize } from "../git.js";
 import type { Touch } from "../placed-files.js";
 import { cutReport } from "../reports.js";
 import type { AgentEvent } from "./event.js";
+import { inFolder } from "./folders.js";
 import { firstTime, newAgent, type AgentState, type SessionState } from "./session-state.js";
 import { spawnAnswered, spawnCalled, stoppedBy, threadOfTranscript } from "./subagents.js";
 import { rememberPrompt } from "./title.js";
@@ -39,12 +39,12 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       if (event.data.source === "compact") agent.compacted = true;
       // A session resumed, or forked from another, had prompts this record doesn't hold.
       else if (lead && !state.prompted) state.fromStart = event.data.source === "startup" || event.data.source === "clear";
-      if (lead) inFolder(state, event.data.cwd);
+      if (lead) inFolder(state, event.data.cwd, at);
       break;
     case "UserPromptSubmit":
       // What one agent tells another comes as a prompt too, and could be named after as well.
       rememberPrompt(state.name, event.data.prompt);
-      if (lead) inFolder(state, event.data.cwd);
+      if (lead) inFolder(state, event.data.cwd, at);
       working(agent, event.data.turn_id, at);
       break;
     case "PreToolUse":
@@ -74,7 +74,7 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       ended(agent, event.data, at, "stop");
       break;
     case "Stop":
-      if (lead) inFolder(state, event.data.cwd);
+      if (lead) inFolder(state, event.data.cwd, at);
       if (goesOn) working(agent, event.data.turn_id, at);
       else ended(agent, event.data, at, "stop");
       break;
@@ -96,11 +96,6 @@ export function forgetOutOfView(state: SessionState, viewMs: number): void {
     if (agent.id === state.id || state.lastAt - agent.lastAt <= viewMs) continue;
     Object.assign(agent, { edits: [], reads: [], answer: null, lastCall: null });
   }
-}
-
-// Only what the session itself does names its folder: a tool call's is the folder that call runs in.
-function inFolder(state: SessionState, cwd: string): void {
-  if (typeof cwd === "string" && cwd) state.folder = normalize(cwd);
 }
 
 function working(agent: AgentState, turn: string, at: number): void {
