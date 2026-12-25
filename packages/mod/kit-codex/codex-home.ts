@@ -1,0 +1,91 @@
+// Codex's home on the made-up computer: its settings, for the stand-in model and the test's own choices,
+// with Isoplan's plugin added as a person adds it. What the installer writes once an office is connected
+// (the hooks and the footer's setting) is written here, and trusted unless the test wants to be asked.
+
+import fs from "node:fs";
+import path from "node:path";
+import { HOOK_ENTRIES, SERVER } from "../src/codex/hook-tool/hook-entries.js";
+import { FOOTER_TOOL } from "../src/codex/footer/footer.js";
+import { openAppServer } from "./app-server.js";
+import type { Computer } from "./made-up-computer.js";
+import { runCodex } from "./run-codex.js";
+import { stagePlugin } from "./stage-plugin.js";
+
+/** When Codex asks the person: every way it can be set that changes what Isoplan may show. */
+export type Approvals = "never" | "on-request" | "auto-review" | "granular" | "granular-without-menus";
+
+const granular = (menus: boolean) => `approval_policy = { granular = { sandbox_approval = true, rules = true, skill_approval = true, request_permissions = true, mcp_elicitations = ${menus} } }`;
+const APPROVALS: Record<Approvals, string> = {
+  never: 'approval_policy = "never"',
+  "on-request": 'approval_policy = "on-request"',
+  "auto-review": 'approval_policy = "on-request"\napprovals_reviewer = "auto_review"',
+  granular: granular(true),
+  "granular-without-menus": granular(false),
+};
+
+export interface CodexHomeOptions {
+  approvals?: Approvals;
+  sandbox?: "danger-full-access" | "workspace-write" | "read-only";
+  /** Isoplan's hooks: written and trusted, written for the person to trust as Codex opens, or not there. */
+  hooks?: "trusted" | "not-trusted" | "none";
+  /** Isoplan's footer is chosen in Codex's settings. */
+  footer?: boolean;
+  /** Lines for config.toml: before its tables, and after them. */
+  top?: string;
+  tables?: string;
+}
+
+const CODEX_MODEL = "gpt-6-sol";
+
+/** Makes the home; `modelUrl` is the stand-in model's. */
+export async function makeCodexHome(computer: Computer, modelUrl: string, o: CodexHomeOptions = {}): Promise<{ plugin: string }> {
+  const { codexHome, repo } = computer;
+  const file = path.join(codexHome, "config.toml");
+  const quoted = (text: string) => JSON.stringify(text);
+  fs.writeFileSync(
+    file,
+    `model = "${CODEX_MODEL}"
+model_provider = "standin"
+model_reasoning_effort = "medium"
+${APPROVALS[o.approvals ?? "never"]}
+sandbox_mode = "${o.sandbox ?? "danger-full-access"}"
+check_for_update_on_startup = false
+${o.top ?? ""}
+
+[model_providers.standin]
+name = "standin"
+base_url = "${modelUrl}"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+
+[notice.model_migrations]
+"gpt-5.6-terra" = "${CODEX_MODEL}"
+
+[tui]
+screen_reader_detection_done = true
+${o.footer === false ? "" : `status_line_provider = { server = "${SERVER}", tool = "${FOOTER_TOOL}" }\n`}
+[projects.${quoted(process.platform === "win32" ? repo.toLowerCase() : repo)}]
+trust_level = "trusted"
+${process.platform === "win32" && o.sandbox && o.sandbox !== "danger-full-access" ? '\n[windows]\nsandbox = "unelevated"\n' : ""}${o.tables ?? ""}
+`,
+  );
+  const { marketplace, plugin } = stagePlugin(computer);
+  runCodex(computer, "plugin", "marketplace", "add", marketplace);
+  runCodex(computer, "plugin", "add", "isoplan@isoplan");
+  if ((o.hooks ?? "trusted") !== "none") fs.writeFileSync(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: Object.fromEntries(Object.entries(HOOK_ENTRIES).map(([event, entry]) => [event, [{ hooks: [entry] }]])) }, null, 2));
+  if ((o.hooks ?? "trusted") === "trusted") await trustHooks(computer);
+  return { plugin };
+}
+
+/** Marks every hook of this home as trusted, as the person's "Trust all and continue" does. */
+export async function trustHooks(computer: Computer): Promise<void> {
+  const server = await openAppServer(computer);
+  try {
+    const { data } = await server.call<{ data: { hooks: { key: string; currentHash: string }[] }[] }>("hooks/list", { cwds: [computer.repo] });
+    const trusted = data.flatMap(({ hooks }) => hooks).map(({ key, currentHash }) => `\n[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "${currentHash}"\n`);
+    fs.appendFileSync(path.join(computer.codexHome, "config.toml"), trusted.join(""));
+  } finally {
+    await server.close();
+  }
+}
