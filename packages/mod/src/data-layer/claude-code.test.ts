@@ -7,7 +7,7 @@ import { createClaudeCode } from "./claude-code.js";
 import { normalize, pathKey } from "./git.js";
 import { nodeIo } from "./io.js";
 import { openReportHold } from "./reports.js";
-import { NOW, tempRoot, gitRepo, gitWorktree, line, session, agent, sourceIn, factsOf, byId, cc, touch, at, modDir } from "./fixture.js";
+import { NOW, tempRoot, gitRepo, gitWorktree, line, session, agent, sourceIn, factsOf, byId, cc, touch, at, modDir, defaults } from "./fixture.js";
 
 // One project (a main checkout plus a linked worktree elsewhere on disk) and an unrelated repo.
 function office() {
@@ -1279,4 +1279,39 @@ test("a session's first messages from its person, as Claude Code records them, f
   expect(skill.firstMessages?.at).toBe(Date.parse(at(40)));
   expect((await read("effort")).firstMessages?.messages).toEqual([{ command: "effort" }, { prompt: "Draft the weekly update." }]);
   expect(JSON.stringify(skill.facts)).not.toContain("Bristol");
+});
+
+// isoplan-app#530: what Claude Code 2.1.358 writes as it copies a session, seen with `--resume <id> --fork-session` and /branch.
+test("a copied session names those it was copied from, however far back in its transcript; its own id, and an ordinary session, name none", async () => {
+  const home = tempRoot();
+  const cwd = gitRepo(path.join(home, "repo"));
+  const reply = (extra: object) => ({ ...line.reply(cwd, "m" + Math.random(), { input_tokens: 1, output_tokens: 1 }), ...extra });
+  session(home, "forked", [line.user(cwd, "hi"), reply({ requestSessionId: "first" }), reply({ requestSessionId: "second" }), line.user(cwd, "in the copy"), reply({ requestSessionId: "forked" })]);
+  session(home, "branched", [{ ...line.user(cwd, "hi"), forkedFrom: { sessionId: "second", messageUuid: "m" } }, reply({ requestSessionId: "first", forkedFrom: { sessionId: "second", messageUuid: "m" } })]);
+  session(home, "ordinary", [line.user(cwd, "hi"), reply({})]);
+  session(home, "odd", [line.user(cwd, "hi"), reply({ requestSessionId: "../x", forkedFrom: null }), reply({ requestSessionId: 4 })]);
+  // Copied long ago: the names are before the part that is read whole.
+  session(home, "long", [reply({ requestSessionId: "first" }), { ...line.user(cwd, "q"), forkedFrom: { sessionId: "second" } }, ...Array.from({ length: 40 }, () => line.text(cwd, "x".repeat(200)))]);
+  const read = sourceIn(home);
+  const from = async (id: string) => {
+    const r = await read(id);
+    expect(r.facts!.session.copiedFrom).toEqual(r.copiedFrom?.map(cc));
+    return r.copiedFrom;
+  };
+  expect(await from("forked")).toEqual(["first", "second"]);
+  expect(await from("branched")).toEqual(["first", "second"]);
+  expect(await from("ordinary")).toBeUndefined();
+  expect(await from("odd")).toBeUndefined();
+  expect((await sourceIn(home, { config: { tailBytes: 1000 } })("long")).copiedFrom).toEqual(["first", "second"]);
+});
+
+test("a session nobody wrote in for longer than the lights-off time has no facts, unless it is open in a live multiplayer session", async () => {
+  const home = tempRoot();
+  const cwd = gitRepo(path.join(home, "repo"));
+  const hours = defaults.lightsOffHours;
+  session(home, "s", [line.user(cwd, "hi", (hours + 1) * 3600), line.reply(cwd, "m", { input_tokens: 1, output_tokens: 1 }, (hours + 1) * 3600)], { age: (hours + 1) * 3600 });
+  expect((await sourceIn(home)("s")).facts).toBe(null);
+  const open = await sourceIn(home, { isOpen: true })("s");
+  expect(open.facts?.session).toMatchObject({ lights: "off", status: "idle" });
+  expect(open.conversation?.said).toBeDefined();
 });

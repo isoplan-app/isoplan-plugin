@@ -69,7 +69,7 @@ test("the commands say hello only as a repo on a fresh copy of the list: from a 
   const now = Date.now();
   const at = { file, server: "wss://office.example/data-layer", maxAgeMs: 15 * MINUTE, now };
 
-  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("Can't tell which repos") });
+  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("Can't tell which repos"), stale: true });
   list(file, [id(path.join(ws, "web"))], now);
   expect(await commandHome(ws, io, at)).toEqual({ home: expect.objectContaining({ id: id(path.join(ws, "web")) }) });
   list(file, ["github.com/team/other"], now);
@@ -77,7 +77,7 @@ test("the commands say hello only as a repo on a fresh copy of the list: from a 
   expect(await commandHome(path.join(ws, "api"), io, at)).toEqual({ refused: expect.stringContaining("This repo isn't one the office"), unlisted: true });
   // A copy past its maximum age approves nothing.
   list(file, [id(path.join(ws, "web"))], now - 16 * MINUTE);
-  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("older than 15 minutes") });
+  expect(await commandHome(ws, io, at)).toEqual({ refused: expect.stringContaining("older than 15 minutes"), stale: true });
 });
 
 test("a workspace's facts leave only with what is inside a repo: its own files, and a command's file there, stay", () => {

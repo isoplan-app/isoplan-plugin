@@ -19,7 +19,7 @@ function hooks(messages: boolean, sent: DataLayerLine[], cwd = "C:/w/shop", word
     messages,
     endsTurns: false,
     experts: false,
-    rejections: false,
+    rejections: false, multiplayer: false,
     root: "C:/plugins/isoplan",
     version: "0.30.0",
     env: {},

@@ -186,7 +186,7 @@ type Of<K extends Kind> = Extract<DrivenMessage, { kind: K }>;
 
 // `policy`: the drive-policy the office's server sends first on the connection, as a server that
 // drives sessions does; null for none yet. What it sends with it (holding) isn't kept in `sent`.
-async function setUp({ settings = {}, linger = false, records = [] as ProcessRecord[], spawn, policy: first = [] as string[] | null, setup, elsewhere, namer, hiddenClones = false, builderMcp }: { settings?: Partial<DriveSettings>; linger?: boolean; records?: ProcessRecord[]; spawn?: Spawn; policy?: string[] | null; setup?: DriverOptions["setup"]; elsewhere?: DriverOptions["elsewhere"]; namer?: DriverOptions["namer"]; hiddenClones?: boolean; builderMcp?: DriverOptions["builderMcp"] } = {}) {
+async function setUp({ settings = {}, linger = false, records = [] as ProcessRecord[], spawn, policy: first = [] as string[] | null, setup, elsewhere, namer, hiddenClones = false, builderMcp, colleague }: { settings?: Partial<DriveSettings>; linger?: boolean; records?: ProcessRecord[]; spawn?: Spawn; policy?: string[] | null; setup?: DriverOptions["setup"]; elsewhere?: DriverOptions["elsewhere"]; namer?: DriverOptions["namer"]; hiddenClones?: boolean; builderMcp?: DriverOptions["builderMcp"]; colleague?: DriverOptions["colleague"] } = {}) {
   const root = tempRoot();
   const claudeDir = path.join(root, ".claude");
   const state = path.join(root, "state");
@@ -255,6 +255,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
     ...(setup ? { setup } : {}),
     ...(elsewhere ? { elsewhere } : {}),
     ...(namer ? { namer } : {}),
+    ...(colleague ? { colleague } : {}),
     ...(builderMcp ? { builderMcp, builderSystemPrompt: "builder-system.md" } : {}),
     // Isoplan's own clones made with real git, from a local origin standing in for GitHub; worktrees too.
     ...(hiddenClones ? { isoplanClone: createIsoplanClones({ git: createRunGit(), claudeDir, timeoutMs: async () => 30000, log, cloneFrom: () => true }) } : {}),
@@ -1694,4 +1695,160 @@ test("promptDescription: what a prompt asks, in plain words, for a command, a fi
   expect(promptDescription("WebSearch", { query: "zod 4 discriminated unions" })).toBe("Search the web for: zod 4 discriminated unions");
   expect(promptDescription("mcp__github__create_issue", { title: "Fix", body: "Broken" })).toBe('Use mcp__github__create_issue with: {"title":"Fix","body":"Broken"}');
   expect(promptDescription("ExitPlanMode", {})).toBe("Use ExitPlanMode");
+});
+
+// A colleague's session in a multiplayer session (isoplan-app#530).
+const COLLEAGUES = "0b5c4d3e-0000-4000-8000-000000000530";
+const C1 = `claude-code:${COLLEAGUES}`;
+const MULTIPLAYER = { id: "mp-1", session: COLLEAGUES, owner: "Adam", ownerSession: "claude-code:adams", colleague: "Ada", title: "Refund button", summary: "Adam is adding a refund button.", brief: "It calls refund().", briefAt: "2026-12-25T10:00:00.000Z" };
+const COLLEAGUE_FLAGS = ["--model", "sonnet", "--effort", "medium", "--disallowedTools", "Edit,Write,NotebookEdit"];
+
+/** setUp() with an office that lists its folder, and colleague's sessions readied by `ready`, by default recorded in `recorded` first. */
+async function withColleagues(options: Parameters<typeof setUp>[0] = {}, ready?: DriverOptions["colleague"]) {
+  const recorded: string[] = [];
+  const dir = tempRoot();
+  const t = await setUp({
+    ...options,
+    policy: null,
+    colleague: ready ?? (async (server, m) => (recorded.push(`${server} ${m.session} ${m.owner}`), { name: "Multiplayer with Adam", model: { model: "sonnet", effort: "medium" }, dir, brief: async (folder) => `Adam wants your view, in ${path.basename(folder)}.` })),
+  });
+  t.listing.repos = [{ project: PROJECT.id, folders: [t.folder], branches: ["main", "feat/refund"] }];
+  t.policy([PROJECT.id]);
+  await t.until(() => t.folders.length === 1);
+  const join = (id: string, extra: Record<string, unknown> = {}) => t.drive({ id, kind: "start", project: PROJECT, folder: shown(t.folder), permissions: "auto", multiplayer: MULTIPLAYER, ...extra });
+  return { ...t, recorded, dir, join };
+}
+
+test("a colleague's session opens under the id the office gave, without the tools that edit files, in auto mode even when skipping prompts is asked for and allowed, past the cap, and keeps its name", async () => {
+  const named: string[] = [];
+  const t = await withColleagues({ settings: { drivenPerProject: 1 }, namer: { name: async (text) => (named.push(text), "Another name") } });
+  // The project's one place is taken.
+  t.drive({ id: "d1", kind: "start", project: PROJECT, folder: shown(t.folder), permissions: "auto" });
+  await t.until(() => t.of("held").length === 1);
+  t.join("d2", { permissions: "bypassPermissions" });
+  await t.until(() => t.of("turn-ended").length === 1);
+  expect(t.recorded).toEqual([`${SERVER} ${COLLEAGUES} Adam`]);
+  expect(t.of("started").find((m) => m.id === "d2")).toMatchObject({ session: C1, room: `room:${C1}`, permissions: "auto" });
+  const { argv } = t.fakeLog().find((l) => l.argv?.includes(COLLEAGUES)); // the two may log in either order
+  expect(argv).toEqual(drivenArgs({ uuid: COLLEAGUES, resume: false, permissions: "auto", colleague: { model: "sonnet", effort: "medium" }, name: "Multiplayer with Adam", addDir: t.dir }));
+  expect(argv.join(" ")).toContain(COLLEAGUE_FLAGS.join(" "));
+  expect(t.fakeLog().filter((l) => l.turn).map((l) => l.turn)).toEqual([`Adam wants your view, in ${path.basename(t.folder)}.`]);
+  expect(named).toEqual([]);
+  // Nor does it take the place of one that counts.
+  t.drive({ id: "d3", kind: "stop", session: S1 });
+  await t.until(() => t.of("released").length === 1);
+  t.drive({ id: "d4", kind: "start", project: PROJECT, folder: shown(t.folder), permissions: "auto" });
+  await t.until(() => t.of("held").length === 3);
+  expect(t.of("refused")).toEqual([]);
+});
+
+test("a colleague's session on a listed branch opens, and is briefed, in the folder for it; closed, an instruction opens it with the same flags, and so does the command it is handed back with", async () => {
+  const t = await withColleagues();
+  const worktree = path.join(t.root, "app-branch-feat-refund");
+  fs.mkdirSync(worktree);
+  t.listing.branchFolders.set(`${t.folder} feat/refund`, worktree);
+  t.join("d1", { branch: "feat/refund" });
+  await t.until(() => t.of("turn-ended").length === 1);
+  expect(t.fakeLog().find((l) => l.turn).turn).toBe("Adam wants your view, in app-branch-feat-refund.");
+  t.drive({ id: "d2", kind: "stop", session: C1 });
+  await t.until(() => t.of("released").length === 1);
+  t.drive({ id: "d3", kind: "instruct", session: C1, text: "go on" });
+  await t.until(() => t.of("turn-ended").length === 2);
+  const reopened = t.fakeLog().filter((l) => l.argv)[1];
+  expect(reopened.argv.slice(0, 3)).toEqual(["-p", "--resume", COLLEAGUES]);
+  expect(reopened.argv.join(" ")).toContain(COLLEAGUE_FLAGS.join(" "));
+  t.drive({ id: "d4", kind: "hand-back", session: C1 });
+  await t.until(() => t.of("handed-back").length === 1);
+  expect(t.of("handed-back")[0]!.command).toBe(`claude --resume ${COLLEAGUES} --model sonnet --effort medium --disallowedTools "Edit,Write,NotebookEdit"`);
+});
+
+test("a colleague's session this computer couldn't record, or brief, opens nowhere, and the office is told; one that is open already isn't opened twice", async () => {
+  const opened: StartElsewhere[] = [];
+  const elsewhere: DriverOptions["elsewhere"] = async (start) => (opened.push(start), { opened: true, problem: null });
+  const t = await withColleagues({ elsewhere }, async () => Promise.reject(new Error("the disk is full")));
+  t.join("d1");
+  t.join("d2", { mode: "terminal" });
+  await t.until(() => t.of("refused").length === 2);
+  expect(t.of("refused").map((m) => m.reason)).toEqual(["unavailable", "unavailable"]);
+  const u = await withColleagues({ elsewhere }, async () => ({ name: "Multiplayer with Adam", model: {}, dir: "", brief: async () => Promise.reject(new Error("no brief")) }));
+  u.join("d1");
+  await u.until(() => u.of("refused").length === 1);
+  for (const each of [t, u]) expect(each.fakeLog()).toEqual([]);
+  expect(opened).toEqual([]);
+  const v = await withColleagues();
+  v.join("d1");
+  await v.until(() => v.of("turn-ended").length === 1);
+  v.join("d2");
+  await v.until(() => v.of("refused").length === 1);
+  expect(v.fakeLog().filter((l) => l.argv)).toHaveLength(1);
+});
+
+test("a colleague's session in a terminal or in Orca opens under the id the office gave, recorded first, with what start-where.ts needs to brief it", async () => {
+  const opened: StartElsewhere[] = [];
+  const order: string[] = [];
+  const t = await withColleagues({ elsewhere: async (start) => (order.push("opened"), opened.push(start), { opened: true, problem: null }) });
+  t.join("d1", { mode: "terminal", branch: "feat/refund" });
+  await t.until(() => t.of("opened").length === 1);
+  expect(t.recorded).toHaveLength(1);
+  expect(opened).toEqual([expect.objectContaining({ mode: "terminal", session: COLLEAGUES, folder: t.folder, branch: "feat/refund", colleague: expect.objectContaining({ name: "Multiplayer with Adam", model: { model: "sonnet", effort: "medium" } }) })]);
+  expect(t.of("opened")[0]).toMatchObject({ session: C1, room: `room:${C1}` });
+});
+
+test("idle: a session in a live multiplayer session stays open while its office hears from it, the owner's as the colleague's; no longer live, or with no link of its own, it is closed after drivenIdleMinutes", async () => {
+  const t = await withColleagues({ settings: { drivenIdleMinutes: 0.005 } });
+  t.current.drivenIdleMinutes = 30;
+  t.join("d1");
+  t.drive({ id: "d2", kind: "start", project: PROJECT, folder: shown(t.folder), permissions: "auto" });
+  await t.until(() => t.of("held").length === 2 && t.of("turn-ended").length === 1);
+  t.current.drivenIdleMinutes = 0.005;
+  for (const session of [S1, C1]) {
+    t.driver.officeLink(session, SERVER, true);
+    t.driver.multiplayerLive(session, true);
+  }
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(t.of("released")).toEqual([]);
+  // Another office's link says nothing of it.
+  t.driver.officeLink(S1, "wss://another.example", false);
+  t.driver.multiplayerLive(C1, false);
+  await t.until(() => t.of("released").length === 1);
+  await new Promise((r) => setTimeout(r, 1000));
+  expect(t.of("released").map((m) => [m.session, m.why])).toEqual([[C1, "idle-closed"]]);
+  t.driver.officeLink(S1, SERVER, false);
+  await t.until(() => t.of("released").length === 2);
+  expect(t.of("released")[1]).toMatchObject({ session: S1, why: "idle-closed" });
+});
+
+test("a runner that starts again opens again, with no instruction, the sessions that ran in a live multiplayer session as it stopped, and none that was closed before, or wasn't in one", async () => {
+  const t = await withColleagues();
+  t.join("d1");
+  for (const id of ["d2", "d3"]) t.drive({ id, kind: "start", project: PROJECT, folder: shown(t.folder), permissions: "auto", instruction: "first" });
+  await t.until(() => t.of("held").length === 3 && t.of("turn-ended").length === 3);
+  const S = (n: number) => `claude-code:${UUIDS[n]}`;
+  for (const session of [C1, S(0)]) t.driver.multiplayerLive(session, true);
+  // Closed by its person while live: that is theirs to open again.
+  t.drive({ id: "d4", kind: "stop", session: S(0) });
+  await t.until(() => t.of("released").length === 1);
+  await t.registry.flushed();
+  t.driver.close();
+  const left = t.saved().processes;
+  expect(left.filter((r) => r.driven!.multiplayerLive).map((r) => r.session)).toEqual([C1]);
+  const u = await setUp({ records: left, policy: null, settings: { drivenIdleMinutes: 30 } });
+  fs.mkdirSync(path.join(u.claudeDir, "projects", "fake"), { recursive: true });
+  fs.writeFileSync(path.join(u.claudeDir, "projects", "fake", `${COLLEAGUES}.jsonl`), "");
+  await u.driver.settled();
+  // Not before its office is there to hear of it.
+  expect(u.fakeLog()).toEqual([]);
+  u.policy([]);
+  await u.until(() => u.of("held").length === 1 && u.fakeLog().length > 0);
+  await new Promise((r) => setTimeout(r, 500));
+  expect(u.of("held")).toEqual([expect.objectContaining({ session: C1, why: "restored" })]);
+  const opened = u.fakeLog();
+  expect(opened).toHaveLength(1);
+  expect(opened[0].argv.slice(0, 3)).toEqual(["-p", "--resume", COLLEAGUES]);
+  expect(opened[0].argv.join(" ")).toContain(COLLEAGUE_FLAGS.join(" "));
+  // A second connection opens nothing more.
+  u.driver.linked(SERVER);
+  u.policy([]);
+  await u.driver.settled();
+  expect(u.fakeLog()).toHaveLength(1);
 });

@@ -5,6 +5,8 @@
 // layer" below is the runner reporting the session (src/data-layer/report-session.ts).
 
 import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
+import type { MultiplayerLine } from "./multiplayer/lines.js";
+import type { HeldKind } from "./task/text.js";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -330,11 +332,20 @@ export interface ExpertReadyLine {
 /**
  * What became of a message the runner held while the office couldn't be reached (isoplan-app#356,
  * runner/outbox.ts), when the office refused it: a note for the agent, which wakes it once its turn
- * has ended, as an answer does.
+ * has ended, as an answer does. `forPerson`: a line for the session's person instead, who asked for it
+ * themselves (isoplan-app#530). `what` was held; for a multiplayer session's, with the message an outcome was
+ * for (`point`), the invitation as it was asked for (the request's `key`), or the one that was to end.
  */
 export interface HeldEndedLine {
   type: "held-ended";
+  what: HeldKind;
   text: string;
+  forPerson?: true;
+  point?: string;
+  key?: string;
+  multiplayer?: string;
+  /** The message has an outcome already, so none is owed any more. */
+  settled?: true;
 }
 
 /**
@@ -421,8 +432,9 @@ export interface TitleReply {
  * report it once; `task-report` is a report from a session this one started (isoplan-app#360), and
  * `lead-question` a question one of them asked this one, with the office it came through (isoplan-app#361);
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
+ * The lines about multiplayer sessions are in multiplayer/lines.ts (isoplan-app#530).
  */
-export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage>;
+export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage> | MultiplayerLine;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

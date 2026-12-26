@@ -53,6 +53,8 @@ export interface PipeHello {
   experts?: true;
   /** The hooks module shows that a handover its person made was rejected (isoplan-app#469); absent from an earlier version's. */
   rejections?: true;
+  /** The hooks module can take part in a multiplayer session (isoplan-app#530); absent from an earlier version's. */
+  multiplayer?: true;
   /** The plugin's folder the hooks module runs from, and its version. */
   root: string;
   version: string;
@@ -256,6 +258,10 @@ export interface PipeAnswer {
   /** A settings change's invite link (isoplan-app#516). */
   link?: string;
   failed?: true;
+  /** An outcome of a multiplayer session's message, an invitation, or an end that the runner holds, since the office can't be reached (isoplan-app#530): the other person isn't told yet. */
+  held?: true;
+  /** A refused outcome of a multiplayer session's message that has one already, so none is owed any more (isoplan-app#530). */
+  settled?: true;
   code?: ExpertTextCode;
   /** A wake that failed in a session the runner drives. */
   driven?: true;

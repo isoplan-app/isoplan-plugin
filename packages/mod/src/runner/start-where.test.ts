@@ -171,17 +171,37 @@ test("the Claude app: the task goes in task.md, the hidden first turn only reads
   expect(r).toEqual({ opened: true, problem: expect.stringContaining(`The Claude app didn't open on the session: The Claude app isn't installed. The session is ready: open it from the Claude app's session list, or run \`claude --desktop --resume ${SESSION}\``) });
 });
 
-test("a start's own folder is removed once it was last changed more than 7 days ago; a newer one is kept", async () => {
+test("a start's own folder is removed once it was last changed more than 7 days ago, or 30 for a colleague's session, whose brief its agent may still read (isoplan-app#530); a newer one is kept", async () => {
   const claudeDir = tempRoot();
   const old = startDir(claudeDir, "s-old");
   const recent = startDir(claudeDir, "s-new");
-  for (const dir of [old, recent]) {
+  const live = startDir(claudeDir, "s-colleagues");
+  const over = startDir(claudeDir, "s-colleagues-old");
+  for (const dir of [old, recent, live, over]) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "task.md"), "the task\n");
   }
-  const eightDays = new Date(Date.now() - 8 * 86400000);
-  fs.utimesSync(old, eightDays, eightDays);
-  await tidyStarts(claudeDir);
-  expect(fs.existsSync(old)).toBe(false);
+  const daysAgo = (dir: string, days: number) => fs.utimesSync(dir, new Date(Date.now() - days * 86400000), new Date(Date.now() - days * 86400000));
+  daysAgo(old, 8);
+  daysAgo(live, 29);
+  daysAgo(over, 31);
+  await tidyStarts(claudeDir, (session) => session.startsWith("s-colleagues"));
+  expect([old, over, live].map((dir) => fs.existsSync(dir))).toEqual([false, false, true]);
   expect(fs.readFileSync(path.join(recent, "task.md"), "utf8")).toBe("the task\n");
+});
+
+test.each([
+  ["win32", '"--permission-mode" "auto" "--model" "sonnet" "--effort" "medium" "--disallowedTools" "Edit,Write,NotebookEdit" "--allowedTools" "Read(//**/isoplan/starts/' + SESSION + '/brief.md)" "--session-id"', '"--name" "Multiplayer with Adam"'],
+  ["darwin", "'--permission-mode' 'auto' '--model' 'sonnet' '--effort' 'medium' '--disallowedTools' 'Edit,Write,NotebookEdit' '--allowedTools' 'Read(//**/isoplan/starts/" + SESSION + "/brief.md)' '--session-id'", "'--name' 'Multiplayer with Adam'"],
+] as const)("%s, a colleague's session in a multiplayer session (isoplan-app#530): without the tools that edit files, under its own name, its brief written for the folder it opens in and the short line its first message, and nothing Claude Code asks about first", async (platform, flags, name) => {
+  const t = setUp(platform);
+  const briefed: string[][] = [];
+  const colleague = { name: "Multiplayer with Adam", model: { model: "sonnet", effort: "medium" }, brief: async (folder: string, dir: string) => (briefed.push([folder, dir]), "Adam wants your view: Refund button.") };
+  expect(await startWhere(t.start({ branch: "feat/docs", instruction: "", colleague }), "/bin/claude", t.options)).toEqual({ opened: true, problem: null });
+  expect(briefed).toEqual([[path.join(t.root, "app-branch-feat/docs"), startDir(t.claudeDir, SESSION)]]);
+  const l = t.opened[0]!;
+  expect(l.text).toContain("Adam wants your view: Refund button.");
+  expect(l.text).toContain(flags);
+  expect(l.text).toContain(name);
+  expect(l.text).not.toMatch(/--restricted|--setting-sources|--add-dir/);
 });

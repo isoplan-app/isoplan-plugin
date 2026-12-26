@@ -13,16 +13,22 @@
 //   quote, and cmd.exe can't run a line much over 8,000 characters, so a long task can't go there
 //   either. Such a task is written to task.md in the start's own folder (<claude dir>/isoplan/starts/
 //   <session>/, which holds the launcher too), which is added to the session, and the first message
-//   says to read it. The runner removes a start's own folder once it is 7 days old (tidyStarts).
+//   says to read it. The runner removes a start's own folder once it is 7 days old, or 30 for a colleague's
+//   session (tidyStarts).
 // - For the Claude app the task is always in task.md: its hidden first turn runs with no one to
 //   approve what it does, so it only reads the task and says how it will go about it, and the work
 //   itself runs in the app, which asks the person as it goes.
+// - A colleague's session in a multiplayer session (isoplan-app#530) has its brief in brief.md in the
+//   start's own folder on every platform, and a first message a person can read, which names it
+//   (multiplayer/colleague-start.ts). It runs without the tools that edit files, in auto mode. The folder
+//   isn't added to it: it may read the brief there, so Claude Code asks the colleague nothing first.
 
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { StartMode } from "@isoplan/protocol";
 import type { RunOrca } from "../handoff/orca.js";
 import { desktopProblem, openSession, type OpenOptions, type OpenWords, type TakeSettings } from "../handoff/take.js";
+import { colleagueArgs, readsItsBrief } from "../multiplayer/colleague-start.js";
 import { forkEnv } from "./claude.js";
 import type { StartElsewhere } from "./session.js";
 
@@ -50,16 +56,18 @@ export const startDir = (claudeDir: string, session: string) => path.join(claude
 
 /** How long a start's own folder is kept: its session isn't the runner's to hold, so it can't tell when the session is done with it. */
 const START_KEPT_MS = 7 * 86400000;
+/** How long a colleague's session's is, whose agent may read its brief again while the multiplayer session is live: few last longer. */
+const COLLEAGUES_KEPT_MS = 30 * 86400000;
 
-/** Removes the starts' own folders last changed more than 7 days before `now`; an error is ignored. */
-export async function tidyStarts(claudeDir: string, now = Date.now()): Promise<void> {
+/** Removes the starts' own folders last changed more than 7 days before `now`, or 30 where the session `isColleagues`; an error is ignored. */
+export async function tidyStarts(claudeDir: string, isColleagues: (session: string) => boolean, now = Date.now()): Promise<void> {
   const starts = path.join(claudeDir, "isoplan", "starts");
   const names = await fs.readdir(starts).catch(() => []);
   await Promise.all(
     names.map(async (name) => {
       const dir = path.join(starts, name);
       const st = await fs.stat(dir).catch(() => null);
-      if (st?.isDirectory() && now - st.mtimeMs > START_KEPT_MS) await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+      if (st?.isDirectory() && now - st.mtimeMs > (isColleagues(name) ? COLLEAGUES_KEPT_MS : START_KEPT_MS)) await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
     }),
   );
 }
@@ -102,9 +110,11 @@ export async function startWhere(start: StartElsewhere, bin: string, o: StartWhe
   const folder = startDir(o.claudeDir, start.session);
   await fs.mkdir(folder, { recursive: true });
   const desktop = start.mode === "desktop";
-  const plain = !desktop && onCommandLine(start.instruction, start.mode, o.platform);
+  const { colleague } = start;
+  const plain = !colleague && !desktop && onCommandLine(start.instruction, start.mode, o.platform);
   let prompt = start.instruction;
-  if (!plain) {
+  if (colleague) prompt = await colleague.brief(dir, folder);
+  else if (!plain) {
     const file = path.join(folder, "task.md");
     await fs.writeFile(file, start.instruction + "\n");
     prompt = desktop ? desktopTaskPrompt(file) : taskPrompt(file);
@@ -118,5 +128,5 @@ export async function startWhere(start: StartElsewhere, bin: string, o: StartWhe
     yourself: `The folder is ${dir}: open Claude Code there yourself.`,
     changed: null,
   };
-  return openSession({ mode: start.mode, bin, env, dir, folder, addDir: !plain, prompt, session: start.session, name: "Isoplan new session", orca, settings: await o.settings(), startedAt, label: `start ${start.id}`, words }, o);
+  return openSession({ mode: start.mode, bin, env, dir, folder, addDir: !plain && !colleague, prompt, session: start.session, name: colleague?.name ?? "Isoplan new session", ...(colleague ? { args: ["--permission-mode", "auto", ...colleagueArgs(colleague.model), ...readsItsBrief(folder)] } : {}), orca, settings: await o.settings(), startedAt, label: `start ${start.id}`, words }, o);
 }

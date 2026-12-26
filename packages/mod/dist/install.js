@@ -1624,6 +1624,8 @@ const RUNNER_FILES = [
 	"prompts/employee-builder-session.md",
 	"prompts/employee-builder-from-suggestion.md",
 	"prompts/employee-builder-system.md",
+	"prompts/multiplayer-colleague.md",
+	"prompts/multiplayer-watch.md",
 	"dist/connect.js",
 	"dist/runner.js"
 ];

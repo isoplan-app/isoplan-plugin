@@ -607,6 +607,21 @@ test("runner: a session this machine doesn't report isn't answered for, whatever
   expect(t.sent).toEqual([{ type: "refusal", v: PROTOCOL_VERSION, id: "q1", reason: "unavailable", detail: "this machine doesn't report that session" }]);
 });
 
+test("runner: a session a colleague of another office joined while the request waited for a fork isn't forked, and its estimate is given back (isoplan-app#530)", async () => {
+  let isTheirs = true;
+  let give!: (back: () => void) => void;
+  let isBack = false;
+  const t = await setup({ isReported: async () => isTheirs, forks: { take: () => new Promise((resolve) => (give = resolve)) } });
+  t.runner.take(question("q1"));
+  await until(() => give !== undefined);
+  expect(t.ledger.entries(NOW)).toHaveLength(1);
+  isTheirs = false;
+  give(() => (isBack = true));
+  await t.runner.settled();
+  expect([t.asks, isBack, t.ledger.entries(NOW)]).toEqual([[], true, []]);
+  expect(t.sent).toEqual([{ type: "refusal", v: PROTOCOL_VERSION, id: "q1", reason: "unavailable", detail: "this machine doesn't report that session" }]);
+});
+
 test("runner: an owner's answer or message isn't the runner's; a handoff to take is logged", async () => {
   const t = await setup();
   t.runner.take({ type: "request", v: PROTOCOL_VERSION, id: "o1", kind: "owner-answer", session: "claude-code:s", question: "q", answers: {} });

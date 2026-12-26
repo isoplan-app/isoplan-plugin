@@ -82,7 +82,7 @@ import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-la
 import { askingRemoteNames } from "../data-layer/remote-names.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
-import { createLink, type RunnerExpertCreationSuggestionMessage, type RunnerExpertRecordMessage } from "../data-layer/link.js";
+import { createLink, type LiveMultiplayerMessage, type RunnerExpertCreationSuggestionMessage, type RunnerExpertRecordMessage } from "../data-layer/link.js";
 import { pairingEntry, pairingPath, pairingWriteLockPath, readPairing } from "../data-layer/pairing.js";
 import { commandPairing } from "../repos/repos.js";
 import { changeAt } from "../settings/office.js";
@@ -106,9 +106,9 @@ import { findOrca, orcaRunner } from "../handoff/orca.js";
 import { CLOSED_FROM_MENU, desktopProblem, removeOldNoHooks, sessionFolders, takeHandoff, type TakeSettings } from "../handoff/take.js";
 import { recordTakenOffice } from "../handoff/taken-office.js";
 import { answerOffices } from "./offices.js";
-import { createForkSlots, createRunner, PushFailed, type RunnerSettings } from "./runner.js";
+import { createForkSlots, createRunner, PushFailed, type ForkSlots, type RunnerSettings } from "./runner.js";
 import { errorText, loadPatterns, scan } from "./scan.js";
-import { createRegistry, registryPath } from "./registry.js";
+import { createRegistry, recordsLeftIn, registryPath } from "./registry.js";
 import { branchFolder, createCheckouts, createRemoteBranches, orcaBranchFolder, taskFolder } from "./checkouts.js";
 import { createIsoplanClones } from "./isoplan-clone.js";
 import { readClonesFolders, repoFolders, useClonesFolder } from "./repo-folders.js";
@@ -155,7 +155,18 @@ import { bindWhatEmployeesLearned, whatWasLearnedOfExpertsAndEmployees } from ".
 import { createPipeServer, type Hooked } from "../pipe/server.js";
 import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
-import { startPlaces, startWhere, tidyStarts } from "./start-where.js";
+import { startDir, startPlaces, startWhere, tidyStarts } from "./start-where.js";
+import { colleagueSessionsPath, colleagueTitle, createColleagueSessions, type ColleagueSession } from "../multiplayer/colleague-sessions.js";
+import { createColleagueStarts, type ColleagueModel } from "../multiplayer/colleague-start.js";
+import { createEnds, heldEndsPath } from "../multiplayer/ends.js";
+import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
+import { recordCopy } from "../multiplayer/copies.js";
+import { createInvitations } from "../multiplayer/invitations.js";
+import { createOfficeOfSession } from "../multiplayer/office-of-session.js";
+import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
+import { createMultiplayerRequests, exchange } from "../multiplayer/send.js";
+import { createWatch, type WatchSettings } from "../multiplayer/watch.js";
+import type { Answerer } from "./answerer.js";
 import { runnerEnvPath } from "./environment.js";
 import { applyClaudeDir, LOCK_REFRESH_MS, RUNNER_FRESH_MS, runnerCode, runnerLockPath } from "./start.js";
 import { closeProcess, createStatus, sessionsSeen, statusPath } from "./status.js";
@@ -249,7 +260,7 @@ async function worker(): Promise<number> {
   });
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(isoplanDir, "config.json"));
-  const settings = () => loadSettings<RunnerSettings & TakeSettings & DriveSettings & NamingSettings & ExpertCreationSuggestionsRunnerSettings & ExpertQuestionsAskedHereSettings & { claudeModel: string; repoSearchDepth: number; startAtLogin: boolean; trayRefreshSeconds: number; expertJudgeModel: string; clonesFolder: string; employees: EmployeesSettings }>(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
+  const settings = () => loadSettings<RunnerSettings & TakeSettings & DriveSettings & NamingSettings & ExpertCreationSuggestionsRunnerSettings & ExpertQuestionsAskedHereSettings & { claudeModel: string; repoSearchDepth: number; startAtLogin: boolean; trayRefreshSeconds: number; expertJudgeModel: string; clonesFolder: string; employees: EmployeesSettings; multiplayer: ColleagueModel & WatchSettings }>(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
   const first = await config();
   // Plain ws:// to another machine would send the machine's credential unencrypted.
   const offices = officesOf(first);
@@ -263,9 +274,8 @@ async function worker(): Promise<number> {
     log(`couldn't record clonesFolder in runner.json, so new clones and experts' copies go under ${isoplanDir}: ${err.message}`);
     return { folder: "", folders: await readClonesFolders(claudeDir) };
   });
-  // Left by earlier versions, or by sessions started outside the floor a week ago or more.
+  // Left by earlier versions.
   void removeOldNoHooks(os.tmpdir());
-  void tidyStarts(claudeDir);
   const answering = offices.filter((o) => !o.plainRefused);
   const account = await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, os.homedir());
   // The machine's links to pair it, to the sessions waiting for them.
@@ -298,6 +308,12 @@ async function worker(): Promise<number> {
   let closeFor = async (_close: string, _remove: boolean) => false;
   // A message for a driven session's agent that has ended its turn (#359), once the driver is made.
   let wakeFor = async (_session: string, _text: string, _gone: AbortSignal): Promise<Woken> => "not-driven";
+  // Whether a session has its own link to an office now, for the driver (isoplan-app#530), once it is made.
+  let officeLinkFor: Driver["officeLink"] = () => {};
+  // Whether a session is in a live multiplayer session, for the driver, once it is made; and what the quiet
+  // check of what a colleague's session heard forks it with (isoplan-app#530), once those are.
+  let multiplayerLiveFor: Driver["multiplayerLive"] = () => {};
+  let watchForksOnceStarted: { answerer: Answerer; slots: ForkSlots } | null = null;
   // The expert creation suggestions (expert-creation-suggestions.ts), made once the offices' links and the experts are; a session's
   // report and its hooks module reach them from the start, so they are looked up when used.
   let expertCreationSuggestionsOnceStarted: ExpertCreationSuggestions | null = null;
@@ -348,10 +364,53 @@ async function worker(): Promise<number> {
     },
     log,
   });
+  // The sessions opened here as a colleague's in a multiplayer session, read before any session can register.
+  const colleagueSessions = createColleagueSessions({ file: colleagueSessionsPath(claudeDir), log });
+  // And its person's own sessions a colleague joined, whose words go to that office alone from then on.
+  const ownerSessions = createOwnerSessions({ file: ownerSessionsPath(claudeDir), log });
+  await Promise.all([colleagueSessions.load(), ownerSessions.load()]);
+  const officeOfSession = createOfficeOfSession({ colleagues: colleagueSessions, owners: ownerSessions, offices: answering.length });
+  // Left by sessions started outside the floor a while ago; while the record can't tell, any may be a colleague's.
+  void tidyStarts(claudeDir, (session) => colleagueSessions.get(session) !== null || !colleagueSessions.isWhole());
+  // What it runs from an office's floor, for which office may make a session multiplayer: as an earlier run left it, until the registry is made.
+  const leftInRegistry = await recordsLeftIn(registryPath(claudeDir));
+  let processRecords = () => leftInRegistry;
+  // The multiplayer sessions this computer's sessions are in, the invitations waiting for its person, and what a session asks about either (isoplan-app#530).
+  const sessionsMultiplayer = createSessionsMultiplayer({
+    heardDir: path.join(isoplanDir, "heard"),
+    recorded: (session) => [...(ownerSessions.servers(session) ?? []), ...(colleagueSessions.get(session) ? [colleagueSessions.get(session)!.server] : [])],
+    joined: (session, server) => ownerSessions.live(session, [server]),
+    watch: () =>
+      createWatch({
+        answerer: { lead: async (session) => (await watchForksOnceStarted?.answerer.lead(session)) ?? null, ask: (...about) => watchForksOnceStarted!.answerer.ask(...about) },
+        forks: { take: (max) => watchForksOnceStarted!.slots.take(max) },
+        settings: async () => {
+          const s = await settings();
+          return { ...s.multiplayer, maxForks: s.maxForks };
+        },
+        me: account.name,
+        prompt: () => fs.readFile(path.join(appDir, "prompts", "multiplayer-watch.md"), "utf8"),
+        log,
+      }),
+    live: (session, isLive) => multiplayerLiveFor(session, isLive),
+    log,
+  });
+  const invitations = createInvitations({
+    hooked: () => pipe?.all() ?? [],
+    send: (server, message) => {
+      const index = answering.findIndex((office) => office.server === server);
+      return index >= 0 && live(index)(message);
+    },
+  });
+  // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
+  const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange, log });
+  await ends.resume();
+  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
-    onChange: (session) => (builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session)),
+    // A colleague's session in a multiplayer session is told what it is first of all, from this computer's own record (isoplan-app#530).
+    onChange: (session) => (colleagueSessions.tell(session, pipe?.hooked(session)), builderToolsOffered.rehooked(session), rehook(session), sharing.rehooked(session), expertCreationSuggestionsOnceStarted?.rehooked(session), expertQuestionsOnceStarted?.rehooked(session), rehookOffers(session), employeeCreationSuggestionsOnceStarted?.rehooked(session), invitations.rehooked(session)),
     // An ack of an expert question's end is the asking module's. A question for a session's lead and
     // the lead's reply (isoplan-app#361), and the lead's message to a session it started (isoplan-app#362),
     // go through the outbox; every other ask goes to the office.
@@ -360,12 +419,13 @@ async function worker(): Promise<number> {
         ? expertQuestionsOnceStarted.ack(request.session, request.ack)
         : request.lead || request.reply !== undefined || request.message
           ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({ ...request, appDir, scan: scanText }))
-          : askFromMachine({ ...request, appDir, scan: scanText }),
+          : askFromMachine({ ...request, multiplayer: colleagueSessions.get(request.session) !== null, appDir, scan: scanText }),
     askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? { text: expertText("EXPERT_RUNNER_UNREACHABLE", { expert: request.expert, id: request.key, words: "Isoplan's runner is still starting; try again in a minute" }), failed: true, code: "EXPERT_RUNNER_UNREACHABLE" },
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
+    multiplayer: multiplayerRequests,
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
     // A call of the employee builder's tools from an ordinary session (isoplan-app#456): to the first office that gives it them, as that session.
@@ -432,15 +492,37 @@ async function worker(): Promise<number> {
       const said = sessionLog(claudeDir, sessionId);
       said.say(hooks ? `the runner reports this session for its hooks module, in ${cwd}` : `the runner reports this session, in ${cwd}`);
       const titled = (title: string) => void titles.set(sessionId, title);
+      // Read as the reporting starts: a colleague's session is recorded before it opens. One copied from it, in
+      // Claude Code, is recorded once its transcript says so, and its hooks module told then that it is there to read, too.
+      const asColleague = (s: ColleagueSession) => ({ server: s.server, title: colleagueTitle(s.owner) });
+      const opened = colleagueSessions.get(sessionId);
+      const multiplayerRecord = {
+        ...(opened && { colleague: asColleague(opened) }),
+        copied: async (from: readonly string[]) => {
+          const copy = await recordCopy(sessionId, from, { colleagues: colleagueSessions, owners: ownerSessions });
+          if (copy) colleagueSessions.tell(sessionId, hooks);
+          return copy && asColleague(copy);
+        },
+        wordsOnlyFor: () => officeOfSession.wordsOnlyFor(sessionId),
+        // An office that isn't configured any more gets nothing of it.
+        runFrom: () => {
+          const from = processRecords().find((r) => r.kind === "driven" && r.session === `claude-code:${sessionId}`)?.driven?.office;
+          return answering.find((office) => office.server === from)?.server ?? null;
+        },
+      };
       // Each pass's areas, and the local model's word on which messages corrected the agent (expert-creation-suggestions.ts).
       const expertCreationSuggestionSignals = {
         areas: (s: Parameters<ExpertCreationSuggestions["seen"]>[0]) => expertCreationSuggestionsOnceStarted?.seen(s),
         corrected: (key: string, text: string, reply: string | null) => expertCreationSuggestionsOnceStarted?.corrected(sessionId, key, text, reply) ?? null,
         // How the session started, for the employee creation suggestions (jobs-started-by-hand.ts).
-        startedByHand: (s: Parameters<JobsStartedByHand["seen"]>[0]) => void jobsStartedByHandOnceStarted?.seen(s).catch((err: Error) => log(`couldn't count how a session started: ${err.message}`)),
+        // A colleague's session starts with Isoplan's own words, so nobody started it by hand.
+        startedByHand: (s: Parameters<JobsStartedByHand["seen"]>[0]) => {
+          if (!colleagueSessions.get(sessionId)) void jobsStartedByHandOnceStarted?.seen(s).catch((err: Error) => log(`couldn't count how a session started: ${err.message}`));
+        },
       };
       try {
-        if (hooks)
+        if (hooks) {
+          const multiplayer = hooks.multiplayer ? sessionsMultiplayer.forSession(sessionId, (line) => hooks.send(line)) : undefined;
           return await reportSession({
             sessionId,
             cwd,
@@ -452,6 +534,7 @@ async function worker(): Promise<number> {
             takesMessages: hooks.messages,
             endsTurns: hooks.endsTurns,
             asksExperts: hooks.experts,
+            multiplayer,
             emit: (line) => {
               said.emit(line);
               // What the session may ask is this computer's to rewrite first (expert-rights-on-this-computer.ts).
@@ -462,14 +545,23 @@ async function worker(): Promise<number> {
               }
               hooks.send(line);
               pairLinks.sent(sessionId, line, hooks.send);
-              if (line.type === "status") builderToolsOffered.status(sessionId, line, inEmployeeBuilderFolder(claudeDir, cwd));
+              if (line.type === "status") {
+                builderToolsOffered.status(sessionId, line, inEmployeeBuilderFolder(claudeDir, cwd));
+                officeLinkFor(`claude-code:${sessionId}`, line.server, line.state === "connected");
+              }
             },
             closed: Promise.race([closed, hooks.closed.then(() => "its hooks module's link to the runner closed")]),
             shared,
             titled,
+            ...multiplayerRecord,
             ...expertCreationSuggestionSignals,
-          }).finally(() => pairLinks.ended(sessionId, hooks.send));
-        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, titled, ...expertCreationSuggestionSignals });
+          }).finally(() => {
+            pairLinks.ended(sessionId, hooks.send);
+            multiplayer?.ended();
+            for (const { server } of answering) officeLinkFor(`claude-code:${sessionId}`, server, false);
+          });
+        }
+        return await reportSession({ sessionId, cwd, by: "runner", appDir, emit: said.emit, closed, notWanted, isOff: () => isOff(cwd), shared, titled, ...multiplayerRecord, ...expertCreationSuggestionSignals });
       } catch (err) {
         said.say(`stopping: something went wrong: ${errorText(err, await errorPatterns().catch(() => null))}`);
         throw err;
@@ -484,6 +576,7 @@ async function worker(): Promise<number> {
   // worker whose supervisor holds the runner's lock gets here.
   const registry = createRegistry({ file: registryPath(claudeDir), log });
   await registry.restore();
+  processRecords = registry.list;
   // The bare ids of the sessions it started with `claude --bg`, which the registry doesn't hold (no
   // process of its own runs them), kept in memory only (status.ts sessionsSeen); and of the takes'
   // first turns closed from the desktop app's menu, each taken out once its failure has read it.
@@ -507,6 +600,7 @@ async function worker(): Promise<number> {
     answerer.close();
     namer.close();
     expertCreationSuggestionModelCalls.close();
+    watchForksOnceStarted?.answerer.close();
     expertCreationSuggestionsOnceStarted?.close();
     driver?.close();
     experts?.close();
@@ -572,8 +666,13 @@ async function worker(): Promise<number> {
   const preparedFor = new Map<string, Prepared>();
   // One fork cap for the machine, whichever office asks.
   const forks = createForkSlots();
+  // The quiet check of what a colleague's session heard (multiplayer/watch.ts) forks it as a question's answer does, with a model of its own.
+  watchForksOnceStarted = {
+    answerer: createClaudeAnswerer({ claudeDir, binary, model: async () => { const { multiplayer, claudeModel } = await settings(); return multiplayer.model ?? claudeModel; }, config, track: registry.track }),
+    slots: forks,
+  };
   let send = (_index: number): Parameters<typeof createRunner>[0]["send"] => () => {};
-  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean => false;
+  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage): boolean => false;
   const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
   const drives: DriveOffice[] = [];
   // Each office's list of this computer's repos (repo-folders.ts), with branches or without.
@@ -657,14 +756,17 @@ async function worker(): Promise<number> {
       // Only the rooms the data layer would report: inside the askable window, and not held off, as
       // the runner holds a session off when the server doesn't want its project (or git can't place
       // its folder) (reporting.ts). And only in a repo the office takes (#91), as the data layer
-      // would report it. Never an expert's trunk, which isn't reported at all.
+      // would report it. Never an expert's trunk, which isn't reported at all. Of a session in a
+      // multiplayer session, only that one's office may have what it says (multiplayer/office-of-session.ts).
       isReported: async (session, lead) => {
         const id = forkableId(session);
         if (!id || reporting.heldOff(id) || hosted.isExpertSession(id) || employees?.isEmployeeSession(id)) return false;
+        const mayAsk = officeOfSession.mayAsk(id, server);
+        if (mayAsk === "no") return false;
         const now = await config().catch(() => first);
         // A session that handed work over stays askable while its handover is open, and handoverAskableDays after it is taken (isoplan-app#466).
         const handedOver = sharing.askableUntil(id, now.handoverAskableDays);
-        if (Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
+        if (mayAsk !== "any time" && Date.now() - lead.lastActive > askableMs(now) && !(handedOver !== null && Date.now() < handedOver)) return false;
         await approved.refresh();
         return (await approvedHome(lead.cwd, homeIo, approved.repos())) !== null;
       },
@@ -1051,6 +1153,15 @@ async function worker(): Promise<number> {
     account,
     // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
     taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+    // A colleague's session in a multiplayer session (isoplan-app#530): recorded here, then given its brief.
+    colleague: createColleagueStarts({
+      sessions: colleagueSessions,
+      run: git,
+      dir: (session) => startDir(claudeDir, session),
+      model: async () => (await settings()).multiplayer,
+      template: () => fs.readFile(path.join(appDir, "prompts", "multiplayer-colleague.md"), "utf8"),
+      timeoutMs: gitMs,
+    }),
     // An employee builder's session's tools, for each of its processes: each call goes to the office it started from (isoplan-app#456).
     // It runs as Isoplan's builder expert, with its own system prompt in place of Claude Code's.
     builderSystemPrompt: path.join(appDir, "prompts", "employee-builder-system.md"),
@@ -1094,6 +1205,8 @@ async function worker(): Promise<number> {
   });
   driver = drive;
   wakeFor = (session, text, gone) => drive.wake(`claude-code:${session}`, text, gone);
+  officeLinkFor = drive.officeLink;
+  multiplayerLiveFor = drive.multiplayerLive;
 
   // The desktop app's Close of a headless session (status.ts sessionsSeen names it): a driven one by
   // its session, a fork or a take's first turn by its process, only while the registry records it.
@@ -1146,7 +1259,7 @@ async function worker(): Promise<number> {
 
   // The supervisor holds stdin open; it closes when the supervisor has gone.
   const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
-  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage>({
+  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage>({
     offices: answering,
     name: (office) => office.server,
     open: (office, said) => {
@@ -1166,6 +1279,8 @@ async function worker(): Promise<number> {
         // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
         onDrive: (message) => (askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
         onSharing: (message) => sharing.take(office.server, message),
+        // The rest is for sessions, on their own links.
+        onMultiplayer: (message) => message.type === "multiplayer-invitations" && invitations.take(office.server, message),
         onExpertRecordMessages: (message) => (askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
           // A first dismissals with no directory before it: a server from before 0.17.0 (expert-record-link.ts).
@@ -1185,7 +1300,7 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), said.unpaired()),
@@ -1209,6 +1324,8 @@ async function worker(): Promise<number> {
           // Always on (isoplan-app#480): every session goes to the office. A server tells its
           // `handovers` only to a runner whose hello says it.
           sessionSharing: true,
+          // It can open a colleague's session in a multiplayer session, and show its person's invitations (isoplan-app#530).
+          multiplayer: true,
         }),
       });
     },

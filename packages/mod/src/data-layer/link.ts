@@ -132,6 +132,14 @@ import {
   type DropMessage,
   type HandoffMessage,
   type HelloMessage,
+  type MultiplayerHeardMessage,
+  type MultiplayerHeardTakenMessage,
+  type MultiplayerInvitationAnswerMessage,
+  type MultiplayerInvitationsMessage,
+  type MultiplayerPointMessage,
+  type MultiplayerPointShownMessage,
+  type MultiplayerSaidMessage,
+  type MultiplayerStateMessage,
   type RefusalMessage,
   type ReleaseMessage,
   type ReplyMessage,
@@ -177,6 +185,8 @@ export interface LinkOptions {
   onDrive?: (message: DriveMessage | DrivePolicyMessage) => void;
   /** Takes the server's session-sharing and handovers (isoplan-app#466), for a runner that said `sessionSharing`; without it, logged as not handled. */
   onSharing?: (message: SessionSharingMessage | HandoversMessage) => void;
+  /** Takes the server's messages about multiplayer sessions (isoplan-app#530); without it, logged as not handled. */
+  onMultiplayer?: (message: ServerMultiplayerMessage) => void;
   /** Takes the server's expert record messages; without it, logged as not handled. */
   onExpertRecordMessages?: (message: ServerExpertRecordMessage) => void;
   /** Takes the server's expert creation suggestion messages; without it, logged as not handled. */
@@ -209,6 +219,12 @@ type Outgoing = ReplyMessage | RefusalMessage | TakenMessage;
 /** What the server asks of a machine, rather than of a session's facts. */
 export type ServerAsk = RequestMessage | ReleaseMessage | HandoffMessage | DropMessage;
 
+/** What the server tells a session of the multiplayer sessions it takes part in, and a runner of the invitations to one (isoplan-app#530). */
+export type ServerMultiplayerMessage = MultiplayerStateMessage | MultiplayerPointMessage | MultiplayerHeardMessage | MultiplayerInvitationsMessage;
+
+/** What a session or a runner says of them on its own link, live: never on a connection the server hasn't sent one of its own on, which an older server would close. */
+export type LiveMultiplayerMessage = MultiplayerSaidMessage | MultiplayerHeardTakenMessage | MultiplayerPointShownMessage | MultiplayerInvitationAnswerMessage;
+
 /** What the server tells a runner that can create experts from suggestions (protocol 0.15.0). */
 export type ServerExpertCreationSuggestionMessage = ExpertCreationSuggestionDismissalsMessage | DraftOfficeWideExpertCreationSuggestionMessage | CreateExpertFromSuggestionMessage | ServerExpertCreationSuggestionEndedMessage;
 
@@ -240,8 +256,8 @@ export interface Link {
   update(facts: Facts): void;
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
-  /** A driven message, an expert record message or an expert creation suggestion's, sent now if the link is up; false when it is down, and the message is dropped. */
-  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage): boolean;
+  /** A driven message, an expert record message, an expert creation suggestion's or a multiplayer session's, sent now if the link is up; false when it is down, and the message is dropped. */
+  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
    * server too old to send one, which would read another repo's files as the session's own (#74).
@@ -264,6 +280,7 @@ export function createLink({
   onMessage,
   onDrive,
   onSharing,
+  onMultiplayer,
   onExpertRecordMessages,
   onExpertCreationSuggestionMessages,
   onOpen,
@@ -511,6 +528,8 @@ export function createLink({
       onDrive(message);
     } else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) {
       onSharing(message);
+    } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations")) {
+      onMultiplayer(message);
     } else if (onExpertRecordMessages && SERVER_EXPERT_RECORD_TYPES.has(message.type)) {
       onExpertRecordMessages(message as ServerExpertRecordMessage);
     } else if (onExpertCreationSuggestionMessages && (message.type === "expert-creation-suggestion-dismissals" || message.type === "draft-office-wide-expert-creation-suggestion" || message.type === "create-expert-from-suggestion" || message.type === "expert-creation-suggestion-ended")) {

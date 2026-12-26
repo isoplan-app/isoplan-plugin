@@ -1731,7 +1731,7 @@ test("hooks: the office's refusal of a message the Isoplan app held while it cou
   await vi.waitFor(() => expect(h.tools).toEqual(["report", "ask_lead", "escalate", "gate"]));
   await turnStarts(h);
   await turnEnds(h);
-  lines.push([{ type: "held-ended", text: "Isoplan: the office refused your report." }]);
+  lines.push([{ type: "held-ended", what: "report", text: "Isoplan: the office refused your report." }]);
   await vi.waitFor(() => expect(h.ran).toEqual([{ argv: [...SCRIPT, "--wake"], stdin: "Isoplan: the office refused your report." }]));
 });
 

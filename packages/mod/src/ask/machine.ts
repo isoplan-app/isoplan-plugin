@@ -49,6 +49,8 @@ export interface MachineAsk {
   /** Instead, the escalation the lead was shown, or the decision gate whose end the session was shown (isoplan-app#363). */
   ackEscalation?: string;
   ackGate?: string;
+  /** The session is a colleague's in a multiplayer session (isoplan-app#530): it asks the one whose work it looks at. */
+  multiplayer?: boolean;
   /** The folder with runner.json and config.json (the runner's copy). */
   appDir: string;
   /** The name of the secret pattern the question matches, or null: one that matches isn't sent. */
@@ -112,7 +114,7 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
           return { text: `acked ${ackGate}` };
         }
         // Named so an answer from this person's own session reads as that (#109).
-        return await askRoom(link, question, settings, { key, deadline, me: said.account.name || undefined });
+        return await askRoom(link, question, settings, { key, deadline, me: said.account.name || undefined, multiplayer: a.multiplayer });
       } catch (err) {
         if (!(err instanceof TokenExpired) || tries > 0) throw err;
         await pairing.expired(token);
@@ -130,7 +132,7 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
  * first whose list takes the session's repo. Why none does, the last one's reason; null when none of
  * `servers` is in config.json.
  */
-export async function askIn(config: Config, servers: readonly string[], session: string, cwd: string, claudeDir: string): Promise<{ office: Office; home: Project } | { refused: string } | null> {
+export async function askIn(config: Config, servers: readonly string[], session: string, cwd: string, claudeDir: string): Promise<{ office: Office; home: Project } | { refused: string; stale?: true } | null> {
   const offices = askOffices(officesOf(config), servers, await takenOffice(claudeDir, session));
   if (!offices.length) return null;
   // Nothing of a repo the office doesn't take is sent, its id included (#91).

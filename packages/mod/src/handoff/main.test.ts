@@ -10,6 +10,7 @@ import path from "node:path";
 import { MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH } from "@isoplan/protocol";
 import { expect, test } from "vitest";
 import { approvedPath } from "../data-layer/approved-file.js";
+import { ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { git, remoteAndClone } from "./fixture.js";
 import { outRoot } from "./out-dir.js";
@@ -82,6 +83,28 @@ test("prepare names a brief and task file in the temp folder, never under Claude
   expect(r.stdout).toContain(`Task file: ${path.join(folder, "task.md")}`);
   expect(fs.statSync(folder).isDirectory()).toBe(true);
   expect(fs.existsSync(path.join(p.claudeDir, "isoplan", "handoffs"))).toBe(false);
+});
+
+test("prepare makes nothing for another office of a session a colleague joined (isoplan-app#530)", () => {
+  const root = tempRoot();
+  const p = { claudeDir: path.join(root, "claude"), tmp: path.join(root, "tmp") };
+  const { clone } = remoteAndClone(root);
+  git(clone, "remote", "set-url", "origin", "https://example.com/team/app.git");
+  const offices = [{ label: "Team", server: "ws://127.0.0.1:9/data-layer" }, { label: "Other", server: "ws://127.0.0.1:10/data-layer" }];
+  fs.mkdirSync(path.join(p.claudeDir, "isoplan", "runner"), { recursive: true });
+  fs.writeFileSync(path.join(p.claudeDir, "isoplan", "config.json"), JSON.stringify({ servers: offices }));
+  for (const { server } of offices) {
+    fs.mkdirSync(path.dirname(approvedPath(p.claudeDir, server)), { recursive: true });
+    fs.writeFileSync(approvedPath(p.claudeDir, server), JSON.stringify({ server, version: "v1", repos: ["example.com/team/app"], fetched: Date.now(), checked: Date.now() }));
+  }
+  const session = "0b5c4d3e-0000-4000-8000-000000000003";
+  fs.writeFileSync(ownerSessionsPath(p.claudeDir), JSON.stringify({ version: 1, sessions: [{ session, servers: [offices[0]!.server], at: "2026-12-26T10:00:00.000Z" }] }));
+  const prepare = (office: string) => spawnSync(process.execPath, [path.join(modDir, "dist", "handoff.js"), "prepare", "--to", "me", "--office", office], { cwd: clone, env: { ...envOf(p), CLAUDE_PROJECT_DIR: clone, CLAUDE_CODE_SESSION_ID: session }, encoding: "utf8", windowsHide: true });
+  const other = prepare("Other");
+  expect({ code: other.status, out: other.stdout.trim() }).toEqual({ code: 1, out: expect.stringContaining("A colleague joined this session in the office Team") });
+  expect(fs.existsSync(outRoot(p.tmp)) ? fs.readdirSync(outRoot(p.tmp)) : []).toEqual([]);
+  const team = prepare("Team");
+  expect(team.status, team.stdout).toBe(0);
 });
 
 test("a take in a folder that isn't a clone of the handover's repo tells the office nothing, so the handover still waits (isoplan-app#466)", async () => {
