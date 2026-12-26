@@ -38,12 +38,17 @@
 // the worker's token but not that key, so it is refused, and the runner makes the change, by a
 // runner given `settingsChange`. A registration that takes the session over gets a key of its own.
 //
+// What a session asks about a multiplayer session (its script, isoplan-app#530) is answered by a runner
+// given `multiplayer`, in the registered session's folder, and told whether it came with that same key:
+// inviting someone, ending it and answering an invitation are the person's, never the agent's.
+//
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
 
 import { timingSafeEqual } from "node:crypto";
 import net, { type Socket } from "node:net";
 import { expertText } from "../ask/expert-text.js";
+import type { PipeMultiplayer } from "../multiplayer/request.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
 import { unreachableText } from "../lead/text.js";
@@ -61,6 +66,8 @@ export interface Hooked {
   experts: boolean;
   /** It shows that a handover its person made was rejected (isoplan-app#469). */
   rejections: boolean;
+  /** It can take part in a multiplayer session (isoplan-app#530). */
+  multiplayer: boolean;
   root: string;
   version: string;
   /** The variables of the session's own environment it passed on (pipe.ts SESSION_ENV). */
@@ -96,6 +103,8 @@ export interface PipeServerOptions {
   remindLater?(ids: string[], until: number): Told;
   /** Makes a change to an office's settings for a session whose hooks module holds its key (isoplan-app#513): what the band says. */
   settingsChange?(request: PipeSettingsChange): Promise<Told>;
+  /** Carries out what a session whose hooks module is registered asks about a multiplayer session (isoplan-app#530), `keyed` when it came with that hooks module's key: what the agent or the band is told. */
+  multiplayer?(request: PipeMultiplayer, keyed: boolean): Promise<Told>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -146,6 +155,11 @@ const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChan
 
 /** What a change without its session's settings key is told: the band's person makes it there. */
 export const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
+
+const MULTIPLAYER_DOINGS = new Set(["invite", "write-brief", "send-point", "give-outcome", "point-shown", "end", "answer-invitation"]);
+// What each asks for is checked where it is carried out (multiplayer/send.ts).
+const isMultiplayer = (m: { type?: unknown; session?: unknown; cwd?: unknown; request?: { do?: unknown } }): m is PipeMultiplayer =>
+  m.type === "multiplayer" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.request && typeof m.request === "object" && MULTIPLAYER_DOINGS.has(m.request.do as string);
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
@@ -221,6 +235,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       endsTurns: hello.endsTurns === true,
       experts: hello.experts === true,
       rejections: hello.rejections === true,
+      multiplayer: hello.multiplayer === true,
       root: hello.root,
       version: hello.version,
       env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
@@ -330,12 +345,29 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
-  // Only with the key the session's registered hooks module was given, compared by bytes in constant time.
+  // Whether `key` is the one the session's registered hooks module was given, compared by bytes in constant time.
+  const isKeyOf = (session: string, key: unknown) => {
+    const hooked = registered.get(session);
+    if (!hooked || typeof key !== "string") return false;
+    const [held, given] = [Buffer.from(hooked.settingsKey), Buffer.from(key)];
+    return held.length === given.length && timingSafeEqual(held, given);
+  };
+
+  // Never logged with what it holds: a message's words are its two people's.
+  const multiplayer = async (socket: Socket, m: PipeMultiplayer, run: NonNullable<PipeServerOptions["multiplayer"]>) => {
+    const hooked = registered.get(m.session);
+    const keyed = "personKey" in m.request && isKeyOf(m.session, m.request.personKey);
+    const told: Told = hooked
+      ? await run({ ...m, cwd: hooked.cwd }, keyed).catch(() => ({ text: "Something went wrong in Isoplan on this computer, so this wasn't done. Try again in a minute.", failed: true as const }))
+      : { text: "This session isn't connected to Isoplan on this computer yet: try again in a moment.", failed: true };
+    if (m.request.do !== "point-shown") o.log(`${m.session} asks for a multiplayer ${m.request.do}${told.failed ? ": not done" : ""}`);
+    writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
+    socket.end();
+  };
+
+  // Only with that key.
   const settingsChange = async (socket: Socket, request: PipeSettingsChange, run: NonNullable<PipeServerOptions["settingsChange"]>) => {
-    const hooked = registered.get(request.session);
-    const held = hooked ? Buffer.from(hooked.settingsKey) : null;
-    const given = Buffer.from(request.key);
-    const keyed = !!held && held.length === given.length && timingSafeEqual(held, given);
+    const keyed = isKeyOf(request.session, request.key);
     o.log(`${request.session} asks to change settings at ${request.server} (${request.change.op})${keyed ? "" : ", without its band's key: refused"}`);
     const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: KEYS_ONLY_TEXT, failed: true };
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
@@ -374,6 +406,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.reject && isReject(m)) return reject(socket, m, o.reject);
       if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
       if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
+      if (o.multiplayer && isMultiplayer(value as object)) return void multiplayer(socket, value as PipeMultiplayer, o.multiplayer);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

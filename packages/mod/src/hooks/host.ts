@@ -37,6 +37,12 @@ export interface Host {
     usage?(): Promise<{ context: { window: number } }>;
     /** The transcript's newest `last` user and assistant messages (no notices, no hook output), before a reload or a resume too. Not in every Claude Code build: call it inside a try. */
     messages?(args: { last: number }): Promise<{ role: string; text: string }[] | { deny: string }>;
+    /**
+     * Puts a note of this plugin's in the main conversation: it starts no turn, and the model reads it with the
+     * next request, the running turn's or the next prompt's, marked as the plugin's and not the person's. `deny`:
+     * another plugin refused it. Not in every Claude Code build (2.1.358 has it): call it inside a try.
+     */
+    append?(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
     /** The engine's version (`2.1.312`) and the release it is built from (`2.1.312-dev` for a development build). Not in every Claude Code build: call it inside a try. */
     version?(): Promise<{ version: string; base?: string }>;
   };
@@ -167,12 +173,16 @@ export interface SessionEndInput {
 /** A model turn starting: the main loop's, or a subagent's run (`agentId`). Not in every Claude Code build. */
 export interface TurnStartInput {
   turnId: string;
+  /** What the turn starts from: a prompt, one a plugin submitted inside Claude Code's frame for it; none for one that goes on by itself. */
+  text?: string;
   agentId?: string;
 }
 
 /** A model turn ending, however it ended: the main loop's, or a subagent's run (`agentId`). Not in every Claude Code build. */
 export interface TurnCompleteInput {
   turnId: string;
+  /** Why it ended: `answer` alone is a turn that ran to its end (`aborted`, `refusal`, `error`). */
+  reason?: string;
   agentId?: string;
 }
 
@@ -180,7 +190,30 @@ export interface TurnCompleteInput {
 export interface CommandRunInput {
   command: string;
   args: string;
+  /** Where the run came from: a plugin's `$.command.run` names the plugin. */
+  origin?: PromptOrigin;
 }
+
+/** Where a prompt or a command came from: `composer` its person's own Enter, `bridge` a remote client's, `sdk` the program that runs the session, as the runner does. */
+export interface PromptOrigin {
+  kind: string;
+  name?: string;
+  asUser?: true;
+}
+
+/** A prompt submitted, before its turn starts; never this plugin's own. Typed while a turn runs, it has that turn's id. Not in every Claude Code build. */
+export interface PromptSubmitInput {
+  text: string;
+  /** The slash command it runs. */
+  command?: unknown;
+  /** What the model reads beside it and its person never sees. */
+  context?: readonly string[];
+  turnId?: string;
+  origin?: PromptOrigin;
+}
+
+/** The prompt that entered, or `{ drop }` when it didn't. */
+export type PromptSubmitResult = { drop?: string } & Record<string, unknown>;
 
 /** A command's output: a hook that answers without `next` runs no command, and its `text` shows as the output; `isTextDisplayOnly` keeps it from the model. */
 export interface CommandRunResult {
@@ -188,7 +221,9 @@ export interface CommandRunResult {
   isTextDisplayOnly?: true;
 }
 
-type Hook<E, R> = ($: Host, e: E, next: (e: E) => Promise<R>) => R | Promise<R>;
+/** What a hook hands its event on with; `called` once it has. */
+type Next<E, R> = ((e: E) => Promise<R>) & { called?: boolean };
+type Hook<E, R> = ($: Host, e: E, next: Next<E, R>) => R | Promise<R>;
 
 interface Registration<E, R> {
   /** Answers in the hook's place when it throws. */
@@ -199,8 +234,11 @@ export interface On {
   (event: "session.start", hook: Hook<SessionStartInput, unknown>): Registration<SessionStartInput, unknown>;
   (event: "session.end", hook: Hook<SessionEndInput, unknown>): Registration<SessionEndInput, unknown>;
   (event: "tool.call", hook: Hook<ToolCallInput, ToolCallResult>): Registration<ToolCallInput, ToolCallResult>;
+  /** A hook on `{ tool }` alone hears those tools' calls. Claude Code takes one registration on tool.call without a matcher, and refuses to load a module with two. */
+  (event: "tool.call", matcher: { tool: readonly string[] }, hook: Hook<ToolCallInput, ToolCallResult>): Registration<ToolCallInput, ToolCallResult>;
   (event: "turn.start", hook: Hook<TurnStartInput, unknown>): Registration<TurnStartInput, unknown>;
   (event: "turn.complete", hook: Hook<TurnCompleteInput, unknown>): Registration<TurnCompleteInput, unknown>;
+  (event: "prompt.submit", hook: Hook<PromptSubmitInput, PromptSubmitResult>): Registration<PromptSubmitInput, PromptSubmitResult>;
   (event: "config.set", hook: Hook<ConfigSetInput, unknown>): Registration<ConfigSetInput, unknown>;
   (event: "prompt.edit", hook: Hook<PromptEditInput, PromptEditResult>): Registration<PromptEditInput, PromptEditResult>;
   /** `{}` takes the key; `next(e)` lets it go on. */

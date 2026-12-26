@@ -1,7 +1,8 @@
 // The runner's worker (dist/runner.js --worker, rebuilt with every change), started as its
 // supervisor starts it, in a throwaway config folder, with two stand-in offices in config.json and
 // a stand-in claude recorded as the machine's binary: the fork cap, maxForks, is one for the
-// machine, so a fork one office asks for waits while another office's runs.
+// machine, so a fork one office asks for waits while another office's runs. And a session a colleague
+// joined in one of the two is answered from for that one alone (isoplan-app#530).
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -155,7 +156,7 @@ function startWorker(m: ReturnType<typeof machine>): ChildProcess {
   return child;
 }
 
-const question = (id: string, room: string, word: string) => ({ type: "request", v: PROTOCOL_VERSION, id, kind: "answer-question", session: "claude-code:lead-1", room, from: { id: "claude:bob", name: "Bob" }, question: `What was the coverage, ${word}?` });
+const question = (id: string, room: string, word: string, session = "lead-1") => ({ type: "request", v: PROTOCOL_VERSION, id, kind: "answer-question", session: `claude-code:${session}`, room, from: { id: "claude:bob", name: "Bob" }, question: `What was the coverage, ${word}?` });
 const lines = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
 const reserved = (file: string, room: string) => fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(`"${room}"`);
 
@@ -213,4 +214,47 @@ test("runner worker: a session held off because no office wants its project is r
   await until(() => a.received.some((x) => x.id === "q-held"));
   expect(a.received.find((x) => x.id === "q-held")).toMatchObject({ type: "refusal", reason: "unavailable", detail: "this machine doesn't report that session" });
   expect(lines(m.fakeLog)).toEqual([]);
+});
+
+test("runner worker: only the office a colleague joined a session in has a question or a brief answered from it, however long ago it was closed; another office that takes the same repo has none, nor from a copy of it or a colleague's session, though its handover there is open (isoplan-app#530)", async () => {
+  const a = await office();
+  const b = await office();
+  const m = machine([a.url, b.url], { runnerRetrySeconds: 0 });
+  fs.writeFileSync(path.join(m.fakeDir, "release-alpha"), "");
+  const json = (name: string, sessions: object[]) => fs.writeFileSync(path.join(m.claudeDir, "isoplan", "runner", name), JSON.stringify({ version: 1, sessions }));
+  fs.mkdirSync(path.join(m.claudeDir, "isoplan", "runner"), { recursive: true });
+  const at = new Date().toISOString();
+  json("multiplayer-owner-sessions.json", [{ session: "lead-1", servers: [a.url], at }]);
+  json("multiplayer-colleague-sessions.json", [{ session: "sams", server: a.url, owner: "Valentina", at }]);
+  // A copy Claude Code made of it, a colleague's session, and an ordinary one, all of today; the session itself was closed three days ago.
+  const said = fs.readFileSync(m.transcript, "utf8");
+  const beside = (id: string, text: string) => fs.writeFileSync(path.join(path.dirname(m.transcript), `${id}.jsonl`), text.replaceAll('"sessionId":"lead-1"', `"sessionId":"${id}"`));
+  beside("copy", said.replace('{"type":"assistant"', '{"type":"assistant","requestSessionId":"lead-1"'));
+  beside("sams", said);
+  beside("ordinary", said);
+  // No push of a brief goes anywhere, should one be written after all.
+  spawnSync("git", ["remote", "set-url", "--push", "origin", path.join(m.fakeDir, "none.git")], { cwd: m.repo, windowsHide: true });
+  const closed = new Date(Date.now() - 3 * 86400000);
+  fs.utimesSync(m.transcript, closed, closed);
+  startWorker(m);
+  const log = () => (fs.existsSync(m.log) ? fs.readFileSync(m.log, "utf8") : "");
+  await until(() => a.linked() && b.linked()).catch((err) => Promise.reject(new Error(`${err.message}; runner.log:\n${log()}`)));
+  const owners = path.join(m.claudeDir, "isoplan", "runner", "multiplayer-owner-sessions.json");
+  await until(() => fs.readFileSync(owners, "utf8").includes('"copy"'));
+
+  // The office of the multiplayer session is answered, with nothing handed over anywhere.
+  a.send(question("q-joined", "room-a", "alpha"));
+  await until(() => a.received.some((x) => x.id === "q-joined"));
+  expect(a.received.find((x) => x.id === "q-joined")).toMatchObject({ type: "reply", answer: "Answer alpha." });
+
+  // Everything in office B would let it ask: someone there took over each of them.
+  const all = ["lead-1", "copy", "sams", "ordinary"];
+  b.send({ type: "handovers", v: PROTOCOL_VERSION, waiting: [], given: all.map((id, i) => ({ id: `h-${i}`, session: `claude-code:${id}`, open: true })), took: [] });
+  for (const id of all) b.send(question(`q-${id}`, `room-${id}`, "alpha", id));
+  for (const id of all.slice(0, 3)) b.send({ type: "request", v: PROTOCOL_VERSION, id: `b-${id}`, kind: "write-brief", session: `claude-code:${id}`, room: `room-${id}`, handoff: "h-9", to: { id: "claude:bob", name: "Bob" } });
+  await until(() => b.received.filter((x) => x.type === "reply" || x.type === "refusal").length === 7);
+  const refused = { type: "refusal", reason: "unavailable", detail: "this machine doesn't report that session" };
+  for (const id of all.slice(0, 3)) for (const kind of ["q", "b"]) expect(b.received.find((x) => x.id === `${kind}-${id}`), `${kind}-${id}`).toMatchObject(refused);
+  expect(b.received.find((x) => x.id === "q-ordinary")).toMatchObject({ type: "reply", answer: "Answer alpha." });
+  expect(lines(m.fakeLog)).toEqual(["start alpha", "end alpha", "start alpha", "end alpha"]);
 });

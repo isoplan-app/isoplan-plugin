@@ -219,3 +219,58 @@ describe("nested shells and the edges of parsing", () => {
     expect(shellFiles("cd D:\\x && echo a > a.txt && cd /d D:\\x && echo b > b.txt", "C:\\w\\backend", { cmd: true }).writes).toEqual(["C:/w/backend/a.txt", "D:/x/b.txt"]);
   });
 });
+
+test("a cd in brackets, in a substitution or in one part of a pipe holds only there", () => {
+  const cwd = "C:/w/shop";
+  expect(shellFiles("(cd /tmp/x && touch in.ts); touch a.ts", cwd).writes).toEqual(["/tmp/x/in.ts", "C:/w/shop/a.ts"]);
+  expect(shellFiles("x=$(cd /tmp/x && pwd); touch a.ts", cwd).writes).toEqual(["C:/w/shop/a.ts"]);
+  expect(shellFiles("cd /tmp/x | cat; touch a.ts", cwd).writes).toEqual(["C:/w/shop/a.ts"]);
+  expect(shellFiles("ls | while read f; do cd /tmp/x; done; touch a.ts", cwd).writes).toEqual(["C:/w/shop/a.ts"]);
+  expect(shellFiles("cd /tmp/x && ls | cat && touch a.ts", cwd).writes).toEqual(["/tmp/x/a.ts"]);
+  // In PowerShell every part of a pipe runs in the shell itself.
+  expect(shellFiles("Set-Location C:/x | Out-Null; Set-Content a.ts x", cwd, { powershell: true }).writes).toEqual(["C:/x/a.ts"]);
+});
+
+test("a substitution is read as on the same computer after a folder that can't be placed", () => {
+  const command = 'cd "$S"; x=$(git -C /c/w/shop status; echo a > /c/w/shop/a.ts)';
+  expect(shellFiles(command, "C:/w/api")).toEqual({ writes: ["C:/w/shop/a.ts"], reads: [], dirs: ["C:/w/shop"] });
+  expect(shellFiles(command, "/w/api")).toEqual({ writes: ["/c/w/shop/a.ts"], reads: [], dirs: ["/c/w/shop"] });
+});
+
+test("the command whose output PowerShell gives a variable is told, and a text isn't", () => {
+  const told = (command: string) => {
+    const names: string[] = [];
+    shellFiles(command, "C:/w/shop", { powershell: true, onCommand: (c) => void names.push([c.name, ...c.args.map((a) => a.text)].join(" ")) });
+    return names;
+  };
+  for (const command of ["$x = git push -f", "$x=git push -f", "$x= git push -f", "$x =git push -f", "[string]$x = git push -f", "$env:X=git push -f"]) expect([command, told(command)]).toEqual([command, ["git push -f"]]);
+  for (const command of ["$x = 'git'", "$x='git'", "$x = $y", "$x=$y", "$x"]) expect([command, told(command)]).toEqual([command, []]);
+});
+
+test("a shell in another is read whatever its options before the command line", () => {
+  const cwd = "C:/w/shop";
+  for (const command of ["bash -euo pipefail -c 'touch a.ts'", "bash -c -l 'touch a.ts'", "sh -ec 'touch a.ts'", "bash <<'EOF'\ntouch a.ts\nEOF", "bash <<< 'touch a.ts'", "powershell -NoProfile -ExecutionPolicy Bypass -Command 'Set-Content a.ts x'", "powershell 'Set-Content a.ts x'", "pwsh -c 'Set-Content a.ts x'", 'cmd //c "copy b.ts a.ts"', 'cmd /d /s /c "copy b.ts a.ts"']) {
+    expect(shellFiles(command, cwd).writes, command).toEqual(["C:/w/shop/a.ts"]);
+  }
+  // A script's own options, and one that is only checked, run nothing of the line.
+  expect(shellFiles("bash run.sh -c 'touch a.ts'", cwd).writes).toEqual([]);
+  expect(shellFiles("bash -n -c 'touch a.ts'", cwd).writes).toEqual([]);
+});
+
+test("what a substitution runs is read, in double quotes too", () => {
+  const cwd = "C:/w/shop";
+  expect(shellFiles('echo "it is $(touch a.ts)"', cwd).writes).toEqual(["C:/w/shop/a.ts"]);
+  expect(shellFiles('echo "it is `touch a.ts`"', cwd).writes).toEqual(["C:/w/shop/a.ts"]);
+  expect(shellFiles("echo 'it is $(touch a.ts)'", cwd).writes).toEqual([]);
+  expect(shellFiles('Write-Host "it is $(Set-Content a.ts x)"', cwd, { powershell: true }).writes).toEqual(["C:/w/shop/a.ts"]);
+});
+
+test("the editors in place: which files they write, and that without the option they only read", () => {
+  const cwd = "C:/w/shop";
+  for (const command of ["perl -0pi -e 's/a/b/' a.ts", "perl -i.bak -pe 's/a/b/' a.ts", "gsed -i s/x/y/ a.ts", "sed -i '' s/x/y/ a.ts", "awk -i inplace '{print}' a.ts", "yq -i '.a = 1' a.ts", "sort -o a.ts b.ts", "sort b.ts | sponge a.ts"]) {
+    expect(shellFiles(command, cwd).writes, command).toEqual(["C:/w/shop/a.ts"]);
+  }
+  for (const command of ["perl -0pe 's/a/b/' a.ts", "gsed -n 1,5p a.ts", "awk '{print}' a.ts", "yq .a a.ts", "sort -u a.ts"]) {
+    expect(shellFiles(command, cwd).writes, command).toEqual([]);
+  }
+});

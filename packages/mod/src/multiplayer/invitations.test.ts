@@ -1,0 +1,50 @@
+import type { MultiplayerInvitationAnswerMessage } from "@isoplan/protocol";
+import { expect, test } from "vitest";
+import { INVITATION_GONE, INVITATION_UNREACHABLE } from "./answer-text.js";
+import { createInvitations } from "./invitations.js";
+import type { MultiplayerInvitationsLine } from "./lines.js";
+
+const waiting = [{ id: "mp-1", from: "Adam", project: "github.com/team/shop", title: "Refund button", summary: "Adds one." }];
+const message = (w = waiting) => ({ type: "multiplayer-invitations" as const, v: 1 as const, waiting: w });
+
+function open() {
+  const lines: Record<string, MultiplayerInvitationsLine[]> = { new: [], old: [], late: [] };
+  const hooks = (session: string, multiplayer: boolean) => ({ session, multiplayer, send: (line: MultiplayerInvitationsLine) => void lines[session]!.push(line) });
+  const connected = [hooks("new", true), hooks("old", false)];
+  const sent: [string, MultiplayerInvitationAnswerMessage][] = [];
+  const link = { up: true };
+  const invitations = createInvitations({ hooked: () => connected, send: (server, m) => link.up && (sent.push([server, m]), true) });
+  return { invitations, lines, connected, hooks, sent, link };
+}
+
+test("every session that can take part is sent the whole list each time, one that connects later too; an older hooks module nothing", () => {
+  const { invitations, lines, connected, hooks } = open();
+  invitations.take("ws://a", message());
+  connected.push(hooks("late", true));
+  invitations.rehooked("late");
+  invitations.rehooked("old");
+  invitations.take("ws://a", message([]));
+  expect(lines.new!.map((l) => l.waiting.map((w) => w.repo))).toEqual([["shop"], []]);
+  expect(lines.late!.map((l) => l.waiting.length)).toEqual([1, 0]);
+  expect(lines.old).toEqual([]);
+});
+
+test("an answer goes only for an invitation that waits, and only on a connection that office sent its invitations on", () => {
+  const { invitations, sent, link } = open();
+  const accept = { multiplayer: "mp-1", answer: "accept" as const, place: "terminal" as const };
+  const unreachable = { text: INVITATION_UNREACHABLE, failed: true };
+  // A runner that has just started: the hooks module may still show what an earlier one sent it.
+  expect(invitations.answer("ws://a", accept)).toEqual(unreachable);
+  invitations.take("ws://a", message());
+  expect(invitations.answer("ws://b", accept)).toEqual(unreachable);
+  expect(invitations.answer("ws://a", { ...accept, multiplayer: "mp-2" })).toEqual({ text: INVITATION_GONE, failed: true });
+  invitations.unlinked("ws://a");
+  for (const multiplayer of ["mp-1", "mp-2"]) expect(invitations.answer("ws://a", { ...accept, multiplayer })).toEqual(unreachable);
+  invitations.take("ws://a", message());
+  link.up = false;
+  expect(invitations.answer("ws://a", accept)).toEqual(unreachable);
+  expect(sent).toEqual([]);
+  link.up = true;
+  expect(invitations.answer("ws://a", accept)).toEqual({ text: "Joining Adam. Your office is asked to open your session in a new terminal window." });
+  expect(sent).toEqual([["ws://a", { type: "multiplayer-invitation-answer", v: 1, multiplayer: "mp-1", answer: "accept", place: "terminal" }]]);
+});

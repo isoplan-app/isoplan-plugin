@@ -49,7 +49,7 @@ export const UNCONFIRMED =
  * `failed` when the question was refused or dropped; a question still queued, or one the server
  * didn't confirm, isn't a failure, as its answer may still come.
  */
-export async function askRoom(link: SideLink, question: string, s: AskSettings, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me }: { key?: string; deadline?: number; now?: () => number; me?: string } = {}): Promise<Told> {
+export async function askRoom(link: SideLink, question: string, s: AskSettings, { key, deadline = Date.now() + MAX_WAIT_MS, now = Date.now, me, multiplayer }: { key?: string; deadline?: number; now?: () => number; me?: string; multiplayer?: boolean } = {}): Promise<Told> {
   const left = () => deadline - now();
   link.send({ type: "ask-room", v: PROTOCOL_VERSION, question, ...(key ? { key } : {}) });
   const first = left() > 0 ? await link.next(isAsked(null), Math.min(ANSWER_MS, left())).catch(() => null) : null;
@@ -73,7 +73,7 @@ export async function askRoom(link: SideLink, question: string, s: AskSettings, 
     // The link went: what the server knows stands, and the end still arrives later.
   }
   if (!over(latest)) return { text: waitText(latest) };
-  const text = endText(latest, false, me);
+  const text = endText(latest, false, me, multiplayer);
   return latest.state === "dropped" ? { text, failed: true } : { text };
 }
 

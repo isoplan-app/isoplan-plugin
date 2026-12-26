@@ -57,6 +57,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HandoffRepoSchema, MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
 import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from "../data-layer/config.js";
+import { whyNotHandedOver } from "../multiplayer/handover-office.js";
 import { findRoom, handOverOffice } from "./offices.js";
 import { floorUrl } from "../lead/text.js";
 import { recordTakenOffice } from "./taken-office.js";
@@ -162,7 +163,8 @@ async function officesNamed(argv: string[]): Promise<{ offices: Office[]; picked
 /**
  * The office a hand-over from `cwd` goes to, what the session reports as there, by this machine's
  * fresh copy of each office's list, and whether more than one office takes it; stops the command
- * when no office takes it, or when more than one does and `--office` doesn't say which.
+ * when no office takes it, when more than one does and `--office` doesn't say which, or when the
+ * session's conversation may not go there (multiplayer/handover-office.ts).
  */
 async function officeHere(cwd: string, argv: string[]): Promise<{ office: Office; home: Project; several: boolean }> {
   const config = await loadOwnConfig();
@@ -182,7 +184,10 @@ async function officeHere(cwd: string, argv: string[]): Promise<{ office: Office
   // No office takes the repo, by its fresh list (isoplan-app#466): an admin can add it from here in
   // one step. Not when a list is missing or stale, which adding the repo wouldn't fix.
   if ("refused" in chosen) stop(!taking.length && unlisted ? `${chosen.refused} ${APPROVE_HINT}` : chosen.refused);
-  return chosen as Exclude<typeof chosen, { refused: string }>;
+  const { office, home, several } = chosen as Exclude<typeof chosen, { refused: string }>;
+  const kept = await whyNotHandedOver(process.env.CLAUDE_CODE_SESSION_ID ?? "", office, offices, claudeDir);
+  if (kept) stop(kept);
+  return { office, home, several };
 }
 
 const APPROVE_HINT = "An admin can add it to the office from here: run approve-repo (with the same --office, if one was given). For anyone else, the office says which admins to ask.";

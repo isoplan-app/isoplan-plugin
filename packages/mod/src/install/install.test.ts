@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { CONFLICT_PROMPT } from "../hooks/conflict-notice.js";
+import { BRIEF_PROMPT, POINTS_PROMPT } from "../hooks/multiplayer-prompts.js";
 import { runnerLockPath } from "../runner/start.js";
 import {
   copiedAs,
@@ -306,8 +307,9 @@ test("uninstall: takes out the auto-update the plugin turned on from an entry no
 });
 
 test("install: every prompt the runner reads is among the runner's files it copies", () => {
-  // The hooks module reads conflict.md from the plugin's own folder (hooks/conflict-register.ts).
-  const prompts = fs.readdirSync(path.join(import.meta.dirname, "..", "..", "prompts")).map((name) => `prompts/${name}`).filter((file) => file !== CONFLICT_PROMPT);
+  // The hooks module reads these from the plugin's own folder (hooks/conflict-register.ts, hooks/multiplayer-prompts.ts).
+  const hooksOwn = [CONFLICT_PROMPT, BRIEF_PROMPT, POINTS_PROMPT];
+  const prompts = fs.readdirSync(path.join(import.meta.dirname, "..", "..", "prompts")).map((name) => `prompts/${name}`).filter((file) => !hooksOwn.includes(file));
   expect(prompts).toContain("prompts/naming.md");
   for (const file of prompts) expect(RUNNER_FILES).toContain(file);
 });

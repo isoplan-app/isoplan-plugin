@@ -114,7 +114,9 @@ export function gateEndText(m: GateMessage): string {
 }
 
 /** What the Isoplan app holds while the office can't be reached (isoplan-app#356, runner/outbox.ts). */
-export type HeldKind = TaskSend | "question" | "answer" | "message";
+export type HeldKind = TaskSend | "question" | "answer" | "message" | MultiplayerHeldKind;
+/** What it holds of a multiplayer session (isoplan-app#530, multiplayer/send.ts). */
+export type MultiplayerHeldKind = "invitation" | "brief" | "outcome" | "end of the multiplayer session";
 
 const HELD_THEN: Record<HeldKind, string> = {
   report: "End your turn now: if the office refuses it, Isoplan wakes you with why.",
@@ -123,11 +125,19 @@ const HELD_THEN: Record<HeldKind, string> = {
   question: "End your turn now: Isoplan wakes you with the answer, or with why if the office refuses it.",
   answer: "Carry on: if the office refuses it, Isoplan tells you why.",
   message: "Carry on, and end your turn when you have nothing else to do: if the office refuses it, Isoplan tells you why.",
+  invitation: "Isoplan has told your person so. Carry on: if the office refuses it, Isoplan tells you why.",
+  brief: "Carry on: if the office refuses it, Isoplan tells you why.",
+  outcome: "The one who sent the message is told only then, so don't say that they know. Carry on: if the office refuses it, Isoplan tells you why.",
+  "end of the multiplayer session": "Carry on.",
 };
 
+/** What the agent does while an outcome is held that puts the message to its person (isoplan-app#530): they can be asked without the office. */
+export const HELD_FOR_ITS_PERSON =
+  "The one who sent the message is told only then, so don't say that they know. This one is your person's to decide or answer: ask them now, and leave the parts it touches alone until they answer. If the office refuses it, Isoplan tells you why.";
+
 /** What the agent is told of a message the Isoplan app holds: it goes once the office can be reached, so don't send it again. */
-export const heldText = (what: HeldKind) =>
-  `The office can't be reached just now, so the Isoplan app on this computer holds your ${what} and sends it once it can, as this same call. Don't send it again. ${HELD_THEN[what]}`;
+export const heldText = (what: HeldKind, then = HELD_THEN[what]) =>
+  `The office can't be reached just now, so the Isoplan app on this computer holds your ${what} and sends it once it can, as this same call. Don't send it again. ${then}`;
 
 /** The note the agent is woken with when the office refused a message the Isoplan app held. */
 export const heldRefusedText = (what: HeldKind, said: string) => `Isoplan: the office refused your ${what} that the Isoplan app held while the office couldn't be reached. It said:\n> ${said.split("\n").join("\n> ")}`;
