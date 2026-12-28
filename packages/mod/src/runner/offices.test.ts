@@ -159,3 +159,19 @@ test("runner offices: while keep says so (a driven session's process, or startin
   expect(await a.loop.ended).toBe("unpaired");
 });
 
+
+test("runner offices: with other work to keep it, no link left doesn't end it, and an office is answered again once it can be; no lit room still ends it (isoplan-app#531)", async () => {
+  const s = setUp({ keepWithoutOffice: async () => true });
+  s.latest("internal").said.unpaired();
+  s.latest("dev").said.notWanted();
+  let ended: string | null = null;
+  void s.loop.ended.then((e) => (ended = e));
+  await settle();
+  expect(ended).toBeNull();
+  expect(s.opened.every((l) => l.closed)).toBe(true);
+  s.state.paired.add("internal");
+  await settle();
+  expect(s.latest("internal").closed).toBe(false);
+  s.state.lit = false;
+  expect(await s.loop.ended).toBe("done");
+});

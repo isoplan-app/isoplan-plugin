@@ -7,7 +7,7 @@
 // Only these are taken: the operating system's basics (PATH, the home and temp folders, the user,
 // locale, Windows' system folders), proxy and certificate settings, and what Claude Code's login
 // and providers read (ANTHROPIC_*, CLAUDE_CODE_USE_BEDROCK and _VERTEX, CLAUDE_CODE_OAUTH_TOKEN,
-// AWS_*, Google Cloud's, CLAUDE_CONFIG_DIR). The file can be edited; each run of the install script
+// AWS_*, Google Cloud's, CLAUDE_CONFIG_DIR), and CODEX_HOME. The file can be edited; each run of the install script
 // writes it again. With no file (an install from before it), the runner inherits its starter's
 // environment, and logs that it did.
 //
@@ -30,6 +30,8 @@ const KEYS = new Set(
     // Claude Code's login and providers.
     "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "CLOUD_ML_REGION",
+    // Where Codex keeps its sessions, which the usage counter reads (isoplan-app#531).
+    "CODEX_HOME",
   ],
 );
 const PREFIXES = ["ANTHROPIC_", "AWS_", "GOOGLE_", "GCLOUD_", "CLOUDSDK_", "VERTEX_REGION_"];

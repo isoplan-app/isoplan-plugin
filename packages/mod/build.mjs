@@ -2,7 +2,7 @@
 // file with protocol and zod inlined, so the plugin runs from a git checkout with no install step,
 // plus dist/data-layer.js (kept for older code: src/data-layer/main.ts), the
 // wake hook (which install copies into the config folder), the install script, the runner, the
-// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script, /isoplan:review-expert-suggestion's, the employee builder's tools' script, the band's Open summary's (dist/open-url.js) the band's settings menu's (dist/settings.js) and a multiplayer session's requests' (dist/multiplayer.js).
+// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script, /isoplan:review-expert-suggestion's, the employee builder's tools' script, the band's Open summary's (dist/open-url.js) the band's settings menu's (dist/settings.js), a multiplayer session's requests' (dist/multiplayer.js), its profile offer's (dist/profile-offer.js) and the usage counter's (dist/count-usage.js).
 // dist/ is committed: rebuild it with every change to src/.
 
 import { build } from "rolldown";
@@ -27,6 +27,8 @@ await build([
   { ...common, input: "src/expert-creation-suggestion/main.ts", output: { ...output, file: "dist/review-expert-creation-suggestion.js" } },
   { ...common, input: "src/builder-tool/main.ts", output: { ...output, file: "dist/builder-tool.js" } },
   { ...common, input: "src/open-url/main.ts", output: { ...output, file: "dist/open-url.js" } },
+  { ...common, input: "src/profile-offer/main.ts", output: { ...output, file: "dist/profile-offer.js" } },
+  { ...common, input: "src/usage/main.ts", output: { ...output, file: "dist/count-usage.js" } },
   { ...common, input: "src/settings/main.ts", output: { ...output, file: "dist/settings.js" } },
   { ...common, input: "src/multiplayer/main.ts", output: { ...output, file: "dist/multiplayer.js" } },
 ]);

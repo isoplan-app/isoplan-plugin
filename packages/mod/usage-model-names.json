@@ -1,0 +1,11 @@
+{
+  "about": "Model names that may leave this computer with a person's own usage totals (isoplan-app#531). A name in none of these shapes is sent as \"other\", because a gateway's own name for a model can hold a company's. JavaScript regexes, each matched against the whole name in lower case. The part in the first (...) group is the name that is sent, so a cloud provider's long form, a date or an account number around it stays here. Add your own in ~/.claude/isoplan/usage-model-names.json, in this format: that file only adds to these.",
+  "patterns": [
+    { "name": "Claude, by family then version", "regex": "(?:arn:aws[a-z-]*:bedrock:[a-z0-9-]*:\\d*:[a-z-]+/)?(?:[a-z]{2,6}(?:-[a-z]{2,4})?\\.)?(?:anthropic[./])?(claude-(?:fable|opus|sonnet|haiku|mythos)-\\d{1,2}(?:-\\d{1,2})?)(?:[-@]\\d{8})?(?:-v\\d+(?::\\d+)?)?(?:\\[1m\\])?" },
+    { "name": "Claude, by version then family", "regex": "(?:arn:aws[a-z-]*:bedrock:[a-z0-9-]*:\\d*:[a-z-]+/)?(?:[a-z]{2,6}(?:-[a-z]{2,4})?\\.)?(?:anthropic[./])?(claude-\\d(?:-\\d)?-(?:opus|sonnet|haiku))(?:[-@]\\d{8})?(?:-v\\d+(?::\\d+)?)?(?:\\[1m\\])?" },
+    { "name": "GPT", "regex": "(?:openai[./])?(gpt-\\d(?:\\.\\d{1,2})?o?(?:-(?:codex|mini|nano|max|pro|spark|sol|terra|luna))*)(?:-\\d{4}-\\d{2}-\\d{2})?" },
+    { "name": "GPT, open weights", "regex": "(?:openai[./])?(gpt-oss-(?:20|120)b)" },
+    { "name": "OpenAI's o series", "regex": "(?:openai[./])?(o\\d(?:-(?:mini|pro))?)(?:-\\d{4}-\\d{2}-\\d{2})?" },
+    { "name": "Codex's own", "regex": "(codex-mini|codex-auto-review)(?:-latest)?" }
+  ]
+}

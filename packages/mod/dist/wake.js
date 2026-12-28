@@ -846,7 +846,8 @@ const WRITTEN = [
 	"messages",
 	"remote-names.json",
 	"no-hooks",
-	"introduced.json"
+	"introduced.json",
+	"profile/account.json"
 ];
 const SESSION_TRACES = [
 	"live",

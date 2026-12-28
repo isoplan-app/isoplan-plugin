@@ -119,7 +119,7 @@ export interface Host {
 export interface RenderInput {
   surface: string;
   component: string;
-  props: { hasSurvey?: boolean; maxRows?: number; tool?: string; input?: unknown; isErrored?: boolean; isExpanded?: boolean };
+  props: { hasSurvey?: boolean; isWorking?: boolean; maxRows?: number; tool?: string; input?: unknown; isErrored?: boolean; isExpanded?: boolean };
   /** What the surface measured; `isFullscreen` false on the terminal's main screen, where a click never reaches a Button. */
   viewport?: { isFullscreen?: boolean };
 }

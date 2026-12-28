@@ -60,6 +60,14 @@ export interface Config {
   remindLaterTomorrowHour: number;
   /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
   handoverAskableDays: number;
+  /** The Isoplan accounts address a person's profile lives on (isoplan-app#531). */
+  accounts: string;
+  /** Whether this computer counts its person's sessions for their Isoplan profile. The counts stay here until they connect it to their account. */
+  countUsage: boolean;
+  /** How often a computer with no profile connected counts, in hours: often enough that nothing Claude Code deletes is missed. A connected one counts before each time it sends. */
+  countUsageHours: number;
+  /** How many active days counted on this computer before the profile is offered, once. */
+  profileOfferDays: number;
 }
 
 export interface ConfigIo {

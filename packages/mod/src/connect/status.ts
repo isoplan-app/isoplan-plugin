@@ -53,19 +53,30 @@ function failure(why: string): Result {
 
 /**
  * Reads connect.log (`read`) each second until resultOf has an answer for `run`, for up to `waitMs`;
- * null when none came. Once the connect it started has gone (`alive`) with nothing said, "died".
+ * null when none came. Once the connect it started has gone (`alive`) with nothing said, `died`.
  */
-export async function waitForResult(
+export const waitForResult = (read: () => Promise<string>, run: string, wait: Wait = {}): Promise<Result | null> => waitFor(read, (log) => resultOf(log, run), { kind: "died" }, wait);
+
+interface Wait {
+  waitMs?: number;
+  everyMs?: number;
+  now?: () => number;
+  alive?: () => boolean;
+}
+
+/** waitForResult for whatever `find` reads in the log: a profile's connect too (profile-status.ts). */
+export async function waitFor<R>(
   read: () => Promise<string>,
-  run: string,
-  { waitMs = WAIT_MS, everyMs = 1000, now = Date.now, alive = () => true }: { waitMs?: number; everyMs?: number; now?: () => number; alive?: () => boolean } = {},
-): Promise<Result | null> {
+  find: (log: string) => R | null,
+  died: R,
+  { waitMs = WAIT_MS, everyMs = 1000, now = Date.now, alive = () => true }: Wait = {},
+): Promise<R | null> {
   for (const until = now() + waitMs; now() < until; ) {
     await new Promise((r) => setTimeout(r, everyMs));
-    const result = resultOf(await read(), run);
+    const result = find(await read());
     if (result) return result;
     // It may have written its last line between the read and now.
-    if (!alive()) return resultOf(await read(), run) ?? { kind: "died" };
+    if (!alive()) return find(await read()) ?? died;
   }
   return null;
 }

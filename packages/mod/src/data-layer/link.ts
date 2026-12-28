@@ -69,6 +69,8 @@ import {
   type HandoversMessage,
   type HandoverRejectMessage,
   type HandoverRejectionSeenMessage,
+  type ProfileOfferedMessage,
+  type ProfileOfferEndedMessage,
   type SessionSharingMessage,
   type ExpertCreationProgressMessage,
   type ExpertCreationSuggestionMessage,
@@ -187,6 +189,8 @@ export interface LinkOptions {
   onSharing?: (message: SessionSharingMessage | HandoversMessage) => void;
   /** Takes the server's messages about multiplayer sessions (isoplan-app#530); without it, logged as not handled. */
   onMultiplayer?: (message: ServerMultiplayerMessage) => void;
+  /** The person answered the offer of a profile on their floor (isoplan-app#531); without it, logged as not handled. */
+  onEndProfileOffer?: () => void;
   /** Takes the server's expert record messages; without it, logged as not handled. */
   onExpertRecordMessages?: (message: ServerExpertRecordMessage) => void;
   /** Takes the server's expert creation suggestion messages; without it, logged as not handled. */
@@ -249,6 +253,9 @@ export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMes
 /** What a runner that keeps instances of experts sends, live, and one that runs employees or builder-made employees. */
 export type RunnerExpertRecordMessage = ExpertDefinitionMessage | ExpertRecordWantedMessage | ExpertInstanceStatesMessage | ExpertQuestionMessage | ExpertSetUpOfferedMessage | ExpertProofFailedMessage | ExpertInstanceLearnedMessage | ExpertLearnedWantedAfterMessage | RunnerEmployeeMessage | RunnerEmployeeBuilderMessage;
 
+/** What a runner sends only while the link is up. */
+export type LiveMessage = DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage | ProfileOfferedMessage | ProfileOfferEndedMessage;
+
 const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee", "employee-job", "employees-on-this-computer", "employee-review-waiting-received", "employee-review-answered", "employee-run-now", "employee-trial-run", "employee-run-record-received", "employee-storage-answer", "employee-builder-answer", "employee-builder-session-start"]);
 
 export interface Link {
@@ -256,8 +263,8 @@ export interface Link {
   update(facts: Facts): void;
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
-  /** A driven message, an expert record message, an expert creation suggestion's or a multiplayer session's, sent now if the link is up; false when it is down, and the message is dropped. */
-  sendLive(message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage): boolean;
+  /** A driven message, an expert record message, an expert creation suggestion's, a multiplayer session's or a profile offer's, sent now if the link is up; false when it is down, and the message is dropped. */
+  sendLive(message: LiveMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
    * server too old to send one, which would read another repo's files as the session's own (#74).
@@ -281,6 +288,7 @@ export function createLink({
   onDrive,
   onSharing,
   onMultiplayer,
+  onEndProfileOffer,
   onExpertRecordMessages,
   onExpertCreationSuggestionMessages,
   onOpen,
@@ -530,6 +538,8 @@ export function createLink({
       onSharing(message);
     } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations")) {
       onMultiplayer(message);
+    } else if (onEndProfileOffer && message.type === "end-profile-offer") {
+      onEndProfileOffer();
     } else if (onExpertRecordMessages && SERVER_EXPERT_RECORD_TYPES.has(message.type)) {
       onExpertRecordMessages(message as ServerExpertRecordMessage);
     } else if (onExpertCreationSuggestionMessages && (message.type === "expert-creation-suggestion-dismissals" || message.type === "draft-office-wide-expert-creation-suggestion" || message.type === "create-expert-from-suggestion" || message.type === "expert-creation-suggestion-ended")) {

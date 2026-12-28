@@ -84,6 +84,16 @@ function waitingRows(s: BandState): BandRow[] {
 export const summaryLink = (w: Waiting, canTake: boolean): string | undefined =>
   (canTake && w.link) || (w.id ? `${floorUrl(w.server)}handover?${new URLSearchParams({ id: w.id })}` : undefined);
 
+// The offer to make a profile (profile-offer.ts, isoplan-app#531), once, below everything else.
+/** What it says, with how many sessions this computer has counted. */
+export const profileOfferText = (sessions: number) => `${sessions.toLocaleString("en-US")} ${sessions === 1 ? "session" : "sessions"} with your coding agents so far. See them add up on a profile.`;
+/** Its first choice: the person's profile page, in the browser. The floor's menu says the same. */
+export const PROFILE_LABEL = "Your profile";
+/** On the terminal, under its two choices once they are open. */
+export const profileKeys = "↑/↓ choose · Enter select · Esc close";
+/** In the transcript, when the browser didn't open. */
+export const profileNotOpenedText = (why: string, url: string) => `Isoplan: your profile page couldn't be opened in your browser (${why}). It is at ${url}`;
+
 /** What leads the band's first row, in Isoplan blue, so the band reads as Isoplan's and not as the last message. */
 export const BAND_LABEL = "Isoplan";
 /** After BAND_LABEL, while Isoplan hasn't answered yet. */

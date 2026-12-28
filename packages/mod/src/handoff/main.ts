@@ -58,6 +58,7 @@ import { fileURLToPath } from "node:url";
 import { HandoffRepoSchema, MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH, PROTOCOL_VERSION, type HandedOverMessage, type HandOverReadyMessage, type HandoffMessage, type HandoffRepo, type HelloMessage, type OfficeServerMessage, type Project } from "@isoplan/protocol";
 import { loadConfig, loadSettings, officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { whyNotHandedOver } from "../multiplayer/handover-office.js";
+import { usageRecords } from "../profile/records.js";
 import { findRoom, handOverOffice } from "./offices.js";
 import { floorUrl } from "../lead/text.js";
 import { recordTakenOffice } from "./taken-office.js";
@@ -401,6 +402,7 @@ async function handOverCommand(argv: string[]): Promise<string> {
     const answer = await link.next((m): m is HandedOverMessage => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
     const pushedBranches = sent.map((r) => (r.path === "." ? r.branch : `${r.branch} in ${r.path}`)).join(", ");
     if (answer.type === "error") stop(`${said(answer)}\nPushed: ${pushedBranches}. Run hand-over again with the same id once that is fixed.`);
+    await usageRecords(claudeDir, loadOwnConfig).handover("sent", id);
     const name = (answer as HandedOverMessage).to.name || (answer as HandedOverMessage).to.id;
     if (path.resolve(path.dirname(file)) === path.resolve(outDir(id))) await fs.rm(outDir(id), { recursive: true, force: true }).catch(() => {});
     const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => (r.branch === branch ? r.path : `${r.path} (as ${r.branch})`)).join(", ")}` : "";
@@ -507,6 +509,7 @@ async function takeCommand(argv: string[]): Promise<string> {
     if (own) stop(`The checkout of ${branch} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
     // This session asks the room in the office it took the handoff from.
     await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
+    await usageRecords(claudeDir, loadOwnConfig).handover("taken", handoff.id);
     const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
     const checkout = [
       !handoff.repos.some((r) => r.path === ".")

@@ -32,7 +32,9 @@
 // plugin's files under <claude dir>/isoplan, and last the hooks, so a stop part way never leaves
 // settings.json naming a wake.mjs that has gone. The files a person writes there are kept:
 // config.json, runner.json, secret-patterns.json, personal-data-patterns.json, and a
-// claude-binary.json set by hand. The install
+// claude-binary.json set by hand. Of the person's profile (isoplan-app#531) only the key for their
+// Isoplan account goes: the counts and this computer's id stay, since a plugin installed again counts
+// on from there and accounts would count another id's days twice. The install
 // script's uninstall leaves wake.json as `{ "disabled": true }`, so the plugin, if it is still
 // installed, doesn't put the hook back when its data layer next starts; only the install script
 // takes that away.
@@ -73,9 +75,9 @@ export const wakeScriptPath = (claudeDir: string) => path.join(claudeDir, "isopl
 /** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
 export const runnerAppDir = (claudeDir: string) => path.join(claudeDir, "isoplan", "runner", "app");
 
-// The runner's files, by their path in the plugin's folder, and the link handler's, which reads the
-// same defaults. runner.js goes last, so a runner started on new code finds the new defaults beside it.
-export const RUNNER_FILES = ["config.json", "runner.json", "secret-patterns.json", "personal-data-patterns.json", "prompts/instructions.md", "prompts/question.md", "prompts/brief.md", "prompts/spin-off.md", "prompts/naming.md", "prompts/expert-grounding.md", "prompts/expert-read.md", "prompts/expert-question.md", "prompts/expert-role-junior.md", "prompts/expert-role-first.md", "prompts/expert-role-senior.md", "prompts/expert-senior-answer.md", "prompts/expert-what-was-learned.md", "prompts/expert-learned-elsewhere.md", "prompts/expert-removed.md", "prompts/expert-grounding-what-was-learned.md", "prompts/expert-judge.md", "prompts/correction.md", "prompts/expert-draft.md", "prompts/task-session.md", "prompts/employee-grounding.md", "prompts/employee-read.md", "prompts/employee-grounding-what-it-learned.md", "prompts/employee-run.md", "prompts/employee-correction.md", "prompts/employee-what-it-learned.md", "prompts/expert-correction.md", "prompts/employee-after-approval.md", "prompts/employee-flowchart-grounding.md", "prompts/employee-flowchart-step.md", "prompts/employee-flowchart-tool-step.md", "prompts/employee-flowchart-give-outputs-again.md", "prompts/employee-flowchart-step-only-show.md", "prompts/employee-feedback-step.md", "prompts/employee-builder-session.md", "prompts/employee-builder-from-suggestion.md", "prompts/employee-builder-system.md", "prompts/multiplayer-colleague.md", "prompts/multiplayer-watch.md", "dist/connect.js", "dist/runner.js"];
+// The runner's files, by their path in the plugin's folder, and those of the link handler
+// and the usage counter, which read the same defaults. runner.js goes last, so a runner started on new code finds the new defaults beside it.
+export const RUNNER_FILES = ["config.json", "runner.json", "secret-patterns.json", "personal-data-patterns.json", "usage-model-names.json", "prompts/instructions.md", "prompts/question.md", "prompts/brief.md", "prompts/spin-off.md", "prompts/naming.md", "prompts/expert-grounding.md", "prompts/expert-read.md", "prompts/expert-question.md", "prompts/expert-role-junior.md", "prompts/expert-role-first.md", "prompts/expert-role-senior.md", "prompts/expert-senior-answer.md", "prompts/expert-what-was-learned.md", "prompts/expert-learned-elsewhere.md", "prompts/expert-removed.md", "prompts/expert-grounding-what-was-learned.md", "prompts/expert-judge.md", "prompts/correction.md", "prompts/expert-draft.md", "prompts/task-session.md", "prompts/employee-grounding.md", "prompts/employee-read.md", "prompts/employee-grounding-what-it-learned.md", "prompts/employee-run.md", "prompts/employee-correction.md", "prompts/employee-what-it-learned.md", "prompts/expert-correction.md", "prompts/employee-after-approval.md", "prompts/employee-flowchart-grounding.md", "prompts/employee-flowchart-step.md", "prompts/employee-flowchart-tool-step.md", "prompts/employee-flowchart-give-outputs-again.md", "prompts/employee-flowchart-step-only-show.md", "prompts/employee-feedback-step.md", "prompts/employee-builder-session.md", "prompts/employee-builder-from-suggestion.md", "prompts/employee-builder-system.md", "prompts/multiplayer-colleague.md", "prompts/multiplayer-watch.md", "dist/connect.js", "dist/count-usage.js", "dist/runner.js"];
 
 /** The link handler's copy, which the operating system runs for an isoplan:// link. */
 export const connectScriptPath = (claudeDir: string) => path.join(runnerAppDir(claudeDir), copiedAs("dist/connect.js"));
@@ -277,7 +279,7 @@ async function finishOptOut({ claudeDir, settings }: Paths): Promise<string[]> {
 // current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/), and
 // the mark that the headless commands were introduced (introduced.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "starts", "messages", "remote-names.json", "no-hooks", "introduced.json", "profile/account.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
 const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json"];
 
