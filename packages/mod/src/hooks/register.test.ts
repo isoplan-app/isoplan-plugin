@@ -2061,3 +2061,98 @@ test("hooks: where an office takes the repo, an Isoplan command runs as it did; 
   expect(await repos.answered).toEqual({ text: "ran" });
   await vi.waitFor(async () => expect((await band(h)).rows[0]).toBe("Repos"));
 });
+
+// The offer to make a profile (isoplan-app#531).
+const PROFILE_URL = "https://accounts.example/profile";
+const profileOffer: DataLayerLine = { type: "profile-offer", sessions: 1234, url: PROFILE_URL };
+const OFFER_TEXT = "1,234 sessions with your coding agents so far. See them add up on a profile.";
+const noOffice: DataLayerLine[] = [{ type: "connection", connected: false }, { type: "notices", notices: [] }];
+const offerScripts = (h: ReturnType<typeof host>) => h.ran.map((r) => r.argv.slice(1).join(" ").replace("C:/plugins/isoplan/dist/", ""));
+
+test("hooks: the profile's offer shows with no office, and once drawn this computer is told, once; Your profile ends it and opens the page (isoplan-app#531)", async () => {
+  const h = await start([...noOffice, profileOffer], { stays: true, heldTimers: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  await band(h);
+  // Nothing is recorded until it has stayed there.
+  expect(h.ran).toEqual([]);
+  h.timers.splice(0).forEach((end) => end());
+  await vi.waitFor(() => expect(offerScripts(h)).toEqual(["profile-offer.js shown --session s1"]));
+  await band(h);
+  h.timers.splice(0).forEach((end) => end());
+
+  (await band(h, true)).press("Your profile");
+  await vi.waitFor(() => expect(offerScripts(h).slice(1).sort()).toEqual([`open-url.js ${PROFILE_URL}`, "profile-offer.js ended --session s1"]));
+  expect((await band(h)).tree).toBeNull();
+});
+
+test("hooks: the profile's offer is chosen from the keyboard as the handover menu is; Not now ends it and opens nothing; Escape and typing leave it (isoplan-app#531)", async () => {
+  const h = await start([...noOffice, profileOffer], { stays: true, heldTimers: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  expect(await zeroTwice(h)).toEqual({ text: "", cursor: 0 });
+  expect((await band(h)).rows).toEqual([OFFER_TEXT, "❯ [Your profile]", "  [Not now]", "↑/↓ choose · Enter select · Esc close"]);
+  await key(h, "escape");
+  expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]);
+  await zeroTwice(h);
+  await edit(h, "", "x");
+  expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]);
+  expect(h.ran).toEqual([]);
+  await zeroTwice(h);
+  await key(h, "down");
+  await key(h, "return");
+  await vi.waitFor(() => expect(offerScripts(h)).toEqual(["profile-offer.js ended --session s1"]));
+  expect((await band(h)).tree).toBeNull();
+  // Its keys are the prompt's again.
+  expect(await key(h, "down")).toBe("went on");
+});
+
+test("hooks: the profile's offer gives way to a handover, a survey, the settings menu and a turn in progress, and isn't recorded as shown meanwhile (isoplan-app#531)", async () => {
+  const lines = feed();
+  const h = await start([...noOffice, profileOffer], { feed: lines, stays: true, heldTimers: true });
+  const drawn = (props: object) => hooks["ui.render"]!(h.$, { surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, maxRows: 12, ...props } }, async () => null) as Promise<Drawn | null>;
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  expect(await drawn({ hasSurvey: true })).toBeNull();
+  expect(await drawn({ isWorking: true })).toBeNull();
+  await hooks["turn.start"]!(h.$, { turnId: "turn-1" }, async () => ({}));
+  expect(await drawn({})).toBeNull();
+  h.timers.splice(0).forEach((end) => end());
+  expect(h.ran).toEqual([]);
+  // 0 twice is the prompt's own while nothing is offered.
+  expect(await zeroTwice(h)).not.toEqual({ text: "", cursor: 0 });
+  await hooks["turn.complete"]!(h.$, { turnId: "turn-1" }, async () => ({}));
+  expect(await drawn({})).not.toBeNull();
+  lines.push([waits(ADA)]);
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toContain("Refund button"));
+  expect((await band(h)).rows).not.toContain(OFFER_TEXT);
+  lines.push([{ type: "notices", notices: [] }]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  await commands["isoplan:settings"]!(h.$, { command: "isoplan:settings", args: "" }, async () => ({}));
+  expect((await band(h)).rows).not.toContain(OFFER_TEXT);
+  await key(h, "escape");
+  expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]);
+  lines.push([{ type: "profile-offer-ended" }]);
+  await vi.waitFor(async () => expect((await band(h)).tree).toBeNull());
+});
+
+test("hooks: the profile's offer gives way to an invitation to a multiplayer session, whose menu takes the keys, and comes back once that is gone (isoplan-app#531, #530)", async () => {
+  const lines = feed();
+  const h = await start([...noOffice, profileOffer], { feed: lines, stays: true, heldTimers: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  const invitations = (waiting: object[]) => ({ type: "multiplayer-invitations", server: "wss://office.example/data-layer", waiting }) as unknown as DataLayerLine;
+  lines.push([invitations([{ id: "mp-7", from: "Ada", project: "p", repo: "shop", title: "Refund button", summary: "A refund button.", page: "https://office.example/m?id=mp-7" }])]);
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toContain("Ada wants your view: Refund button"));
+  expect((await band(h)).rows).not.toContain(OFFER_TEXT);
+  // 0 twice opens the invitation's menu, not the offer's, and Escape closes it.
+  expect(await zeroTwice(h)).toEqual({ text: "", cursor: 0 });
+  const open = (await band(h)).rows;
+  expect(open.some((row) => row.startsWith("❯ "))).toBe(true);
+  expect(open.join("\n")).not.toContain("Your profile");
+  await key(h, "down");
+  expect((await band(h)).rows).not.toEqual(open);
+  await key(h, "escape");
+  expect((await band(h)).rows.some((row) => row.startsWith("❯ "))).toBe(false);
+  // Neither the offer nor its choices were recorded.
+  h.timers.splice(0).forEach((end) => end());
+  expect(h.ran).toEqual([]);
+  lines.push([invitations([])]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+});

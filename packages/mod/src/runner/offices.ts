@@ -6,7 +6,8 @@
 // office's link is left, or no room on the machine is lit, and only once everything is idle. It ends
 // at once, though, when its supervisor has gone, since its forks end with it. While `keep` says so (a
 // session driven from the floor holds a process, or the runner starts at login), no room being lit
-// doesn't end it: it still ends when no office's link is left, or its supervisor has gone.
+// doesn't end it: it still ends when no office's link is left, unless `keepWithoutOffice` says it has
+// other work, or its supervisor has gone.
 //
 // What a runner sends while its office's link is closed is kept, at most OUTBOX_MAX, and sent once
 // the link is open again, unless it is older than OUTBOX_MAX_AGE_MS by then, counted from when the
@@ -41,6 +42,8 @@ export interface AnswerOfficesOptions<O, M, L = never> {
   lit(): Promise<boolean>;
   /** Whether the worker stays up though no room is lit. */
   keep?: () => Promise<boolean>;
+  /** Whether the worker stays up though no office's link is left (this computer counts its person's usage, isoplan-app#531). */
+  keepWithoutOffice?: () => Promise<boolean>;
   /** Resolves when the supervisor has gone. */
   gone: Promise<void>;
   log(text: string): void;
@@ -98,7 +101,7 @@ export function answerOffices<O, M, L = never>(o: AnswerOfficesOptions<O, M, L>)
         }
       }
       if (!o.idle()) continue;
-      if (!states.some((s) => s.link)) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
+      if (!states.some((s) => s.link) && !(await o.keepWithoutOffice?.())) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
       if (!(await o.keep?.()) && !(await o.lit())) return "done";
     }
   }

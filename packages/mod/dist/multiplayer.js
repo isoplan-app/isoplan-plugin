@@ -9552,6 +9552,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object({
+		type: literal("profile-offered"),
+		v: Version
+	}),
+	object({
+		type: literal("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9913,6 +9921,10 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9920,7 +9932,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	profileOffers: literal(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11248,7 +11261,11 @@ discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object({
+		type: literal("end-profile-offer"),
+		v: Version
+	})
 ]);
 new Set(JOB_BUILT_IN_TOOLS);
 new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);

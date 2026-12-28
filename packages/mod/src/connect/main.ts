@@ -13,6 +13,9 @@
 // background.) What it did, and why it didn't, goes to <claude dir>/isoplan/logs/connect.log as well
 // as the dialog.
 //
+// isoplan://profile?code=..., which a person's own profile page opens (isoplan-app#531), connects this
+// computer to their Isoplan account instead (profile/connect-profile.ts), and starts the Isoplan app.
+//
 // isoplan://start-runner, which the web app's "Restart Isoplan on this machine" opens, starts this
 // computer's runner instead, as the login item does (src/wake/outside.ts), with no dialog and no
 // window, and says in connect.log what it did. A runner already running is left as it is.
@@ -37,11 +40,15 @@ import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { pairingEntry, pairingPath, readPairing } from "../data-layer/pairing.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
+import { connectProfile } from "../profile/connect-profile.js";
+import { accountsOrigin } from "../profile/origin.js";
 import { startFromOutside, type FromOutside } from "../wake/outside.js";
 import { connect, stopReporting } from "./connect.js";
 import { ask, tell } from "./dialog.js";
 import { isStartRunnerLink, parseLink } from "./link.js";
-import { resultSentence, runTag, statusSentence, waitForResult } from "./status.js";
+import { isProfileLink, parseProfileLink } from "./profile-link.js";
+import { profileResultOf, profileResultSentence } from "./profile-status.js";
+import { resultSentence, runTag, statusSentence, waitFor, waitForResult } from "./status.js";
 
 const ENV = "ISOPLAN_CONNECT_URL";
 const RUN_ENV = "ISOPLAN_CONNECT_RUN";
@@ -77,16 +84,32 @@ const STARTED: Record<FromOutside, string> = {
   off: "Isoplan no longer starts when you log in on this computer.",
 };
 
-if (link && !mode && isStartRunnerLink(link)) {
+const start = () => {
   const hidden = (args: string[], cwd: string, env?: Record<string, string>) => spawn(process.execPath, args, { cwd, env, detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
   const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
-  const said = STARTED[await startFromOutside({ paths, spawn: hidden })];
+  return startFromOutside({ paths, spawn: hidden });
+};
+
+if (link && !mode && isStartRunnerLink(link)) {
+  const said = STARTED[await start()];
   log(`isoplan://start-runner: ${said}`);
   process.stdout.write(said + "\n");
 } else if (mode === "--status") {
   const offices = officesOf(await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json")));
   const [pairing, who] = await Promise.all([readPairing(pairingPath(claudeDir)), account()]);
   process.stdout.write(statusSentence(offices.map((o) => ({ label: o.label, server: o.server, connected: !!pairingEntry(pairing, o.server, who.id)?.credential }))) + "\n");
+} else if (mode === "--wait" && link && isProfileLink(link)) {
+  const parsed = parseProfileLink(link);
+  if (typeof parsed === "string") {
+    process.stdout.write(`Not connected, because ${parsed}; press Connect this computer on your Isoplan profile page to try again.\n`);
+    process.exitCode = 1;
+  } else {
+    const id = randomBytes(8).toString("hex");
+    const alive = startDetached(link, id);
+    const result = await waitFor(() => fs.readFile(logFile, "utf8").catch(() => ""), (text) => profileResultOf(text, id), "died" as const, { alive });
+    process.stdout.write(profileResultSentence(result) + "\n");
+    if (result !== "connected") process.exitCode = 1;
+  }
 } else if (mode === "--wait" && link) {
   const parsed = parseLink(link);
   if (typeof parsed === "string") {
@@ -107,7 +130,10 @@ if (link && !mode && isStartRunnerLink(link)) {
   process.exitCode = 2;
 } else {
   try {
-    await connect(link, {
+    if (isProfileLink(link)) {
+      const isUp = async () => ["started", "running"].includes(await start());
+      await connectProfile(link, { claudeDir, origin: () => accountsOrigin(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json")), machine: os.hostname(), ask: (title, text) => ask(process.platform, title, text), tell: (title, text, problem) => tell(process.platform, title, text, problem), start: isUp, log });
+    } else await connect(link, {
       claudeDir,
       defaultsPath,
       account,

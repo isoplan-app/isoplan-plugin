@@ -348,6 +348,8 @@ export interface DriverOptions {
   elsewhere?: (start: StartElsewhere, bin: string) => Promise<{ opened: boolean; problem: string | null }>;
   /** Isoplan's own clone of a project, for a hidden start (isoplan-clone.ts); by default, under claudeDir, made with git. */
   isoplanClone?: IsoplanClone;
+  /** A person started the session from the floor: not one for a lead's task, nor the employee builder's. */
+  drivenByPerson?: (session: string) => void;
   /** Writes a short name for a session from its first instruction (naming.ts); without one, sessions keep their folder's name. */
   namer?: { name(instruction: string): Promise<string | null> };
   /** The session was ended and removed: its reporting ends, so its agent leaves the floor once the office supports it (isoplan-app#245). */
@@ -1354,6 +1356,7 @@ export function createDriver(o: DriverOptions): Driver {
         forget(s);
         return refuse(server, m.id, problem.reason, { detail: problem.detail });
       }
+      if (m.task === undefined) o.drivenByPerson?.(session);
       prune();
       const { permissions } = s.record.driven;
       emit(s, () => ({ ...driven, kind: "started", id: m.id, session: s.record.session, room, permissions }));
@@ -1830,6 +1833,7 @@ export function createDriver(o: DriverOptions): Driver {
           forget(s);
           return;
         }
+        o.drivenByPerson?.(s.record.session);
         prune();
         const { permissions } = s.record.driven;
         emit(s, () => ({ ...driven, kind: "held", session: s.record.session, room: t.room, why: "started", permissions }));

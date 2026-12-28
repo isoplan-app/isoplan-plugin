@@ -24,5 +24,9 @@
   "noticesWaitSeconds": 10,
   "remindLaterMinutes": [15, 60, 240],
   "remindLaterTomorrowHour": 9,
-  "handoverAskableDays": 7
+  "handoverAskableDays": 7,
+  "accounts": "https://accounts.isoplan.app",
+  "countUsage": true,
+  "countUsageHours": 6,
+  "profileOfferDays": 7
 }

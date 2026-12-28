@@ -298,7 +298,8 @@ const KEYS = /* @__PURE__ */ new Set([
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_CODE_SKIP_BEDROCK_AUTH",
 	"CLAUDE_CODE_SKIP_VERTEX_AUTH",
-	"CLOUD_ML_REGION"
+	"CLOUD_ML_REGION",
+	"CODEX_HOME"
 ]);
 const PREFIXES = [
 	"ANTHROPIC_",
@@ -1587,6 +1588,7 @@ const RUNNER_FILES = [
 	"runner.json",
 	"secret-patterns.json",
 	"personal-data-patterns.json",
+	"usage-model-names.json",
 	"prompts/instructions.md",
 	"prompts/question.md",
 	"prompts/brief.md",
@@ -1627,6 +1629,7 @@ const RUNNER_FILES = [
 	"prompts/multiplayer-colleague.md",
 	"prompts/multiplayer-watch.md",
 	"dist/connect.js",
+	"dist/count-usage.js",
 	"dist/runner.js"
 ];
 /** The link handler's copy, which the operating system runs for an isoplan:// link. */
@@ -1801,7 +1804,8 @@ const WRITTEN = [
 	"messages",
 	"remote-names.json",
 	"no-hooks",
-	"introduced.json"
+	"introduced.json",
+	"profile/account.json"
 ];
 const SESSION_TRACES = [
 	"live",

@@ -9606,6 +9606,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object({
+		type: literal("profile-offered"),
+		v: Version
+	}),
+	object({
+		type: literal("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -9967,6 +9975,10 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -9974,7 +9986,8 @@ const SessionSharingMessageSchema = object({
 	default: boolean(),
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
-	set: boolean().optional()
+	set: boolean().optional(),
+	profileOffers: literal(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11302,7 +11315,11 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object({
+		type: literal("end-profile-offer"),
+		v: Version
+	})
 ]);
 /** Validates a message a data layer received from an office server. */
 function parseOfficeServerMessage(value) {
@@ -11695,6 +11712,354 @@ async function whyNotHandedOver(session, office, offices, claudeDir) {
 	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: use --office "${theirs.label}".` : ""}`;
 }
 //#endregion
+//#region src/usage/day.ts
+/** The day it is here at `at`. */
+function localDay(at) {
+	const d = new Date(at);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+/** `days` days before `day` (after it, when negative). */
+function daysBefore(day, days) {
+	const [y, m, d] = day.split("-").map(Number);
+	return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10);
+}
+const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+//#endregion
+//#region src/profile/folder.ts
+const profileDir = (claudeDir) => path.join(claudeDir, "isoplan", "profile");
+const profileFiles = (folder) => ({
+	/** The key for the person's Isoplan account, for its user only (account-file.ts). */
+	account: path.join(folder, "account.json"),
+	/** This computer's id, made for this and nothing else (computer-file.ts). */
+	computer: path.join(folder, "computer.json"),
+	totals: path.join(folder, "totals.json"),
+	history: path.join(folder, "history.json"),
+	totalsSetAside: path.join(folder, "totals.damaged.json"),
+	historySetAside: path.join(folder, "history.damaged.json"),
+	handovers: path.join(folder, "handovers.json"),
+	/** The sessions its person drove from the floor (driven-sessions.ts). */
+	drivenSessions: path.join(folder, "driven-sessions.json"),
+	/** How the offer to make a profile stands (offer.ts). */
+	offer: path.join(folder, "offer.json"),
+	/** What accounts has accepted (sent-file.ts). */
+	sent: path.join(folder, "sent.json"),
+	/** There while counting is stopped, because the person deleted their profile (counting.ts). */
+	stopped: path.join(folder, "stopped.json")
+});
+//#endregion
+//#region src/wake/lock.ts
+const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
+async function readText(file) {
+	try {
+		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		return {
+			text,
+			mtimeMs: st.mtimeMs
+		};
+	} catch {
+		return null;
+	}
+}
+function parseLock(text, mtimeMs) {
+	try {
+		const { pid, until, ...extra } = JSON.parse(text);
+		return {
+			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+			until: typeof until === "number" ? until : null,
+			mtimeMs,
+			extra
+		};
+	} catch {
+		return null;
+	}
+}
+async function readLock(file) {
+	const r = await readText(file);
+	return r && parseLock(r.text, r.mtimeMs);
+}
+/** The pid the lock names, or null when there is none or it can't be read. */
+async function lockHolder(file) {
+	return (await readLock(file))?.pid ?? null;
+}
+const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/**
+* Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
+* layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
+* written into the lock beside the pid.
+*
+* A new lock is created exclusively, so of two takers at once only one gets it. A stale one is
+* taken over one taker at a time: only the taker that creates `<lock>.take` (exclusively too) may
+* remove it, after reading it again to check it is still the lock it judged stale, by its text and
+* its write time, so a lock its holder refreshed meanwhile, or another taker's new one, is never
+* removed. A taker that finds `.take` there loses; one older than TAKE_STALE_MS was left by a taker
+* that crashed holding it, and is cleared.
+*
+* With `force` a stale or held lock is moved aside by rename, and the taker checks that what it
+* moved is the lock it read: one that moved another's lock instead puts it back and looks again. A
+* lock that can't be moved (on Windows a scanner may have it open) is tried again after a short
+* wait, then overwritten, so the plugin's data layer always gets it.
+*/
+async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const body = JSON.stringify({
+		pid,
+		...extra
+	});
+	for (let tries = 0; tries < 5; tries++) {
+		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
+		try {
+			await fs.writeFile(file, body, { flag: "wx" });
+			return true;
+		} catch (err) {
+			if (err.code !== "EEXIST") throw err;
+		}
+		const seen = await readText(file);
+		if (!seen) continue;
+		const lock = parseLock(seen.text, seen.mtimeMs);
+		if (!force && lock?.pid !== pid && held(lock, now, {
+			isAlive,
+			freshMs
+		})) return false;
+		if (!force) {
+			if (!await removeStale(file, seen)) return false;
+			continue;
+		}
+		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
+		try {
+			await fs.rename(file, aside);
+		} catch (err) {
+			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
+			throw err;
+		}
+		const moved = await fs.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
+			await fs.link(aside, file).catch(() => {});
+			await fs.rm(aside, { force: true });
+			continue;
+		}
+		await fs.rm(aside, { force: true });
+	}
+	if (!force) return false;
+	await fs.writeFile(file, body);
+	return true;
+}
+const TAKE_STALE_MS = 5e3;
+const BUSY$1 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+/**
+* Removes the stale lock `seen` while holding `<lock>.take`, if it is still that one; false when
+* another taker holds `.take`. Either way the caller looks again.
+*/
+async function removeStale(file, seen) {
+	const take = `${file}.take`;
+	try {
+		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+	} catch (err) {
+		if (err.code !== "EEXIST") throw err;
+		const st = await fs.stat(take).catch(() => null);
+		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
+		await fs.rm(take, { force: true });
+		return true;
+	}
+	try {
+		const now = await readText(file);
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+	} catch (err) {
+		if (!BUSY$1.includes(err.code ?? "")) throw err;
+	} finally {
+		await fs.rm(take, { force: true });
+	}
+	return true;
+}
+/** Removes the lock if it still names `pid`. */
+async function releaseLock(file, pid) {
+	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+}
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return err.code === "EPERM";
+	}
+}
+//#endregion
+//#region src/profile/whole-file.ts
+/** A write lock is free once this old (its holder has gone), and waited for at most this long. */
+const FRESH_MS = 1e4;
+const WAIT_MS = 15e3;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const codeOf = (err) => err?.code ?? "";
+/** On Windows a reader that has the file open makes a change to it fail for a moment. */
+async function patiently(change) {
+	for (let tries = 0;; tries++) try {
+		return await change();
+	} catch (err) {
+		if (tries >= 5 || !BUSY.includes(codeOf(err))) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The file's object, or null when there is none or it isn't one. Rejects when it is there and can't be read. */
+async function readWhole(file) {
+	let text;
+	try {
+		text = await patiently(() => fs.readFile(file, "utf8"));
+	} catch (err) {
+		if (codeOf(err) === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const value = JSON.parse(text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** Written for its user only: on Windows the mode does nothing, and the file takes its folder's permissions. */
+async function writeWhole(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+		await patiently(() => fs.rename(temp, file));
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const removeFile = (file) => patiently(() => fs.rm(file, { force: true }));
+/** Whether the file is there. A file that can't be looked at counts as there, so nothing is thrown away on a guess. */
+const isThere = (file) => fs.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
+const queues = /* @__PURE__ */ new Map();
+/** Whether a new file can be made beside `file`. */
+async function canWriteBeside(file) {
+	const probe = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await patiently(() => fs.writeFile(probe, "", { flag: "wx" }));
+		await removeFile(probe);
+		return true;
+	} catch {
+		return false;
+	}
+}
+/** Runs `change` while no other process or caller is changing `file`. Rejects within a second where nothing can be written. */
+function changing(file, change) {
+	const lock = `${file}.lock`;
+	const run = async () => {
+		const until = Date.now() + WAIT_MS;
+		let isWritable = false;
+		const refused = async (err) => {
+			if (!BUSY.includes(codeOf(err)) || !(isWritable ||= await canWriteBeside(file))) throw err;
+			return false;
+		};
+		while (!await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS }).catch(refused)) {
+			if (Date.now() > until) throw new Error(`couldn't take ${path.basename(lock)} in ${WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			return await change();
+		} finally {
+			await releaseLock(lock, process.pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+//#endregion
+//#region src/profile/counting.ts
+/** Whether counting is stopped: whatever counts asks this before each pass, and before it writes. */
+async function countingStopped(folder) {
+	const files = profileFiles(folder);
+	return await isThere(files.stopped) && !await isThere(files.account);
+}
+//#endregion
+//#region src/profile/driven-sessions.ts
+/** A count marks the sessions it finds here for good, so an older one has been counted, or its transcript is gone. */
+const KEPT_DAYS = 90;
+/** Session id (without `claude-code:`) to the day it was started. */
+async function readDrivenSessions(folder) {
+	const file = await readWhole(profileFiles(folder).drivenSessions);
+	const sessions = file?.v === 1 && file.sessions && typeof file.sessions === "object" ? file.sessions : {};
+	return Object.fromEntries(Object.entries(sessions).filter((e) => typeof e[1] === "string" && isDay(e[1])));
+}
+/** Records a session as its person starts it. Never rejects: a count must not get in a session's way. */
+async function recordDrivenSession(folder, session, now = /* @__PURE__ */ new Date()) {
+	const file = profileFiles(folder).drivenSessions;
+	await changing(file, async () => {
+		if (await countingStopped(folder)) return;
+		const oldest = daysBefore(localDay(now), KEPT_DAYS);
+		const kept = Object.entries(await readDrivenSessions(folder)).filter(([, day]) => day >= oldest);
+		await writeWhole(file, {
+			v: 1,
+			sessions: {
+				...Object.fromEntries(kept),
+				[session.replace(/^claude-code:/, "")]: localDay(now)
+			}
+		});
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/handovers.ts
+const days = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string" && isDay(e[1]))) : {};
+async function readHandovers(folder) {
+	const h = await readWhole(profileFiles(folder).handovers);
+	return h?.v === 1 && typeof h.since === "string" && isDay(h.since) ? {
+		v: 1,
+		since: h.since,
+		sent: days(h.sent),
+		taken: days(h.taken)
+	} : null;
+}
+async function change(folder, now, edit) {
+	const file = profileFiles(folder).handovers;
+	await changing(file, async () => {
+		if (await countingStopped(folder)) return;
+		const kept = await readHandovers(folder);
+		const next = kept ?? {
+			v: 1,
+			since: localDay(now),
+			sent: {},
+			taken: {}
+		};
+		if (edit(next) || !kept) await writeWhole(file, next);
+	});
+}
+/**
+* Records that this computer sent or took a handover, once however often it is told of the same one.
+* Never rejects: a count must not get in the way of a handover.
+*/
+async function recordHandover(folder, how, id, now = /* @__PURE__ */ new Date()) {
+	await change(folder, now, (h) => {
+		if (Object.hasOwn(h[how], id)) return false;
+		h[how] = {
+			...h[how],
+			[id]: localDay(now)
+		};
+		return true;
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/records.ts
+function usageRecords(claudeDir, settings) {
+	const folder = profileDir(claudeDir);
+	const whenCounting = async (record) => {
+		if ((await settings().catch(() => null))?.countUsage) await record();
+	};
+	return {
+		handover: (how, id) => whenCounting(() => recordHandover(folder, how, id)),
+		driven: (session) => whenCounting(() => recordDrivenSession(folder, session))
+	};
+}
+//#endregion
 //#region src/handoff/offices.ts
 async function findRoom(offices, hint, code, io) {
 	const decide = async (office, project) => await io.takes(office, project) ? {
@@ -11814,45 +12179,6 @@ async function readApproved(file, server) {
 /** The approved repos' ids, lower case, while the copy is younger than `maxAgeMs`; null after, or with none. */
 function freshRepos(copy, maxAgeMs, now) {
 	return copy && now - copy.checked <= maxAgeMs ? new Set(copy.repos.map((r) => r.toLowerCase())) : null;
-}
-//#endregion
-//#region src/wake/lock.ts
-const lockPath = (claudeDir, sessionId) => path.join(claudeDir, "isoplan", "live", `${sessionId}.json`);
-async function readText(file) {
-	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
-		return {
-			text,
-			mtimeMs: st.mtimeMs
-		};
-	} catch {
-		return null;
-	}
-}
-function parseLock(text, mtimeMs) {
-	try {
-		const { pid, until, ...extra } = JSON.parse(text);
-		return {
-			pid: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
-			until: typeof until === "number" ? until : null,
-			mtimeMs,
-			extra
-		};
-	} catch {
-		return null;
-	}
-}
-async function readLock(file) {
-	const r = await readText(file);
-	return r && parseLock(r.text, r.mtimeMs);
-}
-function alive(pid) {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return err.code === "EPERM";
-	}
 }
 //#endregion
 //#region src/data-layer/pairing.ts
@@ -14491,6 +14817,7 @@ async function handOverCommand(argv) {
 		const answer = await link.next((m) => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
 		const pushedBranches = sent.map((r) => r.path === "." ? r.branch : `${r.branch} in ${r.path}`).join(", ");
 		if (answer.type === "error") stop(`${said(answer)}\nPushed: ${pushedBranches}. Run hand-over again with the same id once that is fixed.`);
+		await usageRecords(claudeDir, loadOwnConfig).handover("sent", id);
 		const name = answer.to.name || answer.to.id;
 		if (path.resolve(path.dirname(file)) === path.resolve(outDir(id))) await fs.rm(outDir(id), {
 			recursive: true,
@@ -14634,6 +14961,7 @@ async function takeCommand(argv) {
 		const own = failures.find((f) => !f.repo);
 		if (own) stop(`The checkout of ${branch} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
 		await recordTakenOffice(claudeDir, process.env.CLAUDE_CODE_SESSION_ID ?? "", office.server).catch(() => {});
+		await usageRecords(claudeDir, loadOwnConfig).handover("taken", handoff.id);
 		const done = handoff.repos.filter((r) => r.path !== "." && !failures.some((f) => f.repo === r.path));
 		const checkout = [
 			!handoff.repos.some((r) => r.path === ".") ? "" : beside ? `Another session is working in ${shared}, so the take left that folder as it is. The work is in the worktree ${dir}, on ${branch}. This session's own folder is still ${cwd}: work only in ${dir}, with full paths in it, and start each shell command with cd "${dir}". Tell the person the work is in ${dir}. To let you edit there without asking each time, they can type /add-dir ${dir} in Claude Code.` : `The repo at ${dir} is now on ${branch}.`,
