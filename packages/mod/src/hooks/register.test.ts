@@ -2132,3 +2132,27 @@ test("hooks: the profile's offer gives way to a handover, a survey, the settings
   lines.push([{ type: "profile-offer-ended" }]);
   await vi.waitFor(async () => expect((await band(h)).tree).toBeNull());
 });
+
+test("hooks: the profile's offer gives way to an invitation to a multiplayer session, whose menu takes the keys, and comes back once that is gone (isoplan-app#531, #530)", async () => {
+  const lines = feed();
+  const h = await start([...noOffice, profileOffer], { feed: lines, stays: true, heldTimers: true });
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+  const invitations = (waiting: object[]) => ({ type: "multiplayer-invitations", server: "wss://office.example/data-layer", waiting }) as unknown as DataLayerLine;
+  lines.push([invitations([{ id: "mp-7", from: "Ada", project: "p", repo: "shop", title: "Refund button", summary: "A refund button.", page: "https://office.example/m?id=mp-7" }])]);
+  await vi.waitFor(async () => expect((await band(h)).rows[0]).toContain("Ada wants your view: Refund button"));
+  expect((await band(h)).rows).not.toContain(OFFER_TEXT);
+  // 0 twice opens the invitation's menu, not the offer's, and Escape closes it.
+  expect(await zeroTwice(h)).toEqual({ text: "", cursor: 0 });
+  const open = (await band(h)).rows;
+  expect(open.some((row) => row.startsWith("❯ "))).toBe(true);
+  expect(open.join("\n")).not.toContain("Your profile");
+  await key(h, "down");
+  expect((await band(h)).rows).not.toEqual(open);
+  await key(h, "escape");
+  expect((await band(h)).rows.some((row) => row.startsWith("❯ "))).toBe(false);
+  // Neither the offer nor its choices were recorded.
+  h.timers.splice(0).forEach((end) => end());
+  expect(h.ran).toEqual([]);
+  lines.push([invitations([])]);
+  await vi.waitFor(async () => expect((await band(h)).rows).toEqual([OFFER_TEXT, HINT]));
+});
