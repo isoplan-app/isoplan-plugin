@@ -216,6 +216,7 @@ import {
   type DrivePolicyMessage,
   type DrivenMessage,
   type DriveRefusalReason,
+  type MultiplayerStart,
   type StartMode,
 } from "@isoplan/protocol";
 import { bareId, sessionId } from "@isoplan/protocol/session-id";
@@ -223,6 +224,7 @@ import { homeAsTilde } from "../data-layer/attribution.js";
 import { pathKey } from "../data-layer/git.js";
 import { isTurn } from "../fresh-session.js";
 import { createRunGit } from "../handoff/git.js";
+import { colleagueArgs, typed, type ColleagueStart } from "../multiplayer/colleague-start.js";
 import type { Woken } from "../pipe/pipe.js";
 import { claudeCommand } from "./claude-binary.js";
 import { forkEnv, hiddenSpawn, killTree, SESSION_MARKER, userTurn, type Spawn } from "./claude.js";
@@ -299,8 +301,11 @@ export interface StartElsewhere {
   mode: StartMode;
   folder: string;
   branch?: string;
+  /** Empty for a colleague's session, whose brief `colleague` writes. */
   instruction: string;
   session: string;
+  /** A colleague's session in a multiplayer session (isoplan-app#530). */
+  colleague?: ColleagueStart;
 }
 
 /** A handoff taken as a driven session, once its worktree is ready. */
@@ -334,6 +339,12 @@ export interface DriverOptions {
   projectOf: (folder: string) => Promise<string | null>;
   /** The first instruction of a session started for a lead's task (isoplan-app#253), filled with the task's values (prompts/task-session.md). */
   taskBrief?: (values: { task: string; attempt: string; spec: string; lead: string; branch: string }) => Promise<string>;
+  /**
+   * Readies a colleague's session in a multiplayer session (isoplan-app#530) for the office at `server`:
+   * this computer's own record of it is written before it resolves, so before the session opens, and it
+   * rejects when that couldn't be. `dir` is the start's own folder, for its brief. Without it, none can open.
+   */
+  colleague?: (server: string, start: MultiplayerStart, branch: string | undefined) => Promise<ColleagueStart & { dir: string }>;
   /** Opens a start outside the floor (start-where.ts): `opened`, and what still needs the person, or why it didn't open. */
   elsewhere?: (start: StartElsewhere, bin: string) => Promise<{ opened: boolean; problem: string | null }>;
   /** Isoplan's own clone of a project, for a hidden start (isoplan-clone.ts); by default, under claudeDir, made with git. */
@@ -397,6 +408,14 @@ export interface Driver {
    * couldn't start, or `gone` was aborted first.
    */
   wake(session: string, text: string, gone?: AbortSignal): Promise<Woken>;
+  /**
+   * Whether the session `session` (`claude-code:<uuid>`) is in a live multiplayer session, as the office
+   * last said (isoplan-app#530). While a driven one is, a colleague's or the owner's, it isn't closed for
+   * being idle; once it isn't, that counts from now. Nothing for a session this runner doesn't drive.
+   */
+  multiplayerLive(session: string, live: boolean): void;
+  /** Whether the session `session` has its own link to the office at `server` now: one in a live multiplayer session is closed for being idle after all once it has had none for drivenIdleMinutes. */
+  officeLink(session: string, server: string, up: boolean): void;
   /** Ends every process at once, as the worker exits. */
   close(): void;
   /** Resolves once every request and message so far has been handled. */
@@ -424,7 +443,7 @@ export function permissionArgs(mode: DrivePermissions): string[] {
 export const builderArgs = (systemPromptFile: string): string[] => ["--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--system-prompt-file", systemPromptFile];
 
 /** Every flag of a driven session's command line, after the binary. --add-dir takes every argument after it, so it is last. */
-export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools, systemPromptFile }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string; model?: string; mcpConfig?: string; allowedTools?: string[]; systemPromptFile?: string }): string[] {
+export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcpConfig, allowedTools, systemPromptFile, colleague }: { uuid: string; resume: boolean; permissions: DrivePermissions; name?: string; addDir?: string; model?: string; mcpConfig?: string; allowedTools?: string[]; systemPromptFile?: string; colleague?: DrivenFields["multiplayer"] }): string[] {
   return [
     "-p",
     ...(resume ? ["--resume", uuid] : ["--session-id", uuid]),
@@ -438,6 +457,7 @@ export function drivenArgs({ uuid, resume, permissions, name, addDir, model, mcp
     ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
     ...(allowedTools?.length ? ["--allowedTools", ...allowedTools] : []),
     ...(systemPromptFile ? builderArgs(systemPromptFile) : []),
+    ...(colleague ? colleagueArgs(colleague) : []),
     ...(name && !resume ? ["--name", name] : []),
     ...(addDir ? ["--add-dir", addDir] : []),
   ];
@@ -478,6 +498,9 @@ const NO_TASK_WORKTREE = "A worktree for the task's session couldn't be made bes
 const NO_TASKS = "This version of Isoplan on this computer can't start sessions for tasks.";
 const NOT_STARTED = "Claude Code couldn't be started on this computer. Its runner log says why.";
 const NO_BUILDER_TOOLS = "The employee builder's tools couldn't be given to Claude Code on this computer, so the session wasn't opened. Its runner log says why.";
+const NO_MULTIPLAYER = "This version of Isoplan on this computer can't open a session for a multiplayer session.";
+const COLLEAGUE_NOT_READIED = "The session couldn't be readied on this computer, so nothing was started. Its runner log says why.";
+const COLLEAGUE_OPEN = "The session for this multiplayer session is open on this computer already.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
 const BUSY = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
@@ -563,6 +586,8 @@ interface Session {
   turnOver: (() => void)[];
   /** An employee builder's session's tools, while its process runs. */
   builderMcp: BuilderMcp | null;
+  /** Whether the session itself has a link to its office now, as its reporting says. */
+  officeLink: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -760,7 +785,7 @@ export function createDriver(o: DriverOptions): Driver {
   let closed = false;
 
   function newSession(record: ProcessRecord & { driven: DrivenFields }, fromBefore: boolean): Session {
-    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [], builderMcp: null };
+    return { record, child: null, opening: false, closed: Promise.resolve(), turn: null, output: "", cut: false, outputs: new Map(), ending: null, interrupting: null, naming: false, failure: null, fromBefore, stderr: "", idle: null, idleToken: 0, starting: null, prompts: new Map(), work: Promise.resolve(), out: Promise.resolve(), turnOver: [], builderMcp: null, officeLink: false };
   }
 
   const bypassAllowed = (server: string, project: string) => policies.get(server)?.has(project) === true;
@@ -819,9 +844,12 @@ export function createDriver(o: DriverOptions): Driver {
     if (current(s)) o.registry.put(s.record);
   }
 
+  // Those the per-project cap leaves alone: a session for a lead's task, an employee builder's, and a colleague's in a multiplayer session.
+  const uncapped = (s: Session) => !!(s.record.driven.task || s.record.driven.builder || s.record.driven.multiplayer);
+
   function heldIn(project: string): number {
     let n = 0;
-    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !s.record.driven.task && !s.record.driven.builder) n++;
+    for (const s of sessions.values()) if ((s.child || s.opening) && s.record.driven.project === project && !uncapped(s)) n++;
     for (const t of takes.values()) if (t.project === project) n++;
     return n;
   }
@@ -856,15 +884,24 @@ export function createDriver(o: DriverOptions): Driver {
     s.idle = null;
   }
 
+  // In a live multiplayer session, and in touch with its office, a session waits for the other person however long they take (isoplan-app#530).
+  const staysOpen = (s: Session) => s.record.driven.multiplayerLive === true && s.officeLink;
+
   // Counts from now: a process with no turn running, no prompt waiting and nothing from it closes when it runs out.
   function armIdle(s: Session): void {
     clearIdle(s);
+    if (staysOpen(s)) return;
     const token = s.idleToken;
     void o.settings().then((st) => {
       if (token !== s.idleToken || !s.child || s.turn || s.prompts.size) return;
       s.idle = setTimeout(() => queue(s, () => closeIdle(s)), st.drivenIdleMinutes * 60000);
       s.idle.unref?.();
     });
+  }
+
+  // As what staysOpen goes by has changed: idle closing off, or counting from now where nothing runs.
+  function waitOrArm(s: Session): void {
+    if (s.child && !s.turn && !s.prompts.size) armIdle(s);
   }
 
   function addOutput(s: Session, text: string): void {
@@ -906,7 +943,7 @@ export function createDriver(o: DriverOptions): Driver {
       const mode = modeFor(s);
       const mcp = s.builderMcp;
       const builder = d.builder && mcp && o.builderSystemPrompt ? { model: d.builder.model, mcpConfig: mcp.config, allowedTools: mcp.allowedTools, systemPromptFile: o.builderSystemPrompt } : {};
-      const argv = [...claudeCommand(bin), ...drivenArgs({ uuid, resume, permissions: mode, ...builder, ...(d.name ? { name: d.name } : {}), ...(d.addDir ? { addDir: d.addDir } : {}) })];
+      const argv = [...claudeCommand(bin), ...drivenArgs({ uuid, resume, permissions: mode, ...builder, ...(d.multiplayer ? { colleague: d.multiplayer } : {}), ...(d.name ? { name: d.name } : {}), ...(d.addDir ? { addDir: d.addDir } : {}) })];
       let child: ChildProcessWithoutNullStreams;
       try {
         child = spawn(argv, { cwd: s.record.folder, env: { ...forkEnv(env), [SESSION_MARKER]: s.record.session } });
@@ -1152,6 +1189,9 @@ export function createDriver(o: DriverOptions): Driver {
     const session = s.record.session;
     const why = s.ending;
     s.record = { ...s.record, pid: null, spawned: null, state: "closed" };
+    s.officeLink = false;
+    // Ended while the runner runs, it stays closed until its person's next instruction; as the runner itself stops, the mark stays, and the next one opens it again.
+    if (!closed) delete s.record.driven.multiplayerLive;
     if (why) {
       if (turn) emit(s, () => ({ ...driven, kind: "turn-ended", session, turn, outcome: "stopped" }));
       save(s);
@@ -1224,7 +1264,11 @@ export function createDriver(o: DriverOptions): Driver {
     const project = m.project.id.toLowerCase();
     // Opened anywhere but the floor, it isn't the runner's to hold: its permissions are Claude Code's own, as a take's are.
     const elsewhere = m.mode !== undefined && m.mode !== "driven" ? m.mode : null;
-    if (!elsewhere && m.permissions === "bypassPermissions" && !bypassAllowed(server, project)) return refuse(server, m.id, "bypass-off", { detail: BYPASS_OFF });
+    // A colleague's session never skips permission prompts, whatever its person's setting (isoplan-app#530).
+    const asked = m.multiplayer ? DRIVEN_PERMISSIONS : m.permissions;
+    if (m.multiplayer && !o.colleague) return refuse(server, m.id, "unavailable", { detail: NO_MULTIPLAYER });
+    if (m.multiplayer && sessions.has(sessionId("claude-code", m.multiplayer.session))) return refuse(server, m.id, "unavailable", { detail: COLLEAGUE_OPEN });
+    if (!elsewhere && asked === "bypassPermissions" && !bypassAllowed(server, project)) return refuse(server, m.id, "bypass-off", { detail: BYPASS_OFF });
     const bin = await o.binary();
     if (!bin) return refuse(server, m.id, "no-claude", { detail: NO_CLAUDE });
     const office = offices.get(server)!;
@@ -1232,6 +1276,7 @@ export function createDriver(o: DriverOptions): Driver {
     // A session for a lead's task (isoplan-app#253): a new worktree beside the lead's folder, under the uuid the server gave its attempt, with the runner's brief.
     let instruction = m.instruction;
     let uuid: string | null = null;
+    let colleague: (ColleagueStart & { dir: string }) | null = null;
     if (m.task !== undefined) {
       if (!office.taskFolder || !o.taskBrief) return refuse(server, m.id, "unavailable", { detail: NO_TASKS });
       const lead = await office.folder([m.task.lead]);
@@ -1254,7 +1299,7 @@ export function createDriver(o: DriverOptions): Driver {
       if (m.branch !== undefined && !repo!.branches.has(m.branch)) return refuse(server, m.id, "no-folder", { detail: BRANCH_NOT_LISTED });
       // A start the cap refuses now makes no clone or worktree. One made for a start refused later (the
       // cap reached meanwhile, or the session not opening) is kept, and the next start on that branch reuses it.
-      if (!elsewhere && (m.hidden || m.branch !== undefined)) {
+      if (!elsewhere && !m.multiplayer && (m.hidden || m.branch !== undefined)) {
         const cap = capOf(await o.settings());
         if (heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
       }
@@ -1263,7 +1308,12 @@ export function createDriver(o: DriverOptions): Driver {
         if (typeof clone !== "string") return refuse(server, m.id, "unavailable", { detail: clone.problem });
         folder = clone;
       }
-      if (elsewhere) return startElsewhere(server, m, elsewhere, folder, bin);
+      if (m.multiplayer) {
+        colleague = await readyColleague(server, m, m.multiplayer);
+        if (!colleague) return;
+        uuid = m.multiplayer.session;
+      }
+      if (elsewhere) return startElsewhere(server, m, elsewhere, folder, bin, colleague);
       if (m.branch !== undefined) {
         const made = await office.branchFolder(folder, m.branch).catch((err: Error) => ({ error: err?.stack ?? String(err) }));
         if (typeof made !== "string") {
@@ -1272,6 +1322,14 @@ export function createDriver(o: DriverOptions): Driver {
         }
         folder = made;
       }
+      if (colleague) {
+        try {
+          instruction = await colleague.brief(folder, colleague.dir);
+        } catch (err) {
+          o.log(`start ${m.id}: couldn't write the brief of a multiplayer session: ${(err as Error).message}`);
+          return refuse(server, m.id, "unavailable", { detail: COLLEAGUE_NOT_READIED });
+        }
+      }
     } else {
       folder = await office.folder(m.roomSessions ?? []);
       if (!folder) return refuse(server, m.id, "no-folder", { detail: NO_FOLDER });
@@ -1279,13 +1337,13 @@ export function createDriver(o: DriverOptions): Driver {
     const st = await o.settings();
     const cap = capOf(st);
     // Checked and taken with no await between, so two starts can't both take the last place.
-    if (m.task === undefined && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
+    if (m.task === undefined && !colleague && heldIn(project) >= cap) return refuse(server, m.id, "cap-reached", { limit: cap, detail: capReached(cap) });
     const at = iso(now());
     const session = sessionId("claude-code", uuid ?? newId());
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
-      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked: m.permissions, transcript: false, ...(m.task !== undefined && { task: m.task.id }) } },
+      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked, transcript: false, ...(m.task !== undefined && { task: m.task.id }), ...(colleague && { multiplayer: colleague.model, name: colleague.name, addDir: colleague.dir }) } },
       false,
     );
     s.opening = true;
@@ -1307,6 +1365,17 @@ export function createDriver(o: DriverOptions): Driver {
         nameLater(s, m.task?.spec ?? instruction);
       }
     });
+  }
+
+  // A colleague's session in a multiplayer session (isoplan-app#530), recorded on this computer: null once refused, when it couldn't be.
+  async function readyColleague(server: string, m: Extract<DriveMessage, { kind: "start" }>, about: MultiplayerStart): Promise<(ColleagueStart & { dir: string }) | null> {
+    try {
+      return await o.colleague!(server, about, m.branch);
+    } catch (err) {
+      o.log(`start ${m.id}: couldn't record the session of a multiplayer session: ${(err as Error).message}`);
+      refuse(server, m.id, "unavailable", { detail: COLLEAGUE_NOT_READIED });
+      return null;
+    }
   }
 
   // An employee builder's session (isoplan-app#456): a new session in the folder its start names, with
@@ -1344,10 +1413,10 @@ export function createDriver(o: DriverOptions): Driver {
   // A start that opens outside the floor (#85), in the folder checked above: answered `opened`, in a
   // room of its own, or refused `unavailable` with why, through the secret scan. Not held here, so
   // not under the cap: its data layer reports it, as any session its person opened.
-  async function startElsewhere(server: string, m: Extract<DriveMessage, { kind: "start" }>, mode: StartMode, folder: string, bin: string): Promise<void> {
-    if (!o.elsewhere || m.instruction === undefined) return refuse(server, m.id, "unavailable", { detail: NOT_ELSEWHERE });
-    const uuid = newId();
-    const r = await o.elsewhere({ id: m.id, mode, folder, ...(m.branch !== undefined ? { branch: m.branch } : {}), instruction: m.instruction, session: uuid }, bin);
+  async function startElsewhere(server: string, m: Extract<DriveMessage, { kind: "start" }>, mode: StartMode, folder: string, bin: string, colleague: ColleagueStart | null): Promise<void> {
+    if (!o.elsewhere || (m.instruction === undefined && !colleague)) return refuse(server, m.id, "unavailable", { detail: NOT_ELSEWHERE });
+    const uuid = m.multiplayer?.session ?? newId();
+    const r = await o.elsewhere({ id: m.id, mode, folder, ...(m.branch !== undefined ? { branch: m.branch } : {}), instruction: m.instruction ?? "", session: uuid, ...(colleague ? { colleague } : {}) }, bin);
     if (r.problem) o.log(`start ${m.id} (${mode}): ${r.problem}`);
     const said = r.problem && (await o.scan(r.problem)) ? PROBLEM_WITHHELD : r.problem;
     if (!r.opened) return refuse(server, m.id, "unavailable", { detail: said ?? NOT_STARTED });
@@ -1401,18 +1470,49 @@ export function createDriver(o: DriverOptions): Driver {
       return refuse(server, id, "unavailable", { detail: BYPASS_STILL_RUNNING });
     }
     if (!s.child) {
-      const cap = capOf(await o.settings());
-      if (!s.record.driven.task && !s.record.driven.builder && heldIn(s.record.driven.project) >= cap) return refuse(server, id, "cap-reached", { limit: cap, detail: capReached(cap) });
-      const why = s.fromBefore ? "restored" : "reopened";
-      const problem = await open(s);
-      if (problem) return refuse(server, id, problem.reason, { detail: problem.detail });
-      s.fromBefore = false;
-      const { room, permissions } = s.record.driven;
-      emit(s, () => ({ ...driven, kind: "held", session: s.record.session, room, why, permissions }));
-      sayPromptsOn(s);
+      const problem = await openAgain(s);
+      if (problem) return refuse(server, id, problem.reason, { detail: problem.detail, ...(problem.limit !== undefined ? { limit: problem.limit } : {}) });
     }
     await beginTurn(s, id, text);
     nameLater(s, text);
+  }
+
+  // Opens the process of a session that has none, within the cap, and says it is held: null, or why it couldn't.
+  async function openAgain(s: Session): Promise<{ reason: DriveRefusalReason; detail: string; limit?: number } | null> {
+    const cap = capOf(await o.settings());
+    if (!uncapped(s) && heldIn(s.record.driven.project) >= cap) return { reason: "cap-reached", limit: cap, detail: capReached(cap) };
+    const why = s.fromBefore ? "restored" : "reopened";
+    const problem = await open(s);
+    if (problem) return problem;
+    s.fromBefore = false;
+    const { room, permissions } = s.record.driven;
+    emit(s, () => ({ ...driven, kind: "held", session: s.record.session, room, why, permissions }));
+    sayPromptsOn(s);
+    return null;
+  }
+
+  // A session that was in a live multiplayer session as the runner before this one stopped is opened
+  // again with no instruction (isoplan-app#530), so it hears what is said there and takes what is sent
+  // to it: Claude Code connects Isoplan's hooks module as it starts, before its first input line, on
+  // --session-id and --resume alike (probed 25 Dec 2026, Claude Code 2.1.358 on Windows, against a
+  // stand-in API: within 0.6 s, with nothing written to stdin for 20 s). The office then says how the
+  // multiplayer session stands, and one that is over closes for being idle as any other does.
+  function reopenLive(server: string): void {
+    for (const s of sessions.values()) {
+      if (s.record.driven.office !== server || !s.fromBefore || !s.record.driven.multiplayerLive) continue;
+      queue(s, async () => {
+        if (closed || !current(s) || s.child || !s.fromBefore || !s.record.driven.multiplayerLive) return;
+        const problem = await openAgain(s);
+        if (!problem) return o.log(`opened ${s.record.session} again: it was in a live multiplayer session when Isoplan restarted`);
+        o.log(`couldn't open ${s.record.session} again, which was in a live multiplayer session when Isoplan restarted: ${problem.detail}`);
+        notLive(s);
+      });
+    }
+  }
+
+  function notLive(s: Session): void {
+    const { multiplayerLive: _, ...rest } = s.record.driven;
+    save(s, { driven: rest });
   }
 
   // A session with no name gets one from its first instruction, once, off its turn; a take keeps its own.
@@ -1530,13 +1630,13 @@ export function createDriver(o: DriverOptions): Driver {
     }
     const session = s.record.session;
     emit(s, () => ({ ...driven, kind: "released", session, why: "handed-back", id }));
-    emit(s, () => ({ ...driven, kind: "handed-back", id, session, command: `claude --resume ${bareId(session)}`, folder: s.record.folder }));
+    emit(s, () => ({ ...driven, kind: "handed-back", id, session, command: `claude --resume ${bareId(session)}${s.record.driven.multiplayer ? ` ${typed(colleagueArgs(s.record.driven.multiplayer))}` : ""}`, folder: s.record.folder }));
     o.log(`handed driven session ${session} back to its person, in ${s.record.folder}`);
     forget(s);
   }
 
   async function closeIdle(s: Session): Promise<void> {
-    if (!current(s) || !s.child || s.turn || s.prompts.size || s.ending) return;
+    if (!current(s) || !s.child || s.turn || s.prompts.size || s.ending || staysOpen(s)) return;
     s.ending = "idle-closed";
     await closeGently(s);
     s.ending = null;
@@ -1647,6 +1747,7 @@ export function createDriver(o: DriverOptions): Driver {
           sayHolding(server);
           sayFolders(server, true);
           checkFoldersLater();
+          reopenLive(server);
         }
         for (const s of sessions.values()) {
           const d = s.record.driven;
@@ -1739,6 +1840,20 @@ export function createDriver(o: DriverOptions): Driver {
     async wake(session, text, gone) {
       const s = sessions.get(session);
       return s ? wake(s, text, gone) : "not-driven";
+    },
+    multiplayerLive(session, live) {
+      const s = sessions.get(session);
+      // Only what runs is live: one that has closed since stays closed.
+      if (!s?.child || (s.record.driven.multiplayerLive === true) === live) return;
+      if (live) save(s, { driven: { ...s.record.driven, multiplayerLive: true } });
+      else notLive(s);
+      waitOrArm(s);
+    },
+    officeLink(session, server, up) {
+      const s = sessions.get(session);
+      if (!s?.child || s.record.driven.office !== server || s.officeLink === up) return;
+      s.officeLink = up;
+      if (s.record.driven.multiplayerLive) waitOrArm(s);
     },
     close() {
       closed = true;

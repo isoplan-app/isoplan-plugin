@@ -8,6 +8,7 @@ import { MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH }
 import { afterEach, expect, test } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { candidatesOf, machineHomeIo } from "../data-layer/home.js";
+import { ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { codingAgentCall } from "./coding-agent-call.js";
 import { git, remoteAndClone } from "./fixture.js";
 import type { HandoverCall } from "./handover-call.js";
@@ -183,6 +184,18 @@ test("a computer that isn't connected, isn't paired, has an old list, or a repo 
   expect(await said(await with_([{ ...shop, repos: [] }]))).toContain("ask your person to open $isoplan:settings");
   const both = await with_([{ ...shop, repos: [s.project] }, { label: "Lab", server: "ws://127.0.0.1:9/lab", repos: [s.project] }]);
   expect(await said(both)).toBe("More than one office takes this repo: Shop, Lab. Ask which one to hand over in, then call this again with the one they pick as office.");
+}, 60000);
+
+// The record is of Claude Code's sessions alone. While it can't be read, one of those isn't handed over, since it may be in it.
+test("a damaged record of the sessions a colleague joined doesn't keep a Codex session from being handed over, on a computer with two offices", async () => {
+  const s = await codexSession();
+  const root = tempRoot();
+  const env = connectedComputer(root, [{ label: "Shop", server: s.office.server, repos: [s.project] }, { label: "Lab", server: "ws://127.0.0.1:9/lab", repos: [s.project] }]);
+  const record = ownerSessionsPath(path.join(root, "claude"));
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.writeFileSync(record, "{ damaged");
+  const told = await handOverTool(await s.callWith({ env }), { id: "h1", to: "Sam", ...WRITTEN, office: "Shop" });
+  expect(told.text).toMatch(/^Handed over to Sam/);
 }, 60000);
 
 /** A handover from someone else's clone, pushed to the remote, and the office it waits in. */

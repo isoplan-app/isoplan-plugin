@@ -734,3 +734,168 @@ test("a session in an employee builder's folder is never reported as an ordinary
   expect(other.state.connections).toEqual([]);
   expect(told).toEqual([]);
 });
+
+test("a colleague's session in a multiplayer session is reported to the office it was started from alone, though another takes its repo, and under its own title whatever Claude Code calls it (isoplan-app#530)", async () => {
+  const ours = await office();
+  const other = await office();
+  for (const o of [ours, other]) o.state.repos = ["github.com/team/app"];
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const repo = session(claudeDir, root, (dir, now) => [...turn(dir, now), { type: "ai-title", aiTitle: "Look at the refund button" }]);
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ servers: [{ label: "other", server: other.url }, { label: "ours", server: ours.url }] }));
+  void inRunner(claudeDir, repo, { colleague: { server: ours.url, title: "Multiplayer with Adam" } });
+  await until(() => ours.state.connections[0]?.messages.some((m) => m.type === "full") ?? false);
+  expect(ours.state.connections[0]!.messages.find((m) => m.type === "full")).toMatchObject({ facts: { session: { title: "Multiplayer with Adam" } } });
+  await wait(1500);
+  expect(other.state.connections).toEqual([]);
+});
+
+// Session s1 in a repo two offices take, reported for its hooks module: each office, and the lines the hooks module gets.
+async function twoOffices(lines: Lines = turn) {
+  const ours = await office();
+  const other = await office();
+  for (const o of [ours, other]) o.state.repos = ["github.com/team/app"];
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const repo = session(claudeDir, root, lines);
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ streamSeconds: 0.2, servers: [{ label: "other", server: other.url }, { label: "ours", server: ours.url }] }));
+  const full = (o: typeof ours) => o.state.connections.flatMap((c) => c.messages.filter((m) => m.type === "full" || m.type === "changes"));
+  return { ours, other, claudeDir, repo, full, transcript: path.join(claudeDir, "projects", repo.replace(/[^a-zA-Z0-9]/g, "-"), "s1.jsonl") };
+}
+
+test("a copy of a colleague's session is asked about before anything of it is sent, and then goes to that office alone, under its title; while it can't be written down nothing goes to any office (isoplan-app#530)", async () => {
+  const t = await twoOffices((dir, now) => turn(dir, now).map((l) => ((l as { type?: string }).type === "assistant" ? { ...l, requestSessionId: "sams" } : l)));
+  const asked: (readonly string[])[] = [];
+  let canWrite = false;
+  void inRunner(t.claudeDir, t.repo, {
+    copied: async (from) => {
+      asked.push(from);
+      if (!canWrite) throw new Error("disk full");
+      return { server: t.ours.url, title: "Multiplayer with Adam" };
+    },
+  });
+  await until(() => asked.length > 2);
+  expect(asked[0]).toEqual(["sams"]);
+  expect([t.ours.state.connections, t.other.state.connections]).toEqual([[], []]);
+  canWrite = true;
+  await until(() => t.full(t.ours).length > 0);
+  expect(t.full(t.ours)[0]).toMatchObject({ facts: { session: { title: "Multiplayer with Adam", copiedFrom: ["claude-code:sams"] } } });
+  await wait(1500);
+  expect(t.other.state.connections).toEqual([]);
+});
+
+test("a session that turns out to be a copy of a colleague's only once it was reported leaves the other office", async () => {
+  const t = await twoOffices();
+  void inRunner(t.claudeDir, t.repo, { copied: async () => ({ server: t.ours.url, title: "Multiplayer with Adam" }) });
+  await until(() => t.full(t.ours).length > 0 && t.full(t.other).length > 0);
+  fs.appendFileSync(t.transcript, jsonl([{ type: "user", cwd: t.repo, timestamp: new Date().toISOString(), message: { role: "user", content: "go on" } }, { type: "assistant", cwd: t.repo, timestamp: new Date().toISOString(), forkedFrom: { sessionId: "sams", messageUuid: "m" }, message: { role: "assistant", content: [{ type: "text", text: "ADAMS WORDS" }] } }]));
+  await until(() => t.other.state.connections.every((c) => c.closed));
+  await until(() => JSON.stringify(t.full(t.ours)).includes("ADAMS WORDS"));
+  await wait(1000);
+  expect(t.other.state.connections).toHaveLength(1);
+  expect(JSON.stringify(t.other.state.connections)).not.toContain("ADAMS WORDS");
+});
+
+test("once a colleague joined its owner's session, only that office is sent what it says; the other goes on seeing it at work, and gets no word of it", async () => {
+  const t = await twoOffices();
+  let joined: string[] | null = null;
+  void inRunner(t.claudeDir, t.repo, { by: "hooks", emit: () => {}, wordsOnlyFor: () => joined });
+  await until(() => t.full(t.ours).length > 0 && t.full(t.other).length > 0);
+  // Before, both get its replies, as ever.
+  expect(JSON.stringify(t.full(t.other))).toContain('"text":"ok"');
+  joined = [t.ours.url];
+  // The title Claude Code writes for it from here on is made from what is said in it.
+  fs.appendFileSync(t.transcript, jsonl([{ type: "ai-title", aiTitle: "SAMS TITLE" }]));
+  const now = new Date().toISOString();
+  fs.mkdirSync(path.join(t.transcript.slice(0, -".jsonl".length), "subagents"), { recursive: true });
+  fs.writeFileSync(path.join(t.transcript.slice(0, -".jsonl".length), "subagents", "agent-a1.meta.json"), JSON.stringify({ agentType: "general", description: "SAMS TASK" }));
+  fs.writeFileSync(path.join(t.transcript.slice(0, -".jsonl".length), "subagents", "agent-a1.jsonl"), jsonl([{ type: "assistant", cwd: t.repo, timestamp: now, message: { role: "assistant", content: [{ type: "text", text: "SAMS REPORT" }] } }]));
+  fs.appendFileSync(t.transcript, jsonl([
+    { type: "user", cwd: t.repo, timestamp: now, message: { role: "user", content: "go on" } },
+    { type: "assistant", cwd: t.repo, timestamp: now, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "SAMS WORDS" }] } },
+    { type: "user", cwd: t.repo, timestamp: now, message: { role: "user", content: "ask me" } },
+    { type: "assistant", cwd: t.repo, timestamp: now, message: { role: "assistant", content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: { questions: [{ question: "SAMS QUESTION?", header: "Sam", options: [{ label: "Yes", description: "y" }, { label: "No", description: "n" }] }] } }] } },
+  ]));
+  const said = (o: typeof t.ours) => JSON.stringify(t.full(o));
+  await until(() => ["SAMS TITLE", "SAMS WORDS", "SAMS TASK", "SAMS QUESTION"].every((w) => said(t.ours).includes(w)));
+  // It sees the subagent, without what it was asked.
+  await until(() => said(t.other).includes("claude-code:a1"));
+  await wait(1000);
+  expect(said(t.other)).not.toContain("SAMS");
+  // Its branch stands in, as before it had a title.
+  const sessionOf = (o: typeof t.ours) => o.state.connections.at(-1)!.messages.flatMap((m) => { const { facts, upsert } = m as unknown as { facts?: { session?: object }; upsert?: { session?: object } }; return facts?.session ?? upsert?.session ?? []; }).at(-1) as { title: string | null; titleFrom: string; branch: string | null };
+  expect(sessionOf(t.other)).toMatchObject({ titleFrom: "branch", title: sessionOf(t.other).branch });
+});
+
+test("once a colleague joined, what is worked out from the session's words for an office's suggestions is worked out for theirs alone (isoplan-app#530)", async () => {
+  const t = await twoOffices((dir, now) => (fs.mkdirSync(path.join(dir, "src", "refunds"), { recursive: true }), [
+    { type: "user", cwd: dir, timestamp: now, message: { role: "user", content: "SAMS IDEA, look" } },
+    { type: "assistant", cwd: dir, timestamp: now, message: { role: "assistant", content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: path.join(dir, "src", "refunds", "a.ts") } }] } },
+    { type: "user", cwd: dir, timestamp: now, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "r1", content: "x".repeat(400) }] } },
+    { type: "assistant", cwd: dir, timestamp: now, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "SAMS WORDS" }] } },
+  ]));
+  const areas = new Map<string, SessionAreas>();
+  const started: string[] = [];
+  void inRunner(t.claudeDir, t.repo, { wordsOnlyFor: () => [t.ours.url], areas: (s) => void areas.set(s.server, s), startedByHand: (s) => void started.push(s.server) });
+  await until(() => areas.has(t.ours.url) && areas.has(t.other.url) && started.length > 0);
+  const said = async (server: string) => Promise.all(areas.get(server)!.areas.map((a) => areas.get(server)!.said(null, a.folder))).then((all) => all.flat().join());
+  expect(await said(t.ours.url)).toContain("SAMS WORDS");
+  expect(await said(t.other.url)).toBe("");
+  expect(new Set(started)).toEqual(new Set([t.ours.url]));
+});
+
+test("a session run from one office's floor, or joined by a colleague in one, can be made multiplayer there alone: any other office is told that, and never that it can take part (isoplan-app#530)", async () => {
+  const t = await twoOffices();
+  let runFrom: string | null = t.other.url;
+  let joined: string[] | null = null;
+  void inRunner(t.claudeDir, t.repo, { by: "hooks", emit: () => {}, runFrom: () => runFrom, wordsOnlyFor: () => joined, multiplayer: { took: () => {}, closed: () => {}, isOpen: () => false, passed: async () => {}, ended: () => {} } });
+  type Said = { facts?: { session?: object }; upsert?: { session?: object } };
+  const latest = (o: typeof t.ours) => o.state.connections.at(-1)!.messages.flatMap((m) => { const { facts, upsert } = m as unknown as Said; return facts?.session ?? upsert?.session ?? []; }).at(-1);
+  await until(() => t.full(t.ours).length > 0 && t.full(t.other).length > 0);
+  expect(latest(t.ours)).toMatchObject({ multiplayerElsewhere: "run-there" });
+  expect(latest(t.ours)).not.toHaveProperty("multiplayer");
+  expect(latest(t.other)).toMatchObject({ multiplayer: true });
+  expect(latest(t.other)).not.toHaveProperty("multiplayerElsewhere");
+  // Handed back to its person, it can be made multiplayer in either.
+  runFrom = null;
+  await until(() => (latest(t.ours) as { multiplayer?: true }).multiplayer === true);
+  expect(latest(t.ours)).not.toHaveProperty("multiplayerElsewhere");
+  // Once a colleague joined it in one, only in that one.
+  joined = [t.other.url];
+  await until(() => (latest(t.ours) as { multiplayerElsewhere?: string }).multiplayerElsewhere === "joined-there");
+  expect(latest(t.ours)).not.toHaveProperty("multiplayer");
+  expect(latest(t.other)).toMatchObject({ multiplayer: true });
+});
+
+test("a session in a live multiplayer session keeps its link though nothing was written for longer than the lights-off time, and leaves once it has ended; any other session leaves as ever", async () => {
+  const quietFor = (transcript: string, hours: number) => fs.utimesSync(transcript, new Date(), new Date(Date.now() - hours * 3600000));
+  const o = await office();
+  o.state.repos = ["github.com/team/app"];
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const repo = session(claudeDir, root);
+  const transcript = path.join(claudeDir, "projects", repo.replace(/[^a-zA-Z0-9]/g, "-"), "s1.jsonl");
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ server: o.url, streamSeconds: 0.2 }));
+  quietFor(transcript, 25);
+  let isLive = true;
+  let passes = 0;
+  void inRunner(claudeDir, repo, { by: "hooks", emit: () => {}, multiplayer: { took: () => {}, closed: () => {}, isOpen: () => isLive, passed: async () => void passes++, ended: () => {} } });
+  await until(() => o.state.connections[0]?.messages.some((m) => m.type === "full") ?? false);
+  await until(() => passes > 3);
+  expect(o.state.connections[0]!.closed).toBe(false);
+  isLive = false;
+  await until(() => o.state.connections[0]!.closed);
+  await wait(1000);
+  expect(o.state.connections).toHaveLength(1);
+});
+
+test("a colleague's session's own office is told nothing of it either, in a repo that office doesn't take", async () => {
+  const ours = await office();
+  ours.state.repos = ["github.com/team/other"];
+  const root = tempRoot();
+  const claudeDir = path.join(root, "claude");
+  const repo = session(claudeDir, root);
+  fs.writeFileSync(path.join(claudeDir, "isoplan", "config.json"), JSON.stringify({ server: ours.url }));
+  await inRunner(claudeDir, repo, { colleague: { server: ours.url, title: "Multiplayer with Adam" } });
+  expect(ours.state.connections).toEqual([]);
+});

@@ -20,6 +20,8 @@ export interface ReportedSessionOptions {
   heldOff(id: string): boolean;
   /** One of Isoplan's own sessions, an expert's or an employee's trunk, which isn't reported at all. */
   isIsoplans(id: string): boolean;
+  /** Whether the office may have what a Claude Code session says, once it is or was in a multiplayer session, and however long ago it was active (multiplayer/office-of-session.ts). */
+  mayAsk(id: string): "no" | "any time" | "while recent";
   /** Until when the session is askable for a handover made from it, or null for none (session-sharing.ts). */
   askableUntil(id: string, askableDays: number): number | null;
   config(): Promise<{ lightsOffHours: number; idleMinutes: number; handoverAskableDays: number }>;
@@ -30,12 +32,16 @@ export interface ReportedSessionOptions {
 
 /** Whether the session, with its lead as the answerer gave it, is one the runner reports to the office. */
 export async function isReportedSession(session: string, lead: Pick<Lead, "cwd" | "lastActive">, o: ReportedSessionOptions): Promise<boolean> {
-  const id = namedSession(session)?.id;
-  if (!id || o.heldOff(id) || o.isIsoplans(id)) return false;
+  const named = namedSession(session);
+  if (!named || o.heldOff(named.id) || o.isIsoplans(named.id)) return false;
+  const { source, id } = named;
+  // Only Claude Code's sessions take part in a multiplayer session: a damaged record of those says nothing about another agent's.
+  const mayAsk = source === "claude-code" ? o.mayAsk(id) : "while recent";
+  if (mayAsk === "no") return false;
   const config = await o.config();
   const now = (o.now ?? Date.now)();
   // Inside the askable window; and one that handed work over stays askable while its handover is open, and handoverAskableDays after it is taken (isoplan-app#466).
   const handedOver = o.askableUntil(id, config.handoverAskableDays);
-  if (now - lead.lastActive > askableMs(config) && !(handedOver !== null && now < handedOver)) return false;
+  if (mayAsk !== "any time" && now - lead.lastActive > askableMs(config) && !(handedOver !== null && now < handedOver)) return false;
   return o.isTaken(lead.cwd);
 }

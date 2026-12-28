@@ -237,10 +237,12 @@ export function createRunner({ answerer, ledger, settings, prompts, scan, send, 
           : fill(p.brief, { to: request.to.name || request.to.id, untracked: untrackedLine(brief.files) })
         : fill(p.question, { from: request.from.name || request.from.id, question: request.question });
       const free = await forks.take(s.maxForks);
-      if (dropping.has(id)) {
+      // Asked again, since it may have waited minutes: a colleague another office invited may have joined the session meanwhile (isoplan-app#530).
+      const why = dropping.has(id) ? "dropped before its fork ran" : (await isReported(session, lead)) ? null : "this machine doesn't report that session";
+      if (why) {
         free();
         await reservation.cancel().catch((err: unknown) => log(`couldn't record ${id} in the ledger: ${(err as Error).message}`));
-        return unavailable(id, "dropped before its fork ran");
+        return unavailable(id, why);
       }
       const answered = await answerer.ask(session, lead, { instructions: p.instructions, request: text, timeoutMs: (isBrief ? s.briefTimeoutSeconds : s.answerTimeoutSeconds) * 1000 }).finally(free);
       // No fork ran when it couldn't be set up: the answer and its tokens are given back. One that ran

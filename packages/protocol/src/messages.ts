@@ -32,6 +32,23 @@ import { IN_A_TRIAL_RUN } from "./flowchart-steps-ai-and-tool.js";
 import { MAX_REVIEW_WAITS_FOR_HOURS } from "./flowchart-steps-review-and-feedback.js";
 import { MAX_KEPT_FOR_DAYS, MAX_STORAGE_KEY_LENGTH } from "./flowchart-steps-storage.js";
 import { FlowchartValueSchema, FlowchartVariableSchema, whyAValueDoesNotFit } from "./flowchart-values.js";
+import {
+  MultiplayerAnswerMessageSchema,
+  MultiplayerBriefMessageSchema,
+  MultiplayerEndMessageSchema,
+  MultiplayerGiveOutcomeMessageSchema,
+  MultiplayerHeardMessageSchema,
+  MultiplayerInvitationAnswerMessageSchema,
+  MultiplayerInvitationsMessageSchema,
+  MultiplayerInviteMessageSchema,
+  MultiplayerPointMessageSchema,
+  MultiplayerPointShownMessageSchema,
+  MultiplayerSaidMessageSchema,
+  MultiplayerHeardTakenMessageSchema,
+  MultiplayerSendPointMessageSchema,
+  MultiplayerStartSchema,
+  MultiplayerStateMessageSchema,
+} from "./multiplayer-sessions.js";
 
 /**
  * The protocol version every message carries as `v`. Adding optional fields doesn't change it;
@@ -310,6 +327,10 @@ export const HelloMessageSchema = z
  * `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
  * config.json, or null while it takes the office's default. A runner that says it, either way, takes
  * the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
+ * `multiplayer` (isoplan-app#530): this runner can start a colleague's session in a multiplayer session
+ * (a drive `start` with `multiplayer`) and show its person's invitations to one
+ * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
+ * beside `drive`.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -330,6 +351,7 @@ export const RunnerHelloMessageSchema = z.object({
   employees: z.literal(true).optional(),
   employeeBuilder: z.literal(true).optional(),
   sessionSharing: z.boolean().nullable().optional(),
+  multiplayer: z.literal(true).optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -2487,6 +2509,15 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   EmployeeBuilderSessionStartedMessageSchema,
   EmployeeCreationSuggestionBuildEndedMessageSchema,
   EmployeeBuilderRequestMessageSchema,
+  MultiplayerInviteMessageSchema,
+  MultiplayerBriefMessageSchema,
+  MultiplayerSendPointMessageSchema,
+  MultiplayerGiveOutcomeMessageSchema,
+  MultiplayerPointShownMessageSchema,
+  MultiplayerSaidMessageSchema,
+  MultiplayerHeardTakenMessageSchema,
+  MultiplayerEndMessageSchema,
+  MultiplayerInvitationAnswerMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -2875,6 +2906,12 @@ export const DriveMessageSchema = z.discriminatedUnion("kind", [
   // the lead session `task.lead`, which the runner must have its own record of (`no-folder` without
   // one), in a room of its own. Its first instruction is the brief the runner writes for the task,
   // its attempt and the protocol's rules; `instruction` is left out.
+  // Or, with `multiplayer` beside `folder`, and `branch` and `mode` if named (isoplan-app#530, only to a
+  // runner whose hello says `multiplayer`): a colleague's session in a multiplayer session, under the
+  // bare uuid `multiplayer.session`. It is there to read the code, not to change it, and its model and effort are
+  // the runner's own settings. Its first instruction is the brief the runner writes for the role;
+  // `instruction` is left out. Its mode is `driven`, `terminal` or `orca`: it can't be started that way
+  // in the Claude app.
   z
     .object({
       ...drive,
@@ -2889,8 +2926,17 @@ export const DriveMessageSchema = z.discriminatedUnion("kind", [
       mode: z.enum(["terminal", "headless", "orca", "desktop", "driven"]).optional(),
       hidden: z.boolean().optional(),
       task: z.object({ id: TaskIdSchema, attempt: TaskIdSchema, spec: z.string().trim().min(1).max(MAX_TASK_SPEC_LENGTH), lead: DrivenSessionId, session: z.uuid() }).optional(),
+      multiplayer: MultiplayerStartSchema.optional(),
     })
     .superRefine((message, context) => {
+      if (message.multiplayer !== undefined) {
+        for (const key of ["room", "roomSessions", "hidden", "instruction", "task"] as const) {
+          if (message[key] !== undefined) context.addIssue({ code: "custom", path: [key], message: "a colleague's session opens in a folder, with the runner's brief" });
+        }
+        if (message.folder === undefined) context.addIssue({ code: "custom", path: ["folder"], message: "a colleague's session names the folder it opens in" });
+        if (message.mode === "desktop" || message.mode === "headless") context.addIssue({ code: "custom", path: ["mode"], message: "a colleague's session runs from the floor, in a terminal or in Orca" });
+        return;
+      }
       if (message.task !== undefined) {
         for (const key of ["room", "folder", "branch", "roomSessions", "mode", "hidden", "instruction"] as const) {
           if (message[key] !== undefined) context.addIssue({ code: "custom", path: [key], message: "a start for a task opens beside its lead's folder, with the runner's brief" });
@@ -3927,6 +3973,11 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   EmployeeStorageAnswerMessageSchema,
   EmployeeBuilderSessionStartMessageSchema,
   EmployeeBuilderAnswerMessageSchema,
+  MultiplayerStateMessageSchema,
+  MultiplayerPointMessageSchema,
+  MultiplayerHeardMessageSchema,
+  MultiplayerAnswerMessageSchema,
+  MultiplayerInvitationsMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;

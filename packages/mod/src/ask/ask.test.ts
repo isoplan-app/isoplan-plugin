@@ -53,6 +53,14 @@ test("ask: a room that answers while the agent waits gives the answer", async ()
   }
 });
 
+test("ask: a colleague's session in a multiplayer session is answered by the one it looks at, not one that handed work over (isoplan-app#530)", async () => {
+  const s = fakeServer((m) => (m.type === "ask-room" ? asked("asking") : null));
+  setTimeout(() => s.push(asked("answered", { answer: "main", owner: "Adam" })), 5);
+  const { text } = await askRoom(s.link, "Which branch?", { askPolls: 3, askPollSeconds: 5 }, { multiplayer: true });
+  expect(text).toMatch(/^Answer from the session of "Adam" whose work this session looks at in a multiplayer session\./);
+  expect(text).not.toContain("handed over");
+});
+
 test("ask: a session that may not ask is told why, and nothing else is sent", async () => {
   const s = fakeServer(() => ({ type: "error", v: PROTOCOL_VERSION, code: "ask-refused", message: "Only a handoff gives the right to ask a room." }));
   expect(await askRoom(s.link, "Which branch?", SETTINGS)).toEqual({ text: "The earlier session can't be asked: Only a handoff gives the right to ask a room.", failed: true });

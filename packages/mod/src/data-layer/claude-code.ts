@@ -41,12 +41,13 @@
 // account, never to the office.
 
 import { createHash } from "node:crypto";
-import { AreaPathSchema, type AgentFact, type AreaFact, type Facts, type Project, type QuestionFact, type WorkflowFact } from "@isoplan/protocol";
+import { AreaPathSchema, MAX_COPIED_FROM, type AgentFact, type AreaFact, type Facts, type Project, type QuestionFact, type WorkflowFact } from "@isoplan/protocol";
 import { leadId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { attributionCache, createAttribution, type Attribution } from "./attribution.js";
 import type { Config } from "./config.js";
 import { dirname, isAbsolute, join, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 import type { DirEntry } from "./io.js";
+import { hear, newConversation, type Conversation, type ConversationMemory } from "../multiplayer/conversation.js";
 import { iso } from "./iso-time.js";
 import { addFiles, doingAt, type Touch } from "./placed-files.js";
 import { cutReport } from "./reports.js";
@@ -126,6 +127,8 @@ export interface ReadInput {
    * yet, when it is asked again on a later pass. Without it no message counts as a correction.
    */
   corrected?: (key: string, text: string, reply: string | null) => boolean | null;
+  /** The session is open though it may have been quiet for long, so it has facts however long ago its transcript was written: one in a live multiplayer session waits for the other person (isoplan-app#530). */
+  isOpen?: boolean;
 }
 
 export interface SourceRead {
@@ -137,6 +140,8 @@ export interface SourceRead {
   unstarted?: boolean;
   /** Transcripts that couldn't be read, counted, with the first error. */
   errors: { count: number; first: string | null };
+  /** The bare ids of the sessions it began as a copy of, the latest last (`copiedFrom` in its facts); absent when it is none. */
+  copiedFrom?: string[];
   /** The session's folder is a workspace above several repos, so its own project is a local path. */
   workspace?: boolean;
   /** The project of each subagent whose worktree is another repo's, by agent id: its checkout goes only where that repo may (forOffice). */
@@ -153,7 +158,16 @@ export interface SourceRead {
   readings?: FileReading[];
   /** Its person's messages up to and including its first prompt, when its transcript was read from its start; null when it wasn't. Never sent: the runner's employee creation suggestions count them (isoplan-app#341). */
   firstMessages?: { at: number; messages: FirstMessage[] } | null;
+  /**
+   * What its person and its agent said to each other, with whether a turn is open and whether the agent
+   * still works in it (one gone quiet for `stalledMinutes` doesn't). Never sent as it is: only that of a
+   * multiplayer session's owner is passed on, as multiplayer/relay.ts does it (isoplan-app#530).
+   */
+  conversation?: SessionConversation;
 }
+
+/** A session's conversation as one pass read it. */
+export type SessionConversation = Conversation & { turnOpen: boolean; working: boolean };
 
 /**
  * A file the session's agents read with Read, `file` relative to its repo's root, `project` as for
@@ -188,7 +202,7 @@ export function createClaudeCode(io: SourceIo) {
   const areaStates = new Map<string, AreaSource>();
   let used = new Set<string>(); // the cache keys this pass has used
 
-  async function read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null, corrected }: ReadInput): Promise<SourceRead> {
+  async function read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null, corrected, isOpen = false }: ReadInput): Promise<SourceRead> {
     used = new Set();
     runs.begin();
     const errors = { count: 0, first: null as string | null };
@@ -198,18 +212,18 @@ export function createClaudeCode(io: SourceIo) {
     };
     const none = (status: string | null = null): SourceRead => ({ facts: null, status, errors });
 
-    const c = await candidate(sessionId, cwd, now, config);
+    const c = await candidate(sessionId, cwd, now, config, isOpen);
     if (c === "unstarted") return { ...none(), unstarted: true };
     if (!c) return none();
     let main: TranscriptState;
     try {
-      main = await readTranscript(c.path, c.size, config.tailBytes);
+      main = await readTranscript(c.path, c.size, config.tailBytes, true);
     } catch (err) {
       fail(err);
       return none(`could not read the session transcript: ${errors.first}`);
     }
     try {
-      if (leftOut(main, c, config)) return none();
+      if (leftOut(main, c, config, isOpen)) return none();
       if (!main.cwd) {
         // Lines that don't parse, or message lines that parse but never name a folder: the format
         // has moved on. A session that has written only bookkeeping lines (ai-title, mode…) is not
@@ -236,7 +250,11 @@ export function createClaudeCode(io: SourceIo) {
       });
       const checkouts: Record<string, string> = {};
       const { facts, answered, said, readings } = await sessionFacts(c, main, where, workspace, now, config, resolve, place, fail, checkouts, corrected);
-      return { facts, status: null, errors, workspace, checkouts, answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
+      const copiedFrom = [...main.copiedFrom].filter((id) => id !== sessionId).slice(-MAX_COPIED_FROM);
+      if (copiedFrom.length) facts.session.copiedFrom = copiedFrom.map((id) => idOf(SOURCE, id));
+      const heard = main.conversation;
+      const conversation = heard ? { said: [...heard.said], missingUntil: heard.missingUntil, turnOpen: main.turnOpen, working: main.turnOpen && now - c.ownMtime <= config.stalledMinutes * 60000 } : undefined;
+      return { facts, status: null, errors, workspace, checkouts, conversation, ...(copiedFrom.length && { copiedFrom }), answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
     } finally {
       for (const cache of [transcripts, metas]) {
         for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
@@ -288,11 +306,11 @@ export function createClaudeCode(io: SourceIo) {
 
   // The session's transcript and its subagents', with the session's lights: on while its newest
   // write (its own, or any subagent's) is inside the idle window, off inside `lightsOffHours`,
-  // and none past that. A subagent is kept while it is inside the idle window or the touched-file
+  // and none past that, unless it `isOpen`. A subagent is kept while it is inside the idle window or the touched-file
   // window, whichever is wider, so its edits still count towards a possible conflict. With the
   // lights off that window ends at the session's last activity, not now: the room keeps whoever
   // was there when it went quiet.
-  async function candidate(sessionId: string, cwd: string, now: number, config: Config): Promise<Candidate | "unstarted" | null> {
+  async function candidate(sessionId: string, cwd: string, now: number, config: Config, isOpen: boolean): Promise<Candidate | "unstarted" | null> {
     const path = await locate(sessionId, cwd, now);
     const st = path && (await io.stat(path));
     if (!path || !st) return "unstarted";
@@ -314,7 +332,7 @@ export function createClaudeCode(io: SourceIo) {
       workflows = await listWorkflows(io, path.slice(0, -".jsonl".length), now, keepMs);
     }
     const lastActive = Math.max(st.mtimeMs, ...all.map((a) => a.mtimeMs), ...workflows.map((w) => w.lastActive));
-    if (now - lastActive > keepMs) return null;
+    if (now - lastActive > keepMs && !isOpen) return null;
     const lit = now - lastActive <= idleMs;
     const from = lit ? now : lastActive;
     const agents = all.filter((a) => from - a.mtimeMs <= agentWindowMs);
@@ -585,16 +603,17 @@ export function createClaudeCode(io: SourceIo) {
   }
 
   // Parse a transcript incrementally. On first sight only the last `tailBytes` are read in full (a
-  // busy session's file runs to megabytes); the part before them is read only for its usage, so
-  // the token totals cover the whole session. After that, only what was appended since is read. A
-  // file that shrank was rewritten, so it starts again.
-  async function readTranscript(path: string, size: number, tailBytes: number): Promise<TranscriptState> {
+  // busy session's file runs to megabytes); the part before them is read only for its usage and what
+  // it was copied from, so the token totals and the copy's origin cover the whole session. After that, only what was appended since is read. A
+  // file that shrank was rewritten, so it starts again. Only a session's `main` transcript keeps its conversation.
+  async function readTranscript(path: string, size: number, tailBytes: number, main = false): Promise<TranscriptState> {
     used.add(path);
     let st = transcripts.get(path);
     if (!st || size < st.offset) {
       st = newTranscriptState();
       st.offset = Math.max(0, size - tailBytes);
       st.fromStart = st.offset === 0;
+      if (main) st.conversation = newConversation(st.fromStart);
       if (st.offset > 0) st.head = await sumUsage(path, st, tailBytes);
       transcripts.set(path, st);
     }
@@ -742,6 +761,8 @@ interface TranscriptState {
   asks: Map<string, { at: number; input: unknown }>; // id of each AskUserQuestion tool_use since the last prompt → its time and input
   workflows: Map<string, WorkflowLaunch & { at: number }>; // run id of each workflow this file launched → its launch
   todos: number | null; // the items of its newest todo list (TodoWrite) not completed, null before it wrote one (isoplan-app#253)
+  copiedFrom: Set<string>; // the bare ids of other sessions whose lines it holds (foldCopied)
+  conversation: ConversationMemory | null; // what its person and its agent said, of a main transcript only (multiplayer/conversation.ts)
   area: AreaState; // what its calls did in each folder, its turns' corrections and the prompts to check (areasOf)
 }
 
@@ -880,6 +901,8 @@ function newTranscriptState(): TranscriptState {
     asks: new Map(),
     workflows: new Map(),
     todos: null,
+    copiedFrom: new Set(),
+    conversation: null,
     area: { tallies: new Map(), calls: new Map(), readings: new Map(), edited: new Set(), searched: new Set(), names: new Map(), turn: newTurn(null, 0), turns: [], rejected: false, asks: [] },
   };
 }
@@ -911,6 +934,8 @@ function foldLine(st: TranscriptState, line: string, home: string | null, isDir?
     if (!Number.isFinite(st.firstAt)) st.firstAt = at;
     if (MESSAGE_TYPES.has(ev.type)) st.lastMessageAt = at;
   }
+  if (st.conversation) hear(st.conversation, ev);
+  foldCopied(st, ev);
   // Bookkeeping lines (ai-title, queue-operation, mode…) carry no cwd; keep the newest that does.
   if (typeof ev.cwd === "string" && ev.cwd) st.cwd = ev.cwd;
   if (typeof ev.gitBranch === "string" && ev.gitBranch) st.branch = ev.gitBranch;
@@ -1046,7 +1071,7 @@ function readUsage(st: TranscriptState, message: Line, at: number): void {
 // A line from before the tail, read for its usage alone: a line that doesn't name usage isn't parsed.
 // A compaction there is read too, so a long session compacted early still counts as compacted.
 function foldUsage(st: TranscriptState, line: string): void {
-  if (!line.includes('"usage"') && !line.includes("compact")) return;
+  if (!line.includes('"usage"') && !line.includes("compact") && !line.includes('"forkedFrom"')) return;
   let ev: Line;
   try {
     ev = JSON.parse(line);
@@ -1054,8 +1079,23 @@ function foldUsage(st: TranscriptState, line: string): void {
     return;
   }
   if (isCompaction(ev)) st.compacted = true;
+  if (ev && typeof ev === "object") foldCopied(st, ev);
   if (ev && ev.type === "assistant" && ev.message && typeof ev.message === "object") readUsage(st, ev.message, Date.parse(ev.timestamp));
 }
+
+// Claude Code copies a session's lines into a new one's transcript, under the new session's id. After
+// `--resume <id> --fork-session` each copied reply names the session it was written in, as
+// `requestSessionId`; after /branch every copied line does, as `forkedFrom.sessionId` (2.1.358). A reply
+// carries its usage too, so foldUsage sees each. The latest named goes last.
+function foldCopied(st: TranscriptState, ev: Line): void {
+  for (const id of copiedFromIn(ev)) {
+    st.copiedFrom.delete(id);
+    st.copiedFrom.add(id);
+  }
+}
+/** The sessions, by bare id, that a line of a transcript says it was written in: another than the transcript's own is one it was copied from. */
+export const copiedFromIn = (ev: { requestSessionId?: unknown; forkedFrom?: { sessionId?: unknown } }): string[] => [ev.requestSessionId, ev.forkedFrom?.sessionId].filter((id): id is string => typeof id === "string" && SESSION_ID.test(id));
+const SESSION_ID = /^[\w-]{1,100}$/;
 
 // Claude Code marks a compaction with a compact_boundary system line, then the summary as a user line.
 const isCompaction = (ev: Line): boolean => !!ev && typeof ev === "object" && ((ev.type === "system" && ev.subtype === "compact_boundary") || ev.isCompactSummary === true);
@@ -1127,8 +1167,8 @@ function promptText(content: unknown): string {
 // opens with one of `helperPrompts` (case aside), and no tool calls or subagents; it goes back in
 // once it takes a second prompt or calls a tool. And a session gone lights-off that never got a
 // real reply (one with usage): a terminal opened and closed, or a lone slash command.
-function leftOut(st: TranscriptState, c: Candidate, config: Config): boolean {
-  if (c.lights === "off" && !st.usage) return true;
+function leftOut(st: TranscriptState, c: Candidate, config: Config, isOpen: boolean): boolean {
+  if (c.lights === "off" && !st.usage && !isOpen) return true;
   if (!st.fromStart || st.prompts !== 1 || st.tools || c.subagents) return false;
   const opening = st.firstPrompt!.trimStart().toLowerCase();
   return config.helperPrompts.some((p) => typeof p === "string" && p && opening.startsWith(p.toLowerCase()));

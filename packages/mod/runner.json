@@ -78,6 +78,13 @@
     "outputAttempts": 3
   },
   "clonesFolder": "",
+  "multiplayer": {
+    "model": "sonnet",
+    "effort": "medium",
+    "watchWhileAway": true,
+    "watchChecksPerHour": 20,
+    "watchTimeoutSeconds": 120
+  },
   "expertCreationSuggestions": {
     "enabled": false,
     "readAgain": 3,

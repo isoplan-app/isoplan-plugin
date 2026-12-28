@@ -129,6 +129,8 @@ export interface SourceOptions {
   projectOf?: (where: Where) => Project;
   /** The person's home folder; by default none. */
   home?: string;
+  /** The session is open, however long it has been quiet. */
+  isOpen?: boolean;
   /** The local model's word on whether a message corrected the agent; by default none is asked. */
   corrected?: ReadInput["corrected"];
 }
@@ -145,7 +147,7 @@ export function sourceIn(home: string, opts: SourceOptions = {}) {
   return (sessionId: string, cwd = path.join(home, "elsewhere")): Promise<SourceRead> => {
     const now = (opts.now ?? (() => NOW))();
     const config = { ...defaults, ...opts.config };
-    return source.read({ sessionId, cwd, now, config, resolve: (dir) => git.resolve(dir, { now, maxAgeMs: config.gitCacheSeconds * 1000 }), projectOf: opts.projectOf ?? ((where) => projectOf(null, where, where.toplevel, "test-machine")), ...(opts.corrected && { corrected: opts.corrected }) });
+    return source.read({ sessionId, cwd, now, config, resolve: (dir) => git.resolve(dir, { now, maxAgeMs: config.gitCacheSeconds * 1000 }), projectOf: opts.projectOf ?? ((where) => projectOf(null, where, where.toplevel, "test-machine")), ...(opts.corrected && { corrected: opts.corrected }), ...(opts.isOpen && { isOpen: true }) });
   };
 }
 

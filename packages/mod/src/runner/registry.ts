@@ -18,7 +18,7 @@
 //         "started": "<ISO time>",     when Isoplan first started a process for it
 //         "lastActivity": "<ISO time>",
 //         "state": "working" | "idle" | "closed",
-//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "builder"? }   driven only
+//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "builder"?, "multiplayer"?, "multiplayerLive"? }   driven only
 //       }
 //     ]
 //   }
@@ -93,6 +93,10 @@ export interface DrivenFields {
   task?: string;
   /** An employee builder's session (isoplan-app#456): the employee it builds, and the model it runs on. */
   builder?: { employee: string; model: string };
+  /** A colleague's session in a multiplayer session (isoplan-app#530): what it runs on each time it opens, without the tools that edit files. Not under the per-project cap. */
+  multiplayer?: { model?: string; effort?: string };
+  /** Its process runs while the session is in a live multiplayer session, a colleague's or the owner's (isoplan-app#530): it isn't closed for being idle, and a runner that starts again opens it again. */
+  multiplayerLive?: true;
 }
 
 export interface ProcessRecord {
@@ -208,6 +212,9 @@ export async function drivenName(file: string, session: string): Promise<string 
   const d = records?.find((r) => r.kind === "driven" && r.session === session)?.driven;
   return d?.named === true && typeof d.name === "string" && d.name ? d.name : null;
 }
+
+/** The records an earlier run left in the registry at `file`, before this one has taken them up; none when it can't be read. */
+export const recordsLeftIn = async (file: string): Promise<ProcessRecord[]> => parseRegistry(await fsp.readFile(file, "utf8").catch(() => "")) ?? [];
 
 export function createRegistry({ file, log, pid = process.pid, isAlive = alive, info = (p) => processInfo(p), kill = (p) => killPid(p), now = Date.now }: RegistryOptions): Registry {
   const records = new Map<string, ProcessRecord>();

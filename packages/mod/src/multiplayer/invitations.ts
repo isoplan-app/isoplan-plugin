@@ -1,0 +1,53 @@
+// The invitations to a multiplayer session waiting for this computer's person (isoplan-app#530), as each
+// office last told the runner: the whole list each time. They go to every session's hooks module that
+// can take part in one, for the band above its prompt, and to each that connects later. The person's
+// answer goes back on the runner's own link to the office the invitation came from, and only to an
+// office that sent this connection its invitations: an older one would close it.
+
+import { PROTOCOL_VERSION, type MultiplayerInvitationAnswerMessage, type MultiplayerInvitationsMessage, type MultiplayerPlace } from "@isoplan/protocol";
+import type { Told } from "../pipe/pipe.js";
+import { answeredInvitationText, INVITATION_GONE, INVITATION_UNREACHABLE } from "./answer-text.js";
+import type { MultiplayerInvitationsLine } from "./lines.js";
+
+type Hooks = { session: string; multiplayer: boolean; send(line: MultiplayerInvitationsLine): void };
+
+export interface Invitations {
+  /** An office's invitations. */
+  take(server: string, message: MultiplayerInvitationsMessage): void;
+  /** The runner's link to the office closed: nothing is answered through it until it sends its invitations again. */
+  unlinked(server: string): void;
+  /** A hooks module connected for the session (its bare id). */
+  rehooked(session: string): void;
+  /** Answers one for this person: what the band says. */
+  answer(server: string, a: { multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace }): Told;
+}
+
+export function createInvitations(o: { hooked(): Hooks[]; send(server: string, message: MultiplayerInvitationAnswerMessage): boolean }): Invitations {
+  const waiting = new Map<string, MultiplayerInvitationsMessage["waiting"]>();
+  const linked = new Set<string>();
+  const line = (server: string): MultiplayerInvitationsLine => ({
+    type: "multiplayer-invitations",
+    server,
+    waiting: waiting.get(server)!.map((w) => ({ ...w, repo: w.project.split("/").pop() || w.project })),
+  });
+  return {
+    take(server, message) {
+      waiting.set(server, message.waiting);
+      linked.add(server);
+      for (const hooks of o.hooked()) if (hooks.multiplayer) hooks.send(line(server));
+    },
+    unlinked: (server) => void linked.delete(server),
+    rehooked(session) {
+      const hooks = o.hooked().find((h) => h.session === session);
+      if (hooks?.multiplayer) for (const server of waiting.keys()) hooks.send(line(server));
+    },
+    answer(server, { multiplayer, answer, place }) {
+      // Without its list as it is now, whether the invitation is still there can't be said.
+      if (!linked.has(server)) return { text: INVITATION_UNREACHABLE, failed: true };
+      const invitation = waiting.get(server)?.find((w) => w.id === multiplayer);
+      if (!invitation) return { text: INVITATION_GONE, failed: true };
+      const sent = o.send(server, { type: "multiplayer-invitation-answer", v: PROTOCOL_VERSION, multiplayer, answer, ...(place && { place }) });
+      return sent ? { text: answeredInvitationText(invitation.from, answer, place) } : { text: INVITATION_UNREACHABLE, failed: true };
+    },
+  };
+}

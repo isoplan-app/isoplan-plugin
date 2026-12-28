@@ -34,6 +34,14 @@
 // whom it may ask (`asksExperts`, protocol 0.13.0) says `asksExperts`, so the server sends it the
 // experts it may ask (`expert-rights`).
 //
+// For a hooks module that can take part in a multiplayer session (isoplan-app#530) the session fact says
+// `multiplayer`, and what an office's link brings of them goes to the session's part in them
+// (src/multiplayer/in-sessions.ts), with each pass's conversation: that part decides what of it goes.
+// While it is in a live one the session is reported however long it has been quiet, since that link is
+// how each side hears from the other. Once it was, as its owner's, only the office of that multiplayer
+// session is sent what it says (`wordsOnlyFor`). A session that Claude Code copied from another names
+// it, and is looked up before anything of it is sent (`copied`): a copy of a colleague's is one.
+//
 // Each pass's areas (protocol 0.15.0), the folders its agents read and searched, go to the runner as
 // each office that takes the repo may be told of them (`areas`), with what the session said in each,
 // which stays on the machine: the runner suggests an expert from them (src/runner/expert-creation-suggestions.ts). Whether
@@ -99,6 +107,7 @@ import { readWakeRecord } from "../wake/wake.js";
 import { approvedPath, cachedRepos, createApproved, createSessionGate, type Approved, type Dormancy, type SessionGate } from "./approved.js";
 import { forOffice } from "./attribution.js";
 import { candidatesOf, inRepos } from "./home.js";
+import { withoutWords, wordsStayFrom } from "../multiplayer/without-words.js";
 import { createClaudeCode, type FileReading, type FirstMessage, type ReadInput, type SourceRead } from "./claude-code.js";
 import { createEmployeeBuilderSessionGate } from "./employee-builder-session-gate.js";
 import { loadConfig, officesOf, type Config, type Office } from "./config.js";
@@ -107,7 +116,8 @@ import { createGit, normalize, pathKey, type Where } from "./git.js";
 import { createRootCommits } from "./root-commit.js";
 import { accountOf, claudePaths, projectOf } from "./identity.js";
 import { nodeIo } from "./io.js";
-import { createLink, type Link, type ServerAsk } from "./link.js";
+import { createLink, type Link, type ServerAsk, type ServerMultiplayerMessage } from "./link.js";
+import type { SendMultiplayer, SessionMultiplayer } from "../multiplayer/in-sessions.js";
 import { lateTake, prepareQuestions, relayOwnerAnswer } from "./owner-answers.js";
 import { relayOwnerMessage } from "./owner-messages.js";
 import { createPairing, pairingLockPath, pairingPath, pairingWriteLockPath, type Pairing } from "./pairing.js";
@@ -207,6 +217,12 @@ export function hookedEnv(env: Record<string, string> = {}): Record<string, stri
 export const outdatedCopy = async (claudeDir: string, env: Record<string, string | undefined>, self: string, project: string) =>
   (await newestDataLayer(pluginsDir(claudeDir, env), self, project).catch(() => self)) !== self;
 
+/** What a colleague's session is reported by: the office it was started from, and its fixed title. */
+export interface Colleague {
+  server: string;
+  title: string;
+}
+
 export interface ReportSessionOptions {
   sessionId: string;
   /** The session's folder. */
@@ -233,10 +249,20 @@ export interface ReportSessionOptions {
   endsTurns?: boolean;
   /** With a hooks module: it gives its agent ask_expert once the server says whom it may ask. */
   asksExperts?: boolean;
+  /** With a hooks module that can take part in a multiplayer session (isoplan-app#530): the session's part in them, which the offices' messages about them go to and each pass's conversation. */
+  multiplayer?: SessionMultiplayer;
   /** Whether Claude Code lists the plugin as uninstalled or disabled for the session; by default, for the hooks module's copy (or this one's). */
   isOff?: () => Promise<boolean>;
   /** For a session of a coding agent other than Claude Code, connected through its Isoplan MCP server (hook-fed-source.ts). `isOff` is then the caller's to say, as the default asks Claude Code. */
   source?: HookFedSource;
+  /** A colleague's session in a multiplayer session (isoplan-app#530): reported to the office it was started from alone, under a title that never changes (multiplayer/colleague-sessions.ts). */
+  colleague?: Colleague;
+  /** The session began as a copy of the sessions `from`, by their bare ids: whether that makes it a colleague's too, recorded as one. Asked before anything of the session is sent; nothing is while it rejects. */
+  copied?: (from: readonly string[]) => Promise<Colleague | null>;
+  /** The offices whose colleague joined the session as its owner's, or null: what it says goes to no other one, and to none when that can't be told now (multiplayer/office-of-session.ts). */
+  wordsOnlyFor?: () => readonly string[] | null;
+  /** The office whose floor the session is run from (runner/session.ts), or null: it can be made multiplayer in no other one. */
+  runFrom?: () => string | null;
   /** Without a hooks module: the offices that didn't want the session, each until when, from an earlier run. */
   notWanted?: Record<string, number>;
   /** The runner's own pairing and list of repos for an office, shared by every session it reports; `config` is config.json as this session read it, for an office the runner has none for yet. */
@@ -527,19 +553,42 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   // marked, the workflows' names, phases and labels and every subagent's task checked (workflows.ts),
   // and the session's title checked, whatever wrote it (titles.ts).
   const outgoing = (run: OfficeRun, facts: Facts, patterns: Pattern[] | null) =>
-    prepareTitle(prepareWorkflows(prepareQuestions(run.hold.apply(facts, patterns), patterns, marks, patternLog, answersLate), patterns, patternLog), patterns, patternLog);
+    prepareTitle(prepareWorkflows(prepareQuestions(run.hold.apply(forRun(run, facts), patterns), patterns, marks, patternLog, answersLate), patterns, patternLog), patterns, patternLog);
+  // Whether what the session says stays from this office: the colleague who joined it is another one's.
+  const staysFrom = (run: OfficeRun) => wordsStayFrom(o.wordsOnlyFor?.() ?? null, run.office.server);
+  // One office alone can make the session multiplayer: the one whose colleague joined it, whose words it holds, or
+  // the one whose floor it is run from, which gets its replies and output. Any other sends it nothing of the kind without `multiplayer`.
+  const onlyElsewhere = ({ office: { server } }: OfficeRun) => {
+    const joined = o.wordsOnlyFor?.() ?? null;
+    if (joined?.length && !joined.includes(server)) return "joined-there" as const;
+    const by = o.runFrom?.() ?? null;
+    return by !== null && by !== server ? ("run-there" as const) : null;
+  };
+  const forRun = (run: OfficeRun, facts: Facts): Facts => {
+    const said = staysFrom(run) ? withoutWords(facts) : facts;
+    const why = onlyElsewhere(run);
+    if (!why || !said.session.multiplayer) return said;
+    const { multiplayer: _, ...session } = said.session;
+    return { ...said, session: { ...session, multiplayerElsewhere: why } };
+  };
   // The project of each subagent working in a worktree of another repo, from the latest read.
   let checkouts: Record<string, string> = {};
   // Whether a question got an answer, from the latest read, so one that closed says how.
   let answered = (_id: string) => false;
   let contextWindow: number | null = null; // the session's context window, once the hooks module wrote it
 
+  // Whose session it is as a colleague's: known as it opened, or once it is seen to be a copy of one.
+  let colleague = o.colleague;
+
   // Another agent's session says the account this machine is paired as, whatever name its repo gives git:
   // for a person without Claude Code that name is all there is to go by, and the two must be one person.
   const account = o.source ? machineAccount : await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, cwd);
-  const openLink = (run: OfficeRun, home: Project, mayConnect: () => Promise<boolean>): Link => (
-    (run.home = home),
-    createLink({
+  const openLink = (run: OfficeRun, home: Project, mayConnect: () => Promise<boolean>): Link => {
+    run.home = home;
+    const { server, label } = run.office;
+    const multiplayer = hooked ? o.multiplayer : undefined;
+    const sendMultiplayer: SendMultiplayer = (message) => link.sendLive(message);
+    const link = createLink({
       url: run.office.server,
       emit: run.emit,
       pairing: run.pairing,
@@ -554,6 +603,11 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       // the link applies this at every send, on every connection.
       filter: (f, welcome) => forOffice(candidates?.workspace ? inRepos(f) : f, welcome, os.homedir(), checkouts),
       onError: c.fail,
+      ...(multiplayer && {
+        // The invitations are the runner's own link's alone.
+        onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && multiplayer.took({ server, label }, message, sendMultiplayer)),
+        onClose: c.guard(() => multiplayer.closed(server, sendMultiplayer)),
+      }),
       answered: c.guard((id: string) => answered(id), false),
       // The owner released a withheld report on this office's floor: it goes to this office alone, now, not on the next pass.
       // The owner answered a question, or sent the session a message, from the floor: it goes to the
@@ -602,7 +656,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         project: home,
         ...(builder && { employee: builder.employee }),
       },
-    }));
+    });
+    return link;
+  };
   // Each office's link, opened by its gate only while that office takes the session's home
   // (approved.ts), which it asks again before every reconnect, so a hello never goes on a list that
   // changed or aged out.
@@ -655,7 +711,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         });
       }
       const open = (home: Project, mayConnect: () => Promise<boolean>) => openLink(run, home, o.source ? () => run.gate.mayConnect() : mayConnect);
-      run.gate = builder ? createEmployeeBuilderSessionGate({ ours: server === builder.server, open }) : createSessionGate({ approved: run.approved, open });
+      // Another office than the one a colleague's session was started from is told nothing of it, as for a repo it doesn't take.
+      const elsewhere = colleague !== undefined && colleague.server !== server;
+      run.gate = builder || elsewhere ? createEmployeeBuilderSessionGate({ ours: !elsewhere && server === builder?.server, open }) : createSessionGate({ approved: run.approved, open });
       if (o.source) run.gate = createSourceSessionGate(run.gate, { takes: () => o.source!.officeTakes(server), isAway: () => o.source!.isOfficeAway(server), connected: () => run.connected });
       return run;
     }));
@@ -670,12 +728,28 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   // Whether an office's list now takes the session's home, checked at once with the others'; a check
   // still under way is left running, not started again. What it says is kept, and taken only at a
   // pass's gating (apply), so a check that ends late never changes an office in the middle of a pass.
-  const check = (run: OfficeRun, projects: readonly Project[], workspace: boolean) =>
-    (run.homing ??= run.gate
+  const check = (run: OfficeRun, projects: readonly Project[], workspace: boolean) => {
+    const { gate } = run;
+    return (run.homing ??= gate
       .home(projects)
-      .then((gated) => void (run.result = { dormancy: gated.dormancy, projects, workspace }))
+      // A check from before the office was closed off (closeToOthers) says nothing any more.
+      .then((gated) => void (run.gate === gate && (run.result = { dormancy: gated.dormancy, projects, workspace })))
       .catch(async (err: unknown) => emit({ type: "log", text: `couldn't check which repos ${run.office.server} takes: ${await c.message(err)}` }))
       .finally(() => (run.homing = null)));
+  };
+  // The session turned out to be a colleague's: any other office than its own is told nothing of it from here on.
+  const closeToOthers = (own: string) => {
+    for (const run of runs) {
+      const { server, label } = run.office;
+      if (server === own) continue;
+      run.gate.drop();
+      run.gate = createEmployeeBuilderSessionGate({ ours: false, open: (home, mayConnect) => openLink(run, home, mayConnect) });
+      run.result = null;
+      if (run.known && !run.dormant) run.emit({ type: "status", server, label, state: "not-approved" });
+      run.dormant = "not-approved";
+      run.known = true;
+    }
+  };
   const apply = (run: OfficeRun) => {
     if (!run.result) return;
     const { dormancy, projects, workspace } = run.result;
@@ -766,7 +840,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     for (const run of runs) apply(run);
     gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
-    const taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
+    let taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
     pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away");
     dormant = taking.length ? null : pending ? "no-list" : (runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved");
     if (!taking.length) {
@@ -786,7 +860,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }
 
     const rootCommit = (where: Where) => roots.of(where, now, gitOpts.maxAgeMs);
-    const read: SourceRead = await source.read({ sessionId, cwd, now, config, resolve, projectOf: projectOfRepo, rootCommit, ...(o.corrected && { corrected: c.guard(o.corrected, null) }) }).catch((err: unknown) => ({
+    const read: SourceRead = await source.read({ sessionId, cwd, now, config, resolve, projectOf: projectOfRepo, rootCommit, isOpen: hooked && !!o.multiplayer?.isOpen(runs.filter((r) => !r.dormant).map((r) => r.office.server)), ...(o.corrected && { corrected: c.guard(o.corrected, null) }) }).catch((err: unknown) => ({
       facts: null,
       status: String((err as Error)?.message ?? err),
       errors: { count: 0, first: null },
@@ -821,6 +895,21 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       }
       continue;
     }
+    if (read.copiedFrom && o.copied && !colleague) {
+      try {
+        colleague = (await o.copied(read.copiedFrom)) ?? undefined;
+      } catch (err) {
+        const text = `this session is a copy of a colleague's in a multiplayer session, and that couldn't be written down, so nothing of it is sent: ${await c.message(err)}`;
+        if (text !== reported) emit({ type: "log", text });
+        reported = text;
+        continue;
+      }
+      if (colleague) {
+        emit({ type: "log", text: "this session is a copy of a colleague's in a multiplayer session, so it is reported as one" });
+        closeToOthers(colleague.server);
+        taking = taking.filter((r) => !r.dormant);
+      }
+    }
     factsSession = read.facts.session.id;
     // Read before the title call, which leaves out what they match.
     const patterns = await loadPatterns(modPatterns, ownerPatterns, patternLog).catch((err: unknown) => {
@@ -835,7 +924,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       if (text && title) title = { key: reply.key, title: text, at: title.at };
     }
     // A session driven from the floor has the name its runner wrote from its first instruction (runner/naming.ts), which replaces the branch stand-in too.
-    const named: string | null = !o.source && read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
+    // A colleague's session keeps its own title, whatever Claude Code calls it.
+    const named: string | null = colleague ? colleague.title : !o.source && read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
     const ask: ReturnType<typeof nextTitle> = named || o.source ? null : nextTitle(read.facts, title, now, patterns);
     if (ask && (await fs.mkdir(titlesDir, { recursive: true }).then(() => true, () => false))) {
       title = { key: title?.key ?? null, title: title?.title ?? null, at: now };
@@ -847,7 +937,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     const given: string | null | undefined = named ?? (read.facts.session.titleFrom === "branch" ? title?.title : null);
     const titled = given ? { ...read.facts, session: { ...read.facts.session, title: given } } : read.facts;
     const sized: Facts = contextWindow ? { ...titled, session: { ...titled.session, contextWindow } } : titled;
-    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }) } } : sized;
+    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }), ...(o.multiplayer && { multiplayer: true as const }) } } : sized;
     if (facts.session.title) o.titled?.(facts.session.title);
 
     checkouts = read.checkouts ?? {};
@@ -863,6 +953,10 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         emit({ type: "log", text: `couldn't send this session's facts to ${run.office.server}: ${await c.message(err)}` });
       }
     }
+    // What was said goes to a multiplayer session's other person, and what they were passed is looked over (multiplayer/in-sessions.ts).
+    if (hooked && o.multiplayer && read.conversation) {
+      await o.multiplayer.passed(read.conversation, patterns).catch(async (err: unknown) => emit({ type: "log", text: `couldn't pass this session's conversation on: ${await c.message(err)}` }));
+    }
     // The areas each office may be told of, for the runner's expert creation suggestions: in a workspace only its
     // repos', and another repo's only once this connection's welcome names it; its files' readings the same way.
     if (o.areas && !builder && (facts.areas?.length || read.readings?.length)) {
@@ -876,7 +970,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         const readings = (read.readings ?? []).filter(told);
         if (!areas.length && !readings.length) continue;
         try {
-          o.areas({ server: run.office.server, session: facts.session.id, bare: sessionId, project: run.home, checkout: facts.session.checkout ?? cwd, window: contextWindow, model, areas, said: read.said ?? (async () => []), readings });
+          o.areas({ server: run.office.server, session: facts.session.id, bare: sessionId, project: run.home, checkout: facts.session.checkout ?? cwd, window: contextWindow, model, areas, said: (staysFrom(run) ? null : read.said) ?? (async () => []), readings });
         } catch (err) {
           emit({ type: "log", text: `couldn't look at this session's areas for an expert creation suggestion: ${await c.message(err)}` });
         }
@@ -886,7 +980,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     const first = read.firstMessages;
     if (o.startedByHand && !builder && first?.messages.length) {
       for (const run of taking) {
-        if (!run.home || !run.gate.current()) continue;
+        if (!run.home || !run.gate.current() || staysFrom(run)) continue;
         try {
           o.startedByHand({ server: run.office.server, bare: sessionId, cwd, project: run.home, at: first.at, messages: first.messages });
         } catch (err) {

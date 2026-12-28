@@ -573,11 +573,12 @@ export function takePrompt(id: string, brief: string, setupLog: string | null, f
  * argument after it, and would take the prompt too. `print` runs the prompt to its end, unattended,
  * in at most `maxTurns` turns, and says how it went as JSON, for a take into the Claude app: in manual
  * mode (Claude Code's `default`; see the probe above), whatever the folder's settings set as theirs,
- * so nothing that would ask is allowed.
+ * so nothing that would ask is allowed. `args`: flags of the session's own kind (a colleague's in a
+ * multiplayer session, isoplan-app#530).
  */
-export function sessionArgv(bin: string, { prompt, session, name, folder, headless, print }: { prompt: string; session: string; name: string; folder: string | null; headless: boolean; print?: { maxTurns: number } }): string[] {
+export function sessionArgv(bin: string, { prompt, session, name, folder, headless, print, args = [] }: { prompt: string; session: string; name: string; folder: string | null; headless: boolean; print?: { maxTurns: number }; args?: string[] }): string[] {
   const printing = print ? ["--print", "--output-format", "json", "--permission-mode", "manual", "--max-turns", String(print.maxTurns)] : [];
-  return [...claudeCommand(bin), prompt, ...(headless ? ["--bg"] : []), ...printing, "--session-id", session, "--name", name, ...(folder ? ["--add-dir", folder] : [])];
+  return [...claudeCommand(bin), prompt, ...(headless ? ["--bg"] : []), ...printing, ...args, "--session-id", session, "--name", name, ...(folder ? ["--add-dir", folder] : [])];
 }
 
 /** The commits this machine took of a handoff before, which a re-take may move past. */
@@ -850,6 +851,8 @@ export interface OpenSession {
   /** The session id it opens under, a bare uuid. */
   session: string;
   name: string;
+  /** Flags of the session's own kind (sessionArgv). */
+  args?: string[];
   /** Orca's CLI, for mode `orca`. */
   orca: RunOrca | null;
   settings: TakeSettings;
@@ -878,7 +881,7 @@ export async function openSession(x: OpenSession, o: OpenOptions): Promise<{ ope
   const { bin, env, dir, folder, session: id, name, settings: s, words: w, label } = x;
   const desktop = x.mode === "desktop";
   const headless = x.mode === "headless";
-  const argv = sessionArgv(bin, { prompt: x.prompt, session: id, name, folder: x.addDir ? folder : null, headless, ...(desktop ? { print: { maxTurns: s.desktopReadMaxTurns } } : {}) });
+  const argv = sessionArgv(bin, { prompt: x.prompt, session: id, name, folder: x.addDir ? folder : null, headless, ...(x.args ? { args: x.args } : {}), ...(desktop ? { print: { maxTurns: s.desktopReadMaxTurns } } : {}) });
   const failed = (problem: string) => ({ opened: false, problem });
   if (desktop) {
     const budgetMs = s.desktopTakeBudgetMinutes * 60000;

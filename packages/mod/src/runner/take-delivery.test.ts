@@ -17,7 +17,7 @@ function codexSession(o: Partial<TakeInSessionOptions> & { said?: MessageTaken |
   const lines: DataLayerLine[] = [];
   const given: { code: string; command: string }[] = [];
   const logged: string[] = [];
-  const hooked: Hooked = { session: THREAD, source: "codex", cwd: "C:/w/shop", since: 1, messages: true, endsTurns: false, experts: false, rejections: false, root: "C:/plugins/isoplan", version: "0.30.0", env: {}, closed: new Promise(() => {}), send: (line) => void lines.push(line) };
+  const hooked: Hooked = { session: THREAD, source: "codex", cwd: "C:/w/shop", since: 1, messages: true, endsTurns: false, experts: false, rejections: false, multiplayer: false, root: "C:/plugins/isoplan", version: "0.30.0", env: {}, closed: new Promise(() => {}), send: (line) => void lines.push(line) };
   const codex: TakeDelivery = { can: () => can, give: async (_hooked, take) => (given.push(take), said) };
   const take = createTakeInSession({ hooked: () => hooked, dir: path.join(tempRoot(), "takes"), isWaiting: () => true, hasTurns: async () => false, uncommitted: async () => null, log: (text) => void logged.push(text), deliveries: { codex }, ...options });
   return { take: () => take(THREAD, CODE), lines, given, logged };

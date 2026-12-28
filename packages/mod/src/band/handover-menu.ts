@@ -1,7 +1,7 @@
 // The menu of the handovers waiting for a session's person (isoplan-app#469), whichever agent draws it:
 // which handover it shows, its choices, and what a pick does. One menu for each session. It reads what
 // waits from `facts` and does nothing itself: a pick answers with the action its session's agent makes
-// (take, open, reject, remind, dismiss), and the menu's own steps (Reject asking again, the remind-later
+// (take, open, reject, remind, dismiss, multiplayer), and the menu's own steps (Reject asking again, the remind-later
 // choices, closing) happen here.
 
 import type { MenuItem, MenuScreen } from "./menu-screen.js";
@@ -38,6 +38,8 @@ export interface HandoverMenuFacts {
   /** The take codes being taken now, and the ids being rejected now: neither is offered again meanwhile. */
   taking: ReadonlySet<string>;
   rejecting: ReadonlySet<string>;
+  /** The label of the choice that opens the menu of multiplayer sessions (isoplan-app#530), while there is one: Claude Code's band alone has it. */
+  multiplayer?: string;
 }
 
 type MenuView = "actions" | "reject" | "later";
@@ -48,7 +50,8 @@ export type HandoverAction =
   | { do: "open"; url: string }
   | { do: "reject"; id: string }
   | { do: "remind"; id: string; choice: RemindLaterChoice }
-  | { do: "dismiss" };
+  | { do: "dismiss" }
+  | { do: "multiplayer" };
 
 export interface HandoverMenuItem extends MenuItem {
   /** Names the choice, the same whichever handover is shown: `take`, `later`, `later-0`… */
@@ -168,7 +171,8 @@ const item = (value: string, label: string, does: HandoverMenuItem["does"]): Han
 function itemsOf(f: HandoverMenuFacts, view: MenuView, w: WaitingHandover | undefined, canTake: boolean): HandoverMenuItem[] {
   const close = item("close", CLOSE_LABEL, { do: "close" });
   const dismiss = f.rejected.length ? [item("dismiss", DISMISS_LABEL, { do: "dismiss" })] : [];
-  if (!w) return [...dismiss, close];
+  const multiplayer = f.multiplayer !== undefined ? [item("multiplayer", f.multiplayer, { do: "multiplayer" })] : [];
+  if (!w) return [...dismiss, ...multiplayer, close];
   const { id } = w;
   // Both open only for a handover with an id: one without, that took its place meanwhile, has nothing to do.
   if (view === "reject") return [item("keep", KEEP_LABEL, { do: "view", view: "actions" }), item("confirm-reject", CONFIRM_REJECT_LABEL, id ? { do: "reject", id } : { do: "close" })];
@@ -181,6 +185,7 @@ function itemsOf(f: HandoverMenuFacts, view: MenuView, w: WaitingHandover | unde
     ...(w.rejectable && id && !f.rejecting.has(id) ? [item("reject", REJECT_LABEL, { do: "view", view: "reject" })] : []),
     ...(id && f.remindChoices.length ? [item("later", REMIND_LATER_LABEL, { do: "view", view: "later" })] : []),
     ...dismiss,
+    ...multiplayer,
     close,
   ];
 }

@@ -43,6 +43,9 @@ const FileKeyHex = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_KEY_LENGTH}}$`)
 /** A file's own name: the last segment of its path, as written, with no `/`. */
 const FileName = z.string().min(1).max(500).refine((name) => !name.includes("/"), "the file's own name, with no `/`");
 
+/** The most sessions one names as those it was copied from. */
+export const MAX_COPIED_FROM = 20;
+
 export const SessionFactSchema = z.object({
   id: z.string().min(1),
   source: SourceSchema,
@@ -67,6 +70,17 @@ export const SessionFactSchema = z.object({
   // `asksExperts` (protocol 0.13.0 on): the hooks module in this session gives its agent ask_expert
   // once the server says whom it may ask (`expert-rights`).
   asksExperts: z.literal(true).optional(),
+  // `multiplayer` (isoplan-app#530): the hooks module in this session can take part in a multiplayer
+  // session, in the messages of multiplayer-sessions.ts. The server sends it none of them otherwise.
+  multiplayer: z.literal(true).optional(),
+  // `multiplayerElsewhere` (isoplan-app#530), in place of `multiplayer`: only another office can make the
+  // session multiplayer. It is run from that one's floor, which gets its replies and output
+  // (`run-there`), or a colleague joined it there, whose words it holds from then on (`joined-there`).
+  multiplayerElsewhere: z.enum(["run-there", "joined-there"]).optional(),
+  // `copiedFrom` (isoplan-app#530): the sessions whose conversation this one began as a copy of, as
+  // Claude Code makes one when a session is forked or branched, each as the live office names sessions
+  // (`claude-code:<uuid>`). A copy of a session only its own person may read is one too. Absent: none known.
+  copiedFrom: z.array(z.string().min(1).max(200)).max(MAX_COPIED_FROM).optional(),
   // `openTodos` (protocol 0.19.0, isoplan-app#253): how many items of the lead's latest todo list
   // (Claude Code's TodoWrite) aren't completed; a count only. Absent while the lead has none.
   openTodos: z.number().int().nonnegative().optional(),
@@ -295,6 +309,7 @@ export const ReportFactSchema = z.object({
  * `withheld`: the secret scan matched its text, or the patterns couldn't be read, so `questions` is
  * only a placeholder; it is answered in the terminal. `gate` (isoplan-app#363): a decision gate the
  * office server shows as a question, answered only by picking one of its options; a data layer never sends it.
+ * `ownWords` (isoplan-app#530), only with `gate`: its owner may answer it in words of their own too.
  */
 export const QuestionFactSchema = z.object({
   id: z.string().min(1),
@@ -314,6 +329,7 @@ export const QuestionFactSchema = z.object({
   asMessage: z.literal(true).optional(),
   withheld: z.literal(true).optional(),
   gate: z.literal(true).optional(),
+  ownWords: z.literal(true).optional(),
   extra: Extra,
 });
 

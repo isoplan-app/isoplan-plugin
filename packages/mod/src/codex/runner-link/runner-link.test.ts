@@ -59,7 +59,7 @@ test("a session says hello as Codex's, and the app's lines are kept with it", as
   const thread = lead(s.threads);
   s.link.connect(thread);
   expect(await s.link.connected(thread, 5000)).toBe(true);
-  expect(app.server!.hooked("t1")).toMatchObject({ source: "codex", cwd: "/repo", messages: false, rejections: true, version: "1.0.0" });
+  expect(app.server!.hooked("t1")).toMatchObject({ source: "codex", cwd: "/repo", messages: false, rejections: true, multiplayer: false, version: "1.0.0" });
   expect(thread.settingsKey).toMatch(/\w{16,}/);
   expect(thread.shown).toMatchObject({ app: "up", isConnected: true });
   app.server!.hooked("t1")!.send({ type: "handovers-waiting", server: "https://a", waiting: [{ id: "h1", by: "Sam", title: "Fix login" }] } as never);

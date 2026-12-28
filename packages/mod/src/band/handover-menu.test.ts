@@ -55,6 +55,18 @@ test("dismissing the rejections keeps the menu open while a handover waits, and 
   expect(alone.menu.shown()).toBeNull();
 });
 
+// Only Claude Code has multiplayer sessions, so its band alone gives the choice a label.
+test("the way to the multiplayer menu is offered before Close, with a handover or with rejections alone, only to an agent that has one", () => {
+  const rejected = [{ id: "h9", by: "Sam", repo: "cart" }];
+  const one = menuOver({ waiting: [waiting("h1")], rejected, multiplayer: "Multiplayer session" });
+  expect(one.values()).toEqual(["take", "open", "reject", "later", "dismiss", "multiplayer", "close"]);
+  expect(one.menu.shown()!.items.find((i) => i.value === "multiplayer")!.label).toBe("Multiplayer session");
+  expect(one.pick("multiplayer")).toEqual({ do: "multiplayer" });
+  expect(one.menu.shown()).toBeNull();
+  expect(menuOver({ rejected, multiplayer: "Multiplayer session" }).values()).toEqual(["dismiss", "multiplayer", "close"]);
+  expect(menuOver({ waiting: [waiting("h1")], rejected }).values()).not.toContain("multiplayer");
+});
+
 test("as a numbered list, several handovers have a choice that shows the next, round from the last to the first; none of its picks changes a setting", () => {
   const { menu } = menuOver({ waiting: [waiting("h1"), waiting("h2")] });
   const screen = () => handoverScreen(menu.shown()!, []);

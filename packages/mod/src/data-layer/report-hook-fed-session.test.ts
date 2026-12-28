@@ -99,6 +99,7 @@ test("the office gets the session as Codex's, from the person this machine is pa
   expect(facts.session).toMatchObject({ source: "codex", lead: "codex:s1:lead", title: "voucher-fix", titleFrom: "branch", hooks: true, contextWindow: 258400 });
   expect(facts.session.takesMessages).toBe(undefined);
   expect(facts.session.asksExperts).toBe(undefined);
+  expect(facts.session.multiplayer).toBe(undefined);
   // Its files go once the office's welcome says it reads them, by key and name, never by path.
   const edits = () => sent().flatMap((m) => (m.type === "changes" ? ((m as { upsert?: { edits?: unknown[] } }).upsert?.edits ?? []) : []));
   await expect.poll(edits, { timeout: 10000 }).toMatchObject([{ agent: "codex:s1:lead", name: "cart.ts", key: expect.stringMatching(/^[0-9a-f]{32}$/), branch: "voucher-fix" }]);

@@ -2071,6 +2071,7 @@ const WRITTEN = [
 	"install.lock",
 	"starts",
 	"messages",
+	"heard",
 	"remote-names.json",
 	"no-hooks",
 	"introduced.json",

@@ -19,6 +19,7 @@ export * from "./flowchart-steps.js";
 export * from "./flowchart-values.js";
 export * from "./job-templates/outreach.js";
 export * from "./messages.js";
+export * from "./multiplayer-sessions.js";
 export * from "./project-id.js";
 export * from "./session-id.js";
 export * from "./step-in-a-trial-run.js";

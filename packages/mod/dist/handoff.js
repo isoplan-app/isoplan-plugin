@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import os from "node:os";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { realpath, statSync } from "node:fs";
+import fs$1, { realpath, statSync } from "node:fs";
 import { promisify } from "node:util";
 //#region src/data-layer/approved-file.ts
 /** The folder of what is kept for one office server alone: its list, and its pairing's lock. Named by a hash of its address. */
@@ -6002,7 +6002,7 @@ function bareId(text) {
 //#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
-const Time$1 = datetime({ offset: true });
+const Time$2 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
 /**
@@ -6039,13 +6039,16 @@ const SessionFactSchema = object({
 	titleFrom: _enum(["source", "branch"]),
 	branch: string().nullable(),
 	checkout: string().optional(),
-	lastActive: Time$1,
+	lastActive: Time$2,
 	status: _enum(["active", "idle"]),
 	lights: _enum(["on", "off"]),
 	contextWindow: number().int().positive().optional(),
 	takesMessages: literal(true).optional(),
 	hooks: literal(true).optional(),
 	asksExperts: literal(true).optional(),
+	multiplayer: literal(true).optional(),
+	multiplayerElsewhere: _enum(["run-there", "joined-there"]).optional(),
+	copiedFrom: array(string().min(1).max(200)).max(20).optional(),
 	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
 });
@@ -6074,8 +6077,8 @@ const AgentFactSchema = object({
 		"stopped",
 		"failed"
 	]),
-	statusSince: Time$1,
-	lastActive: Time$1,
+	statusSince: Time$2,
+	lastActive: Time$2,
 	doing: object({
 		kind: _enum([
 			"write",
@@ -6086,21 +6089,21 @@ const AgentFactSchema = object({
 		]),
 		file: string().optional(),
 		name: FileName.optional(),
-		since: Time$1,
+		since: Time$2,
 		...Elsewhere
 	}).nullable(),
 	usage: TokenCounts.extend({
 		model: string().min(1),
 		context: TokenCount,
 		over100k: TokenCounts,
-		at: Time$1
+		at: Time$2
 	}).nullable(),
 	checkout: string().optional(),
 	branch: string().nullable().optional(),
 	checkIns: array(object({
 		with: string().min(1),
 		kind: _enum(["talk", "read"]),
-		since: Time$1
+		since: Time$2
 	})).max(20).optional(),
 	workflow: object({
 		id: string().min(1),
@@ -6136,8 +6139,8 @@ const WorkflowFactSchema = object({
 		"stopped",
 		"failed"
 	]),
-	startedAt: Time$1,
-	endedAt: Time$1.optional(),
+	startedAt: Time$2,
+	endedAt: Time$2.optional(),
 	usage: object({ tokens: TokenCount }).optional(),
 	moreAgents: number().int().positive().optional(),
 	extra: Extra
@@ -6172,7 +6175,7 @@ const FileFactFields = object({
 	key: FileKeyHex.optional(),
 	name: FileName.optional(),
 	branch: string().min(1).optional(),
-	at: Time$1,
+	at: Time$2,
 	...Elsewhere,
 	extra: Extra
 });
@@ -6208,7 +6211,7 @@ const AreaFactSchema = object({
 const WaitFactSchema = object({
 	waiter: string().min(1),
 	on: string().min(1),
-	since: Time$1,
+	since: Time$2,
 	extra: Extra
 });
 /**
@@ -6222,7 +6225,7 @@ const WaitFactSchema = object({
 */
 const ReportFactSchema = object({
 	agent: string().min(1),
-	at: Time$1,
+	at: Time$2,
 	text: string(),
 	cut: literal(true).optional(),
 	withheld: object({ id: string().min(1) }).optional(),
@@ -6242,11 +6245,12 @@ const ReportFactSchema = object({
 * `withheld`: the secret scan matched its text, or the patterns couldn't be read, so `questions` is
 * only a placeholder; it is answered in the terminal. `gate` (isoplan-app#363): a decision gate the
 * office server shows as a question, answered only by picking one of its options; a data layer never sends it.
+* `ownWords` (isoplan-app#530), only with `gate`: its owner may answer it in words of their own too.
 */
 const QuestionFactSchema = object({
 	id: string().min(1),
 	agent: string().min(1),
-	at: Time$1,
+	at: Time$2,
 	questions: array(object({
 		question: string().min(1),
 		header: string(),
@@ -6261,6 +6265,7 @@ const QuestionFactSchema = object({
 	asMessage: literal(true).optional(),
 	withheld: literal(true).optional(),
 	gate: literal(true).optional(),
+	ownWords: literal(true).optional(),
 	extra: Extra
 });
 /** The longest spec a task carries: MAX_TASK_LENGTH, so a task's spec fits a spin-off's task. */
@@ -6311,8 +6316,8 @@ const TaskFactSchema = object({
 	state: TaskStateSchema,
 	attempt: TaskIdSchema.nullable(),
 	failures: number().int().min(0).max(3),
-	createdAt: Time$1,
-	settledAt: Time$1.optional()
+	createdAt: Time$2,
+	settledAt: Time$2.optional()
 });
 /** An attempt, by its `id`: `session` working on `task`; `outcome` once it reported. */
 const AttemptFactSchema = object({
@@ -6321,8 +6326,8 @@ const AttemptFactSchema = object({
 	session: string().min(1),
 	state: AttemptStateSchema,
 	outcome: OutcomeSchema.nullable(),
-	startedAt: Time$1,
-	endedAt: Time$1.optional()
+	startedAt: Time$2,
+	endedAt: Time$2.optional()
 });
 const FactsSchema = object({
 	session: SessionFactSchema,
@@ -6620,7 +6625,7 @@ const FeedbackStepSchema = object({
 const MAX_STORAGE_KEY_LENGTH = 2e3;
 /** The most days a set keeps its value. */
 const MAX_KEPT_FOR_DAYS = 3650;
-const Key = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
+const Key$1 = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
 /**
 * Sets `givesTheValue` to the value kept under its key. When nothing is kept there, the variable
 * takes its type's empty value ("", 0, no, an empty list), and a one-of is left unset.
@@ -6629,7 +6634,7 @@ const Key = array(union([object({ text: string().min(1).max(200) }), object({ va
 const GetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("get"),
-	key: Key,
+	key: Key$1,
 	givesTheValue: FlowchartIdSchema.optional(),
 	givesWhetherFound: FlowchartIdSchema.optional(),
 	givesWhyItFailed: FlowchartIdSchema.optional()
@@ -6641,7 +6646,7 @@ const GetStepSchema = object({
 const SetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("set"),
-	key: Key,
+	key: Key$1,
 	value: ValueFromSchema.optional(),
 	how: _enum(["replace", "add"]),
 	keptForDays: number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
@@ -6651,7 +6656,7 @@ const SetStepSchema = object({
 const RemoveStepSchema = object({
 	...everyStepHolds,
 	kind: literal("remove"),
-	key: Key,
+	key: Key$1,
 	givesWhyItFailed: FlowchartIdSchema.optional()
 });
 //#endregion
@@ -7035,6 +7040,407 @@ const FlowchartJobProblemSchema = object({
 	step: FlowchartIdSchema.optional(),
 	field: string().min(1).max(100).optional()
 });
+//#endregion
+//#region ../protocol/src/multiplayer-sessions.ts
+const Version$1 = literal(1);
+const SessionId = string().min(1).max(200);
+const Time$1 = datetime({ offset: true });
+/** The longest brief the owner's agent writes for the colleague's session: short pointers, never a full account. */
+const MAX_MULTIPLAYER_BRIEF_LENGTH = 8e3;
+/** The longest point, reason, proof, or words of an outcome: a few sentences, never a document. */
+const MAX_MULTIPLAYER_WORDS_LENGTH = 1500;
+/** The longest one message of the conversation passed on: the owner's computer cuts a longer one and marks it `cut`. */
+const MAX_MULTIPLAYER_SAID_LENGTH = 8e3;
+const Words = string().trim().min(1).max(MAX_MULTIPLAYER_WORDS_LENGTH);
+const Title = string().trim().min(1).max(40);
+const Summary = string().trim().min(1).max(300);
+const Brief = string().trim().min(1).max(MAX_MULTIPLAYER_BRIEF_LENGTH);
+const View = string().trim().min(1).max(500);
+const PersonName = string().min(1).max(200);
+/** The id of the tool call a message was sent by: sent again under it, it is the same message. */
+const Key = string().min(1).max(200);
+/** A multiplayer session's id, which the office server makes: `mp-` and hex. */
+const MultiplayerIdSchema = string().max(64).regex(/^mp-[0-9a-f]+$/, "mp- and lower-case hex");
+/** A point's id, which the office server makes: `mpp-` and hex. */
+const MultiplayerPointIdSchema = string().max(64).regex(/^mpp-[0-9a-f]+$/, "mpp- and lower-case hex");
+/**
+* What a colleague's point asks of the owner's agent.
+* `heads-up`, "Be aware of this": something to take into account.
+* `blocker`, "You can't do that, because...": the reason can be checked, in the code or by running it.
+* `different-approach`, "I'd do it differently": the owner chooses, and nothing changes until they do.
+* `question`: the owner's agent answers, or asks the owner.
+*/
+const MultiplayerPointKindSchema = _enum([
+	"heads-up",
+	"blocker",
+	"different-approach",
+	"question"
+]);
+/**
+* Where a point stands. `sent`: the owner's agent hasn't given it an outcome. `used`: it was taken into
+* account, or its reason was proven, or the owner chose it. `turned-down`: with why. `waiting-for-owner`:
+* the owner is choosing, or being asked. `answered`: a question's answer. `closed`: the multiplayer
+* session ended first.
+*/
+const MultiplayerPointStateSchema = _enum([
+	"sent",
+	"used",
+	"turned-down",
+	"waiting-for-owner",
+	"answered",
+	"closed"
+]);
+/** Something an owner can choose between: its name, and a sentence on what it is. */
+const MultiplayerChoiceSchema = object({
+	label: string().trim().min(1).max(100),
+	description: string().trim().min(1).max(500)
+});
+/**
+* A point as it stands. `from`: the person whose point it is. `reason`: why, which a blocker and a
+* different approach always have. `about`: the turned-down point this one answers; `round`: how many
+* points, this one included, were made on it so far. `revision` goes up each time the point changes.
+* Once it has an outcome: `words`, how it was used, why it was turned down, or the answer; `proof`, what
+* was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
+* the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
+* none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
+* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
+*/
+const MultiplayerPointSchema = object({
+	id: MultiplayerPointIdSchema,
+	multiplayer: MultiplayerIdSchema,
+	kind: MultiplayerPointKindSchema,
+	from: PersonName,
+	text: string().min(1),
+	reason: string().min(1).optional(),
+	about: MultiplayerPointIdSchema.optional(),
+	round: number().int().positive(),
+	revision: number().int().positive(),
+	state: MultiplayerPointStateSchema,
+	words: string().min(1).optional(),
+	proof: string().min(1).optional(),
+	by: _enum(["agent", "owner"]).optional(),
+	choices: array(MultiplayerChoiceSchema).max(4).optional(),
+	choice: string().min(1).optional(),
+	ownerSaid: string().min(1).optional(),
+	at: Time$1,
+	endedAt: Time$1.optional()
+});
+/** Where a session can open when its person accepts: run from the floor, in a terminal window, or in Orca. */
+const MultiplayerPlaceSchema = _enum([
+	"driven",
+	"terminal",
+	"orca"
+]);
+/**
+* The owner's session invites `person` (their name, email or account id, as it was typed) into it, with
+* the brief its agent wrote for them. `view`: what the owner wants their view on. Answered
+* `multiplayer-answer`.
+*/
+const MultiplayerInviteMessageSchema = object({
+	type: literal("multiplayer-invite"),
+	v: Version$1,
+	key: Key,
+	person: string().trim().min(1).max(200),
+	view: View.optional(),
+	title: Title,
+	summary: Summary,
+	brief: Brief
+});
+/** The brief the owner's agent wrote for an invitation made on the floor, whose state is `writing`. Answered `multiplayer-answer`. */
+const MultiplayerBriefMessageSchema = object({
+	type: literal("multiplayer-brief"),
+	v: Version$1,
+	key: Key,
+	multiplayer: MultiplayerIdSchema,
+	title: Title,
+	summary: Summary,
+	brief: Brief
+});
+/**
+* A point from the colleague's session. A blocker and a different approach give their `reason`. `about`:
+* the turned-down point it answers. Answered `multiplayer-answer`, with the point as it stands.
+*/
+const MultiplayerSendPointMessageSchema = object({
+	type: literal("multiplayer-send-point"),
+	v: Version$1,
+	key: Key,
+	multiplayer: MultiplayerIdSchema,
+	kind: MultiplayerPointKindSchema,
+	text: Words,
+	reason: Words.optional(),
+	about: MultiplayerPointIdSchema.optional()
+}).superRefine((m, context) => {
+	if ((m.kind === "blocker" || m.kind === "different-approach") && m.reason === void 0) context.addIssue({
+		code: "custom",
+		path: ["reason"],
+		message: `a ${m.kind} says why`
+	});
+});
+/**
+* What the owner's agent does with a point, from the owner's session. The server refuses one its kind
+* doesn't take (`multiplayer-answer`, `ok` false).
+* `used`: a heads-up taken into account, or a blocker whose reason was proven, with `proof`: what was run
+* or read. With `choices`, the proof ruled the owner's approach out and there are several ways to
+* replace it: the owner is asked which.
+* `turned-down`: a heads-up or a blocker, with why.
+* `owner-chooses`: a different approach, or a blocker whose reason can't be checked; `words` says what
+* the owner's agent does now, and why, in a sentence or two.
+* `answered`: a question, with the answer. `asking-owner`: a question the agent has put to the owner,
+* which it answers later.
+* `owner-chose`: the owner told the agent, in its own conversation, what they want on a waiting point:
+* `ownerSaid`, their words, which their computer checked they typed there, and `choice`, the label of the
+* choice they took, when it is one of them; without it they chose something else, which `ownerSaid` says.
+*/
+const MultiplayerGiveOutcomeMessageSchema = object({
+	type: literal("multiplayer-give-outcome"),
+	v: Version$1,
+	key: Key,
+	point: MultiplayerPointIdSchema,
+	outcome: _enum([
+		"used",
+		"turned-down",
+		"owner-chooses",
+		"answered",
+		"asking-owner",
+		"owner-chose"
+	]),
+	words: Words,
+	proof: Words.optional(),
+	choices: array(MultiplayerChoiceSchema).min(2).max(4).optional(),
+	choice: string().trim().min(1).max(100).optional(),
+	ownerSaid: Words.optional()
+}).superRefine((m, context) => {
+	if (m.choices && m.outcome !== "used") context.addIssue({
+		code: "custom",
+		path: ["choices"],
+		message: "only a proven blocker gives the owner replacements to choose between"
+	});
+	if (m.choices && new Set(m.choices.map((c) => c.label)).size !== m.choices.length) context.addIssue({
+		code: "custom",
+		path: ["choices"],
+		message: "each choice's label is its own"
+	});
+	if (m.outcome === "owner-chose" !== (m.ownerSaid !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["ownerSaid"],
+		message: "owner-chose, and only it, gives the owner's words"
+	});
+	if (m.choice !== void 0 && m.outcome !== "owner-chose") context.addIssue({
+		code: "custom",
+		path: ["choice"],
+		message: "only owner-chose names the choice"
+	});
+});
+/** The session's agent was shown `point` at `revision`: the server stops sending that one again. */
+const MultiplayerPointShownMessageSchema = object({
+	type: literal("multiplayer-point-shown"),
+	v: Version$1,
+	point: MultiplayerPointIdSchema,
+	revision: number().int().positive()
+});
+/** Either person's session ends the multiplayer session. Answered `multiplayer-answer`. */
+const MultiplayerEndMessageSchema = object({
+	type: literal("multiplayer-end"),
+	v: Version$1,
+	key: Key,
+	multiplayer: MultiplayerIdSchema
+});
+/** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
+const MultiplayerSaidSchema = object({
+	/** Its id in the transcript, so one that comes again is known. */
+	id: string().min(1).max(100),
+	from: _enum(["owner", "agent"]),
+	at: Time$1,
+	text: string().min(1).max(MAX_MULTIPLAYER_SAID_LENGTH).optional(),
+	/** The owner's computer cut it to MAX_MULTIPLAYER_SAID_LENGTH. */
+	cut: literal(true).optional(),
+	/** The secret check on the owner's computer matched it, so it has no `text`. */
+	withheld: literal(true).optional()
+}).superRefine((m, context) => {
+	if (m.text === void 0 !== (m.withheld === true)) context.addIssue({
+		code: "custom",
+		path: ["text"],
+		message: "text, unless it is withheld"
+	});
+});
+/**
+* What the owner and their agent said since the last of these, oldest first, from the owner's
+* computer, which leaves tool calls and their output out, but for the questions the agent puts to the
+* owner in a dialog and their answers, and checks each for secrets. Sent only while the server says the
+* colleague's session is `listening`. `missed`: some before these couldn't be sent. `turnEnded`: the
+* agent has ended its turn after the last of them. The server passes it on (`multiplayer-heard`) and
+* keeps nothing of it.
+*/
+const MultiplayerSaidMessageSchema = object({
+	type: literal("multiplayer-said"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	said: array(MultiplayerSaidSchema).max(50),
+	missed: literal(true).optional(),
+	turnEnded: literal(true).optional()
+});
+/**
+* The colleague's agent now has the conversation in its context up to `until`, the `at` of the last
+* message it was given. The one thing the server keeps of the conversation: should the colleague's
+* session drop, the owner's computer sends again from there.
+*/
+const MultiplayerHeardTakenMessageSchema = object({
+	type: literal("multiplayer-heard-taken"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	until: Time$1
+});
+/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+const MultiplayerInvitationAnswerMessageSchema = object({
+	type: literal("multiplayer-invitation-answer"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	answer: _enum(["accept", "decline"]),
+	place: MultiplayerPlaceSchema.optional()
+});
+/**
+* One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
+* owner's or a colleague's; `other`, the other person's name. `state`: `writing`, the owner's agent is
+* to write the brief, asked for at `briefAsked`, which changes each time it is asked again; `invited`;
+* `starting`, the colleague accepted and their session is opening; `live`, for `liveSeconds` when this
+* was sent; `ended`, with why in `ended`. `otherAway`: it is live, but the other person's session isn't
+* connected now: closed, or out of reach. What is sent to it waits until it is opened again.
+*
+* An ended one is told with `news` until the session was sent it once, so its person is told once. The
+* colleague's session is told of it, without `news`, on every connection after, since it isn't to change
+* the code after the end either.
+*
+* `listening`: the colleague's session is connected, so the owner's computer passes the conversation on
+* as it comes. `passOn`, only to the owner's session: send it again first, `from` the last message the
+* colleague's agent has, or with none from when it went live. Never anything from before that: the
+* owner's computer counts `liveSeconds` back on its own clock, since the server's may differ. It isn't
+* whole seconds: rounded down, what was said in the first of them would count as from before.
+*/
+const MultiplayerFactSchema = object({
+	id: MultiplayerIdSchema,
+	role: _enum(["owner", "colleague"]),
+	other: PersonName,
+	state: _enum([
+		"writing",
+		"invited",
+		"starting",
+		"live",
+		"ended"
+	]),
+	view: string().min(1).optional(),
+	briefAsked: Time$1.optional(),
+	liveSeconds: number().nonnegative().optional(),
+	listening: boolean(),
+	passOn: object({ from: Time$1.optional() }).optional(),
+	otherAway: literal(true).optional(),
+	ended: string().min(1).optional(),
+	news: literal(true).optional()
+});
+/**
+* The multiplayer sessions this session takes part in, all of them each time: sent on its own
+* connection once its facts came, even with none, and whenever one changes. `suggestion`: Isoplan
+* suggests making this session multiplayer with `person`, and `text` says why in one plain sentence;
+* absent once it is taken up, dismissed or past.
+*/
+const MultiplayerStateMessageSchema = object({
+	type: literal("multiplayer-state"),
+	v: Version$1,
+	sessions: array(MultiplayerFactSchema).max(20),
+	suggestion: object({
+		person: PersonName,
+		text: string().min(1).max(500)
+	}).optional()
+});
+/**
+* A point, as it stands, for this session's agent. The owner's session is sent each point as it comes,
+* and again once the owner chose on the floor; the colleague's, each outcome of a point of theirs. Sent
+* again whenever the session connects, and every few minutes, until it is acked at this `revision`; and
+* to the owner's session on every connection while it is `sent` or `waiting-for-owner`, so an agent
+* whose session restarted can still give it an outcome. `shownBefore`: an earlier session of the
+* colleague's, which this one was opened in place of, was shown it as it stands, so its person has heard
+* it: the agent is given it to know, without a turn of its own.
+*/
+const MultiplayerPointMessageSchema = object({
+	type: literal("multiplayer-point"),
+	v: Version$1,
+	point: MultiplayerPointSchema,
+	shownBefore: literal(true).optional()
+});
+/** What the owner and their agent said, passed on to the colleague's session as `multiplayer-said` came. */
+const MultiplayerHeardMessageSchema = object({
+	type: literal("multiplayer-heard"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	said: array(MultiplayerSaidSchema).max(50),
+	missed: literal(true).optional(),
+	turnEnded: literal(true).optional()
+});
+/**
+* The answer to the message with this `key`. `ok`: it was taken, with the multiplayer session or the
+* point as it stands. Otherwise `instead` says in one or two plain sentences what to do; `code` names
+* the refusal, and may be one this version doesn't know. Two codes are part of this contract, since a
+* runner goes by them, and stand for nothing else: `unknown-person`, nobody in this office is called
+* that, so another of the session's offices may be asked; and `ended`, it is over already, so an end
+* that waited is done.
+*/
+const MultiplayerAnswerMessageSchema = object({
+	type: literal("multiplayer-answer"),
+	v: Version$1,
+	key: Key,
+	ok: boolean(),
+	multiplayer: MultiplayerFactSchema.optional(),
+	point: MultiplayerPointSchema.optional(),
+	note: string().min(1).optional(),
+	code: string().min(1).optional(),
+	instead: string().min(1).optional()
+}).superRefine((m, context) => {
+	if (m.ok === (m.instead !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["instead"],
+		message: "a refusal, and only it, says what to do instead"
+	});
+});
+/**
+* The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
+* `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
+* accept didn't start a session, in one plain sentence.
+*/
+const MultiplayerInvitationsMessageSchema = object({
+	type: literal("multiplayer-invitations"),
+	v: Version$1,
+	waiting: array(object({
+		id: MultiplayerIdSchema,
+		from: PersonName,
+		project: string().min(1),
+		title: string().min(1),
+		summary: string().min(1),
+		view: string().min(1).optional(),
+		page: string().min(1).optional(),
+		problem: string().min(1).optional()
+	})).max(20)
+});
+/**
+* In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
+* owner's name and session, the colleague's name, what the owner wants a view on, and the title,
+* summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
+* when it is known. The runner picks the model and effort, from its own settings.
+*/
+const MultiplayerStartSchema = object({
+	id: MultiplayerIdSchema,
+	session: uuid(),
+	owner: PersonName,
+	ownerSession: SessionId,
+	colleague: PersonName,
+	view: View.optional(),
+	title: Title,
+	summary: Summary,
+	brief: Brief,
+	briefAt: Time$1,
+	ownerBranch: string().min(1).max(500).optional()
+});
 const Version = literal(1);
 const Seq = number().int().nonnegative();
 const Account = object({
@@ -7252,6 +7658,10 @@ const HelloMessageSchema = object({
 * `sessionSharing` (isoplan-app#466): this machine's own choice of session sharing, from its
 * config.json, or null while it takes the office's default. A runner that says it, either way, takes
 * the `session-sharing` and `handovers` messages; the server sends neither to a runner that didn't.
+* `multiplayer` (isoplan-app#530): this runner can start a colleague's session in a multiplayer session
+* (a drive `start` with `multiplayer`) and show its person's invitations to one
+* (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
+* beside `drive`.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -7271,7 +7681,8 @@ const RunnerHelloMessageSchema = object({
 	taskStarts: literal(true).optional(),
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
-	sessionSharing: boolean().nullable().optional()
+	sessionSharing: boolean().nullable().optional(),
+	multiplayer: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -9547,7 +9958,16 @@ discriminatedUnion("type", [
 	EmployeeStorageRequestMessageSchema,
 	EmployeeBuilderSessionStartedMessageSchema,
 	EmployeeCreationSuggestionBuildEndedMessageSchema,
-	EmployeeBuilderRequestMessageSchema
+	EmployeeBuilderRequestMessageSchema,
+	MultiplayerInviteMessageSchema,
+	MultiplayerBriefMessageSchema,
+	MultiplayerSendPointMessageSchema,
+	MultiplayerGiveOutcomeMessageSchema,
+	MultiplayerPointShownMessageSchema,
+	MultiplayerSaidMessageSchema,
+	MultiplayerHeardTakenMessageSchema,
+	MultiplayerEndMessageSchema,
+	MultiplayerInvitationAnswerMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -9919,8 +10339,33 @@ const DriveMessageSchema = discriminatedUnion("kind", [
 			spec: string().trim().min(1).max(MAX_TASK_SPEC_LENGTH),
 			lead: DrivenSessionId,
 			session: uuid()
-		}).optional()
+		}).optional(),
+		multiplayer: MultiplayerStartSchema.optional()
 	}).superRefine((message, context) => {
+		if (message.multiplayer !== void 0) {
+			for (const key of [
+				"room",
+				"roomSessions",
+				"hidden",
+				"instruction",
+				"task"
+			]) if (message[key] !== void 0) context.addIssue({
+				code: "custom",
+				path: [key],
+				message: "a colleague's session opens in a folder, with the runner's brief"
+			});
+			if (message.folder === void 0) context.addIssue({
+				code: "custom",
+				path: ["folder"],
+				message: "a colleague's session names the folder it opens in"
+			});
+			if (message.mode === "desktop" || message.mode === "headless") context.addIssue({
+				code: "custom",
+				path: ["mode"],
+				message: "a colleague's session runs from the floor, in a terminal or in Orca"
+			});
+			return;
+		}
 		if (message.task !== void 0) {
 			for (const key of [
 				"room",
@@ -11167,7 +11612,12 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 			message: "answer or refused: one of the two"
 		});
 		fitsInOneMessage(message, context);
-	})
+	}),
+	MultiplayerStateMessageSchema,
+	MultiplayerPointMessageSchema,
+	MultiplayerHeardMessageSchema,
+	MultiplayerAnswerMessageSchema,
+	MultiplayerInvitationsMessageSchema
 ]);
 /** Validates a message a data layer received from an office server. */
 function parseOfficeServerMessage(value) {
@@ -11532,12 +11982,15 @@ function machineHomeIo(workspaceRepos, names = null, machine = os.hostname(), st
 /**
 * What a command (hand-over, ask the room) may say hello as: the session's home, by this machine's
 * copy of the office's list, which the session's data layer keeps fresh; or, when there is none, or
-* no fresh copy, why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
+* no fresh copy (`stale`), why nothing is sent, `unlisted` when it is that the office's list hasn't the repo.
 * `source` is the coding agent the command runs in, Claude Code unless it says.
 */
 async function commandHome(folder, io, list) {
 	const repos = await cachedRepos(list.file, list.server, list.maxAgeMs, list.now);
-	if (!repos) return { refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. ${listReadAgain(list.source ?? "claude-code")}.` };
+	if (!repos) return {
+		refused: `Can't tell which repos ${list.server} takes (this machine's copy of its list is missing or older than ${Math.round(list.maxAgeMs / 6e4)} minutes), so nothing is sent. ${listReadAgain(list.source ?? "claude-code")}.`,
+		stale: true
+	};
 	const { projects, workspace } = await candidatesOf(folder, io);
 	const home = projects.find((p) => repos.has(p.id.toLowerCase()));
 	if (home) return { home };
@@ -12104,6 +12557,210 @@ const notConnectedSentence = (words) => `This computer isn't connected to an Iso
 notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
+//#region src/runner/expert-state.ts
+/** Writes `value` as JSON whole: a reader never sees half of it. */
+async function writeJson(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
+	for (let tries = 0;; tries++) try {
+		return await fs.rename(temp, file);
+	} catch (err) {
+		if (tries >= 5 || ![
+			"EPERM",
+			"EBUSY",
+			"EACCES"
+		].includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+//#endregion
+//#region src/multiplayer/session-record.ts
+function createSessionRecord({ file, about, isEntry, whose, onlyReads, log }) {
+	const sessions = /* @__PURE__ */ new Map();
+	let isRead = false;
+	let wasDamaged = false;
+	let logged = "";
+	let writing = Promise.resolve();
+	const couldnt = (what, err) => {
+		const text = `couldn't ${what} ${file}: ${err.message}. Until that works, which are ${whose} sessions isn't known, and on a computer with more than one office, what sessions say goes to none of them`;
+		if (text !== logged) log(text);
+		logged = text;
+		return false;
+	};
+	/** Whether the file has been read, now or before. Not awaited, so whoever asks for a session gets it from the file. */
+	function read() {
+		if (isRead) return true;
+		let text = null;
+		try {
+			text = fs$1.readFileSync(file, "utf8");
+		} catch (err) {
+			if (err.code !== "ENOENT") return couldnt("read", err);
+		}
+		const listed = text === null ? [] : listedIn(text);
+		if (!listed && !onlyReads) {
+			const aside = `${file}.damaged-${Date.now()}`;
+			try {
+				fs$1.renameSync(file, aside);
+			} catch (err) {
+				return couldnt("move aside the damaged", err);
+			}
+			log(`${file} is damaged, so it is kept as ${aside} and a new one is begun: which were ${whose} sessions before now isn't known any more. On a computer with more than one office, what sessions say goes to none of them until the Isoplan app starts again`);
+		}
+		wasDamaged = !listed;
+		for (const s of (listed ?? []).filter(isEntry)) sessions.set(s.session, s);
+		isRead = true;
+		return true;
+	}
+	return {
+		load: async () => void read(),
+		add(entry) {
+			const write = writing.then(async () => {
+				if (!read()) throw new Error(`${file} can't be read now`);
+				await writeJson(file, {
+					about,
+					version: 1,
+					sessions: [...new Map(sessions).set(entry.session, entry).values()]
+				});
+				sessions.set(entry.session, entry);
+			});
+			writing = write.catch(() => {});
+			return write;
+		},
+		get: (session) => (read(), sessions.get(session) ?? null),
+		any: () => read() && sessions.size > 0,
+		isWhole: () => read() && !wasDamaged
+	};
+}
+/** The sessions a record's text lists, or null when it is damaged. */
+function listedIn(text) {
+	try {
+		const listed = JSON.parse(text)?.sessions;
+		return Array.isArray(listed) ? listed : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/multiplayer/colleague-sessions.ts
+const colleagueSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-colleague-sessions.json");
+const isEntry$1 = (v) => {
+	const s = v;
+	return !!s && typeof s === "object" && typeof s.session === "string" && typeof s.server === "string" && typeof s.owner === "string";
+};
+/** `onlyReads`: in a script beside the runner, which keeps the record. */
+function createColleagueSessions({ file, onlyReads, log }) {
+	const record = createSessionRecord({
+		file,
+		about: "The sessions Isoplan opened here as a colleague's in a multiplayer session, and their copies. Written by Isoplan's runner.",
+		isEntry: isEntry$1,
+		whose: "the colleague's",
+		...onlyReads && { onlyReads },
+		log
+	});
+	return {
+		...record,
+		tell(session, hooks) {
+			const s = record.get(session);
+			if (s) hooks?.send({
+				type: "multiplayer-colleague-session",
+				owner: s.owner
+			});
+		}
+	};
+}
+//#endregion
+//#region src/multiplayer/without-words.ts
+/** Whether what a session says stays from the office at `server`, when it goes to `only` alone: null for any session no colleague joined. */
+const wordsStayFrom = (only, server) => only !== null && !(only.length === 1 && only[0] === server);
+//#endregion
+//#region src/multiplayer/office-of-session.ts
+/** `offices`: how many this computer reports to. */
+function createOfficeOfSession({ colleagues, owners, offices }) {
+	const wordsOnlyFor = (session) => {
+		const colleague = colleagues.get(session);
+		if (colleague) return [colleague.server];
+		return owners.servers(session) ?? (offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
+	};
+	return {
+		wordsOnlyFor,
+		mayAsk(session, server) {
+			const colleague = colleagues.get(session);
+			if (colleague) return colleague.server === server ? "while recent" : "no";
+			const only = wordsOnlyFor(session);
+			if (only === null) return "while recent";
+			return wordsStayFrom(only, server) ? "no" : "any time";
+		}
+	};
+}
+//#endregion
+//#region src/multiplayer/owner-sessions.ts
+const ownerSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-owner-sessions.json");
+const isEntry = (v) => {
+	const s = v;
+	return !!s && typeof s === "object" && typeof s.session === "string" && Array.isArray(s.servers) && s.servers.every((x) => typeof x === "string");
+};
+/** `onlyReads`: in a script beside the runner, which keeps the record. */
+function createOwnerSessions({ file, onlyReads, log }) {
+	const record = createSessionRecord({
+		file,
+		about: "Your sessions on this computer that a colleague joined, and their copies. Written by Isoplan's runner.",
+		isEntry,
+		whose: "the joined",
+		...onlyReads && { onlyReads },
+		log
+	});
+	const unwritten = /* @__PURE__ */ new Map();
+	const servers = (session) => {
+		const [now, written] = [unwritten.get(session), record.get(session)?.servers];
+		return now && written ? [.../* @__PURE__ */ new Set([...written, ...now])] : now ?? written ?? null;
+	};
+	return {
+		load: record.load,
+		servers,
+		isWhole: record.isWhole,
+		live(session, more) {
+			const all = [.../* @__PURE__ */ new Set([...servers(session) ?? [], ...more])];
+			if (all.length === record.get(session)?.servers.length) return;
+			unwritten.set(session, all);
+			record.add({
+				session,
+				servers: all,
+				at: (/* @__PURE__ */ new Date()).toISOString()
+			}).then(() => void (unwritten.get(session) === all && unwritten.delete(session)), (err) => log(`couldn't write down that ${session} is multiplayer: ${err.message}`));
+		}
+	};
+}
+//#endregion
+//#region src/multiplayer/handover-office.ts
+/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to. */
+async function whyNotHandedOver(session, office, offices, claudeDir) {
+	const beside = {
+		onlyReads: true,
+		log: () => {}
+	};
+	const colleagues = createColleagueSessions({
+		file: colleagueSessionsPath(claudeDir),
+		...beside
+	});
+	const owners = createOwnerSessions({
+		file: ownerSessionsPath(claudeDir),
+		...beside
+	});
+	await Promise.all([colleagues.load(), owners.load()]);
+	if (createOfficeOfSession({
+		colleagues,
+		owners,
+		offices: offices.length
+	}).mayAsk(session, office.server) !== "no") return null;
+	const looksAt = colleagues.get(session);
+	if (looksAt) return `This session holds ${looksAt.owner}'s conversation, so it can't be handed over.`;
+	const joined = owners.servers(session);
+	if (!joined) return `Isoplan can't tell now whether a colleague joined this session in another office, so it isn't handed over in ${office.label}. Try again in a moment. If that doesn't help, restart the Isoplan app and try once more.`;
+	const theirs = joined.length === 1 ? offices.find((o) => o.server === joined[0]) : void 0;
+	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: use --office "${theirs.label}".` : ""}`;
+}
+//#endregion
 //#region src/handoff/how-it-is-called.ts
 const AS_A_SCRIPT = {
 	handOverAgain: "run hand-over again",
@@ -12175,8 +12832,9 @@ async function officesNamed(call, name) {
 /**
 * The office a hand-over from the session's folder goes to, what the session reports as there, by
 * this computer's fresh copy of each office's list, and whether more than one office takes it; stops
-* when no office takes it, when more than one does and `name` doesn't say which, or when the one it
-* would go to doesn't take this coding agent's sessions.
+* when no office takes it, when more than one does and `name` doesn't say which, when the one it
+* would go to doesn't take this coding agent's sessions, or when the session's conversation may not go
+* there (multiplayer/handover-office.ts).
 */
 async function officeHere(call, name) {
 	const config = await configOf(call);
@@ -12204,6 +12862,8 @@ async function officeHere(call, name) {
 	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
 	const without = await notTaken(call, chosen.office);
 	if (without) stop(without);
+	const kept = call.source === "claude-code" ? await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir) : null;
+	if (kept) stop(kept);
 	return chosen;
 }
 /**

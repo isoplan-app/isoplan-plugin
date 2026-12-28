@@ -8,6 +8,7 @@ import { approvedPath, cachedRepos } from "../data-layer/approved.js";
 import { officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { commandHome, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
+import { whyNotHandedOver } from "../multiplayer/handover-office.js";
 import type { Takes } from "./git.js";
 import { configOf, type HandoverCall } from "./handover-call.js";
 import { handOverOffice } from "./offices.js";
@@ -28,8 +29,9 @@ export async function officesNamed(call: HandoverCall, name: string | null): Pro
 /**
  * The office a hand-over from the session's folder goes to, what the session reports as there, by
  * this computer's fresh copy of each office's list, and whether more than one office takes it; stops
- * when no office takes it, when more than one does and `name` doesn't say which, or when the one it
- * would go to doesn't take this coding agent's sessions.
+ * when no office takes it, when more than one does and `name` doesn't say which, when the one it
+ * would go to doesn't take this coding agent's sessions, or when the session's conversation may not go
+ * there (multiplayer/handover-office.ts).
  */
 export async function officeHere(call: HandoverCall, name: string | null): Promise<{ office: Office; home: Project; several: boolean }> {
   const config = await configOf(call);
@@ -56,6 +58,9 @@ export async function officeHere(call: HandoverCall, name: string | null): Promi
   if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
   const without = await notTaken(call, chosen.office);
   if (without) stop(without);
+  // Only Claude Code's sessions take part in a multiplayer session, so no colleague's words are in another agent's.
+  const kept = call.source === "claude-code" ? await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir) : null;
+  if (kept) stop(kept);
   return chosen;
 }
 
