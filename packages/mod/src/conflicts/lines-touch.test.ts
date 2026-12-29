@@ -21,7 +21,8 @@ const SEED = Number(process.env.RANDOM_SEED ?? Date.now() % 1_000_000);
 const ONE_BY_ONE = Number(process.env.RANDOM_ONE_BY_ONE ?? 40);
 const AT_ONCE = 5000;
 
-test(`two changes touch exactly where git can't merge them (${CASES} at random, seed ${SEED})`, async () => {
+test("two changes made at random touch exactly where git can't merge them", async () => {
+  console.log(`${CASES} cases, seed ${SEED}`);
   const dir = path.join(tempRoot(), "repo");
   fs.mkdirSync(dir);
   git(dir, "init", "-q");
@@ -71,7 +72,7 @@ test(`two changes touch exactly where git can't merge them (${CASES} at random, 
       });
     }
   }
-  console.log(`seed ${SEED}, ${CASES} cases: ${JSON.stringify(counts)}`);
+  console.log(JSON.stringify(counts));
   expect(Math.min(counts.apart, counts.conflict)).toBeGreaterThan(CASES / 4);
 }, 600_000);
 

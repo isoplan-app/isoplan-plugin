@@ -21,7 +21,8 @@ const HISTORIES = Number(process.env.RANDOM_HISTORIES ?? 24);
 const SEED = Number(process.env.RANDOM_SEED ?? Date.now() % 1_000_000);
 const AT_ONCE = Number(process.env.RANDOM_AT_ONCE ?? 4);
 
-test(`never clean or the same when git has a conflict (${HISTORIES} histories at random, seed ${SEED})`, async () => {
+test("over histories made at random, never clean or the same when git has a conflict", async () => {
+  console.log(`${HISTORIES} histories, seed ${SEED}`);
   const root = tempRoot();
   const store = path.join(root, "store.git");
   const inStore = (args: string[], input?: string | Buffer) => execFileSync("git", args, { cwd: store, env: ENV, encoding: "utf8", windowsHide: true, input, maxBuffer: 1 << 28 });
@@ -71,7 +72,7 @@ test(`never clean or the same when git has a conflict (${HISTORIES} histories at
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     while (next < HISTORIES) await one(next++);
   }));
-  console.log(`seed ${SEED}, ${HISTORIES} histories: ${JSON.stringify(counts, Object.keys(counts).sort(), 1)}`);
+  console.log(JSON.stringify(counts, Object.keys(counts).sort(), 1));
   // It compares nothing when every answer is that it can't tell.
   expect((counts["git clean: clean"] ?? 0) + (counts["git conflict: touches"] ?? 0)).toBeGreaterThan(HISTORIES / 4);
 }, 3_600_000);

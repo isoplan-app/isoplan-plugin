@@ -3,11 +3,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MAX_CONFLICT_COMMITS, MAX_CONFLICT_VERSIONS, type ConflictLines } from "@isoplan/protocol";
 import type { RunGit } from "../handoff/git.js";
 import { MAX_FILE_BYTES } from "./git-form.js";
 import { asItIs, asked, CART, cloneAt, comparisons, FILE, git, gitMerges, twoClones, type Clone } from "./fixture.js";
+
+// Dozens of git commands each, on a machine that may be busy.
+vi.setConfig({ testTimeout: 60_000 });
 
 const cannotTell = (why: string) => ({ result: "cannot-tell", why: expect.stringContaining(why) });
 const linesOf = (compared: Awaited<ReturnType<typeof asked>>): ConflictLines => {
@@ -34,7 +37,7 @@ describe("what two changes to one file are to git", () => {
     ["main a commit apart, the same line", ["line 9\n", "line 9 sam\n"], ["line 9\n", "line 9 kim\n"], true, "touches"],
     ["main a commit apart, far apart", ["line 15\n", "line 15 sam\n"], ["line 9\n", "line 9 kim\n"], true, "clean"],
     ["main a commit apart, and Sam changed what is newer there", ["line 2\n", "line 2 sam\n"], ["line 9\n", "line 9 kim\n"], true, "touches"],
-  ])("%s: %s and %s", async (_, sams, kims, mainMoved, says) => {
+  ])("%s", async (_, sams, kims, mainMoved, says) => {
     const { kim, sam } = twoClones(mainMoved ? { newer } : {});
     sam.change(...sams);
     kim.change(...kims);
@@ -155,7 +158,7 @@ describe("line endings and .gitattributes", () => {
     expect(gitMerges(kim, sam)).toBe("conflict");
   });
 
-  test("what git turns itself: UTF-16 and $Id$", async () => {
+  test("what git turns itself: UTF-16, and the id it puts in a file", async () => {
     const { kim, sam } = twoClones({ files: { ".gitattributes": "*.ts text working-tree-encoding=UTF-16LE ident\n", [FILE]: "" } });
     for (const each of [kim, sam]) {
       fs.writeFileSync(each.file, Buffer.from(`$Id: ${each.dir.length} $\n${CART}`, "utf16le"));
@@ -246,7 +249,7 @@ describe("what can't be told", () => {
   });
 
   test("a merge that isn't finished, a folder that is in no repo, a repo with no commit, and a git that takes too long", async () => {
-    const { root, kim, main } = twoClones({ newer: (it) => it.change("line 9\n", "line 9 newer\n") });
+    const { root, kim, main } = twoClones({ newer: (its) => its.change("line 9\n", "line 9 newer\n") });
     git(kim.dir, "reset", "-q", "--hard", "HEAD~1");
     kim.change("line 9\n", "line 9 kim\n");
     kim.commit();

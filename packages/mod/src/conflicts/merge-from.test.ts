@@ -18,7 +18,8 @@ const HISTORIES = Number(process.env.RANDOM_HISTORIES ?? 150);
 const SEED = Number(process.env.RANDOM_SEED ?? Date.now() % 1_000_000);
 const AT_ONCE = Number(process.env.RANDOM_AT_ONCE ?? 4);
 
-test(`the version two branches are merged from is the one in git's merge base (${HISTORIES} histories at random, seed ${SEED})`, async () => {
+test("over histories made at random, the version two branches are merged from is the one in git's merge base", async () => {
+  console.log(`${HISTORIES} histories, seed ${SEED}`);
   const root = tempRoot();
   const store = path.join(root, "store.git");
   execFileSync("git", ["init", "-q", "--bare", store], { env: ENV, windowsHide: true });
@@ -56,7 +57,7 @@ test(`the version two branches are merged from is the one in git's merge base ($
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     while (next < HISTORIES) await one(next++);
   }));
-  console.log(`seed ${SEED}, ${HISTORIES} histories: ${JSON.stringify(counts, Object.keys(counts).sort(), 1)}`);
+  console.log(JSON.stringify(counts, Object.keys(counts).sort(), 1));
   expect(counts["one merge base: found"]).toBeGreaterThan(HISTORIES / 2);
 }, 3_600_000);
 

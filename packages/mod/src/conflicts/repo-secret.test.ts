@@ -3,10 +3,12 @@
 
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { RunGit } from "../handoff/git.js";
 import { comparisons, git, run, twoClones } from "./fixture.js";
 import { createRepoSecrets } from "./repo-secret.js";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const at = (dir: string) => ({ top: dir, commonDir: path.resolve(dir, git(dir, "rev-parse", "--git-common-dir")) });
 

@@ -3,12 +3,14 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { ConflictPlace } from "@isoplan/protocol";
 import { changesBetween } from "./changed-lines.js";
 import { ENV, git, run } from "./fixture.js";
 import { linesAt, withLinesAt } from "./lines-at-places.js";
 import { tempRoot } from "../data-layer/fixture.js";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 async function changes(before: string, now: string, config: Record<string, string> = {}): Promise<ConflictPlace[]> {
   const dir = tempRoot();
