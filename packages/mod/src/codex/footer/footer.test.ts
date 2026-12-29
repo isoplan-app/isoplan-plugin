@@ -53,16 +53,16 @@ test("the footer says how the session stands with its office, and what Codex's o
   const threads = createThreads();
   const footer = footerResource({ threads, draw: drawFooter({ size: { rows: 2, columns: 48 }, folderInGit: () => null }), seen: () => {}, log: () => {} });
   const drawn = () => wordsOf(JSON.parse(footer.read(read) as string) as UiTree);
-  expect(drawn()).toBe("Isoplan  starting…  GPT-6 Sol medium  /repo");
+  expect(drawn()).toBe("Isoplan  starting…  GPT-6 Sol medium · /repo");
   const { shown } = threads.of("t1");
   shown.app = "up";
   shown.offices.set("https://a", { type: "status", server: "https://a", label: "Acme", state: "connected" });
-  expect(drawn()).toBe("Isoplan  Acme ✓  GPT-6 Sol medium  /repo");
+  expect(drawn()).toBe("Isoplan  Acme ✓  GPT-6 Sol medium · /repo");
   // A subagent's own thread has no office status of its own.
   threads.of("t1").session = "lead";
   expect(drawn()).not.toContain("Acme");
   threads.of("t1").session = "t1";
   // In a repo no office takes, Isoplan shows nothing of itself.
   shown.offices.set("https://a", { type: "status", server: "https://a", label: "Acme", state: "not-wanted" });
-  expect(drawn()).toBe("GPT-6 Sol medium  /repo");
+  expect(drawn()).toBe("GPT-6 Sol medium · /repo");
 });

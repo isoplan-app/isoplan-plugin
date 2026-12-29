@@ -208,8 +208,8 @@ These keys of `packages/mod/config.json` are Codex's, and can be overridden in `
 | `failedCallSeconds` | 45 | An agent whose model call failed has ended its turn once nothing has followed for this long. |
 | `codexHookAnswerSeconds` | 8 | How long a hook waits for Isoplan's answer. Codex gives most of them 10 seconds. |
 | `codexToolAnswerMaxBytes` | 38000 | The most a tool of Isoplan's answers with. Codex cuts the middle out of a longer answer without saying so. |
-| `codexFooterRows` | 2 | How many rows Isoplan keeps to under the prompt, so that Codex's own model and folder have room too. What you have to see or press is always shown whole. |
-| `codexFooterColumns` | 48 | How wide those rows are taken to be. Codex doesn't say how wide its window is, so this is for a narrow one. |
+| `codexFooterRows` | 3 | How many rows of a narrow window Isoplan's line under the prompt may take. In a window half as wide again or wider it takes a row less, and that row has Codex's own model and folder. What you have to see or press is always shown whole. |
+| `codexFooterColumns` | 48 | How wide such a narrow window is taken to be: one of 50 columns, of which Codex keeps two. Codex doesn't say how wide its window is, so it cuts what may be cut itself, at the window's own edge. |
 | `codexHooksCheckSeconds` | 10 | How long Codex may take to say whether you let Isoplan's hooks run, and how soon it is asked again. |
 | `codexMenuWaitSeconds` | 60 | The longest a menu waits for an office's answer. |
 | `codexConfirmCodeSeconds` | 120 | How long the code that confirms a settings change can be typed. |

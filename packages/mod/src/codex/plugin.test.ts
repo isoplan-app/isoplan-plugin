@@ -55,6 +55,11 @@ test("each command is a skill the model isn't offered, written from its text by 
   for (const name of COMMANDS) expect(written[`${name}/agents/openai.yaml`]).toContain("allow_implicit_invocation: false");
 });
 
+test("what each command does is read whole in Codex's own list of them, on a window of 120 columns", () => {
+  // The room beside the longest name in it, "settings (isoplan)", and Codex's own mark of a skill.
+  for (const name of COMMANDS) expect(JSON.parse(/^description: (.+)$/m.exec(read(`codex/skills/${name}/SKILL.md`))![1]!).length, name).toBeLessThanOrEqual(90);
+});
+
 test("a hook never stops the agent, and only the prompt's waits for a person", () => {
   for (const [event, entry] of Object.entries(HOOK_ENTRIES)) {
     expect(entry).not.toHaveProperty("onFailure");

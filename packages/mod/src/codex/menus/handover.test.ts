@@ -93,7 +93,27 @@ test("what the menu says beside its choices is above the prompt: the footer has 
   const session = await withHandover();
   const used = await session.type("$isoplan:menu");
   const { screen } = session.thread.shown.list!;
-  expect(screen).toMatchObject({ title: expect.stringContaining("Sam"), said: null, detail: [], link: null });
+  // Whose it is comes first, as in the footer's own line: that is never cut from a title the footer has no room for.
+  expect(screen).toMatchObject({ title: "Handover from Sam: Fix the login · app", said: null, detail: [], link: null });
   expect(screen.items[0]!.label).toMatch(/^Take it/);
-  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Fix the login — from Sam · app\nTake it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
+  expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^Take it to start its work[^]*\n[^]*Type a number, then Enter\.$/) });
+  // Of several, which one it is; and with no title, whose alone.
+  session.thread.shown.waiting = new Map([[HANDOVER.server, [{ ...HANDOVER, title: undefined }, { ...HANDOVER, id: "h2", code: "WXYZ-2345" }]]]);
+  await session.type("$isoplan:menu");
+  expect(session.thread.shown.list!.screen.title).toBe("Handover from Sam · app · 1/2");
+});
+
+test("0 leaves a question about the handover without doing anything, and closes the menu from its choices", async () => {
+  const session = await withHandover();
+  await session.type("$isoplan:menu");
+  for (const asks of ["Reject", "Remind me later"]) {
+    await session.type(numberOf(session.thread, asks));
+    const question = session.thread.shown.list!.screen.title;
+    expect(question).toContain("Fix the login");
+    await session.type("0");
+    expect(session.thread.shown.list!.screen.title).toBe("Handover from Sam: Fix the login · app");
+  }
+  expect(session.asked).toEqual([]);
+  expect(await session.type("0")).toEqual({ to: "person", say: "The handover still waits for you." });
+  expect(session.thread.shown.list).toBeNull();
 });

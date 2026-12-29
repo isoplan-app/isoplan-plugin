@@ -62,7 +62,7 @@ const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function overridden(defaults, user) {
 	const config = {};
 	for (const [key, fallback] of Object.entries(defaults)) if (isBlock(fallback)) config[key] = overridden(fallback, isBlock(user[key]) ? user[key] : {});
-	else config[key] = fits(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
+	else config[key] = fits$1(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
 	return config;
 }
 const BYTE_KEYS = /* @__PURE__ */ new Set(["tailBytes"]);
@@ -73,7 +73,7 @@ const FLOORS = /* @__PURE__ */ new Map([
 	["namingMaxWords", 3]
 ]);
 const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
-function fits(key, value, fallback) {
+function fits$1(key, value, fallback) {
 	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
 	if (typeof fallback === "number") {
 		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
@@ -15648,29 +15648,6 @@ function createThreads(known = () => ({})) {
 	};
 }
 //#endregion
-//#region src/band/text-width.ts
-const PLAIN$1 = /^[\x20-\x7e]*$/;
-const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
-/** What a person sees as one character each. */
-const charactersOf = (text) => PLAIN$1.test(text) ? [...text] : [...graphemes.segment(text)].map((s) => s.segment);
-const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f000}-\u{1faff}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\ufe0f/u;
-const NOTHING = /^[\p{M}\p{Cf}]+$/u;
-const textWidth = (text) => PLAIN$1.test(text) ? text.length : widthOf(charactersOf(text));
-const widthOf = (characters) => characters.reduce((sum, c) => sum + (NOTHING.test(c) ? 0 : WIDE.test(c) ? 2 : 1), 0);
-/** The longest start of `text` that takes at most `width` columns. */
-function startOf$1(text, width) {
-	let start = "";
-	let used = 0;
-	for (const c of charactersOf(text)) {
-		used += textWidth(c);
-		if (used > width) break;
-		start += c;
-	}
-	return start;
-}
-/** `text`, or as much of it as `width` columns hold with an ellipsis at its end. */
-const cutTo = (text, width) => textWidth(text) <= width ? text : startOf$1(text, Math.max(0, width - 1)).trimEnd() + "…";
-//#endregion
 //#region src/codex/prompt/for-isoplan.ts
 /** Isoplan's commands in Codex: the plugin's skills (codex/skill-texts). */
 const COMMANDS = [
@@ -15786,6 +15763,29 @@ function readSnapshot(meta) {
 	};
 }
 //#endregion
+//#region src/band/text-width.ts
+const PLAIN$1 = /^[\x20-\x7e]*$/;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** What a person sees as one character each. */
+const charactersOf = (text) => PLAIN$1.test(text) ? [...text] : [...graphemes.segment(text)].map((s) => s.segment);
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f000}-\u{1faff}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\ufe0f/u;
+const NOTHING = /^[\p{M}\p{Cf}]+$/u;
+const textWidth = (text) => PLAIN$1.test(text) ? text.length : widthOf(charactersOf(text));
+const widthOf = (characters) => characters.reduce((sum, c) => sum + (NOTHING.test(c) ? 0 : WIDE.test(c) ? 2 : 1), 0);
+/** The longest start of `text` that takes at most `width` columns. */
+function startOf$2(text, width) {
+	let start = "";
+	let used = 0;
+	for (const c of charactersOf(text)) {
+		used += textWidth(c);
+		if (used > width) break;
+		start += c;
+	}
+	return start;
+}
+/** `text`, or as much of it as `width` columns hold with an ellipsis at its end. */
+const cutTo = (text, width) => textWidth(text) <= width ? text : startOf$2(text, Math.max(0, width - 1)).trimEnd() + "…";
+//#endregion
 //#region src/band/isoplan-blue.ts
 /** What leads Isoplan's first row, in Isoplan blue, so it reads as Isoplan's and not as the last message. */
 const BAND_LABEL = "Isoplan";
@@ -15796,256 +15796,56 @@ const ISOPLAN_BLUE = {
 };
 /** The blue for a theme's name (Claude Code's `light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
 const isoplanBlue = (theme) => typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark;
-const MORE_LABEL = "More";
-/** The least of a long title that the first page gives up a choice for, in columns; whoever shows the list says a longer one whole elsewhere. */
-const shortestTitle = (columns) => Math.floor(columns / 2);
-/** The screen in as many pages as `size` needs: one when it all fits, never none. */
-function numberedPages(screen, size) {
-	const columns = Math.max(2, size.columns);
-	const fit = {
-		rows: Math.max(1, size.rows),
-		columns,
-		taken: Math.min(size.taken ?? 0, columns - 2)
-	};
-	const texts = textsOf(screen);
-	const choices = screen.items.map((item, i) => ({
-		kind: "choice",
-		number: i + 1,
-		text: oneLine$1(`${i + 1}. ${item.label}`)
-	}));
-	const all = [...texts, ...choices];
-	const pages = rowsOf$1(all, fit) ? [all] : pagesOf(texts, choices, fit);
-	return pages.map((parts, i) => {
-		const numbers = new Set(parts.flatMap((part) => part.kind === "choice" ? [part.number] : []));
-		return {
-			rows: rowsOf$1(parts, {
-				...fit,
-				rows: Infinity
-			}),
-			parts,
-			choices: [...numbers].map((number) => ({
-				number,
-				item: screen.items[number - 1]
-			})),
-			at: i + 1,
-			of: pages.length
-		};
-	});
+const numbered = (number, label) => ({
+	number,
+	text: oneLine$1(`${number}. ${label}`)
+});
+/** The screen's choices with the way out, its last, as 0 and first. */
+function numberedChoices({ items }) {
+	return items.map((_, i) => i ? numbered(i, items[i - 1].label) : numbered(0, items.at(-1).label));
 }
-function textsOf({ title, said, detail, link, field }) {
-	const notes = [
-		said && [said.text, said.link].filter(Boolean).join(" "),
-		...detail,
-		link,
-		field?.text
-	];
-	return [{
-		kind: "title",
-		text: oneLine$1(title)
-	}, ...notes.flatMap((text) => text ? [{
-		kind: "note",
-		text: oneLine$1(text)
-	}] : [])];
+/** The choice of this number; undefined for none. */
+const choiceOf = ({ items }, number) => number === 0 ? items.at(-1) : items.slice(0, -1)[number - 1];
+/** Which page it is, from 1, and what turns it: after the last comes the first again. */
+const pageText = (at, of) => `page ${at} of ${of}`;
+const pageTurner = ({ items }, at, of) => numbered(items.length, at < of ? "Next" : "First");
+/** What a choice is called, and what is said of it after that. */
+function nameAndRest(text) {
+	const at = text.indexOf(" · ");
+	return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)];
+}
+/** `choices` in pages of rows, each of them as full as it can be. */
+function pagesOf(choices, { rows, columns, narrowColumns, gap }) {
+	const all = [];
+	let [whole, least] = [Infinity, Infinity];
+	for (const choice of choices) {
+		const [name, rest] = nameAndRest(choice.text);
+		const [width, narrow] = [textWidth(choice.text), textWidth(name) + (rest ? 1 : 0)];
+		whole += gap + width;
+		least += gap + narrow;
+		if (whole <= columns && least <= narrowColumns) all.at(-1).push(choice);
+		else {
+			all.push([choice]);
+			[whole, least] = [width, narrow];
+		}
+	}
+	return Array.from({ length: Math.max(1, Math.ceil(all.length / rows)) }, (_, i) => all.slice(i * rows, (i + 1) * rows));
 }
 const oneLine$1 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-function pagesOf(texts, choices, fit) {
-	const pagesSaying = (of) => {
-		const left = [...texts, ...choices.slice(0, -1)];
-		const pages = [];
-		const add = (wayOut) => {
-			const more = {
-				kind: "more",
-				number: 0,
-				text: `0. ${MORE_LABEL} (${pages.length + 1}/${of})`
-			};
-			pages.push((pages.length ? null : firstPage(left, texts.length, wayOut, more, fit)) ?? nextPage(left, wayOut, more, pages.length ? texts[0] : null, fit));
-		};
-		while (left.length) add(choices.slice(-1));
-		if (!pages.flat().some((part) => part.number === choices.length)) {
-			left.push(choices.at(-1));
-			add([]);
-		}
-		return pages;
-	};
-	for (let digits = 1;; digits++) {
-		const of = String(pagesSaying("9".repeat(digits)).length);
-		if (of.length <= digits) return pagesSaying(of);
-	}
-}
-function firstPage(left, texts, wayOut, more, fit) {
-	const [title, ...notes] = left.slice(0, texts);
-	const choices = left.slice(texts);
-	const whole = textWidth(title.text);
-	const least = Math.min(whole, shortestTitle(fit.columns));
-	const withTitle = (width, count, after) => [
-		{
-			...title,
-			text: cutTo(title.text, width)
-		},
-		...notes,
-		...choices.slice(0, count),
-		...after
-	];
-	const fits = (width, count, after) => rowsOf$1(withTitle(width, count, after), fit) !== null;
-	let best = null;
-	for (const after of [
-		[...wayOut, more],
-		[more],
-		[{
-			...more,
-			text: `0. ${MORE_LABEL}`
-		}]
-	]) {
-		const count = most(choices.length, (n) => fits(least, n, after));
-		if (count > (best?.count ?? 0)) best = {
-			count,
-			after
-		};
-	}
-	if (!best) return null;
-	const { count, after } = best;
-	let width = whole;
-	while (width > least && !fits(width, count, after)) width--;
-	left.splice(0, texts + count);
-	return withTitle(width, count, after);
-}
-function nextPage(left, wayOut, more, title, fit) {
-	const head = title && left[0].kind === "choice" ? [{
-		...title,
-		text: cutTo(title.text, Math.floor(fit.columns / 3))
-	}] : [];
-	for (const [before, after] of [
-		[head, [...wayOut, more]],
-		[[], [...wayOut, more]],
-		[[], [more]]
-	]) {
-		const taken = [];
-		const fits = (part) => rowsOf$1([
-			...before,
-			...taken,
-			part,
-			...after
-		], fit) !== null;
-		while (left.length && fits(left[0])) taken.push(left.shift());
-		const next = left[0];
-		if (next && next.kind !== "choice") {
-			const words = next.text.split(" ");
-			const n = most(words.length - 1, (n) => fits({
-				...next,
-				text: words.slice(0, n).join(" ")
-			}));
-			if (n) {
-				taken.push({
-					...next,
-					text: words.slice(0, n).join(" ")
-				});
-				left[0] = {
-					...next,
-					text: words.slice(n).join(" ")
-				};
-			}
-		}
-		if (taken.length) return [
-			...before,
-			...taken,
-			...after
-		];
-	}
-	const part = left.shift();
-	const characters = charactersOf(part.text);
-	const start = (n) => ({
-		...part,
-		text: characters.slice(0, n).join("") + (part.kind === "choice" && n < characters.length ? "…" : "")
-	});
-	const longest = (after) => most(characters.length, (n) => rowsOf$1([start(n), ...after], fit) !== null);
-	const after = longest([more]) ? [more] : [];
-	const n = Math.max(1, longest(after));
-	if (part.kind !== "choice" && n < characters.length) left.unshift({
-		...part,
-		text: characters.slice(n).join("")
-	});
-	return [start(n), ...after];
-}
-function most(max, ok) {
-	let [low, high] = [0, max];
-	while (low < high) {
-		const mid = Math.ceil((low + high) / 2);
-		if (ok(mid)) low = mid;
-		else high = mid - 1;
-	}
-	return low;
-}
-function rowsOf$1(parts, { rows: max, columns, taken }) {
-	const rows = [[]];
-	let used = taken;
-	const room = () => columns - used - (rows.at(-1).length ? 2 : 0);
-	const nextRow = () => {
-		rows.push([]);
-		used = 0;
-	};
-	const put = (part) => {
-		used = columns - room() + textWidth(part.text);
-		rows.at(-1).push(part);
-	};
-	for (const part of parts) {
-		const stays = part.kind === "choice" || part.kind === "more";
-		if (stays && textWidth(part.text) > room() && textWidth(part.text) <= columns) nextRow();
-		const [first, ...others] = linesOf(part.text, room(), columns, stays);
-		if (first) put({
-			...part,
-			text: first
-		});
-		for (const text of others) {
-			nextRow();
-			put({
-				...part,
-				text
-			});
-		}
-		if (rows.length > max) return null;
-	}
-	return rows;
-}
-function linesOf(text, first, columns, runsOn) {
-	const lines = [];
-	let line = "";
-	let room = first;
-	const end = () => {
-		lines.push(line.trimEnd());
-		line = "";
-		room = columns;
-	};
-	for (const word of text.split(" ")) {
-		const joined = line ? `${line} ${word}` : word;
-		if (textWidth(joined) <= room) line = joined;
-		else if (textWidth(word) <= columns) {
-			end();
-			line = word;
-		} else {
-			if (!runsOn && (line || room < columns)) end();
-			if (line) line += " ";
-			let used = textWidth(line);
-			for (const c of charactersOf(word)) {
-				const width = textWidth(c);
-				if (used + width > room) {
-					end();
-					used = 0;
-				}
-				line += c;
-				used += width;
-			}
-		}
-	}
-	end();
-	return lines;
-}
 //#endregion
 //#region src/codex/footer/flow.ts
 const NO_BREAK = "\xA0";
 /** `text` as one word, so it isn't spread over two rows: a number with what it does. */
 const together = (text) => text.replaceAll(" ", NO_BREAK);
-/** The columns the name takes before the first piece. */
-const LABEL_COLUMNS = textWidth("Isoplan\xA0 ");
+/** Isoplan's name, before all else. */
+const LABEL = {
+	type: "text",
+	props: {
+		color: isoplanBlue(null),
+		weight: "bold"
+	},
+	children: [BAND_LABEL]
+};
 const MAX_ROWS = 4;
 const SHORTEST_START = 16;
 /** What someone else wrote, on one line, which it can neither break nor turn round. */
@@ -16075,56 +15875,101 @@ function rowsOf(text, columns) {
 	}
 	return rows;
 }
-/** The running text, null with nothing to say, and the pieces that found room in it. */
-function flow(pieces, { rows, columns }) {
+/** The columns of the wider window, on whose last row are Codex's own items. */
+const widerColumns = ({ rows, columns }) => Math.floor(rows * columns / Math.max(1, rows - 1));
+const inText = (texts) => [BAND_LABEL, ...texts].join("\xA0 ");
+const widerRows = (texts, size) => rowsOf(inText(texts), widerColumns(size));
+/** Whether `texts`, one after another after Isoplan's name, leave the items their row on the wider window. */
+const leavesItemsRow = (texts, size) => widerRows(texts, size) <= Math.max(1, size.rows - 1);
+/** Whether they do, and are whole on the narrow one. */
+const fits = (texts, size) => leavesItemsRow(texts, size) && rowsOf(inText(texts), size.columns) <= size.rows;
+/** The whole footer, and the pieces that found room in it. `items`: Codex's own, one text. */
+function flow(pieces, items, size) {
 	const shown = [];
-	let text = BAND_LABEL;
-	const children = [{
-		type: "text",
-		props: {
-			color: isoplanBlue(null),
-			weight: "bold"
-		},
-		children: [BAND_LABEL]
-	}];
-	const fits = (more) => rowsOf(text + "\xA0 " + more, columns) <= rows;
-	let isLastShown = false;
+	const texts = [];
+	const children = [LABEL];
+	/** With it the last piece is longer than the room, and Codex cuts it after so many rows. */
+	let cutAfter = null;
 	for (const [i, piece] of pieces.entries()) {
-		const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => "\xA0 " + (other.shorter ?? other.text)).join("");
-		const mustFits = (more) => rowsOf(text + "\xA0 " + more + later, columns) <= rows + 1;
-		const said = piece.goesWithLast && !isLastShown ? null : whatFits(piece, piece.isMust ? mustFits : fits, !shown.length);
-		isLastShown = said !== null;
+		const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => other.shorter ?? other.text);
+		const hasRoom = (text) => piece.isMust ? widerRows([
+			...texts,
+			text,
+			...later
+		], size) <= size.rows : fits([
+			...texts,
+			text,
+			...later
+		], size);
+		const said = whatFits(piece, hasRoom, {
+			isFirst: !shown.length,
+			isLast: !later.length
+		});
 		if (said === null) continue;
-		text += "\xA0 " + said;
+		if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf$1(piece)]), size.columns));
+		texts.push(said);
 		children.push("\xA0 ", ...said === piece.text ? piece.elements ?? withLinks(said) : [said]);
 		shown.push(piece);
+		if (cutAfter !== null) break;
 	}
+	if (!shown.length) return {
+		tree: rowOf(items.length ? [textOf(items)] : []),
+		shown
+	};
+	if (cutAfter === null && !leavesItemsRow(texts, size)) return {
+		tree: textOf([...children, ...items.length ? ["\xA0 ", ...items.map(parted)] : []]),
+		shown
+	};
 	return {
-		element: shown.length ? {
-			type: "text",
-			props: { maxLines: MAX_ROWS },
-			children
-		} : null,
+		tree: rowOf([textOf(children, cutAfter ?? MAX_ROWS), ...items.length ? [textOf(items)] : []]),
 		shown
 	};
 }
-function whatFits({ text, shorter, isMust, canBeCut, keeps }, fits, isFirst) {
-	if (fits(text)) return text;
+const textOf = (children, maxLines = MAX_ROWS) => ({
+	type: "text",
+	props: { maxLines },
+	children
+});
+const rowOf = (children) => ({
+	type: "row",
+	props: {
+		gap: 2,
+		rowGap: 0,
+		wrap: "wrap"
+	},
+	children
+});
+/** Free to break at its spaces: in the middle of a row a name kept whole breaks at its hyphen, "GPT-" and "6 Sol". */
+const parted = (item) => typeof item === "string" ? item.replaceAll(NO_BREAK, " ") : "children" in item ? {
+	...item,
+	children: item.children.map(parted)
+} : item;
+const startOf$1 = ({ text, keeps }) => keeps ?? cutTo(text, SHORTEST_START);
+function whatFits(piece, hasRoom, { isFirst, isLast }) {
+	const { text, shorter, isMust, canBeCut } = piece;
+	if (hasRoom(text)) return text;
 	const least = shorter ?? text;
-	if (isMust || fits(least)) return least;
-	return canBeCut ? startThatFits(least, keeps === void 0 ? SHORTEST_START : textWidth(keeps) + 1, fits) : isFirst ? least : null;
+	if (isMust || hasRoom(least)) return least;
+	if (!canBeCut) return isFirst ? least : null;
+	if (!hasRoom(startOf$1(piece))) return null;
+	return isLast ? text : startThatFits(least, textWidth(startOf$1(piece)), hasRoom);
 }
-function startThatFits(text, shortest, fits) {
-	for (let width = textWidth(text) - 1; width >= shortest; width--) {
-		const start = cutTo(text, width);
-		if (fits(start)) return start;
-	}
-	return null;
+function startThatFits(text, shortest, hasRoom) {
+	let width = textWidth(text) - 1;
+	while (width > shortest && !hasRoom(cutTo(text, width))) width--;
+	return cutTo(text, width);
 }
 //#endregion
 //#region src/codex/footer/codex-items.ts
 const DEFAULT_ITEMS = ["model-with-reasoning", "current-dir"];
-const ITEM_COLUMNS = 32;
+/** Between two items. Its grey is the one Codex mixes from Windows Terminal's own colours, and reads on a light ground too. */
+const PARTED = {
+	type: "text",
+	props: { color: "#7f7f7f" },
+	children: [" · "]
+};
+const ITEM_COLUMNS = 400;
+const NEVER_PARTED_COLUMNS = 24;
 const model = ({ thread }) => object(thread.model);
 const reasoning = (known) => text$1(model(known).reasoning_level) ?? "default";
 const tier = (known) => text$1(model(known).service_tier_display_name);
@@ -16179,7 +16024,7 @@ const ITEMS = {
 	"thread-title": ["status-thread", ({ snapshot: { name, thread } }) => name !== null && !isForIsoplan(name) ? name : thread],
 	"workspace-headline": ["status-thread", ({ snapshot }) => text$1(object(object(snapshot.sent.account).workspace).headline)]
 };
-/** The items as they are now. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
+/** The items as they are now, with what parts them. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
 function codexItems({ snapshot, folder }, folderInGit) {
 	if (!snapshot) return [];
 	const at = snapshot.folder ?? folder;
@@ -16192,21 +16037,33 @@ function codexItems({ snapshot, folder }, folderInGit) {
 	return (snapshot.items.length ? snapshot.items : DEFAULT_ITEMS).flatMap((name) => {
 		const [color, say] = Object.hasOwn(ITEMS, name) ? ITEMS[name] : [];
 		const words = say?.(known);
-		return color && words ? [{
+		if (!color || !words) return [];
+		const said = theirs(words, ITEM_COLUMNS);
+		return [{
 			type: "text",
 			props: { color },
-			children: [together(theirs(words, ITEM_COLUMNS))]
-		}] : [];
-	});
+			children: [textWidth(said) > NEVER_PARTED_COLUMNS ? said : together(said)]
+		}];
+	}).flatMap((item, i) => i ? [PARTED, item] : [item]);
 }
 const labelled = (label, value) => text$1(value) && `${label}: ${text$1(value)}`;
-/** The folder from the person's home on, and where that is long, without its middle: the end says where they are. */
+/**
+* The home folder as Codex knows it: on Windows the one the system has for the person, whatever USERPROFILE
+* says, and elsewhere HOME's.
+*/
+function homeFolder() {
+	if (process.platform !== "win32") return os.homedir();
+	try {
+		return os.userInfo().homedir;
+	} catch {
+		return os.homedir();
+	}
+}
+const home = homeFolder();
+/** The folder from the person's home on. */
 function folderText(folder) {
-	const fromHome = path.relative(os.homedir(), folder);
-	const full = !fromHome.startsWith("..") && !path.isAbsolute(fromHome) ? [`~`, ...fromHome ? [fromHome] : []].join(path.sep) : folder;
-	if (textWidth(full) <= ITEM_COLUMNS) return full;
-	const last = path.basename(folder);
-	return `${startOf$1(full, Math.max(0, ITEM_COLUMNS - textWidth(last) - 2))}…${path.sep}${cutTo(last, 30)}`;
+	const fromHome = path.relative(home, folder);
+	return !fromHome.startsWith("..") && !path.isAbsolute(fromHome) ? ["~", ...fromHome ? [fromHome] : []].join(path.sep) : folder;
 }
 const DAY$1 = 1440;
 /** How much is left of the account's limit whose window `isIt`: the one of that place where none says its length. */
@@ -16318,11 +16175,12 @@ const meterText = (severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
 const noticeText = (report) => `Conflict with ${report.with} · ${report.title}`;
 //#endregion
 //#region src/codex/footer/conflict-line.ts
-const NAME_COLUMNS$1 = 40;
-function conflictPieces(report) {
+const WITH_COLUMNS = 60;
+/** `alone`: there is nothing else for the person to see. */
+function conflictPieces(report, { alone }) {
 	const notice = noticeText({
-		with: theirs(report.with, NAME_COLUMNS$1),
-		title: theirs(report.title, NAME_COLUMNS$1)
+		with: theirs(report.with, WITH_COLUMNS),
+		title: theirs(report.title, 40)
 	});
 	const meter = together(meterText(report.severity));
 	return [{
@@ -16334,8 +16192,8 @@ function conflictPieces(report) {
 		}],
 		isMust: true
 	}, {
-		text: theirs(report.summary, Infinity),
-		canBeCut: true
+		text: theirs(report.summary, 120),
+		...alone ? { isMust: true } : { canBeCut: true }
 	}];
 }
 //#endregion
@@ -16455,8 +16313,11 @@ function offeredHandover(thread) {
 }
 //#endregion
 //#region src/codex/footer/handover-line.ts
-const NAME_COLUMNS = 24;
-const TITLE_COLUMNS = 40;
+const NAME_COLUMNS = 40;
+const TITLE_COLUMNS = 60;
+const REASON_COLUMNS = 300;
+/** A prompt is sent with Enter, and a number too. */
+const THEN_ENTER_TEXT = "then Enter";
 const key = (number, label) => ({
 	text: together(`${number} ${label}`),
 	elements: [{
@@ -16467,10 +16328,15 @@ const key = (number, label) => ({
 	isMust: true
 });
 const fromText = (w) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
-const whatItIs = (w) => ({
-	text: [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, TITLE_COLUMNS)].filter(Boolean).join(" · "),
-	canBeCut: true
-});
+/** The repo is this session's own, so it goes first where there isn't room for all of it. */
+const whatItIs = (w) => {
+	const [title, repo] = [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, NAME_COLUMNS)];
+	return title ? {
+		text: `${title} · ${repo}`,
+		shorter: title,
+		isMust: true
+	} : { text: repo };
+};
 /** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
 const heldUpPieces = (thread) => heldUpHandovers(thread).map((handover) => ({
 	text: `${fromText(handover)}: ${theirs(thread.shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`,
@@ -16485,7 +16351,11 @@ function takePieces(thread) {
 	const keys = offered ? [
 		key(HANDOVER_NUMBERS.take, TAKE_LABEL),
 		...offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : [],
-		...offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : []
+		...offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : [],
+		{
+			text: together(THEN_ENTER_TEXT),
+			isMust: true
+		}
 	] : [];
 	const link = offered && summaryLink(handover, true);
 	return [
@@ -16494,7 +16364,6 @@ function takePieces(thread) {
 			isMust: true
 		},
 		...keys,
-		whatItIs(handover),
 		...link && /^https?:/.test(link) ? [{
 			text: together(SUMMARY_LABEL),
 			elements: [{
@@ -16503,13 +16372,14 @@ function takePieces(thread) {
 				children: [together(SUMMARY_LABEL)]
 			}],
 			isMust: true
-		}] : []
+		}] : [],
+		whatItIs(handover)
 	];
 }
 /**
-* Those this session can't take: for each person and repo, where they can be. The first says what opens
-* the menu they are all in, with their summary and what else can be done about them; and where the
-* session can take none itself, it is what the person has to act on, so never cut.
+* Those this session can't take: for each person and repo, where they can be. Where the session can take
+* none itself, the first is what the person has to act on, so it is always there, and it says how to read
+* about it here: the menu that opens has them all, with what else can be done about them.
 */
 function elsewherePieces(thread) {
 	const { shown } = thread;
@@ -16526,91 +16396,161 @@ function elsewherePieces(thread) {
 		const untitled = {
 			...row,
 			from: theirs(row.from, NAME_COLUMNS),
-			repo: theirs(row.repo, TITLE_COLUMNS),
+			repo: theirs(row.repo, NAME_COLUMNS),
 			title: void 0
 		};
 		const shorter = elsewhereText(untitled);
-		const said = {
-			text: elsewhereText({
-				...untitled,
-				...row.title && { title: theirs(row.title, TITLE_COLUMNS) }
-			}),
-			shorter
-		};
+		const text = elsewhereText({
+			...untitled,
+			...row.title && { title: theirs(row.title, TITLE_COLUMNS) }
+		});
 		if (i > 0 || !isAllThereIs) return [{
-			...said,
+			text,
+			shorter,
 			canBeCut: true,
 			keeps: shorter.slice(0, shorter.indexOf(":"))
 		}];
+		const howToRead = canOpenMenu ? `, or type ${CODEX_WORDS.menuCommand} for ${row.count === 1 ? "its summary" : "their summaries"}` : "";
 		return [{
-			...said,
+			text: text + howToRead,
+			shorter: shorter + howToRead,
 			isMust: true
-		}, ...canOpenMenu ? [{
-			text: together(`${CODEX_WORDS.menuCommand} opens ${row.count === 1 ? "it" : "them"}`),
-			isMust: true,
-			goesWithLast: true
-		}] : []];
+		}];
 	});
 }
 /** Each with what it says of whose it was, so the footer can mark the ones it showed. */
-const rejectedPieces = (shown) => shown.rejected.map((rejection) => ({
-	text: theirs(rejectionWords(rejection), Infinity),
-	canBeCut: true,
-	keeps: theirs(rejectionWords({
+const rejectedPieces = (shown) => shown.rejected.map((rejection) => {
+	const [by, repo] = [theirs(rejection.by, NAME_COLUMNS), theirs(rejection.repo, NAME_COLUMNS)];
+	const said = (reason) => rejectionWords({
 		...rejection,
-		reason: void 0
-	}), Infinity),
-	rejection
-}));
+		by,
+		repo,
+		reason
+	});
+	return {
+		text: said(rejection.reason && theirs(rejection.reason, REASON_COLUMNS)),
+		canBeCut: true,
+		keeps: said(),
+		rejection
+	};
+});
 //#endregion
 //#region src/codex/footer/list-page.ts
-function listPieces({ screen, page, confirm }, { rows, columns }) {
-	if (confirm) return [{
-		text: `Type ${confirm.code} to confirm, or 0 to leave it:`,
+const GAP = 2;
+const SHORTEST_TITLE = 24;
+function layOut(screen, size) {
+	const choices = numberedChoices(screen);
+	const title = theirs(screen.title, Infinity);
+	const { said, detail, link, field } = screen;
+	const typed = field ? [theirs(field.text, Infinity)] : [];
+	const notes = [
+		said && [said.text, said.link].filter(Boolean).join(" "),
+		...detail,
+		link
+	].flatMap((note) => note ? [theirs(note, Infinity)] : []);
+	const isOnePage = (words) => fits([...words, ...choices.map(({ text }) => together(text))], size);
+	if (isOnePage([
+		title,
+		...notes,
+		...typed
+	])) return {
+		words: [
+			title,
+			...notes,
+			...typed
+		],
+		pages: null
+	};
+	for (let width = textWidth(title); width >= Math.min(textWidth(title), SHORTEST_TITLE); width--) {
+		const words = [cutTo(title, width), ...typed];
+		if (isOnePage(words)) return {
+			words,
+			pages: null
+		};
+	}
+	return {
+		words: [title],
+		pages: pagesOf(choices.slice(1), {
+			rows: Math.max(1, size.rows - 1),
+			columns: widerColumns(size),
+			narrowColumns: size.columns,
+			gap: GAP
+		})
+	};
+}
+/** How many pages the footer has for it. */
+const listPages = (screen, size) => layOut(screen, size).pages?.length ?? 1;
+/** After the title of a list that isn't one text: the way out, and page `at` of `of` with what turns it. */
+const besideTitle = (screen, at, of) => [numberedChoices(screen)[0].text, ...of > 1 ? [pageText(at, of), pageTurner(screen, at, of).text] : []];
+/** Whether its title is whole on every window: a list of pages shares the title's row with the way out and what turns the page. */
+function showsWholeTitle(screen, size) {
+	const { words, pages } = layOut(screen, size);
+	const title = theirs(screen.title, Infinity);
+	if (!pages) return words[0] === title;
+	const beside = besideTitle(screen, pages.length, pages.length).reduce((sum, text) => sum + GAP + textWidth(text), textWidth(BAND_LABEL) + GAP);
+	return textWidth(title) <= size.columns - beside;
+}
+/** The footer while `list` is open; `items`: Codex's own. */
+function drawList({ screen, page, confirm }, items, size) {
+	if (confirm) return flow([{
+		text: `Type ${confirm.code} to confirm, or 0 to go back:`,
 		isMust: true
 	}, {
 		text: theirs(confirm.question, Infinity),
 		isMust: true
-	}];
-	const pages = numberedPages(screen, {
-		rows,
-		columns,
-		taken: LABEL_COLUMNS
-	});
-	const addresses = addressesIn(screen);
-	return pages[page % pages.length].parts.map((part) => pieceOf(part, addresses));
-}
-function pieceOf({ kind, text, number }, addresses) {
-	if (kind === "choice" || kind === "more") {
-		const typed = `${number}.`;
-		return {
-			text: together(text),
-			elements: [{
-				type: "text",
-				props: {
-					color: isoplanBlue(null),
-					weight: "bold"
-				},
-				children: [typed]
-			}, together(text.slice(typed.length))],
-			isMust: true
-		};
-	}
-	const elements = withLinks(text);
-	return {
+	}], items, size).tree;
+	const { words, pages } = layOut(screen, size);
+	if (!pages) return flow([...words.map((text) => ({
 		text,
-		elements: elements.every((element) => typeof element === "string" || element.type !== "link" || addresses.has(element.props.href)) ? elements : [text],
+		elements: withLinks(text),
 		isMust: true
+	})), ...numberedChoices(screen).map((choice) => ({
+		text: together(choice.text),
+		elements: choiceIn(choice.text),
+		isMust: true
+	}))], items, size).tree;
+	const at = page % pages.length;
+	const row = (children, gap = GAP) => ({
+		type: "row",
+		props: { gap },
+		children
+	});
+	const cut = (children) => ({
+		type: "text",
+		props: { maxLines: 1 },
+		children
+	});
+	const whole = (children) => ({
+		type: "text",
+		children
+	});
+	return {
+		type: "col",
+		props: { gap: 0 },
+		children: [row([row([
+			LABEL,
+			cut(words),
+			...besideTitle(screen, at + 1, pages.length).map((text) => whole(choiceIn(text)))
+		]), ...items.length ? [cut([together(" "), ...items])] : []], 1), ...pages[at].map((choices) => row(choices.map(({ text }) => {
+			const [name, rest] = nameAndRest(text);
+			if (!rest || textWidth(name) >= size.columns) return choices.length > 1 ? whole(choiceIn(text)) : cut(choiceIn(text));
+			return row([whole(choiceIn(name)), cut([together(rest)])], 0);
+		})))]
 	};
 }
-const addressesIn = ({ title, said, detail, link, field }) => new Set([
-	title,
-	said?.text,
-	said?.link,
-	...detail,
-	link,
-	field?.text
-].flatMap((text) => text ? withLinks(text) : []).flatMap((element) => typeof element !== "string" && element.type === "link" ? [element.props.href] : []));
+/** A choice, never parted and its number as Isoplan's own; or other words, as they are. */
+function choiceIn(text) {
+	const [number] = text.split(" ", 1);
+	if (!/^\d+\.$/.test(number)) return [together(text)];
+	return [{
+		type: "text",
+		props: {
+			color: isoplanBlue(null),
+			weight: "bold"
+		},
+		children: [number]
+	}, together(text.slice(number.length))];
+}
 //#endregion
 //#region src/band/status-text.ts
 /** A newer version of the plugin is on this computer than the session runs. */
@@ -16618,8 +16558,6 @@ const updatedText = (words) => `${words.reload} to update`;
 /** The runner can't be reached: it is being started, or, by why, it won't be. */
 const runnerDownText = (words, held) => held === "held-off" ? `this session isn't reaching the office: ${words.runner} is holding off for up to an hour (${words.runnerLog} says why)` : held === "not-installed" ? `this session isn't reaching the office: ${words.runner} isn't installed; ${words.installRunner}` : `this session isn't reaching the office until ${words.runner} is back; starting it`;
 const OTHER_WINDOW_TEXT$1 = "this session is reported from its other window";
-/** Once on this computer, beside the first office a session connects to (isoplan-app#526). */
-const introduceText = (words) => `hand work over with ${words.handoverCommand}, and change repos and people with ${words.settingsCommand}`;
 /** One office's part, by its label; undefined for one that shows nothing. `pair`: its link waiting to be clicked. */
 function officeText(line, pair) {
 	const label = line.label ?? line.server;
@@ -16688,6 +16626,8 @@ const must = (text) => ({
 	text,
 	isMust: true
 });
+/** What to try, in the first session of this computer's that an office shows. Its person may be a member, who changes no settings. */
+const INTRODUCE_TEXT = `hand work over with ${CODEX_WORDS.handoverCommand}; an admin changes repos and people with ${CODEX_WORDS.settingsCommand}`;
 const APP_SILENT_TEXT = `this session isn't reaching the office: ${CODEX_WORDS.runner} on this computer doesn't answer; trying again`;
 /** What has to be updated before Isoplan takes this session; null when nothing has. */
 function needsUpdating({ codexTooOld, app, isConnected }) {
@@ -16746,44 +16686,41 @@ function officePieces(thread, { alone }) {
 	const offices = [...shown.offices.values()];
 	if (!offices.length) return alone ? [{ text: "ready" }] : [];
 	const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
-	return offices.filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => ({ text: theirs(text, Infinity) }));
+	const texts = offices.filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => theirs(text, Infinity));
+	const introduces = alone && shown.isFirst && shown.app === "up" && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+	return texts.map((text, i) => introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text });
 }
-/** Said on this computer once, in the first session an office shows (`Shown.isFirst`). */
-const introducePiece = () => must(introduceText(CODEX_WORDS));
 const updatedPiece = () => ({ text: updatedText(CODEX_WORDS) });
 //#endregion
 //#region src/codex/footer/draw.ts
-/** Isoplan's part; empty outside every office, where it shows nothing of itself. */
-function isoplanPieces(thread, size) {
+/** Isoplan's part while no menu is open; empty outside every office, where it shows nothing of itself. */
+function isoplanPieces(thread) {
 	const { shown } = thread;
 	if (shown.doing !== null) return [{
 		text: theirs(shown.doing, Infinity),
 		isMust: true
 	}];
-	if (canPick(shown.list, thread)) return listPieces(shown.list, size);
 	const said = shown.said === null ? [] : [{
 		text: theirs(shown.said, Infinity),
 		isMust: true
 	}];
 	const blocked = inTheWay(thread);
 	if (blocked) return [...said, blocked];
-	const pieces = [
+	const toActOn = [
 		...said,
 		...pairingPieces(shown),
 		...takePieces(thread),
 		...heldUpPieces(thread),
 		...elsewherePieces(thread),
-		...rejectedPieces(shown),
-		...shown.conflict ? conflictPieces(shown.conflict) : []
+		...rejectedPieces(shown)
 	];
+	const pieces = [...toActOn, ...shown.conflict ? conflictPieces(shown.conflict, { alone: !toActOn.length }) : []];
 	const offices = officePieces(thread, { alone: !pieces.length });
 	if (!pieces.length && !offices.length) return [];
-	const isUp = shown.app === "up";
 	return [
 		...pieces,
 		...offices,
-		...isUp && shown.hasNewerPlugin ? [updatedPiece()] : [],
-		...isUp && shown.isFirst && !pieces.length ? [introducePiece()] : []
+		...shown.app === "up" && shown.hasNewerPlugin ? [updatedPiece()] : []
 	];
 }
 const RUNS = /* @__PURE__ */ new Set([
@@ -16793,17 +16730,12 @@ const RUNS = /* @__PURE__ */ new Set([
 ]);
 const canPick = (list, { shown }) => list !== null && RUNS.has(shown.hooks);
 const drawFooter = ({ size, folderInGit }) => (thread) => {
-	const { element, shown } = flow(isLead(thread) ? isoplanPieces(thread, size) : [], size);
+	const items = codexItems(thread, folderInGit);
+	const isLeads = isLead(thread);
+	if (isLeads && thread.shown.doing === null && canPick(thread.shown.list, thread)) return drawList(thread.shown.list, items, size);
+	const { tree, shown } = flow(isLeads ? isoplanPieces(thread) : [], items, size);
 	for (const piece of shown) if ("rejection" in piece) piece.rejection.isSeen = true;
-	return {
-		type: "row",
-		props: {
-			gap: 2,
-			rowGap: 0,
-			wrap: "wrap"
-		},
-		children: [...element ? [element] : [], ...codexItems(thread, folderInGit)]
-	};
+	return tree;
 };
 //#endregion
 //#region src/codex/footer/sendable.ts
@@ -18862,6 +18794,37 @@ const withFootersNews = (parts, step) => async (prompt) => {
 //#region src/codex/menus/footer-on-screen.ts
 const isFooterOnScreen = ({ readAt }, { footerFreshSeconds }, now = Date.now()) => readAt !== null && now - readAt <= footerFreshSeconds * 1e3;
 //#endregion
+//#region src/codex/menus/list-screen.ts
+function listScreen(menu) {
+	const screen = menu.screen();
+	if (!screen) return null;
+	const wayOut = screen.items.findLast(menu.isWayOut);
+	const items = wayOut ? [...screen.items.filter((item) => item !== wayOut), wayOut] : screen.items;
+	const line = screen.field && menu.line();
+	if (!line) return {
+		...screen,
+		items
+	};
+	if (line.typed === null) return {
+		...screen,
+		detail: [],
+		field: {
+			typed: "",
+			text: line.howTo
+		},
+		items: items.slice(1)
+	};
+	return {
+		...screen,
+		detail: [],
+		field: {
+			...screen.field,
+			text: line.typed
+		},
+		items
+	};
+}
+//#endregion
 //#region src/settings/menu/text.ts
 const SETTINGS_TITLE = "Settings";
 /** An office in the menu's list, marked with the person's role there, or why there is none. */
@@ -18952,6 +18915,24 @@ const CHECKING_REPO_TEXT = "Checking whether an office takes this repo…";
 const NOT_BY_THE_PERSON_TEXT = `Isoplan's settings weren't opened: your agent or another program asked for them, not you. To open them, type ${CODEX_WORDS.settingsCommand}.`;
 /** The arrow keys' title over the choices. */
 const CHOOSE_TITLE = "Choose";
+/** The lines the settings ask for. In a list the prompt is where they are typed, which nothing else there says. */
+const TYPE_EMAIL = {
+	title: "Their email",
+	howTo: "Type their email in the prompt, then Enter. You confirm it, then get a link to send them."
+};
+const TYPE_REPO = {
+	title: "Git remote URL, or host/owner/repo",
+	howTo: "Type its git URL or host/owner/repo in the prompt, then Enter. You confirm before it's added."
+};
+const emailTypedText = (email) => `Email: ${email}`;
+const repoTypedText = (repo) => `Repo: ${repo}`;
+/** Side by side in a person's screen, where the two are easily taken for one another. */
+const PERSON_LABELS = {
+	revoke: "Revoke · can't sign in until they use a new invite link",
+	"remove-person": "Remove · taken off the office's list of people"
+};
+/** The handover menu's title, before its `X/Y`. */
+const handoverTitle = ({ from, title, repo }) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
 /** Under a numbered list. */
 const TYPE_A_NUMBER_TEXT = "Type a number, then Enter.";
 /** The same, where a line can be typed too. */
@@ -18960,11 +18941,11 @@ const TYPE_OR_NUMBER_TEXT = "Type it, or a number, then Enter.";
 const LIST_OPENED_TEXT = `${settingsOpenedText(CODEX_WORDS)} ${TYPE_A_NUMBER_TEXT}`;
 const SETTINGS_LEFT_TEXT = "Settings closed.";
 const HANDOVER_LEFT_TEXT = "The handover still waits for you.";
-const noSuchChoiceText = (most) => `There is no such choice: type a number from 1 to ${most}.`;
+const noSuchChoiceText = (most) => `There is no such choice: type a number from 0 to ${most}.`;
 /** What a settings change waits for, where a number alone could be the agent's. The code itself is said once, here or in the footer. */
-const confirmText = ({ question, code }) => `${question} Type ${code} to confirm, or 0 to leave it.`;
+const confirmText = ({ question, code }) => `${question} Type ${code} to confirm, or 0 to go back.`;
 /** That it does, without the code, which is in the footer. */
-const CONFIRM_IN_FOOTER_TEXT = "To confirm, type the code shown in Isoplan's footer under the prompt, or 0 to leave it.";
+const CONFIRM_IN_FOOTER_TEXT = "To confirm, type the code shown in Isoplan's footer under the prompt, or 0 to go back.";
 const WRONG_CODE_TEXT = "That isn't the code, so nothing was changed.";
 const CODE_RAN_OUT_TEXT = "That code has run out, so nothing was changed. Pick it again for a new one.";
 const NOT_CONFIRMED_TEXT = "Nothing was changed.";
@@ -18993,8 +18974,10 @@ const takeWithCommandText = (code) => `To take it, type ${CODEX_WORDS.takeComman
 const TYPE_IT_AGAIN_TEXT = `The repo is in the office now: type ${CODEX_WORDS.handoverCommand} again.`;
 //#endregion
 //#region src/codex/menus/list-text.ts
-function listText({ screen: { title, said, detail, link, field, items }, confirm }) {
+function listText({ screen, confirm }) {
 	if (confirm) return oneLine$1(confirmText(confirm));
+	const { title, said, detail, link, field } = screen;
+	const [wayOut, ...choices] = numberedChoices(screen);
 	return [
 		title,
 		...[
@@ -19003,7 +18986,7 @@ function listText({ screen: { title, said, detail, link, field, items }, confirm
 			link,
 			field?.text
 		].filter((note) => !!note),
-		...items.map(({ label }, i) => `${i + 1}. ${label}`),
+		...[...choices, wayOut].map(({ text }) => text),
 		field ? TYPE_OR_NUMBER_TEXT : TYPE_A_NUMBER_TEXT
 	].map((line) => oneLine$1(line)).join("\n");
 }
@@ -19023,7 +19006,7 @@ const lists = /* @__PURE__ */ new WeakMap();
 function redrawList(thread, menu) {
 	const list = lists.get(thread);
 	if (list?.menu !== menu) return;
-	const screen = menu.screen();
+	const screen = listScreen(menu);
 	if (screen) thread.shown.list = {
 		screen,
 		page: 0,
@@ -19072,22 +19055,25 @@ const listStep = (parts) => async (prompt) => {
 		return answer(parts, prompt, list, [number === 0 ? NOT_CONFIRMED_TEXT : WRONG_CODE_TEXT]);
 	}
 	if (list.hasAsked && looksLikeCode(typed)) return answer(parts, prompt, list, [CODE_RAN_OUT_TEXT]);
-	if (number === 0) {
+	if (number !== null) {
+		const item = choiceOf(shown.screen, number);
+		if (item) return pickOrAsk(parts, prompt, list, item);
+		const config = await parts.config();
+		const last = shown.screen.items.length - 1;
+		const pages = isFooterOnScreen(thread, config) ? listPages(shown.screen, sizeIn(config)) : 1;
+		if (pages === 1 || number !== last + 1) return answer(parts, prompt, list, [noSuchChoiceText(pages === 1 ? last : last + 1)]);
 		shown.page++;
 		return answer(parts, prompt, list, []);
 	}
-	if (number !== null) {
-		const item = shown.screen.items[number - 1];
-		return item ? pickOrAsk(parts, prompt, list, item) : answer(parts, prompt, list, [noSuchChoiceText(shown.screen.items.length)]);
-	}
-	if (isWord && list.menu.hasField()) {
-		list.menu.fill(typed);
-		const item = list.menu.screen()?.items[0];
-		if (item) return pickOrAsk(parts, prompt, list, item);
-	}
+	const item = isWord && list.menu.line() ? list.menu.fill(typed) : void 0;
+	if (item) return pickOrAsk(parts, prompt, list, item);
 	list.menu.close();
 	return null;
 };
+const sizeIn = ({ codexFooterRows: rows, codexFooterColumns: columns }) => ({
+	rows,
+	columns
+});
 async function pickOrAsk(parts, prompt, list, item) {
 	if (item.settingChange === null) return pick(parts, prompt, list, item);
 	const { thread } = prompt;
@@ -19128,10 +19114,12 @@ async function answer(parts, prompt, list, said, { whereText } = {}) {
 	const config = await parts.config();
 	if (isFooterOnScreen(prompt.thread, config)) {
 		const { screen, confirm } = shown;
+		const toType = screen.field?.typed === "" ? screen.field.text : null;
 		const beside = [
 			saidOn(screen),
 			...screen.detail,
-			screen.link
+			screen.link,
+			toType
 		].filter((line) => line !== null);
 		const isNew = (line) => !list.told.includes(line);
 		shown.screen = {
@@ -19141,7 +19129,7 @@ async function answer(parts, prompt, list, said, { whereText } = {}) {
 			link: null
 		};
 		const hasOwnLine = said.length > 0 || saidOn(screen) !== null || whereText !== void 0;
-		const saysTitle = !hasOwnLine || !confirm && textWidth(screen.title) > shortestTitle(config.codexFooterColumns);
+		const saysTitle = !hasOwnLine || !confirm && !showsWholeTitle(shown.screen, sizeIn(config));
 		const lines = [
 			...hasOwnLine ? said : [],
 			...saysTitle ? [screen.title] : [],
@@ -19162,6 +19150,13 @@ const nowAsked = (thread, handovers) => void asked.set(thread, /* @__PURE__ */ n
 const notAsked = (thread, handovers) => handovers.filter(({ code }) => !asked.get(thread)?.has(code));
 //#endregion
 //#region src/codex/menus/as-forms.ts
+/**
+* How long an answered menu is gone before the next one comes. As a tool's menu opens in Codex, the Windows
+* console sends the terminal the whole screen again without its greys. Where the menu takes the place of
+* another at once, Codex has already drawn it, doesn't know that its greys are lost, and leaves it with holes
+* until the window is resized. After 60 ms that never happened. Codex's own menus (/model) don't have it.
+*/
+const BETWEEN_MENUS_MS = 100;
 /** The title, then what came of the last pick, as the person is waiting for it. */
 const messageOf = ({ title, said, detail, link }, before) => [
 	...before,
@@ -19171,10 +19166,10 @@ const messageOf = ({ title, said, detail, link }, before) => [
 	...link ? [link] : []
 ].map(oneLine$1).join("\n");
 /** A choice's value is its place on the screen: the screen can't change while it is shown. */
-const formOf = (screen, types, before) => ({
+const formOf = (screen, line, before) => ({
 	message: messageOf(screen, before),
-	asks: types ? {
-		title: screen.items[0].label,
+	asks: line ? {
+		title: line.title,
 		typed: true
 	} : {
 		title: CHOOSE_TITLE,
@@ -19193,17 +19188,17 @@ async function workAsForms(menu, prompt, before = []) {
 	for (;;) {
 		const screen = menu.screen();
 		if (!screen) return null;
-		const types = menu.hasField();
-		const answer = await prompt.forms.ask(formOf(screen, types, first), prompt.signal);
+		const line = menu.line();
+		const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
 		if (answer.did === "unseen") return "unseen";
+		await new Promise((resolve) => setTimeout(resolve, BETWEEN_MENUS_MS));
 		first = [];
 		if (answer.did === "closed") {
-			if (types && !prompt.signal.aborted) menu.back();
+			if (line && !prompt.signal.aborted) menu.back();
 			else menu.close();
 			continue;
 		}
-		if (types) menu.fill(answer.value);
-		const item = types ? menu.screen()?.items[0] : screen.items[Number(answer.value)];
+		const item = line ? menu.fill(answer.value) : screen.items[Number(answer.value)];
 		const used = item ? await menu.pick(item, prompt) : null;
 		if (used) return used;
 	}
@@ -20873,7 +20868,7 @@ const GIVEN_UP = "The handover wasn't taken: it still waits for you.";
 const PAIR_FIRST = "This computer needs pairing with the office first: Isoplan shows a link to pair it, under the prompt or with your next one. Open it, approve it in the browser, then take the handover again.";
 /** One line, with nothing in it that a terminal would act on. */
 const plain = (text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
-function lineOf({ handoff, shared, dir, failures }, { from, title = handoff.title }) {
+function lineOf$1({ handoff, shared, dir, failures }, { from, title = handoff.title }) {
 	const whose = from === null ? "your own handover" : `${plain(from) || "someone"}'s handover`;
 	const said = [`${handoff.task ? "Started the new task in" : "Took over"} ${whose}`];
 	if (title) said.push(plain(title));
@@ -20907,7 +20902,7 @@ async function takeByKey(call, asked) {
 		});
 		return {
 			taken: true,
-			line: lineOf(taken, asked),
+			line: lineOf$1(taken, asked),
 			brief: await takenText(call, taken, opening),
 			handoff: taken.handoff.id
 		};
@@ -21273,6 +21268,12 @@ const FIRST = [
 	"later",
 	"reject"
 ];
+/** What leaves a screen of its: `keep` is the no of a question. */
+const WAYS_OUT = [
+	"close",
+	"back",
+	"keep"
+];
 const inOrder = (items) => [...FIRST.flatMap((value) => items.filter((item) => item.value === value)), ...items.filter((item) => !FIRST.includes(item.value))];
 function handoverMenu(parts, thread, { at, settings, take } = {}) {
 	const { shown } = thread;
@@ -21295,8 +21296,10 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		const screen = handoverScreen(now, shown.rejected);
 		if (now.view !== "actions") return screen;
 		const items = inOrder(screen.items);
+		const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover)) : screen.title;
 		return {
 			...screen,
+			title,
 			items: settings ? [
 				...items.slice(0, -1),
 				toSettings,
@@ -21308,8 +21311,9 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 	const menu = {
 		leftText: HANDOVER_LEFT_TEXT,
 		screen: draw,
-		hasField: () => false,
-		fill: () => {},
+		line: () => null,
+		fill: () => void 0,
+		isWayOut: (item) => item !== toSettings && WAYS_OUT.includes(item.value),
 		back: () => menu.close(),
 		close() {
 			model.close();
@@ -22107,6 +22111,28 @@ async function within(ms, work) {
 }
 //#endregion
 //#region src/codex/menus/settings-menu.ts
+const isWayOut = ({ does }) => does.do === "back" || does.do === "close";
+/** The choices as Codex has them: a no that goes back is the way back, and what happens to a person is said where it is picked. */
+function choicesOf({ items }) {
+	return (items.filter(isWayOut).length > 1 ? items.slice(0, -1) : items).map((item) => {
+		const change = item.does.do === "go" && item.does.to.view === "confirm" ? item.does.to.change.op : null;
+		return change === "revoke" || change === "remove-person" ? {
+			...item,
+			label: PERSON_LABELS[change]
+		} : item;
+	});
+}
+/** What the screen's field is for. */
+function lineOf(screen) {
+	const typed = screen?.field?.typed || null;
+	return screen?.items[0]?.does.do === "check-repo" ? {
+		...TYPE_REPO,
+		typed: typed && repoTypedText(typed)
+	} : {
+		...TYPE_EMAIL,
+		typed: typed && emailTypedText(typed)
+	};
+}
 function settingsMenu(parts, { thread, folder, redraw, rerun }) {
 	const { claudeDir, config, log } = parts;
 	const kept = [];
@@ -22138,9 +22164,16 @@ function settingsMenu(parts, { thread, folder, redraw, rerun }) {
 		settings,
 		menu: {
 			leftText: SETTINGS_LEFT_TEXT,
-			screen: settings.screen,
-			hasField: settings.hasField,
-			fill: settings.fill,
+			screen() {
+				const screen = settings.screen();
+				return screen && {
+					...screen,
+					items: choicesOf(screen)
+				};
+			},
+			line: () => settings.hasField() ? lineOf(settings.screen()) : null,
+			fill: (text) => (settings.fill(text), settings.screen()?.items[0]),
+			isWayOut: (item) => isWayOut(item),
 			back: settings.back,
 			close: settings.close,
 			pick: async (item) => (await settings.pick(item), null),

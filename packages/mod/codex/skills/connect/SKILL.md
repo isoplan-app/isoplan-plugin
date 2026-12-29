@@ -1,6 +1,6 @@
 ---
 name: connect
-description: "Connect this computer to an Isoplan office, or to your own Isoplan profile, with the link from its page, or check which offices it is connected to"
+description: "Connect this computer to Isoplan with a link from its page, or see what it's connected to"
 ---
 
 Connect this computer to Isoplan, with the link I gave after `$isoplan:connect`, if any.

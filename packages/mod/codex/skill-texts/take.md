@@ -1,4 +1,4 @@
-{{description}}
+Take an Isoplan handover with its take code: checks out its branch and loads its brief
 ---
 Take the Isoplan handoff whose take code I gave after `$isoplan:take`. If a note from Isoplan with this message says it has been taken and holds its brief, do what that note says and none of what follows.
 

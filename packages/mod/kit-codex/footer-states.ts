@@ -37,7 +37,7 @@ export async function footerStates(o: KitOptions = {}, scripts: Record<string, S
     codex,
     async rows(state, size) {
       // Between two states comes one of its own, so what is on the screen after it is the one asked for.
-      const between = `state ${++n} `;
+      const between = `state ${++n};`;
       show({ doing: between });
       if (size) await codex.resize(size.cols, size.rows);
       await codex.until(new RegExp(`Isoplan\\s+${between}`));

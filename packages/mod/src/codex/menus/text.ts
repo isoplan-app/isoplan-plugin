@@ -2,7 +2,9 @@
 // (settings/menu/text.ts, band/handover-menu-text.ts).
 
 import { CODEX_WORDS } from "../../agent-words.js";
+import type { WaitingHandover } from "../../band/handover-rows.js";
 import { settingsOpenedText } from "../../settings/menu/text.js";
+import type { LineToType } from "./open-menu.js";
 
 /** In the footer while the offices are read. */
 export const OPENING_TEXT = "Opening settings…";
@@ -13,6 +15,17 @@ export const NOT_BY_THE_PERSON_TEXT = `Isoplan's settings weren't opened: your a
 /** The arrow keys' title over the choices. */
 export const CHOOSE_TITLE = "Choose";
 
+/** The lines the settings ask for. In a list the prompt is where they are typed, which nothing else there says. */
+export const TYPE_EMAIL: Pick<LineToType, "title" | "howTo"> = { title: "Their email", howTo: "Type their email in the prompt, then Enter. You confirm it, then get a link to send them." };
+export const TYPE_REPO: Pick<LineToType, "title" | "howTo"> = { title: "Git remote URL, or host/owner/repo", howTo: "Type its git URL or host/owner/repo in the prompt, then Enter. You confirm before it's added." };
+export const emailTypedText = (email: string) => `Email: ${email}`;
+export const repoTypedText = (repo: string) => `Repo: ${repo}`;
+/** Side by side in a person's screen, where the two are easily taken for one another. */
+export const PERSON_LABELS = { revoke: "Revoke · can't sign in until they use a new invite link", "remove-person": "Remove · taken off the office's list of people" };
+
+/** The handover menu's title, before its `X/Y`. */
+export const handoverTitle = ({ from, title, repo }: Pick<WaitingHandover, "from" | "title" | "repo">) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
+
 /** Under a numbered list. */
 export const TYPE_A_NUMBER_TEXT = "Type a number, then Enter.";
 /** The same, where a line can be typed too. */
@@ -21,12 +34,12 @@ export const TYPE_OR_NUMBER_TEXT = "Type it, or a number, then Enter.";
 export const LIST_OPENED_TEXT = `${settingsOpenedText(CODEX_WORDS)} ${TYPE_A_NUMBER_TEXT}`;
 export const SETTINGS_LEFT_TEXT = "Settings closed.";
 export const HANDOVER_LEFT_TEXT = "The handover still waits for you.";
-export const noSuchChoiceText = (most: number) => `There is no such choice: type a number from 1 to ${most}.`;
+export const noSuchChoiceText = (most: number) => `There is no such choice: type a number from 0 to ${most}.`;
 
 /** What a settings change waits for, where a number alone could be the agent's. The code itself is said once, here or in the footer. */
-export const confirmText = ({ question, code }: { question: string; code: string }) => `${question} Type ${code} to confirm, or 0 to leave it.`;
+export const confirmText = ({ question, code }: { question: string; code: string }) => `${question} Type ${code} to confirm, or 0 to go back.`;
 /** That it does, without the code, which is in the footer. */
-export const CONFIRM_IN_FOOTER_TEXT = "To confirm, type the code shown in Isoplan's footer under the prompt, or 0 to leave it.";
+export const CONFIRM_IN_FOOTER_TEXT = "To confirm, type the code shown in Isoplan's footer under the prompt, or 0 to go back.";
 export const WRONG_CODE_TEXT = "That isn't the code, so nothing was changed.";
 export const CODE_RAN_OUT_TEXT = "That code has run out, so nothing was changed. Pick it again for a new one.";
 export const NOT_CONFIRMED_TEXT = "Nothing was changed.";

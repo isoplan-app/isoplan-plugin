@@ -10,12 +10,20 @@ import { isFresh, type Thread } from "../thread/thread.js";
 import { theirs, together, type Piece } from "./flow.js";
 import { HANDOVER_NUMBERS, heldUpHandovers, offeredHandover, takeableHandovers } from "./offered-handover.js";
 
-const NAME_COLUMNS = 24;
-const TITLE_COLUMNS = 40;
+// More than an office lets a title have, and than a name or a repo has: only what was made to take the footer over is cut here.
+const NAME_COLUMNS = 40;
+const TITLE_COLUMNS = 60;
+const REASON_COLUMNS = 300;
+/** A prompt is sent with Enter, and a number too. */
+const THEN_ENTER_TEXT = "then Enter";
 
 const key = (number: number, label: string): Piece => ({ text: together(`${number} ${label}`), elements: [{ type: "text", props: { weight: "bold" }, children: [String(number)] }, together(` ${label}`)], isMust: true });
 export const fromText = (w: WaitingHandover) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
-const whatItIs = (w: WaitingHandover): Piece => ({ text: [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, TITLE_COLUMNS)].filter(Boolean).join(" · "), canBeCut: true });
+/** The repo is this session's own, so it goes first where there isn't room for all of it. */
+const whatItIs = (w: WaitingHandover): Piece => {
+  const [title, repo] = [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, NAME_COLUMNS)];
+  return title ? { text: `${title} · ${repo}`, shorter: title, isMust: true } : { text: repo };
+};
 
 /** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
 export const heldUpPieces = (thread: Thread): Piece[] =>
@@ -28,23 +36,27 @@ export function takePieces(thread: Thread): Piece[] {
   const handover = offered?.handover ?? takeable[0];
   if (!handover) return [];
   const keys = offered
-    ? [key(HANDOVER_NUMBERS.take, TAKE_LABEL), ...(offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : []), ...(offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : [])]
+    ? [
+        key(HANDOVER_NUMBERS.take, TAKE_LABEL),
+        ...(offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : []),
+        ...(offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : []),
+        { text: together(THEN_ENTER_TEXT), isMust: true },
+      ]
     : [];
-  // Its page can take it too, in this session, so its link comes with the numbers. As in Claude Code's band
-  // a long title is cut and the link stays, though on a narrow window that takes a third row.
+  // Its page can take it too, in this session, so its link comes with the numbers, before what may be lost on a narrow window.
   const link = offered && summaryLink(handover, true);
   return [
     { text: `${fromText(handover)}${takeable.length > 1 ? ` · 1 of ${takeable.length}` : ""}`, isMust: true },
     ...keys,
-    whatItIs(handover),
     ...(link && /^https?:/.test(link) ? [{ text: together(SUMMARY_LABEL), elements: [{ type: "link" as const, props: { href: link }, children: [together(SUMMARY_LABEL)] }], isMust: true }] : []),
+    whatItIs(handover),
   ];
 }
 
 /**
- * Those this session can't take: for each person and repo, where they can be. The first says what opens
- * the menu they are all in, with their summary and what else can be done about them; and where the
- * session can take none itself, it is what the person has to act on, so never cut.
+ * Those this session can't take: for each person and repo, where they can be. Where the session can take
+ * none itself, the first is what the person has to act on, so it is always there, and it says how to read
+ * about it here: the menu that opens has them all, with what else can be done about them.
  */
 export function elsewherePieces(thread: Thread): Piece[] {
   const { shown } = thread;
@@ -55,14 +67,20 @@ export function elsewherePieces(thread: Thread): Piece[] {
   return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] })
     .filter((row) => row.kind === "elsewhere")
     .flatMap((row, i): Piece[] => {
-      const untitled = { ...row, from: theirs(row.from, NAME_COLUMNS), repo: theirs(row.repo, TITLE_COLUMNS), title: undefined };
+      const untitled = { ...row, from: theirs(row.from, NAME_COLUMNS), repo: theirs(row.repo, NAME_COLUMNS), title: undefined };
       const shorter = elsewhereText(untitled);
       // The title goes before the end does, which says what to do.
-      const said = { text: elsewhereText({ ...untitled, ...(row.title && { title: theirs(row.title, TITLE_COLUMNS) }) }), shorter };
-      if (i > 0 || !isAllThereIs) return [{ ...said, canBeCut: true, keeps: shorter.slice(0, shorter.indexOf(":")) }];
-      return [{ ...said, isMust: true }, ...(canOpenMenu ? [{ text: together(`${CODEX_WORDS.menuCommand} opens ${row.count === 1 ? "it" : "them"}`), isMust: true, goesWithLast: true }] : [])];
+      const text = elsewhereText({ ...untitled, ...(row.title && { title: theirs(row.title, TITLE_COLUMNS) }) });
+      if (i > 0 || !isAllThereIs) return [{ text, shorter, canBeCut: true, keeps: shorter.slice(0, shorter.indexOf(":")) }];
+      const howToRead = canOpenMenu ? `, or type ${CODEX_WORDS.menuCommand} for ${row.count === 1 ? "its summary" : "their summaries"}` : "";
+      return [{ text: text + howToRead, shorter: shorter + howToRead, isMust: true }];
     });
 }
 
 /** Each with what it says of whose it was, so the footer can mark the ones it showed. */
-export const rejectedPieces = (shown: Shown): (Piece & { rejection: Shown["rejected"][number] })[] => shown.rejected.map((rejection) => ({ text: theirs(rejectionWords(rejection), Infinity), canBeCut: true, keeps: theirs(rejectionWords({ ...rejection, reason: undefined }), Infinity), rejection }));
+export const rejectedPieces = (shown: Shown): (Piece & { rejection: Shown["rejected"][number] })[] =>
+  shown.rejected.map((rejection) => {
+    const [by, repo] = [theirs(rejection.by, NAME_COLUMNS), theirs(rejection.repo, NAME_COLUMNS)];
+    const said = (reason?: string) => rejectionWords({ ...rejection, by, repo, reason });
+    return { text: said(rejection.reason && theirs(rejection.reason, REASON_COLUMNS)), canBeCut: true, keeps: said(), rejection };
+  });

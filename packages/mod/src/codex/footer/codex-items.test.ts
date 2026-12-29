@@ -2,7 +2,7 @@
 
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { readSnapshot, SNAPSHOT_KEY } from "../thread/snapshot.js";
 import { codexItems, type FolderInGit } from "./codex-items.js";
 import { wordsOf } from "./footer-fixture.js";
@@ -25,7 +25,7 @@ const SENT = {
 const inGit: FolderInGit = () => ({ branch: "feat/cart", project: "app" });
 const items = (names: string[], sent: object = SENT, git = inGit) => {
   const snapshot = readSnapshot({ [SNAPSHOT_KEY]: { ...sent, config: { ...(sent as typeof SENT).config, statusline_items: names } } });
-  return codexItems({ snapshot, folder: null }, git).map(wordsOf);
+  return wordsOf({ type: "text", children: codexItems({ snapshot, folder: null }, git) });
 };
 
 test("each item says what Codex's own does", () => {
@@ -59,24 +59,34 @@ test("each item says what Codex's own does", () => {
     "thread-name": "Round the cart",
     "workspace-headline": "Team plan",
   };
-  for (const [name, said] of Object.entries(says)) expect(items([name]), name).toEqual([said]);
+  for (const [name, said] of Object.entries(says)) expect(items([name]), name).toBe(said);
   // In the person's order; what only Codex knows, and what is newer than Isoplan, is left out.
-  expect(items(["current-dir", "pull-request-number", "something-new", "constructor", "model"])).toEqual([says["current-dir"], "GPT-6 Sol"]);
+  expect(items(["current-dir", "pull-request-number", "something-new", "constructor", "model"])).toBe(`${says["current-dir"]} · GPT-6 Sol`);
 });
 
 test("the model and the folder are there for a person who chose nothing, and an item Codex says nothing of is left out", () => {
-  expect(items([])).toEqual(["GPT-6 Sol medium fast", path.join("~", "code", "app")]);
+  expect(items([])).toBe(`GPT-6 Sol medium fast · ${path.join("~", "code", "app")}`);
   const all = ["model", "current-dir", "git-branch", "run-state", "context-used", "used-tokens", "thread-credits", "estimated-thread-cost", "five-hour-limit", "weekly-limit", "profile", "permissions", "approval-mode", "thread-name", "workspace-headline"];
-  expect(items(all, { thread: { id: "t" } }, () => null)).toEqual([]);
+  expect(items(all, { thread: { id: "t" } }, () => null)).toBe("");
 });
 
 test("a session Codex named after something typed for Isoplan has no name yet", () => {
-  for (const name of ["1", "$isoplan:settings"]) expect(items(["thread-name"], { ...SENT, thread: { ...SENT.thread, name } })).toEqual([]);
+  for (const name of ["1", "$isoplan:settings"]) expect(items(["thread-name"], { ...SENT, thread: { ...SENT.thread, name } })).toBe("");
 });
 
-test("a long folder keeps its end, which says where the session is", () => {
-  const cwd = path.join(os.homedir(), "some", "quite", "long", "way", "down", "from", "home", "the-app");
-  const [folder] = items(["current-dir"], { ...SENT, thread: { ...SENT.thread, workspace: { cwd } } });
-  expect(folder).toMatch(/^~.*….the-app$/);
-  expect(folder!.length).toBeLessThanOrEqual(32);
+test("a folder is said whole, from the person's home on, as Codex says it and breaks it over rows itself", () => {
+  const inFolder = (cwd: string) => items(["current-dir"], { ...SENT, thread: { ...SENT.thread, workspace: { cwd } } });
+  const down = ["some", "quite", "long", "way", "down", "from", "home", "the-shopping-cart"];
+  expect(inFolder(path.join(os.homedir(), ...down))).toBe(path.join("~", ...down));
+  expect(inFolder(os.homedir())).toBe("~");
+  // Neither beside the home nor elsewhere.
+  for (const cwd of [`${os.homedir()}-of-another`, path.join(path.parse(os.homedir()).root, "work", ...down)]) expect(inFolder(cwd)).toBe(cwd);
+});
+
+test("on Windows the home is the one the system has for the person, as it is Codex's, whatever a variable says", { skip: process.platform !== "win32" }, async () => {
+  vi.stubEnv("USERPROFILE", path.join(os.tmpdir(), "made-up"));
+  vi.resetModules();
+  const again = await import("./codex-items.js");
+  const snapshot = readSnapshot({ [SNAPSHOT_KEY]: { ...SENT, thread: { ...SENT.thread, workspace: { cwd: path.join(os.userInfo().homedir, "app") } }, config: { statusline_items: ["current-dir"] } } });
+  expect(wordsOf({ type: "text", children: again.codexItems({ snapshot, folder: null }, inGit) })).toBe("~\\app");
 });

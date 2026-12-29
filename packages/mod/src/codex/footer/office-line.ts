@@ -4,7 +4,7 @@
 
 import { CODEX_WORDS } from "../../agent-words.js";
 import { STARTING_TEXT } from "../../band/handover-rows.js";
-import { introduceText, officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
+import { officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
 import { notConnectedStatus } from "../../connect/not-connected.js";
 import type { PairLine, StatusLine } from "../../lines.js";
 import type { Shown } from "../thread/shown.js";
@@ -16,6 +16,8 @@ import { heldUpHandovers, takeableHandovers } from "./offered-handover.js";
 
 const must = (text: string): Piece => ({ text, isMust: true });
 
+/** What to try, in the first session of this computer's that an office shows. Its person may be a member, who changes no settings. */
+const INTRODUCE_TEXT = `hand work over with ${CODEX_WORDS.handoverCommand}; an admin changes repos and people with ${CODEX_WORDS.settingsCommand}`;
 const APP_SILENT_TEXT = `this session isn't reaching the office: ${CODEX_WORDS.runner} on this computer doesn't answer; trying again`;
 
 /** What has to be updated before Isoplan takes this session; null when nothing has. */
@@ -84,12 +86,13 @@ export function officePieces(thread: Thread, { alone }: { alone: boolean }): Pie
   // The app says nothing of any office until the session's first prompt.
   if (!offices.length) return alone ? [{ text: "ready" }] : [];
   const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
-  return offices
+  const texts = offices
     .filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
     .flatMap((line) => officeText(line, undefined) ?? [])
-    .map((text) => ({ text: theirs(text, Infinity) }));
+    .map((text) => theirs(text, Infinity));
+  // What to try is said on this computer once, so whole; but never beside anything the person has to see to, an office out of reach included.
+  const introduces = alone && shown.isFirst && shown.app === "up" && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+  return texts.map((text, i) => (introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text }));
 }
 
-/** Said on this computer once, in the first session an office shows (`Shown.isFirst`). */
-export const introducePiece = (): Piece => must(introduceText(CODEX_WORDS));
 export const updatedPiece = (): Piece => ({ text: updatedText(CODEX_WORDS) });

@@ -116,26 +116,74 @@ test("a prompt a program sent opens nothing, picks nothing, confirms nothing and
   expect(session.changes).toHaveLength(1);
 });
 
-test("a number of no choice says so, 0 turns the page, and anything else closes the list and goes to the model", async () => {
+test("0 is the way out of every screen, a number of no choice says so, and anything else closes the list and goes to the model", async () => {
   const session = await testSession();
+  const title = () => session.thread.shown.list?.screen.title;
+  await said(session, "$isoplan:people");
+  await pick(session, "Sam");
+  await pick(session, "Revoke");
+  // The question's no is its way back, and the only one.
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Yes, revoke", "No, keep them"]);
+  for (const above of ["Sam · sam@team.com", "People", "Acme", "Settings"]) {
+    await said(session, "0");
+    expect(title()).toBe(above);
+  }
+  expect(await said(session, "99")).toBe("There is no such choice: type a number from 0 to 1.");
+  expect(await said(session, "0")).toBe("Settings closed.");
+  expect(session.thread.shown.list).toBeNull();
+  expect(session.changes).toEqual([]);
+
   await said(session, "$isoplan:settings");
-  expect(await said(session, "99")).toContain("no such choice");
-  await said(session, "0");
-  expect(session.thread.shown.list!.page).toBe(1);
   expect(await session.type("Fix the login")).toBeNull();
   expect(session.thread.shown.list).toBeNull();
   // Then a number is the person's own answer to the agent.
   expect(await session.type("1")).toBeNull();
 });
 
+test("a list too long for the footer has a number that shows its next page, and a number picks the same choice from every page", async () => {
+  const session = await testSession();
+  session.office.repos = Array.from({ length: 12 }, (_, i) => `github.com/team/service-${i + 1}`);
+  await said(session, "$isoplan:settings");
+  await pick(session, "Acme");
+  await pick(session, "Repos");
+  const { list } = session.thread.shown;
+  const next = String(list!.screen.items.length);
+  expect(await said(session, next)).toBe("Repos");
+  expect(list!.page).toBe(1);
+  expect(await said(session, String(Number(next) + 1))).toBe(`There is no such choice: type a number from 0 to ${next}.`);
+  await said(session, numberOf(session.thread, "service-1"));
+  expect(session.thread.shown.list!.screen.title).toBe("team/service-1 · Team");
+
+  // Where it is all in the prompt's line there are no pages.
+  const whole = await testSession({ footer: false });
+  whole.office.repos = session.office.repos;
+  await said(whole, "$isoplan:settings");
+  await pick(whole, "Acme");
+  expect(await pick(whole, "Repos")).toMatch(/12\. team\/service-12\n13\. Add repo\n0\. Back\n/);
+  expect(await said(whole, "14")).toContain("type a number from 0 to 13.");
+});
+
+test("what Revoke and Remove do to a person is said where they are picked", async () => {
+  const session = await testSession();
+  await said(session, "$isoplan:people");
+  await pick(session, "Sam");
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Revoke · can't sign in until they use a new invite link", "Remove · taken off the office's list of people", "Back"]);
+});
+
 test("an email and a repo are typed as one line, each confirmed with a code before it is sent", async () => {
   const session = await testSession();
   await said(session, "$isoplan:people");
-  // How it is typed is said as the line opens, and not again under each thing typed.
-  expect(await pick(session, "Invite someone")).toContain("Type their email");
+  // How it is typed is said as the line opens, and not again under each thing typed. The footer goes on saying it, with nothing to pick before anything is typed.
+  const howTo = "Type their email in the prompt, then Enter. You confirm it, then get a link to send them.";
+  expect(await pick(session, "Invite someone")).toBe(`Invite by email\n${howTo}`);
+  expect(session.thread.shown.list!.screen).toMatchObject({ field: { text: howTo }, items: [{ label: "Back" }] });
   expect(await said(session, "kim@team.com")).not.toContain("Type their email");
   expect(session.changes).toEqual([]);
   expect(session.thread.shown.list!.confirm!.question).toContain("kim@team.com");
+  // Not confirmed, it is still there to be, or another to be typed.
+  await said(session, "0");
+  expect(session.thread.shown.list!.screen).toMatchObject({ field: { text: "Email: kim@team.com" }, items: [{ label: "Make invite link" }, { label: "Back" }] });
+  await pick(session, "Make invite link");
   const invited = await said(session, code(session));
   expect(invited).toContain("https://acme.example/invite/k");
   expect(invited).not.toContain("Type their email");
@@ -145,8 +193,9 @@ test("an email and a repo are typed as one line, each confirmed with a code befo
   await pick(session, "Repos");
   await pick(session, "Add repo");
   await pick(session, "Acme");
-  await pick(session, "Type a repo");
+  expect(await pick(session, "Type a repo")).toContain("Type its git URL or host/owner/repo in the prompt, then Enter. You confirm before it's added.");
   await said(session, "github.com/team/api");
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Add", "Cancel"]);
   await pick(session, "Add");
   await said(session, code(session));
   expect(session.changes).toEqual([
@@ -157,7 +206,7 @@ test("an email and a repo are typed as one line, each confirmed with a code befo
 
 test("a person with a footer of their own gets the whole list in the prompt's line, the code too; where Codex doesn't say who typed, none of it", async () => {
   const session = await testSession({ footer: false });
-  expect(await said(session, "$isoplan:settings")).toMatch(/1\. Acme[^]*Type a number, then Enter\./);
+  expect(await said(session, "$isoplan:settings")).toMatch(/1\. Acme[^]*0\. Close\nType a number, then Enter\./);
   await pick(session, "Acme");
   await pick(session, "Repos");
   await pick(session, "Add repo");

@@ -1,8 +1,10 @@
 // The menu of the handovers waiting for a session's person: the same choices as in Claude Code's band
 // (band/handover-menu.ts), in the order the footer numbers them. A pick is carried out here, but for
-// taking one, which is what `$isoplan:take` does (take/take-command.ts).
+// taking one, which is what `$isoplan:take` does (take/take-command.ts). Its title begins as the footer's
+// line does, with whose handover it is, as the footer may have no room for all of a title.
 
 import { createHandoverMenu, handoverScreen, type HandoverMenuItem } from "../../band/handover-menu.js";
+import { menuTitle } from "../../band/handover-menu-text.js";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { MenuItem } from "../../band/menu-screen.js";
 import { SETTINGS_TITLE } from "../../settings/menu/text.js";
@@ -15,10 +17,12 @@ import { redrawList } from "./as-list.js";
 import { rejectHandover, remindLater } from "./handover-actions.js";
 import type { OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
-import { HANDOVER_LEFT_TEXT, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
+import { HANDOVER_LEFT_TEXT, handoverTitle, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
 
 /** The first ones in the footer's order (footer/offered-handover.ts). */
 const FIRST = ["take", "later", "reject"];
+/** What leaves a screen of its: `keep` is the no of a question. */
+const WAYS_OUT = ["close", "back", "keep"];
 const inOrder = (items: HandoverMenuItem[]) => [...FIRST.flatMap((value) => items.filter((item) => item.value === value)), ...items.filter((item) => !FIRST.includes(item.value))];
 
 export interface HandoverMenuOptions {
@@ -43,14 +47,16 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, 
     // A question's choices are in an order of their own.
     if (now.view !== "actions") return screen;
     const items = inOrder(screen.items);
-    return { ...screen, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
+    const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover!)) : screen.title;
+    return { ...screen, title, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
   };
   const redraw = () => redrawList(thread, menu);
   const menu: OpenMenu = {
     leftText: HANDOVER_LEFT_TEXT,
     screen: draw,
-    hasField: () => false,
-    fill: () => {},
+    line: () => null,
+    fill: () => undefined,
+    isWayOut: (item) => item !== toSettings && WAYS_OUT.includes((item as HandoverMenuItem).value),
     back: () => menu.close(),
     close() {
       model.close();

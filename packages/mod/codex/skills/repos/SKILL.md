@@ -1,6 +1,6 @@
 ---
 name: repos
-description: "Check now which Isoplan offices take this repo, so a repo an admin just added starts showing in the office within a minute"
+description: "Check now which Isoplan offices take this repo, and add it there if you're an admin"
 ---
 
 Isoplan does this itself, with no turn of yours, once this computer is connected to an office and Isoplan's hooks run in Codex. You are reading this because something is still missing, and Isoplan can tell what.

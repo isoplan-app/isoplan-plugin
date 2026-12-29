@@ -8,7 +8,8 @@ import type { Element, UiTree } from "./ui-tree.js";
 
 /** What is read of a drawing on a terminal wide enough for all of it, without its colours. */
 export function wordsOf(tree: UiTree): string {
-  const words = (element: Element): string => (typeof element === "string" ? element : "children" in element ? element.children.map(words).join(element.type === "row" ? "  " : "") : "");
+  const between = (element: Element) => (typeof element === "string" ? "" : element.type === "row" ? " ".repeat(element.props.gap) : element.type === "col" ? "\n" : "");
+  const words = (element: Element): string => (typeof element === "string" ? element : "children" in element ? element.children.map(words).join(between(element)) : "");
   return tree === null ? "" : words(tree).replaceAll("\u00a0", " ");
 }
 
@@ -35,6 +36,6 @@ export function session(shown: Partial<Shown> = {}, thread: object = {}): Thread
   return it;
 }
 
-export const draw = drawFooter({ size: { rows: 2, columns: 48 }, folderInGit: () => null });
+export const draw = drawFooter({ size: { rows: 3, columns: 48 }, folderInGit: () => null });
 /** Isoplan's part of its footer, without Codex's own items. */
 export const isoplansWords = (thread: Thread): string => wordsOf(draw({ ...thread, snapshot: { ...thread.snapshot!, items: ["none"] } }));

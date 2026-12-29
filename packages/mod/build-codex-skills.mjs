@@ -1,9 +1,10 @@
 // Writes Codex's skills, codex/skills/<name>/, from codex/skill-texts/<name>.md: a line that describes
 // the skill, `---`, and what Codex's model is told when it is given the skill. A person changes the text
-// there, never in codex/skills. Each skill is one of Claude Code's commands (commands/<name>.md), and where
-// the two say the same, the text takes the command's words instead of having its own: `{{description}}` is
-// the command's description, and `{{step N}}` the step N of its numbered list. What several skills say
-// is in codex/skill-texts/shared/<part>.md, and comes in with `{{shared <part>}}`; `{{name}}` is the skill's.
+// there, never in codex/skills. The line is for the person, in Codex's own list of what can be typed, which
+// cuts it at the window's edge, so it is a short one of its own. Each skill is one of Claude Code's commands
+// (commands/<name>.md), and where the two tell the model the same, the text takes the command's words instead
+// of having its own: `{{step N}}` is the step N of its numbered list. What several skills say is in
+// codex/skill-texts/shared/<part>.md, and comes in with `{{shared <part>}}`; `{{name}}` is the skill's.
 //
 // They aren't in a folder named skills in the plugin's root, since Claude Code would load them from there.
 // build.mjs runs this, and plugin.test.ts checks that what is committed is what it writes.
@@ -16,12 +17,10 @@ const mod = import.meta.dirname;
 // Only the person starts one, by typing its name: the model isn't offered it.
 const POLICY = "policy:\n  allow_implicit_invocation: false\n";
 
-function command(name) {
+/** The step `n` of a command's numbered list. */
+function step(name, n) {
   const text = fs.readFileSync(path.join(mod, "commands", `${name}.md`), "utf8").replaceAll("\r\n", "\n");
-  return {
-    description: /^description: (.+)$/m.exec(text)?.[1],
-    step: (n) => new RegExp(`^${n}\\. ([^]*?)(?=\\n\\d+\\. |\\s*$(?![^]))`, "m").exec(text)?.[1],
-  };
+  return new RegExp(`^${n}\\. ([^]*?)(?=\\n\\d+\\. |\\s*$(?![^]))`, "m").exec(text)?.[1];
 }
 
 /** Each file of codex/skills, by its path from there. */
@@ -34,8 +33,8 @@ export function codexSkills() {
     const name = path.basename(file, ".md");
     const filled = whole(read(file))
       .replaceAll("{{name}}", name)
-      .replace(/\{\{(?:(description)|step (\d+))\}\}/g, (mark, description, n) => {
-        const words = description ? command(name).description : command(name).step(n);
+      .replace(/\{\{step (\d+)\}\}/g, (mark, n) => {
+        const words = step(name, n);
         if (!words) throw new Error(`codex/skill-texts/${file}: commands/${name}.md has no ${mark}`);
         return words;
       });

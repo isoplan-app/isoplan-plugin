@@ -1,3 +1,3 @@
-Open the office's people in Isoplan's settings, under the prompt: invite, revoke or remove someone
+Invite, revoke or remove someone in the office's people, for an admin
 ---
 {{shared done-by-isoplan}}

@@ -19,7 +19,8 @@ export async function leave(codex: Screen): Promise<void> {
 
 /** Types the number the newest list gives the choice with `label`. */
 export async function chooseByNumber(codex: Screen, label: string): Promise<void> {
-  const choice = new RegExp(`(\\d+)\\.? [^\\n]*${label}`, "g");
+  // The footer has several on a row: none of another's number between this one's and its label.
+  const choice = new RegExp(`(\\d+)\\. (?:(?!\\d+\\. )[^\\n])*?${label}`, "g");
   await codex.until(new RegExp(choice.source));
   await codex.type([...codex.text().matchAll(choice)].at(-1)![1]!);
 }
