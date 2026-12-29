@@ -227,7 +227,8 @@ import { ARMED_HINT, BAND_LABEL, SETTINGS_OPENED_TEXT, bandRows, DOUBLE_TAP_MS, 
 import { closeMultiplayerMenu, hasMultiplayerMenu, multiplayerDrawn, multiplayerKey, multiplayerMenuGone, multiplayerMenuLabel, multiplayerMenuOpen, multiplayerRows, openMultiplayerMenu, type BandHost } from "./multiplayer-band.js";
 import { linkLine, multiplayerCommand } from "./multiplayer-command.js";
 import { readOnlyFailed, refusedHere } from "./multiplayer-read-only.js";
-import { heardForResult, isMultiplayerLine, multiplayerForgotten, multiplayerHeldRefused, multiplayerLine, multiplayerNoteDropped, multiplayerNoteShown, multiplayerOwnPrompt, multiplayerPrompt, multiplayerTurnEnded, questionAnswered } from "./multiplayer-register.js";
+import { isMultiplayerLine } from "../multiplayer/lines.js";
+import { heardForResult, multiplayerForgotten, multiplayerHeldRefused, multiplayerLine, multiplayerNoteDropped, multiplayerNoteShown, multiplayerOwnPrompt, multiplayerPrompt, multiplayerTurnEnded, questionAnswered } from "./multiplayer-register.js";
 import { keyCame, looksAtWorkOf, type AgentNotes, type NoteAbout } from "./multiplayer-state.js";
 import { multiplayerToolCall } from "./multiplayer-tools.js";
 import { agentStopped, turnStarted } from "./multiplayer-turns.js";

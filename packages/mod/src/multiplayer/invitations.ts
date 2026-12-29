@@ -3,13 +3,17 @@
 // can take part in one, for the band above its prompt, and to each that connects later. The person's
 // answer goes back on the runner's own link to the office the invitation came from, and only to an
 // office that sent this connection its invitations: an older one would close it.
+//
+// A session of another coding agent than Claude Code can only be joined in itself (join-from-session.ts),
+// so it is told of each invitation whether its folder is in that repo.
 
 import { PROTOCOL_VERSION, type MultiplayerInvitationAnswerMessage, type MultiplayerInvitationsMessage, type MultiplayerPlace } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import type { Told } from "../pipe/pipe.js";
 import { answeredInvitationText, INVITATION_GONE, INVITATION_UNREACHABLE } from "./answer-text.js";
 import type { MultiplayerInvitationsLine } from "./lines.js";
 
-type Hooks = { session: string; multiplayer: boolean; send(line: MultiplayerInvitationsLine): void };
+type Hooks = { session: string; source?: Source; cwd?: string; multiplayer: boolean; send(line: MultiplayerInvitationsLine): void };
 
 export interface Invitations {
   /** An office's invitations. */
@@ -22,7 +26,14 @@ export interface Invitations {
   answer(server: string, a: { multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace }): Told;
 }
 
-export function createInvitations(o: { hooked(): Hooks[]; send(server: string, message: MultiplayerInvitationAnswerMessage): boolean }): Invitations {
+export interface InvitationsOptions {
+  hooked(): Hooks[];
+  send(server: string, message: MultiplayerInvitationAnswerMessage): boolean;
+  /** The repos a folder is in, in lower case. */
+  projectsOf?(cwd: string): Promise<string[]>;
+}
+
+export function createInvitations(o: InvitationsOptions): Invitations {
   const said = new Map<string, MultiplayerInvitationsMessage>();
   const linked = new Set<string>();
   const line = (server: string): MultiplayerInvitationsLine => ({
@@ -31,16 +42,28 @@ export function createInvitations(o: { hooked(): Hooks[]; send(server: string, m
     waiting: said.get(server)!.waiting.map((w) => ({ ...w, repo: w.project.split("/").pop() || w.project })),
     ...(said.get(server)!.joinsFromSession && { joinsFromSession: true }),
   });
+  // The last line begun for each session and office: one worked out later than a newer one isn't sent.
+  const latest = new Map<string, number>();
+  let begun = 0;
+  const tell = (server: string, hooks: Hooks) => {
+    const now = line(server);
+    if (!hooks.source || hooks.source === "claude-code") return hooks.send(now);
+    const key = `${hooks.session}\n${server}`;
+    const n = ++begun;
+    latest.set(key, n);
+    const looked = now.waiting.length && hooks.cwd && o.projectsOf ? o.projectsOf(hooks.cwd).catch((): string[] => []) : Promise.resolve<string[]>([]);
+    void looked.then((projects) => latest.get(key) === n && hooks.send({ ...now, waiting: now.waiting.map((w) => ({ ...w, here: projects.includes(w.project.toLowerCase()) })) }));
+  };
   return {
     take(server, message) {
       said.set(server, message);
       linked.add(server);
-      for (const hooks of o.hooked()) if (hooks.multiplayer) hooks.send(line(server));
+      for (const hooks of o.hooked()) if (hooks.multiplayer) tell(server, hooks);
     },
     unlinked: (server) => void linked.delete(server),
     rehooked(session) {
       const hooks = o.hooked().find((h) => h.session === session);
-      if (hooks?.multiplayer) for (const server of said.keys()) hooks.send(line(server));
+      if (hooks?.multiplayer) for (const server of said.keys()) tell(server, hooks);
     },
     answer(server, { multiplayer, answer, place }) {
       // Without its list as it is now, whether the invitation is still there can't be said.

@@ -7,7 +7,7 @@
 // session's agent and its person still have to be told.
 
 import type { MultiplayerFact } from "@isoplan/protocol";
-import type { DataLayerLine, HeldEndedLine } from "../lines.js";
+import type { HeldEndedLine } from "../lines.js";
 import type { MultiplayerLine, MultiplayerStateLine, MultiplayerTellLine } from "../multiplayer/lines.js";
 import type { Host, PromptSubmitInput, PromptSubmitResult, ToolCallResult, TurnCompleteInput } from "./host.js";
 import { bandForgotten, invitationsCame } from "./multiplayer-band.js";
@@ -24,9 +24,6 @@ import { factOf, factsCame, isColleagues, looksAtWorkOf, officesThatCan, open, p
 import { addMultiplayerTool, heldInvitationRefused, toolsForgotten } from "./multiplayer-tools.js";
 import { choseToLeaveIt } from "./multiplayer-tell-choice.js";
 import { hadTurnHere, isPersonsTurn, personSpoke, promptCame, turnEnded, turnsForgotten } from "./multiplayer-turns.js";
-
-const TYPES = new Set<string>(["multiplayer-colleague-session", "multiplayer-state", "multiplayer-point", "multiplayer-heard", "multiplayer-tell", "multiplayer-invitations", "multiplayer-outcome-taken"] satisfies MultiplayerLine["type"][]);
-export const isMultiplayerLine = (line: DataLayerLine): line is MultiplayerLine => TYPES.has(line.type);
 
 const briefsAsked = new Set<string>(); // the briefs asked for, by id and when each was asked
 const endsSaid = new Set<string>();

@@ -485,6 +485,8 @@ async function worker(): Promise<number> {
   });
   /** The coding agent a session runs in, also once its window has closed. */
   const sourceOf = (session: string): Source => (codex.has(session) ? "codex" : (pipe?.hooked(session)?.source ?? "claude-code"));
+  // Asked only once an office has said which handovers and invitations wait, after homeIo is made below.
+  const projectsOf = async (cwd: string) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase());
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
@@ -499,8 +501,7 @@ async function worker(): Promise<number> {
           h.send(line);
         },
       })),
-    // Asked only once an office has said which handovers wait, after homeIo is made below.
-    projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
+    projectsOf,
     send: (server, message) => {
       const index = answering.findIndex((office) => office.server === server);
       return index >= 0 && live(index)(message);
@@ -540,7 +541,7 @@ async function worker(): Promise<number> {
     const index = answering.findIndex((office) => office.server === server);
     return index >= 0 && live(index)(message);
   };
-  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation });
+  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation, projectsOf });
   const exchangeAs: typeof exchange = (sent) => exchange(sent, { officeTakes: sourcesOfficesTake.takes, isUnpaired: sourcesOfficesTake.isUnpaired });
   // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
   const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange: exchangeAs, log });
