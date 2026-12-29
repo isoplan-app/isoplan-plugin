@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { bareId } from "./session-id.js";
 
 // Multiplayer sessions (isoplan-app#530, ADR 0014): a session more than one person takes part in, each
 // through a session of their own. The first use of it: the owner of a session invites a colleague, whose
@@ -15,6 +16,11 @@ import { z } from "zod";
 // - Both of those hold everything as it stands, so each replaces the one before it.
 // - A point is sent again until the session it is for acks it (`multiplayer-point-shown`), so the same
 //   one may come more than once.
+// - Either session can run in Claude Code or in Codex (isoplan-app#490), and nothing here differs by it but how
+//   a colleague's begins. Isoplan opens a Claude Code session for them (a drive `start`). Nobody starts
+//   a Codex session from the floor (ADR 0019), so they join in one they have open: a runner says it can
+//   with `multiplayerInCodex` in its hello, a server that it takes that with `joinsFromSession`, and an
+//   accept with `session` is answered `multiplayer-joined`.
 //
 // Messages carry these, so this module imports nothing that imports messages.ts.
 
@@ -42,6 +48,8 @@ export const MAX_MULTIPLAYER_SAID_LENGTH = 8_000;
 /** The most messages of the conversation in one `multiplayer-said`; a sender also keeps their texts together under MAX_MULTIPLAYER_SAID_TOTAL. */
 export const MAX_MULTIPLAYER_SAID = 50;
 export const MAX_MULTIPLAYER_SAID_TOTAL = 100_000;
+/** The longest problem of a `multiplayer-joined`: one plain sentence, with room for a person's name. */
+export const MAX_MULTIPLAYER_PROBLEM_LENGTH = 500;
 /** The most multiplayer sessions one session takes part in at once, and the most invitations a runner is told of. */
 export const MAX_MULTIPLAYER_SESSIONS = 20;
 
@@ -90,7 +98,7 @@ export const MultiplayerChoiceSchema = z.object({
  * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
  * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
  * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
- * decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+ * decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
  * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
  */
 export const MultiplayerPointSchema = z.object({
@@ -219,7 +227,7 @@ export const MultiplayerEndMessageSchema = z.object({
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 export const MultiplayerSaidSchema = z
   .object({
-    /** Its id in the transcript, so one that comes again is known. */
+    /** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
     id: z.string().min(1).max(100),
     from: z.enum(["owner", "agent"]),
     at: Time,
@@ -264,14 +272,28 @@ export const MultiplayerHeardTakenMessageSchema = z.object({
 
 // ── From a runner ─────────────────────────────────────────────────────────────────────────────────
 
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
-export const MultiplayerInvitationAnswerMessageSchema = z.object({
-  type: z.literal("multiplayer-invitation-answer"),
-  v: Version,
-  multiplayer: MultiplayerIdSchema,
-  answer: z.enum(["accept", "decline"]),
-  place: MultiplayerPlaceSchema.optional(),
-});
+/**
+ * The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+ * without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+ * open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+ * Codex session is reported from its first prompt. Sent with `session` only to a server whose
+ * `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+ * `multiplayer-joined` there.
+ */
+export const MultiplayerInvitationAnswerMessageSchema = z
+  .object({
+    type: z.literal("multiplayer-invitation-answer"),
+    v: Version,
+    multiplayer: MultiplayerIdSchema,
+    answer: z.enum(["accept", "decline"]),
+    place: MultiplayerPlaceSchema.optional(),
+    session: SessionId.optional(),
+  })
+  .superRefine((m, context) => {
+    if (m.session === undefined) return;
+    if (m.answer !== "accept") context.addIssue({ code: "custom", path: ["session"], message: "only an accept names the session joined in" });
+    if (m.place !== undefined) context.addIssue({ code: "custom", path: ["session"], message: "a session that is open already has no place to open in" });
+  });
 
 // ── To a session ──────────────────────────────────────────────────────────────────────────────────
 
@@ -376,7 +398,10 @@ export const MultiplayerAnswerMessageSchema = z
 /**
  * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
  * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
- * accept didn't start a session, in one plain sentence.
+ * accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+ * `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+ * before it drops that field and opens a Claude Code session instead, so without it no invitation is
+ * offered in a session that can only be joined in as it is.
  */
 export const MultiplayerInvitationsMessageSchema = z.object({
   type: z.literal("multiplayer-invitations"),
@@ -395,15 +420,17 @@ export const MultiplayerInvitationsMessageSchema = z.object({
       }),
     )
     .max(MAX_MULTIPLAYER_SESSIONS),
+  joinsFromSession: z.literal(true).optional(),
 });
 
 /**
  * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
- * colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+ * colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+ * `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
  * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
  * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
  * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
- * when it is known. The runner picks the model and effort, from its own settings.
+ * when it is known. The runner picks the model and effort of one it opens, from its own settings.
  */
 export const MultiplayerStartSchema = z.object({
   id: MultiplayerIdSchema,
@@ -418,6 +445,29 @@ export const MultiplayerStartSchema = z.object({
   briefAt: Time,
   ownerBranch: z.string().min(1).max(500).optional(),
 });
+
+/**
+ * The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+ * session is the colleague's from now on, with what its brief is written from. Only then does the
+ * runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+ * one plain sentence for the runner's person. The accept may come again for the session that has joined,
+ * when its answer was lost with the connection: it is answered with the `start` again.
+ */
+export const MultiplayerJoinedMessageSchema = z
+  .object({
+    type: z.literal("multiplayer-joined"),
+    v: Version,
+    multiplayer: MultiplayerIdSchema,
+    session: SessionId,
+    start: MultiplayerStartSchema.optional(),
+    problem: z.string().min(1).max(MAX_MULTIPLAYER_PROBLEM_LENGTH).optional(),
+  })
+  .superRefine((m, context) => {
+    if ((m.start === undefined) === (m.problem === undefined)) context.addIssue({ code: "custom", path: ["problem"], message: "a problem, unless there is a start" });
+    if (m.start === undefined) return;
+    if (m.start.id !== m.multiplayer) context.addIssue({ code: "custom", path: ["start", "id"], message: "the start is for the multiplayer session it answers" });
+    if (m.start.session !== bareId(m.session)) context.addIssue({ code: "custom", path: ["start", "session"], message: "the start is for the session it answers" });
+  });
 
 export type MultiplayerId = z.infer<typeof MultiplayerIdSchema>;
 export type MultiplayerPointId = z.infer<typeof MultiplayerPointIdSchema>;
@@ -443,3 +493,4 @@ export type MultiplayerHeardMessage = z.infer<typeof MultiplayerHeardMessageSche
 export type MultiplayerAnswerMessage = z.infer<typeof MultiplayerAnswerMessageSchema>;
 export type MultiplayerInvitationsMessage = z.infer<typeof MultiplayerInvitationsMessageSchema>;
 export type MultiplayerStart = z.infer<typeof MultiplayerStartSchema>;
+export type MultiplayerJoinedMessage = z.infer<typeof MultiplayerJoinedMessageSchema>;

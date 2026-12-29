@@ -70,16 +70,18 @@ export const SessionFactSchema = z.object({
   // `asksExperts` (protocol 0.13.0 on): the hooks module in this session gives its agent ask_expert
   // once the server says whom it may ask (`expert-rights`).
   asksExperts: z.literal(true).optional(),
-  // `multiplayer` (isoplan-app#530): the hooks module in this session can take part in a multiplayer
-  // session, in the messages of multiplayer-sessions.ts. The server sends it none of them otherwise.
+  // `multiplayer` (isoplan-app#530): this session can take part in a multiplayer session, in the messages
+  // of multiplayer-sessions.ts: through the hooks module in it, or in Codex through Isoplan's MCP server
+  // and hooks (isoplan-app#490). The server sends it none of them otherwise.
   multiplayer: z.literal(true).optional(),
   // `multiplayerElsewhere` (isoplan-app#530), in place of `multiplayer`: only another office can make the
   // session multiplayer. It is run from that one's floor, which gets its replies and output
   // (`run-there`), or a colleague joined it there, whose words it holds from then on (`joined-there`).
   multiplayerElsewhere: z.enum(["run-there", "joined-there"]).optional(),
   // `copiedFrom` (isoplan-app#530): the sessions whose conversation this one began as a copy of, as
-  // Claude Code makes one when a session is forked or branched, each as the live office names sessions
-  // (`claude-code:<uuid>`). A copy of a session only its own person may read is one too. Absent: none known.
+  // Claude Code and Codex make one when a session is forked or branched, each as the live office names
+  // sessions (`claude-code:<uuid>`, `codex:<thread id>`). A copy of a session only its own person may
+  // read is one too. Absent: none known.
   copiedFrom: z.array(z.string().min(1).max(200)).max(MAX_COPIED_FROM).optional(),
   // `openTodos` (protocol 0.19.0, isoplan-app#253): how many items of the lead's latest todo list
   // (Claude Code's TodoWrite) aren't completed; a count only. Absent while the lead has none.

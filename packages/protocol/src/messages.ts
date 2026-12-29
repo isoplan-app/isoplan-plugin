@@ -41,6 +41,7 @@ import {
   MultiplayerInvitationAnswerMessageSchema,
   MultiplayerInvitationsMessageSchema,
   MultiplayerInviteMessageSchema,
+  MultiplayerJoinedMessageSchema,
   MultiplayerPointMessageSchema,
   MultiplayerPointShownMessageSchema,
   MultiplayerSaidMessageSchema,
@@ -331,6 +332,10 @@ export const HelloMessageSchema = z
  * (a drive `start` with `multiplayer`) and show its person's invitations to one
  * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
  * beside `drive`.
+ * `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+ * its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+ * it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+ * only Codex can't be invited while their Isoplan is too old to say it.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -352,6 +357,7 @@ export const RunnerHelloMessageSchema = z.object({
   employeeBuilder: z.literal(true).optional(),
   sessionSharing: z.boolean().nullable().optional(),
   multiplayer: z.literal(true).optional(),
+  multiplayerInCodex: z.literal(true).optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -4012,6 +4018,7 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   MultiplayerHeardMessageSchema,
   MultiplayerAnswerMessageSchema,
   MultiplayerInvitationsMessageSchema,
+  MultiplayerJoinedMessageSchema,
   EndProfileOfferMessageSchema,
 ]);
 

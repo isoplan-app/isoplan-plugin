@@ -24,6 +24,9 @@ const point = { id: pointId, multiplayer: id, kind: "blocker", from: "Sam", text
 const fact = { id, role: "owner", other: "Sam", state: "live", view: "The refund rules", liveSeconds: 90, listening: true, passOn: { from: at } };
 const waiting = { id, from: "Adam", project: "github.com/acme/shop", title: written.title, summary: written.summary };
 const start = { id, session: uuid, owner: "Adam", ownerSession: `claude-code:${uuid}`, colleague: "Sam", ...written, briefAt: at, ownerBranch: "refunds" };
+// A colleague who joins in a Codex session they have open: its id, and the bare one its start names.
+const thread = "01a2a9ba-c91e-7f31-bdf9-a258ab193c31";
+const open = `codex:${thread}`;
 const drive = { type: "drive", v, id: "d-1", by: { id: "sam", name: "Sam" }, kind: "start", project: { id: "github.com/acme/shop", name: "shop" }, folder: "C:/code/shop", permissions: "auto", multiplayer: start };
 
 // Each message that crosses the wire: valid, then with one field wrong, and that field.
@@ -37,6 +40,7 @@ const fromSession = {
   "multiplayer-heard-taken": [{ type: "multiplayer-heard-taken", v, multiplayer: id, until: at }, { until: "just now" }, "until"],
   "multiplayer-end": [{ type: "multiplayer-end", v, key: "toolu_1", multiplayer: id }, { key: "" }, "key"],
   "multiplayer-invitation-answer": [{ type: "multiplayer-invitation-answer", v, multiplayer: id, answer: "accept", place: "terminal" }, { place: "desktop" }, "place"],
+  "multiplayer-invitation-answer in an open session": [{ type: "multiplayer-invitation-answer", v, multiplayer: id, answer: "accept", session: open }, { session: "" }, "session"],
 } as const;
 const fromServer = {
   "multiplayer-state": [{ type: "multiplayer-state", v, sessions: [fact], suggestion: { person: "Sam", text: "Sam changed these files last week." } }, { sessions: [{ ...fact, role: "guest" }] }, "sessions[0].role"],
@@ -45,6 +49,9 @@ const fromServer = {
   "multiplayer-answer": [{ type: "multiplayer-answer", v, key: "toolu_1", ok: true, multiplayer: fact, point, note: "Sam was emailed." }, { ok: "yes" }, "ok"],
   "multiplayer-answer refused": [{ type: "multiplayer-answer", v, key: "toolu_1", ok: false, code: "no-such-person", instead: "Nobody in this office is called Sma." }, { instead: undefined }, "instead"],
   "multiplayer-invitations": [{ type: "multiplayer-invitations", v, waiting: [{ ...waiting, view: "The refund rules", page: "https://office.example/?multiplayer=mp-0a", problem: "No copy of shop was found on this computer." }] }, { waiting: [{ ...waiting, id: "h-1" }] }, "waiting[0].id"],
+  "multiplayer-invitations that can be joined in an open session": [{ type: "multiplayer-invitations", v, waiting: [waiting], joinsFromSession: true }, { joinsFromSession: false }, "joinsFromSession"],
+  "multiplayer-joined": [{ type: "multiplayer-joined", v, multiplayer: id, session: open, start: { ...start, session: thread } }, { start: { ...start, session: "s2" } }, "start.session"],
+  "multiplayer-joined refused": [{ type: "multiplayer-joined", v, multiplayer: id, session: open, problem: "Adam has ended it. Ask Adam to invite you again." }, { problem: "" }, "problem"],
   "a colleague's drive start": [drive, { multiplayer: { ...start, session: "s2" } }, "multiplayer.session"],
 } as const;
 
