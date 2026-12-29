@@ -22,6 +22,7 @@ import { loadConfig, officesOf } from "../data-layer/config.js";
 import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { sessionLog } from "../data-layer/report-session.js";
+import { otherAgents } from "../install/agents-set-up.js";
 import { appComputer, spawnHidden, startMachine, systemPlaces } from "../install/machine-start.js";
 import { managedDir, newestDataLayer, pluginDirsOf, pluginsDir, type Place } from "../install/state.js";
 import { profileDir } from "../profile/folder.js";
@@ -82,8 +83,9 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
   const retryMs = async () => (await config()).runnerRetrySeconds * 1000;
   // The offer to make a profile, with an office or with none, and the update check a session with no office wouldn't get.
-  // While Claude Code is opted out, what is counted here is another agent's, whose Isoplan goes on.
-  const offerSettings = async () => ({ ...(await config()), ...((await isOptedOut()) && { countUsage: false }) });
+  // While Claude Code is opted out beside another agent, what is counted here is that one's, whose Isoplan goes on.
+  const isCountedForAnother = async () => (await isOptedOut()) && Object.keys(await otherAgents(claudeDir)).length > 0;
+  const offerSettings = async () => ({ ...(await config()), ...((await isCountedForAnother()) && { countUsage: false }) });
   watchProfileOffer({ folder: profileDir(claudeDir), session, settings: offerSettings, url: async () => `${await accountsOrigin(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))}/profile`, out });
   const stopChecking = outdated || officesOf(await config()).length > 0 ? () => {} : checkForUpdatesWithoutOffice({ place, self, cwd, hours: async () => (await config()).updateCheckHours, log: (text) => out({ type: "log", text }) });
   if (!(await waitForOffice({ hasOffice: async () => officesOf(await config()).length > 0, out, goOn, retryMs }))) return 0;

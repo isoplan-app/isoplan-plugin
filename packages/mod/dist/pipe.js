@@ -12603,6 +12603,10 @@ async function readEntries(claudeDir) {
 		} : null]];
 	});
 }
+/** The agents other than Claude Code that Isoplan is set up for; one whose entry can't be read is passed over. */
+async function otherAgents(claudeDir) {
+	return Object.fromEntries((await readEntries(claudeDir)).filter(([, setUp]) => setUp));
+}
 /**
 * Records `agent`, or with null takes its entry out, and the file with the last one. True when that
 * changed it. A damaged file is written anew; one that can't be read is left, and this throws. Call it
@@ -14677,9 +14681,10 @@ async function pipeMain(argv, appDir) {
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
 	const retryMs = async () => (await config()).runnerRetrySeconds * 1e3;
+	const isCountedForAnother = async () => await isOptedOut() && Object.keys(await otherAgents(claudeDir)).length > 0;
 	const offerSettings = async () => ({
 		...await config(),
-		...await isOptedOut() && { countUsage: false }
+		...await isCountedForAnother() && { countUsage: false }
 	});
 	watchProfileOffer({
 		folder: profileDir(claudeDir),

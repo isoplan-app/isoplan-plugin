@@ -87,15 +87,20 @@ test("the built pipe's end offers it on a computer with no office, and hears dis
   const offer = { type: "profile-offer", sessions: 3, url: "http://127.0.0.1:9/profile" };
   const tell = (...args: string[]) => expect(spawnSync(process.execPath, [path.join(plugin, "dist", "profile-offer.js"), ...args], { env, windowsHide: true }).status).toBe(0);
 
-  // Isoplan was taken out of Claude Code, and goes on for another agent, whose sessions these are.
-  const wake = path.join(claudeDir, "isoplan", "wake.json");
-  fs.writeFileSync(wake, JSON.stringify({ disabled: true, runner: "x" }));
-  session("s0");
+  // Isoplan was taken out of Claude Code, where it was the only agent: what was counted is its own, and still offered.
+  const [wake, agents] = ["wake.json", "agents-set-up.json"].map((name) => path.join(claudeDir, "isoplan", name)) as [string, string];
+  fs.writeFileSync(wake, JSON.stringify({ disabled: true }));
+  session("opted-out");
+  await expect.poll(offers, { timeout: 15000 }).toEqual([offer]);
+  await closing.pop()!();
+  // It goes on for another agent, whose sessions these are.
+  fs.writeFileSync(agents, JSON.stringify({ codex: { home: root, plugin } }));
+  session("opted-out-beside-codex");
   await expect.poll(() => said, { timeout: 15000 }).toContain('"connection"');
   await new Promise((r) => setTimeout(r, 1000));
   expect(offers()).toEqual([]);
   await closing.pop()!();
-  fs.unlinkSync(wake);
+  for (const file of [wake, agents]) fs.unlinkSync(file);
 
   session("s1");
   await expect.poll(offers, { timeout: 15000 }).toEqual([offer]);
