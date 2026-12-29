@@ -42,6 +42,8 @@ export interface Office {
   say(message: Message): void;
   /** Says something to Isoplan's app, on the computer's own link: once that is there, if it isn't yet. */
   sayToApp(message: Message): void;
+  /** Someone saved its repos on the floor. */
+  reposSaved(): void;
   /** Tells the agent `agent` that someone else changed `file` too. */
   conflict(agent: string, file: string, text: string): void;
   close(): Promise<void>;
@@ -70,6 +72,8 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
     if (hasEnded) return { status: 401, body: { ...pairingEnded, error: pairingEnded.message } };
     return asked.endsWith("/token") ? { body: { token: "token-2", expires: new Date(Date.now() + 3_600_000).toISOString(), email: "sam@team.example" } } : undefined;
   };
+  // What an office sends each computer once its repos were saved: Isoplan's app asks for its list then.
+  const reposSaved = () => computer?.send(JSON.stringify({ type: "drive-policy", v, bypassAllowed: [] }));
   const refuse = (socket: WebSocket) => {
     socket.send(JSON.stringify({ type: "error", v, ...pairingEnded }));
     socket.close();
@@ -79,6 +83,7 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
     for await (const piece of request) body += String(piece);
     const given = answer?.({ method: request.method!, path: request.url!, body }) ?? aboutPairing(request.url!, body) ?? { body: { version: "v1", repos: ["github.com/team/app"] } };
     response.writeHead(given.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(given.body));
+    if (/\/repos\/(approve|remove)$/.test(request.url!)) reposSaved();
   });
   const sockets = new WebSocketServer({ server });
   sockets.on("connection", (socket) => {
@@ -125,6 +130,7 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
     heard: (text) => JSON.stringify(sent).includes(text),
     say,
     sayToApp: (message) => void (computer ? computer.send(JSON.stringify(message)) : untold.push(message)),
+    reposSaved,
     conflict: (agent, file, text) => say({ type: "conflict", v, agent, file, text }),
     close: () => new Promise((resolve) => (sockets.close(), server.closeAllConnections(), server.close(() => resolve()))),
   };

@@ -13,7 +13,7 @@ import type { CodexParts } from "../parts.js";
 import type { Shown } from "../thread/shown.js";
 import { recordRunningCodex } from "./find-codex.js";
 import { hasGit, NO_GIT } from "./git-here.js";
-import { putOwnPartsIn, recordCodex } from "./own-parts.js";
+import { hasOurHooks, putOwnPartsIn, recordCodex } from "./own-parts.js";
 
 /** What it tells of this computer (thread/shown.ts). Of the hooks only that this Codex opened without them: whether the person has let ones that were there run is asked of Codex (footer/hooks-approval.ts). */
 export type Installed = Pick<Shown, "codexTooOld"> & { hooks: "missing" | "not-approved" };
@@ -50,18 +50,20 @@ export async function installFromCodex(parts: InstallParts, install: Install): P
 async function inCodex(parts: InstallParts, { codex, found, findCodex = recordRunningCodex }: Install): Promise<void> {
   const { claudeDir, codexHome, plugin, config, log } = parts;
   const setUp = codexSetUp(codexHome, plugin.root);
+  // Looked at first: once an office is connected, the program that connects puts them in too.
+  const hadHooks = await hasOurHooks(codexHome);
   if (!(await hasGit())) log(NO_GIT);
   if (!(await findCodex(claudeDir, codexHome, codex.version))) log("couldn't tell which program this Codex is, so nothing can be asked of it while its sessions are quiet");
   await recordCodex(claudeDir, setUp, codex.version);
 
   const isConnected = async () => officesOf(await config()).length > 0;
   const wasConnected = await isConnected().catch(() => false);
-  if (!wasConnected) found({ hooks: "missing" });
+  if (!wasConnected && !hadHooks) found({ hooks: "missing" });
   while (!(await isConnected().catch(() => false))) await wait(await config().then((c) => c.runnerRetrySeconds * 1000, () => 2000));
 
   const { changes, problems, hasHooks, isNew } = await putOwnPartsIn(claudeDir, setUp);
   for (const text of [...changes, ...problems]) log(text);
   if (!hasHooks) return found({ hooks: "missing" });
   // Codex has read its hooks as it opened, and asks about new ones only then.
-  if (isNew || !wasConnected) found({ hooks: "not-approved" });
+  if (isNew || (!wasConnected && !hadHooks)) found({ hooks: "not-approved" });
 }

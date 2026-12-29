@@ -197,6 +197,16 @@ export const codexOwnParts =
     return takeOutOfEach(claudeDir, homes);
   };
 
+/** Whether Isoplan's hooks are there as they are to be, so a Codex that opens now has them. */
+export const hasOurHooks = async (home: string): Promise<boolean> => {
+  const text = await readPersonsFile(hooksPath(home)).catch(() => null);
+  try {
+    return text !== null && withOurHooks(text) === text;
+  } catch {
+    return false;
+  }
+};
+
 /** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
 export const hasOwnParts = async (home: string): Promise<boolean> => {
   const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));

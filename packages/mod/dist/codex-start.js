@@ -14205,6 +14205,15 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 	}
 	return put;
 }
+/** Whether Isoplan's hooks are there as they are to be, so a Codex that opens now has them. */
+const hasOurHooks = async (home) => {
+	const text = await readPersonsFile(hooksPath(home)).catch(() => null);
+	try {
+		return text !== null && withOurHooks(text) === text;
+	} catch {
+		return false;
+	}
+};
 /** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
 const hasOwnParts = async (home) => {
 	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
@@ -14242,17 +14251,18 @@ async function installFromCodex(parts, install) {
 async function inCodex(parts, { codex, found, findCodex = recordRunningCodex }) {
 	const { claudeDir, codexHome, plugin, config, log } = parts;
 	const setUp = codexSetUp(codexHome, plugin.root);
+	const hadHooks = await hasOurHooks(codexHome);
 	if (!await hasGit()) log(NO_GIT);
 	if (!await findCodex(claudeDir, codexHome, codex.version)) log("couldn't tell which program this Codex is, so nothing can be asked of it while its sessions are quiet");
 	await recordCodex(claudeDir, setUp, codex.version);
 	const isConnected = async () => officesOf(await config()).length > 0;
 	const wasConnected = await isConnected().catch(() => false);
-	if (!wasConnected) found({ hooks: "missing" });
+	if (!wasConnected && !hadHooks) found({ hooks: "missing" });
 	while (!await isConnected().catch(() => false)) await wait(await config().then((c) => c.runnerRetrySeconds * 1e3, () => 2e3));
 	const { changes, problems, hasHooks, isNew } = await putOwnPartsIn(claudeDir, setUp);
 	for (const text of [...changes, ...problems]) log(text);
 	if (!hasHooks) return found({ hooks: "missing" });
-	if (isNew || !wasConnected) found({ hooks: "not-approved" });
+	if (isNew || !wasConnected && !hadHooks) found({ hooks: "not-approved" });
 }
 //#endregion
 //#region src/codex/mcp/cut-answer.ts

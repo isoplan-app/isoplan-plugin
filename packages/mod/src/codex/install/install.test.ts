@@ -95,6 +95,23 @@ test("hooks put in as this Codex opened wait for the next one, and hooks that we
   expect(second.told).toEqual([]);
 });
 
+test("a window that opened with the hooks there needs no new one once an office is connected", async () => {
+  const c = computer();
+  c.codex.install("0.31.0");
+  connect(c);
+  const first = codexWindow(c);
+  await first.open();
+  await until(() => first.told.length > 0);
+
+  fs.rmSync(path.join(c.isoplan, "config.json"));
+  const second = codexWindow(c);
+  await second.open();
+  await new Promise((r) => setTimeout(r, 200));
+  connect(c);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(second.told).toEqual([]);
+});
+
 test("the plugin's folder gone in an update meanwhile doesn't keep an open window from finishing", async () => {
   const c = computer();
   c.codex.install("0.31.0");

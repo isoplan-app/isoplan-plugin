@@ -3,6 +3,7 @@
 // opens again. Then by the command, which works once the hooks run. The window that asks
 // the person is the only stand-in (stand-in-dialog.ts); Isoplan installs and starts its app by itself.
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -91,6 +92,19 @@ test("once the hooks run, the command connects with no turn of the model's, and 
   expect(codex.text(true)).not.toContain("Trust all and continue");
   expect(kit.model.requests).toEqual([]);
   await expect.poll(() => windowsShown(kit.computer).map(({ text }) => text), { timeout: 40_000 }).toEqual([expect.stringContaining("This replaces its current pairing"), expect.stringMatching(/from your next prompt\.$/)]);
+});
+
+test("connected from the office's page, the windows that are open and have Isoplan in them say so, with nothing to close", async () => {
+  const kit = await codexKit({ ...ANSWERS, background: true, installs: true, isConnected: false, pressesConnect: true });
+  const [had, fresh] = [await kit.open(), await kit.open()];
+  await had.type("hello");
+  await had.until(/Done\./);
+  await fresh.until(/Isoplan\s+not connected/, { ms: 30_000 });
+  await waitForApp(kit);
+  // What the operating system does with the page's link.
+  spawn(process.execPath, [connectScriptPath(kit.computer.claudeDir)], { cwd: kit.computer.claudeDir, env: { ...kit.computer.env, ISOPLAN_CONNECT_URL: linkTo(kit.office) }, windowsHide: true, stdio: "ignore" });
+  await had.until(/Isoplan\s+acme ✓/i, { ms: 60_000 });
+  await fresh.until(/Isoplan\s+acme ready/i);
 });
 
 test("a person who doesn't press Connect is told so, and nothing changes", async () => {
