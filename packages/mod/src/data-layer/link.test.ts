@@ -462,6 +462,8 @@ test("link: a throw in its socket handlers goes to onError, and that handler sen
   opening.update(facts("active"));
   await until(() => errors.length === 1);
   expect(String(errors[0])).toBe("Error: boom: on open");
+  // The hello was sent before it threw, and may still be on its way.
+  await until(() => s.got.length > 0);
   expect(types(s.got)).toEqual(["hello"]);
   expect(lines.some((x) => x.type === "status" && x.state === "connected")).toBe(false);
   opening.close();
