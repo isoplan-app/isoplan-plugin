@@ -10,6 +10,7 @@ import path from "node:path";
 import { onTestFinished } from "vitest";
 import { remindLaterChoices } from "../../band/remind-later.js";
 import type { WaitingHandover } from "../../band/handover-rows.js";
+import { numberedChoices } from "../../band/numbered-list.js";
 import { defaults, tempRoot } from "../../data-layer/fixture.js";
 import type { ChangeDone, SettingsChange } from "../../settings/office.js";
 import type { Form, FormAnswer, Forms } from "../mcp/forms.js";
@@ -163,10 +164,10 @@ async function startOffice(office: { admin: boolean; repos: string[] }): Promise
 
 /** The number a choice has in the list that is open. */
 export function numberOf(thread: Thread, label: string): string {
-  const items = thread.shown.list?.screen.items ?? [];
-  const i = items.findIndex((item) => item.label.includes(label));
-  if (i < 0) throw new Error(`no ${label} in: ${items.map((item) => item.label).join(", ") || "no list"}`);
-  return String(i + 1);
+  const choices = thread.shown.list ? numberedChoices(thread.shown.list.screen) : [];
+  const choice = choices.find(({ text }) => text.includes(label));
+  if (!choice) throw new Error(`no ${label} in: ${choices.map(({ text }) => text).join(", ") || "no list"}`);
+  return String(choice.number);
 }
 
 /** Picks by label with the arrow keys: a string for each menu shown, `null` for Esc, and what to type where a line is asked for. */

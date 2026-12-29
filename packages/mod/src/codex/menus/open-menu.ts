@@ -5,15 +5,27 @@
 import type { MenuItem, MenuScreen } from "../../band/menu-screen.js";
 import type { PersonsPrompt, Used } from "../prompt/step.js";
 
+/** A line the person is asked to type, such as the email of an invite. */
+export interface LineToType {
+  /** What is typed, as the title over the line Codex has for it. */
+  title: string;
+  /** For a list, whose line is the prompt itself: where to type it, and what happens then. */
+  howTo: string;
+  /** What was typed so far, said so; null for nothing. */
+  typed: string | null;
+}
+
 export interface OpenMenu {
   /** What the person is told as they close it with nothing done. */
   readonly leftText: string;
   /** What it shows now; null once it is closed. */
   screen(): MenuScreen | null;
-  /** Whether what is typed goes into a field of its. Its first choice then does what the field is for. */
-  hasField(): boolean;
-  /** The field's whole text. */
-  fill(text: string): void;
+  /** The line it waits for; null where its screen has choices alone. */
+  line(): LineToType | null;
+  /** Types the whole line, and says which choice does what the line is for. */
+  fill(text: string): MenuItem | undefined;
+  /** Whether a pick of this choice only leaves the screen it is on. */
+  isWayOut(item: MenuItem): boolean;
   /** Up a level; closed from the top. */
   back(): void;
   close(): void;

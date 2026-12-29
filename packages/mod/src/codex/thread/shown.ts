@@ -26,8 +26,9 @@ export type HooksState = "unknown" | "missing" | "not-approved" | "partly-approv
 
 /** A menu shown as a numbered list, where Codex can't show one worked with arrows. */
 export interface ShownList {
+  /** Its way out last (menus/list-screen.ts). */
   screen: MenuScreen;
-  /** Which page is shown, from 0 and counting on: `0` turns it, and past the last it is the first again. */
+  /** Which page is shown, from 0 and counting on: past the last it is the first again. */
   page: number;
   /** The change that waits to be confirmed by typing a code only the person can see: what it asks, and the code. */
   confirm: { question: string; code: string } | null;

@@ -24,7 +24,7 @@ test.for(["on-request", "auto-review", "granular"] as const)("a person is invite
   const { kit, codex, office } = await open({ approvals });
   await opened(codex, "$isoplan:people", /Invite someone/);
   await choose(codex, "Invite someone");
-  await codex.until(/Make invite link/);
+  await codex.until(/Their email/);
   await codex.press("kim@team.com");
   await codex.press(KEYS.enter);
   await codex.until(/acme\.example\/invite\/k/);
@@ -39,7 +39,7 @@ test.for(["on-request", "auto-review", "granular"] as const)("a person is invite
   await choose(codex, "Add repo");
   await choose(codex, "Acme");
   await choose(codex, "Type a repo");
-  await codex.until(/Check repo/);
+  await codex.until(/Git remote URL, or host\/owner\/repo/);
   await codex.press("github.com/team/api");
   await codex.press(KEYS.enter);
   await choose(codex, "Add");

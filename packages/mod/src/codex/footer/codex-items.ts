@@ -1,14 +1,16 @@
 // The items of Codex's own footer, which isn't there while Isoplan's is: those the person has on, in
-// their order, said and coloured as Codex does. Codex gives what they are made of with every read; of
-// git it says nothing, so the branch and the project's name are looked up here. Left out are a pull
-// request's number, the lines a branch changed and a plan's progress, which only Codex itself knows.
+// their order, one text that is said, coloured, parted and broken over rows as Codex's own is. Codex gives
+// what they are made of with every read; of git it says nothing, so the branch and the project's name are
+// looked up here. Left out are a pull request's number, the lines a branch changed and a plan's progress,
+// which only Codex itself knows. The speed after the model ("fast") is Codex's too: neither its own footer
+// nor what it gives has it before a session's first prompt.
 
 import os from "node:os";
 import path from "node:path";
-import { cutTo, startOf, textWidth } from "../../band/text-width.js";
 import { isForIsoplan } from "../prompt/for-isoplan.js";
 import { number, object, text, type Snapshot } from "../thread/snapshot.js";
 import type { Thread } from "../thread/thread.js";
+import { textWidth } from "../../band/text-width.js";
 import { theirs, together } from "./flow.js";
 import type { Element, StatusColor } from "./ui-tree.js";
 
@@ -17,8 +19,12 @@ export type FolderInGit = (folder: string) => { branch: string | null; project: 
 
 // What Codex shows a person who never chose, but for the session's name.
 const DEFAULT_ITEMS = ["model-with-reasoning", "current-dir"];
-// No one item takes much more than half of a narrow row.
-const ITEM_COLUMNS = 32;
+/** Between two items. Its grey is the one Codex mixes from Windows Terminal's own colours, and reads on a light ground too. */
+const PARTED: Element = { type: "text", props: { color: "#7f7f7f" }, children: [" · "] };
+// Codex says each whole. More than any folder or name has: only what was made to take the footer over is cut here.
+const ITEM_COLUMNS = 400;
+// One no longer than this goes to the next row whole: a model's name isn't read across two.
+const NEVER_PARTED_COLUMNS = 24;
 
 interface Known {
   snapshot: Snapshot;
@@ -75,28 +81,42 @@ const ITEMS: Record<string, Item> = {
   "workspace-headline": ["status-thread", ({ snapshot }) => text(object(object(snapshot.sent.account).workspace).headline)],
 };
 
-/** The items as they are now. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
+/** The items as they are now, with what parts them. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
 export function codexItems({ snapshot, folder }: Pick<Thread, "snapshot" | "folder">, folderInGit: FolderInGit): Element[] {
   if (!snapshot) return [];
   const at = snapshot.folder ?? folder;
   const known: Known = { snapshot, thread: object(snapshot.sent.thread), folder: at, git: () => (at === null ? null : folderInGit(at)) };
-  return (snapshot.items.length ? snapshot.items : DEFAULT_ITEMS).flatMap((name): Element[] => {
+  const items = (snapshot.items.length ? snapshot.items : DEFAULT_ITEMS).flatMap((name): Element[] => {
     const [color, say] = Object.hasOwn(ITEMS, name) ? ITEMS[name]! : [];
     const words = say?.(known);
-    return color && words ? [{ type: "text", props: { color }, children: [together(theirs(words, ITEM_COLUMNS))] }] : [];
+    if (!color || !words) return [];
+    const said = theirs(words, ITEM_COLUMNS);
+    return [{ type: "text", props: { color }, children: [textWidth(said) > NEVER_PARTED_COLUMNS ? said : together(said)] }];
   });
+  return items.flatMap((item, i) => (i ? [PARTED, item] : [item]));
 }
 
 const labelled = (label: string, value: unknown) => text(value) && `${label}: ${text(value)}`;
 
-/** The folder from the person's home on, and where that is long, without its middle: the end says where they are. */
+/**
+ * The home folder as Codex knows it: on Windows the one the system has for the person, whatever USERPROFILE
+ * says, and elsewhere HOME's.
+ */
+function homeFolder(): string {
+  if (process.platform !== "win32") return os.homedir();
+  try {
+    return os.userInfo().homedir;
+  } catch {
+    return os.homedir();
+  }
+}
+const home = homeFolder();
+
+/** The folder from the person's home on. */
 function folderText(folder: string): string {
-  const fromHome = path.relative(os.homedir(), folder);
+  const fromHome = path.relative(home, folder);
   const isInHome = !fromHome.startsWith("..") && !path.isAbsolute(fromHome);
-  const full = isInHome ? [`~`, ...(fromHome ? [fromHome] : [])].join(path.sep) : folder;
-  if (textWidth(full) <= ITEM_COLUMNS) return full;
-  const last = path.basename(folder);
-  return `${startOf(full, Math.max(0, ITEM_COLUMNS - textWidth(last) - 2))}…${path.sep}${cutTo(last, ITEM_COLUMNS - 2)}`;
+  return isInHome ? ["~", ...(fromHome ? [fromHome] : [])].join(path.sep) : folder;
 }
 
 const DAY = 24 * 60;

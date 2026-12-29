@@ -26,6 +26,12 @@ test("an email and a repo are typed as one line, and the link of an invite stays
   expect(repos.changes).toEqual([{ op: "add-repo", project: "github.com/team/api", office: "team" }]);
 });
 
+test("a line to type says over it what is typed", async () => {
+  const session = await testSession({ approvals: "on-request", arrows: picking("Invite someone", null, "Back", "Repos", "Add repo", "Acme", "Type a repo", null, null) });
+  await session.type("$isoplan:people");
+  expect(session.forms.flatMap(({ asks }) => ("typed" in asks ? [asks.title] : []))).toEqual(["Their email", "Git remote URL, or host/owner/repo"]);
+});
+
 test("Esc in a line to type goes back to the choices, Esc in the choices closes them, and nothing is changed", async () => {
   const session = await testSession({ approvals: "on-request", arrows: picking("Invite someone", null, null) });
   expect(await session.type("$isoplan:people")).toEqual({ to: "person", say: "Settings closed." });

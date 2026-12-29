@@ -1,8 +1,6 @@
 import { expect, test } from "vitest";
 import { createHandoverMenu, handoverScreen, type HandoverMenuFacts } from "./handover-menu.js";
 import type { WaitingHandover } from "./handover-rows.js";
-import { numberedPages } from "./numbered-list.js";
-import { pageText } from "./page-text-fixture.js";
 import { remindLaterChoices } from "./remind-later.js";
 
 const waiting = (id: string, more: Partial<WaitingHandover> = {}): WaitingHandover => ({ server: "wss://acme.example/data-layer", id, from: "Ada", code: `code-${id}`, title: `Task ${id}`, repo: "shop", here: true, rejectable: true, ...more });
@@ -67,12 +65,11 @@ test("the way to the multiplayer menu is offered before Close, with a handover o
   expect(menuOver({ waiting: [waiting("h1")], rejected }).values()).not.toContain("multiplayer");
 });
 
-test("as a numbered list, several handovers have a choice that shows the next, round from the last to the first; none of its picks changes a setting", () => {
+test("with no keys of its own for it, several handovers have a choice that shows the next, round from the last to the first; none of its picks changes a setting", () => {
   const { menu } = menuOver({ waiting: [waiting("h1"), waiting("h2")] });
   const screen = () => handoverScreen(menu.shown()!, []);
-  expect(numberedPages(screen(), { rows: 3, columns: 80 }).map(pageText)).toEqual([
-    "Task h1 — from Ada · shop · 1/2  Take it to start its work in this session\n1. Take it  2. Open summary  3. Reject  4. Remind me later  5. Next handover\n6. Close",
-  ]);
+  expect(screen()).toMatchObject({ title: "Task h1 — from Ada · shop · 1/2", detail: ["Take it to start its work in this session"] });
+  expect(screen().items.map(({ label }) => label)).toEqual(["Take it", "Open summary", "Reject", "Remind me later", "Next handover", "Close"]);
   const next = () => menu.pick(screen().items.find((i) => i.value === "next")!);
   expect(next()).toBeNull();
   expect(screen().title).toBe("Task h2 — from Ada · shop · 2/2");

@@ -3,7 +3,7 @@
 
 import { expect, test, vi } from "vitest";
 import type { WaitingHandover } from "../../band/handover-rows.js";
-import type { Shown } from "../thread/shown.js";
+import type { Shown, ShownList } from "../thread/shown.js";
 import { nothingShown, personHasRead } from "../thread/shown.js";
 import { draw, isoplansWords, marksOf, OFFICE, session, wordsOf } from "./footer-fixture.js";
 import { drawFooter } from "./draw.js";
@@ -38,10 +38,12 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ isAppSilent: true }, "this session isn't reaching the office: the Isoplan app on this computer doesn't answer; trying again"],
     [{ hooks: "turned-off" }, "doesn't get all of this session, as a hook of its own is off: turn it on in /hooks"],
     [{ hasNewerPlugin: true }, "Acme ✓  close Codex and open it again to update"],
-    [{ isFirst: true }, "Acme ✓  hand work over with $isoplan:handover, and change repos and people with $isoplan:settings"],
+    [{ isFirst: true }, "Acme ✓ · hand work over with $isoplan:handover; an admin changes repos and people with $isoplan:settings"],
     [{ offices: new Map([[OFFICE, status("source-not-taken")]]) }, "Acme needs updating before it takes this session"],
     [{ offices: new Map([[OFFICE, status("disconnected", { retryInMs: 4000 })]]) }, "Acme can't be reached; retrying in 4s"],
     [{ offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
+    // What to try next waits until the office can be reached.
+    [{ isFirst: true, offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
   ];
   for (const [shown, said] of says) expect(isoplansWords(session(shown)), JSON.stringify(shown)).toBe(`Isoplan  ${said}`);
 });
@@ -55,18 +57,18 @@ test("an office that waits for this computer to be paired comes first, with an a
 
 test("a waiting handover is offered with a number for each thing that can be done with it", () => {
   const offered = session(waiting(handover()));
-  expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  Cart rounding · app  See summary  GPT-6 Sol medium  /work/app");
-  expect(isoplansWords(session(waiting(handover({ title: undefined, link: undefined, id: undefined }))))).toBe("Isoplan  Handover from Sam  1 Take it  app");
+  expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  then Enter  See summary  Cart rounding · app  GPT-6 Sol medium · /work/app");
+  expect(isoplansWords(session(waiting(handover({ title: undefined, link: undefined, id: undefined }))))).toBe("Isoplan  Handover from Sam  1 Take it  then Enter  app");
   // An office from before rejecting: 3 is left out, and 2 stays 2.
-  expect(isoplansWords(session(waiting(handover({ rejectable: undefined }), handover({ id: "h2", from: "Kim" }))))).toContain("Handover from Sam · 1 of 2  1 Take it  2 Remind me later  Cart rounding · app");
+  expect(isoplansWords(session(waiting(handover({ rejectable: undefined }), handover({ id: "h2", from: "Kim" }))))).toContain("Handover from Sam · 1 of 2  1 Take it  2 Remind me later  then Enter  See summary  Cart rounding · app");
 });
 
-test("the page that takes a handover in this session has its link beside the numbers, however long the title is: that is cut", () => {
+test("the page that takes a handover in this session has its link beside the numbers, and the longest name and title an office allows are whole", () => {
   const link = "https://acme.example/handover?id=h1&key=k";
-  for (const [from, title] of [["Sam", "Cart rounding"], ["Sam", "T".repeat(80)], ["V".repeat(30), "Cart rounding"]] as const) {
+  for (const [from, title] of [["Sam", "Cart rounding"], ["Sam", "Round every line of the cart to pennies."], ["Bartholomew Montgomery Featherstone", "Round every line of the cart to pennies."]] as const) {
     const thread = session(waiting(handover({ from, title, link }), handover({ id: "h2" })));
     expect(marksOf(draw(thread)).links, title).toEqual([["See summary", link]]);
-    expect(isoplansWords(thread)).toMatch(/1 Take it {2}2 Remind me later {2}3 Reject {2}.*See summary$/);
+    expect(isoplansWords(thread)).toMatch(new RegExp(`^Isoplan  Handover from ${from} · 1 of 2  1 Take it  2 Remind me later  3 Reject  (?:then Enter  )?See summary  ${title}`));
   }
 });
 
@@ -78,8 +80,8 @@ test("no number is shown while typing one would do nothing, and none is offered 
     ["only some hooks approved", session({ ...could, hooks: "partly-approved" }), new RegExp(`^Isoplan  Handover from Sam: to take it, ${APPROVE}$`)],
     ["the app isn't there", session({ ...could, app: "connecting" }), /Handover from Sam/],
     ["one is being taken", session({ ...could, doing: "Taking Sam's handover…" }), /^Isoplan  Taking Sam's handover…$/],
-    ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it  \$isoplan:menu opens it$/],
-    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in shop to take it  \$isoplan:menu opens it$/],
+    ["the session was used", session(could, { usage: { context: {}, total: { total_input_tokens: 1 } } }), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in app to take it, or type \$isoplan:menu for its summary$/],
+    ["it is for another repo", session(waiting(handover({ here: false, repo: "shop" }))), /^Isoplan  Handover from Sam waiting: Cart rounding · start a new session in shop to take it, or type \$isoplan:menu for its summary$/],
     ["a subagent's thread", Object.assign(session(could), { session: "lead" }), /^$/],
   ];
   for (const [why, thread, said] of cases) {
@@ -99,56 +101,77 @@ test("a handover in an office from before Codex sessions says that the office co
   expect(isoplansWords(thread)).toMatch(/^Isoplan {2}Handover from Kim {2}1 Take it .*Handover from Sam: Acme needs updating before Codex can take it/);
 });
 
-test("a handover that must be taken elsewhere says what opens it, once, where that can be typed", () => {
+test("a handover that must be taken elsewhere says how to read about it, once, where that can be typed", () => {
   const elsewhere = (...all: WaitingHandover[]) => waiting(...all.map((one) => ({ ...one, here: false })));
   expect(isoplansWords(session({ ...elsewhere(handover({ title: undefined })), hooks: "unknown" }))).toBe("Isoplan  Handover from Sam waiting: start a new session in app to take it");
-  expect(isoplansWords(session(elsewhere(handover(), handover({ id: "h2" }))))).toBe("Isoplan  2 handovers from Sam waiting: start a new session in app to take one  $isoplan:menu opens them");
+  expect(isoplansWords(session(elsewhere(handover(), handover({ id: "h2" }))))).toBe("Isoplan  2 handovers from Sam waiting: start a new session in app to take one, or type $isoplan:menu for their summaries");
   const several = isoplansWords(session(elsewhere(handover(), handover({ id: "h2", from: "Kim" }))));
   expect(several.match(/\$isoplan:menu/g)).toHaveLength(1);
 });
 
 test("what the person has to act on keeps its place before a notice does: who it is from and what to do, however narrow the window", () => {
   const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both roundings.", with: "Kim", file: "cart.ts" } as const;
-  const rejection = () => [{ id: "h9", by: "Alexandra", repo: "shop", reason: "I am away this week, so ask Sam to take it instead" }];
+  const rejection = (reason: string) => [{ id: "h9", by: "Alexandra", repo: "shop", reason }];
   const atWork = { usage: { context: {}, total: { total_input_tokens: 1 } } };
-  expect(isoplansWords(session({ ...waiting(handover()), conflict, rejected: rejection() }, atWork))).toBe(
-    "Isoplan  Handover from Sam waiting: start a new session in app to take it  $isoplan:menu opens it  Conflict with Kim · Cart rounding ▮▮▯ medium",
+  expect(isoplansWords(session({ ...waiting(handover({ title: "Round every line of the cart to pennies" })), conflict, rejected: rejection("Not mine") }, atWork))).toBe(
+    "Isoplan  Handover from Sam waiting: Round every line of the cart to pennies · start a new session in app to take it, or type $isoplan:menu for its summary  Conflict with Kim · Cart rounding ▮▮▯ medium",
   );
   // A rejection is cut in its reason and never in who and what: with no room for those it waits, unseen.
   const said = (columns: number) => {
-    const thread = session({ conflict, rejected: rejection() }, atWork);
+    const thread = session({ conflict, rejected: rejection("I am away this week, so ask Sam to take it instead, who wrote most of it") }, atWork);
     return { words: wordsOf(drawFooter({ size: { rows: 1, columns }, folderInGit: () => null })({ ...thread, snapshot: { ...thread.snapshot!, items: ["none"] } })), isSeen: thread.shown.rejected[0]!.isSeen };
   };
-  expect(said(60)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop: "I am aw…  Conflict with Kim/), isSeen: true });
-  expect(said(50)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop…  Conflict with Kim/), isSeen: true });
-  expect(said(49)).toEqual({ words: "Isoplan  Conflict with Kim · Cart rounding ▮▮▯ medium", isSeen: undefined });
+  expect(said(110)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop: "I am aw[^…]*…  Conflict with Kim/), isSeen: true });
+  expect(said(98)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop:…  Conflict with Kim/), isSeen: true });
+  expect(said(94)).toEqual({ words: expect.stringMatching(/^Isoplan  Conflict with Kim · Cart rounding ▮▮▯ medium/), isSeen: undefined });
   // Beside one this session can take, those elsewhere are named only where there is room for whose they are.
   const both = isoplansWords(session(waiting(handover({ title: "T".repeat(40) }), handover({ id: "h2", from: "Bo", repo: "shop", here: false }))));
   expect(both).toMatch(/^Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject/);
   expect(both).not.toMatch(/Handover from Bo?…/);
 });
 
-test("an open list has the footer to itself, a page at a time, and the code to confirm a change is first on it", () => {
-  const items = ["This repo (team/app)", "Type a repo…", "team/shop", "team/site", "team/docs", "Back"].map((label) => ({ label, settingChange: null }));
-  const screen = { title: "Add a repo to Acme", said: null, detail: [], link: null, field: null, items };
-  const list = { screen, page: 0, confirm: null };
-  const all = { ...waiting(handover()), said: "Added." };
-  expect(isoplansWords(session({ ...all, list }))).toBe("Isoplan  Add a repo to Acme  1. This repo (team/app)  6. Back  0. More (1/3)");
-  // What is typed goes to it, so it stays there whatever else is wrong.
-  expect(isoplansWords(session({ list, app: "down", hooks: "turned-off" }))).toBe(isoplansWords(session({ list })));
-  // Counting on past the last page, it is the first again.
-  expect(isoplansWords(session({ list: { ...list, page: 3 } }))).toBe(isoplansWords(session({ list })));
-  expect(isoplansWords(session({ list: { ...list, confirm: { question: "Add team/app to Acme?", code: "4831" } } }))).toBe("Isoplan  Type 4831 to confirm, or 0 to leave it:  Add team/app to Acme?");
-  expect(isoplansWords(session({ list: { ...list, confirm: { question: "Add team/app to Acme?", code: "4831" } }, hooks: "not-approved" }))).not.toContain("4831");
+const listed = (labels: string[], more: Partial<ShownList["screen"]> = {}, rest: Partial<ShownList> = {}): Partial<Shown> => ({
+  list: { screen: { title: "Add a repo to Acme", said: null, detail: [], link: null, field: null, items: labels.map((label) => ({ label, settingChange: null })), ...more }, page: 0, confirm: null, ...rest },
 });
 
-test("an address in a list is a link only where all of it is on the page", () => {
-  const link = `https://acme.example/invite/${"x".repeat(150)}`;
-  const screen = { title: "Invite link", said: { text: "Send it to them:", link }, detail: [], link: null, field: null, items: [{ label: "Back", settingChange: null }] };
-  const pages = [0, 1, 2, 3].map((page) => draw(session({ list: { screen, page, confirm: null } })));
-  for (const page of pages) for (const [, href] of marksOf(page).links) expect(href).toBe(link);
-  const short = draw(session({ list: { screen: { ...screen, said: { text: "Send it to them:", link: "https://acme.example/i/1" } }, page: 0, confirm: null } }));
-  expect(marksOf(short).links).toEqual([["https://acme.example/i/1", "https://acme.example/i/1"]]);
+test("an open list has the footer to itself, its way out as 0, and the code to confirm a change is first on it", () => {
+  const list = listed(["This repo (team/app)", "Type a repo…", "Back"]);
+  const all = { ...waiting(handover()), said: "Added." };
+  expect(isoplansWords(session({ ...all, ...list }))).toBe("Isoplan  Add a repo to Acme  0. Back  1. This repo (team/app)  2. Type a repo…");
+  // What is typed goes to it, so it stays there whatever else is wrong.
+  expect(isoplansWords(session({ ...list, app: "down", hooks: "turned-off" }))).toBe(isoplansWords(session(list)));
+  const confirm = { question: "Add team/app to Acme?", code: "KTRV" };
+  expect(isoplansWords(session({ list: { ...list.list!, confirm } }))).toBe("Isoplan  Type KTRV to confirm, or 0 to go back:  Add team/app to Acme?");
+  expect(isoplansWords(session({ list: { ...list.list!, confirm }, hooks: "not-approved" }))).not.toContain("KTRV");
+  // Where something is typed, that is there as long as the choices are.
+  const howTo = "Type their email in the prompt, then Enter. You confirm it, then get a link to send them.";
+  expect(isoplansWords(session(listed(["Back"], { title: "Invite by email", field: { typed: "", text: howTo } })))).toBe(`Isoplan  Invite by email  ${howTo}  0. Back`);
+});
+
+test("a long list is shown a page at a time: six people in two pages, each saying which it is and what shows the other", () => {
+  const people = ["Invite someone", "ana@team.example · member · new", "bo@team.example · member · new", "Kim · member · joined", "lee@team.example · member · invited", "Sam · admin · joined", "Back"];
+  const at = (page: number) => isoplansWords(session(listed(people, { title: "People" }, { page })));
+  expect(at(0)).toBe("Isoplan  People  0. Back  page 1 of 2  7. Next\n1. Invite someone  2. ana@team.example · member · new\n3. bo@team.example · member · new  4. Kim · member · joined");
+  expect(at(1)).toBe("Isoplan  People  0. Back  page 2 of 2  7. First\n5. lee@team.example · member · invited  6. Sam · admin · joined");
+  // Counting on past the last page, it is the first again.
+  expect(at(2)).toBe(at(0));
+  // Codex's own items are beside its title.
+  expect(wordsOf(draw(session(listed(people, { title: "People" }))))).toMatch(/page 1 of 2 {2}7\. Next {2}GPT-6 Sol medium · \/work\/app\n1\. Invite someone/);
+});
+
+test("a list's title is cut only where there is no room for it and the choices, and then in its end", () => {
+  const actions = ["Take it", "Remind me later", "Reject", "Open summary", "Settings", "Close"];
+  const shown = (title: string) => isoplansWords(session(listed(actions, { title })));
+  expect(shown("Handover from Kim: Refund button · app")).toBe("Isoplan  Handover from Kim: Refund button · app  0. Close  1. Take it  2. Remind me later  3. Reject  4. Open summary  5. Settings");
+  expect(shown(`Handover from Kim: ${"Refund ".repeat(20)}· app`)).toMatch(/^Isoplan {2}Handover from Kim: Refund[^…]*… {2}0\. Close {2}1\. Take it .*5\. Settings$/);
+});
+
+test("an address in a list is a link, or isn't there at all", () => {
+  const invited = (link: string) => draw(session(listed(["Back"], { title: "Invite link", said: { text: "Send it to them:", link } })));
+  const long = invited(`https://acme.example/invite/${"x".repeat(150)}`);
+  expect(marksOf(long).links).toEqual([]);
+  expect(wordsOf(long)).not.toContain("https:");
+  expect(marksOf(invited("https://acme.example/i/1")).links).toEqual([["https://acme.example/i/1", "https://acme.example/i/1"]]);
 });
 
 test("a conflict says whose work, on what and how much, in words as well as in the severity's colour", () => {
@@ -156,6 +179,10 @@ test("a conflict says whose work, on what and how much, in words as well as in t
   const thread = session({ conflict });
   expect(isoplansWords(thread)).toBe("Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  Kept both roundings.");
   expect(marksOf(draw(thread)).colours).toContainEqual(["▮▮▯ medium", "#d97706"]);
+  // The longest sentence there can be is whole: it may be what the person has to do.
+  const summary = "Sam rounds each line and I round the sum. I kept both of them: please agree with Sam which one of the two you will keep.";
+  expect(summary).toHaveLength(120);
+  expect(isoplansWords(session({ conflict: { ...conflict, summary } }))).toBe(`Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  ${summary}`);
   personHasRead(thread.shown);
   expect(isoplansWords(thread)).toBe("Isoplan  Acme ✓");
 });
@@ -182,8 +209,8 @@ test("what other people wrote neither breaks the footer nor takes all of it", ()
     expect(whyNotSendable(tree)).toBeNull();
     expect(JSON.stringify(tree)).not.toMatch(/\u202e|\\u001b|\\n/);
     expect(wordsOf(tree)).toContain("GPT-6 Sol medium");
+    if (!shown.said) expect(isoplansWords(session(shown)).length).toBeLessThan(500);
   }
-  expect(isoplansWords(session(states[1])).length).toBeLessThan(110);
 });
 
 test("every state of a session, whatever else it is in, is a drawing Codex takes", () => {

@@ -32,7 +32,7 @@
   "handoverAskableDays": 7,
   "codexHookAnswerSeconds": 8,
   "codexFooterTellSeconds": 3,
-  "codexFooterRows": 2,
+  "codexFooterRows": 3,
   "codexFooterColumns": 48,
   "codexHooksCheckSeconds": 10,
   "codexToolAnswerMaxBytes": 38000,

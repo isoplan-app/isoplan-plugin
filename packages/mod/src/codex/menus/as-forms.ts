@@ -6,7 +6,7 @@ import type { MenuScreen } from "../../band/menu-screen.js";
 import { oneLine } from "../../band/numbered-list.js";
 import type { Form } from "../mcp/forms.js";
 import type { PersonsPrompt, Used } from "../prompt/step.js";
-import type { OpenMenu } from "./open-menu.js";
+import type { LineToType, OpenMenu } from "./open-menu.js";
 import { CHOOSE_TITLE } from "./text.js";
 
 /** The title, then what came of the last pick, as the person is waiting for it. */
@@ -14,10 +14,10 @@ const messageOf = ({ title, said, detail, link }: MenuScreen, before: readonly s
   [...before, title, ...(said ? [[said.text, said.link].filter(Boolean).join(" ")] : []), ...detail, ...(link ? [link] : [])].map(oneLine).join("\n");
 
 /** A choice's value is its place on the screen: the screen can't change while it is shown. */
-const formOf = (screen: MenuScreen, types: boolean, before: readonly string[]): Form => ({
+const formOf = (screen: MenuScreen, line: LineToType | null, before: readonly string[]): Form => ({
   message: messageOf(screen, before),
-  // Codex's menus have either choices or a line to type, so a screen with a field is only the line: Esc goes back from it.
-  asks: types ? { title: screen.items[0]!.label, typed: true } : { title: CHOOSE_TITLE, choices: screen.items.map(({ label }, i) => ({ value: String(i), label: oneLine(label) })) },
+  // Codex's menus have either choices or a line to type, so a screen with a line is only that: Esc goes back from it.
+  asks: line ? { title: line.title, typed: true } : { title: CHOOSE_TITLE, choices: screen.items.map(({ label }, i) => ({ value: String(i), label: oneLine(label) })) },
 });
 
 /**
@@ -29,17 +29,16 @@ export async function workAsForms(menu: OpenMenu, prompt: PersonsPrompt, before:
   for (;;) {
     const screen = menu.screen();
     if (!screen) return null;
-    const types = menu.hasField();
-    const answer = await prompt.forms.ask(formOf(screen, types, first), prompt.signal);
+    const line = menu.line();
+    const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
     if (answer.did === "unseen") return "unseen";
     first = [];
     if (answer.did === "closed") {
-      if (types && !prompt.signal.aborted) menu.back();
+      if (line && !prompt.signal.aborted) menu.back();
       else menu.close();
       continue;
     }
-    if (types) menu.fill(answer.value);
-    const item = types ? menu.screen()?.items[0] : screen.items[Number(answer.value)];
+    const item = line ? menu.fill(answer.value) : screen.items[Number(answer.value)];
     const used = item ? await menu.pick(item, prompt) : null;
     if (used) return used;
   }

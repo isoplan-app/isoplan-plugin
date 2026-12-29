@@ -6,8 +6,9 @@
 //
 // A list stays open from one prompt to the next, one for each session, and only in this process: a session
 // opened again has none. What is typed while one is open:
-// - a number picks the choice of that number, as it was drawn; 0 turns the footer's page;
-// - one word where the menu has a field goes into it, as typing and Enter do in Claude Code's band;
+// - a number picks the choice of that number, as it was drawn: 0 is always the way out, and in the footer
+//   the number after the last choice shows the next page of a long list (footer/list-page.ts);
+// - one word where the menu waits for a line is that line, as typing and Enter are in Claude Code's band;
 // - anything else closes the menu and goes to the model as typed.
 //
 // The agent can send its own session a prompt too. One that Codex says a program sent is passed by, open
@@ -15,13 +16,14 @@
 // the person sees (one-time-code.ts): one try, for a short time, for that change alone.
 
 import type { MenuItem, MenuScreen } from "../../band/menu-screen.js";
-import { MORE_NUMBER, shortestTitle } from "../../band/numbered-list.js";
-import { textWidth } from "../../band/text-width.js";
+import { choiceOf, WAY_OUT_NUMBER } from "../../band/numbered-list.js";
+import { listPages, showsWholeTitle } from "../footer/list-page.js";
 import type { CodexParts } from "../parts.js";
 import { commandIn, numberIn } from "../prompt/for-isoplan.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
 import type { Thread } from "../thread/thread.js";
 import { isFooterOnScreen } from "./footer-on-screen.js";
+import { listScreen } from "./list-screen.js";
 import { listText } from "./list-text.js";
 import { isCode, looksLikeCode, oneTimeCode } from "./one-time-code.js";
 import type { OpenMenu } from "./open-menu.js";
@@ -43,7 +45,7 @@ const lists = new WeakMap<Thread, OpenList>();
 export function redrawList(thread: Thread, menu: OpenMenu): void {
   const list = lists.get(thread);
   if (list?.menu !== menu) return;
-  const screen = menu.screen();
+  const screen = listScreen(menu);
   if (screen) thread.shown.list = { screen, page: 0, confirm: null };
   else forget(thread, list);
 }
@@ -88,25 +90,26 @@ export const listStep =
     if (asked) unask(thread, list);
     if (asked && isWord && !asked.hasRunOut) {
       if (isCode(typed, asked.code)) return pick(parts, prompt, list, asked.item);
-      return answer(parts, prompt, list, [number === 0 ? NOT_CONFIRMED_TEXT : WRONG_CODE_TEXT]);
+      return answer(parts, prompt, list, [number === WAY_OUT_NUMBER ? NOT_CONFIRMED_TEXT : WRONG_CODE_TEXT]);
     }
     if (list.hasAsked && looksLikeCode(typed)) return answer(parts, prompt, list, [CODE_RAN_OUT_TEXT]);
-    if (number === MORE_NUMBER) {
+    if (number !== null) {
+      const item = choiceOf(shown.screen, number);
+      if (item) return pickOrAsk(parts, prompt, list, item);
+      const config = await parts.config();
+      const last = shown.screen.items.length - 1;
+      const pages = isFooterOnScreen(thread, config) ? listPages(shown.screen, sizeIn(config)) : 1;
+      if (pages === 1 || number !== last + 1) return answer(parts, prompt, list, [noSuchChoiceText(pages === 1 ? last : last + 1)]);
       shown.page++;
       return answer(parts, prompt, list, []);
     }
-    if (number !== null) {
-      const item = shown.screen.items[number - 1];
-      return item ? pickOrAsk(parts, prompt, list, item) : answer(parts, prompt, list, [noSuchChoiceText(shown.screen.items.length)]);
-    }
-    if (isWord && list.menu.hasField()) {
-      list.menu.fill(typed);
-      const item = list.menu.screen()?.items[0];
-      if (item) return pickOrAsk(parts, prompt, list, item);
-    }
+    const item = isWord && list.menu.line() ? list.menu.fill(typed) : undefined;
+    if (item) return pickOrAsk(parts, prompt, list, item);
     list.menu.close();
     return null;
   };
+
+const sizeIn = ({ codexFooterRows: rows, codexFooterColumns: columns }: Awaited<ReturnType<CodexParts["config"]>>) => ({ rows, columns });
 
 async function pickOrAsk(parts: CodexParts, prompt: PersonsPrompt, list: OpenList, item: MenuItem): Promise<Used> {
   if (item.settingChange === null) return pick(parts, prompt, list, item);
@@ -144,13 +147,14 @@ async function answer(parts: CodexParts, prompt: PersonsPrompt, list: OpenList, 
   const config = await parts.config();
   if (isFooterOnScreen(prompt.thread, config)) {
     const { screen, confirm } = shown;
-    const beside = [saidOn(screen), ...screen.detail, screen.link].filter((line) => line !== null);
+    // What is to be typed stays in the footer too, for as long as nothing is.
+    const toType = screen.field?.typed === "" ? screen.field.text : null;
+    const beside = [saidOn(screen), ...screen.detail, screen.link, toType].filter((line) => line !== null);
     const isNew = (line: string) => !list.told.includes(line);
     // Said here, so the footer has room for the choices, until the menu changes.
     shown.screen = { ...screen, said: null, detail: [], link: null };
     const hasOwnLine = said.length > 0 || saidOn(screen) !== null || whereText !== undefined;
-    // The footer may cut a long one short.
-    const saysTitle = !hasOwnLine || (!confirm && textWidth(screen.title) > shortestTitle(config.codexFooterColumns));
+    const saysTitle = !hasOwnLine || (!confirm && !showsWholeTitle(shown.screen, sizeIn(config)));
     const lines = [...(hasOwnLine ? said : []), ...(saysTitle ? [screen.title] : []), ...beside.filter(isNew), ...(whereText ? [whereText] : [])];
     if (beside.length) list.told = beside;
     return person(lines.length ? lines : [screen.title]);

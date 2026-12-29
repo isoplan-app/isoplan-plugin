@@ -18,7 +18,7 @@ test("a person is invited from the footer's list; a turn that runs while the cod
   await codex.until(/Isoplan/);
   await codex.type("$isoplan:people");
   await chooseByNumber(codex, "Invite someone");
-  await codex.until(/Type it, or a number|Make invite link/);
+  await codex.until(/Isoplan\s+Invite by email\s+Type their email in the prompt, then Enter\./);
   await codex.type("kim@team.com");
   const code = await codeShown(codex);
   // It is in the footer alone: what is above stays in the terminal's history.

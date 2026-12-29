@@ -1,16 +1,21 @@
-// Isoplan's part of the footer as one running text: its name, then pieces, the most needed first. Codex
-// wraps it to the terminal, of which it says neither the width nor the height, and cuts what is below
-// the last row it has for a footer: four at most, one on a terminal ten rows high. So
+// Isoplan's part of the footer as one running text, its name and then pieces, the most needed first, with
+// the items of Codex's own footer after it. Codex wraps it to the terminal, of which it says neither the
+// width nor the height. It has four rows for a footer at most, three while its own hints are under them and
+// one on a terminal ten rows high, and ends the last it shows with "…" where there is more. So it is Codex
+// that cuts, at the terminal's own edge, and here is only decided what comes first and what gives way:
 //
-// - what the person must see or press is first, and always there, whole or in fewer words;
-// - what else there is comes after it only as far as it fits `size`, the room Isoplan leaves itself on the
-//   narrowest window it should read on, so that Codex's own items keep a row there;
-// - it reads without colour: two spaces are between any two pieces.
+// - What the person must see or press is always there, whole or in fewer words.
+// - What else there is follows as far as it fits `size`: the narrowest window it should read on, and one half
+//   as wide again, where Codex's own items have the last row for themselves.
+// - The last of that may be longer: Codex cuts it at the end of the row before the items.
+// - Only what must be seen and is longer than that takes the items' row: on the narrow window alone, or on
+//   both, where they run on after it.
+// - It reads without colour: two spaces are between any two pieces.
 
 import { BAND_LABEL, isoplanBlue } from "../../band/isoplan-blue.js";
 import { oneLine } from "../../band/numbered-list.js";
 import { cutTo, textWidth } from "../../band/text-width.js";
-import type { Element } from "./ui-tree.js";
+import type { Element, UiTree } from "./ui-tree.js";
 
 export interface Size {
   rows: number;
@@ -21,16 +26,14 @@ export interface Piece {
   text: string;
   /** Draws it, where it isn't plain text with its web addresses as links. It must say the same as `text`. */
   elements?: Element[];
-  /** Shown whatever room there is, never cut. */
+  /** Shown whatever room there is, and cut only by the end of the last row. */
   isMust?: boolean;
-  /** What it says where there is no room for `text`. */
+  /** What it says where there is no room for `text`: for what must be seen, not even in the items' row. */
   shorter?: string;
   /** Shown as far as there is room, with "…"; without it, it is shown whole or not at all. */
   canBeCut?: boolean;
   /** The start of it that says who and what, which a cut leaves whole: where that has no room either, it isn't shown. */
   keeps?: string;
-  /** Goes with the piece before it: shown only where that is. */
-  goesWithLast?: boolean;
 }
 
 const NO_BREAK = "\u00a0";
@@ -38,8 +41,8 @@ const NO_BREAK = "\u00a0";
 export const GAP = `${NO_BREAK} `;
 /** `text` as one word, so it isn't spread over two rows: a number with what it does. */
 export const together = (text: string) => text.replaceAll(" ", NO_BREAK);
-/** The columns the name takes before the first piece. */
-export const LABEL_COLUMNS = textWidth(BAND_LABEL + GAP);
+/** Isoplan's name, before all else. */
+export const LABEL: Element = { type: "text", props: { color: isoplanBlue(null), weight: "bold" }, children: [BAND_LABEL] };
 
 // Codex's most.
 const MAX_ROWS = 4;
@@ -72,40 +75,59 @@ export function rowsOf(text: string, columns: number): number {
   return rows;
 }
 
-/** The running text, null with nothing to say, and the pieces that found room in it. */
-export function flow(pieces: Piece[], { rows, columns }: Size): { element: Element | null; shown: Piece[] } {
+/** The columns of the wider window, on whose last row are Codex's own items. */
+export const widerColumns = ({ rows, columns }: Size) => Math.floor((rows * columns) / Math.max(1, rows - 1));
+const inText = (texts: string[]) => [BAND_LABEL, ...texts].join(GAP);
+const widerRows = (texts: string[], size: Size) => rowsOf(inText(texts), widerColumns(size));
+/** Whether `texts`, one after another after Isoplan's name, leave the items their row on the wider window. */
+const leavesItemsRow = (texts: string[], size: Size) => widerRows(texts, size) <= Math.max(1, size.rows - 1);
+/** Whether they do, and are whole on the narrow one. */
+export const fits = (texts: string[], size: Size) => leavesItemsRow(texts, size) && rowsOf(inText(texts), size.columns) <= size.rows;
+
+/** The whole footer, and the pieces that found room in it. `items`: Codex's own, one text. */
+export function flow(pieces: Piece[], items: Element[], size: Size): { tree: UiTree; shown: Piece[] } {
   const shown: Piece[] = [];
-  let text = BAND_LABEL;
-  const children: Element[] = [{ type: "text", props: { color: isoplanBlue(null), weight: "bold" }, children: [BAND_LABEL] }];
-  const fits = (more: string) => rowsOf(text + GAP + more, columns) <= rows;
-  let isLastShown = false;
+  const texts: string[] = [];
+  const children: Element[] = [LABEL];
+  /** With it the last piece is longer than the room, and Codex cuts it after so many rows. */
+  let cutAfter: number | null = null;
   for (const [i, piece] of pieces.entries()) {
-    // One that must be there says it whole while all that must be there after it takes a row more than the room at most.
-    const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => GAP + (other.shorter ?? other.text)).join("");
-    const mustFits = (more: string) => rowsOf(text + GAP + more + later, columns) <= rows + 1;
-    const said: string | null = piece.goesWithLast && !isLastShown ? null : whatFits(piece, piece.isMust ? mustFits : fits, !shown.length);
-    isLastShown = said !== null;
+    const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => other.shorter ?? other.text);
+    const hasRoom = (text: string) => (piece.isMust ? widerRows([...texts, text, ...later], size) <= size.rows : fits([...texts, text, ...later], size));
+    const said = whatFits(piece, hasRoom, { isFirst: !shown.length, isLast: !later.length });
     if (said === null) continue;
-    text += GAP + said;
+    // Its start is to be read on the narrowest window too, whatever comes before it.
+    if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf(piece)]), size.columns));
+    texts.push(said);
     // An address that was cut leads nowhere.
     children.push(GAP, ...(said === piece.text ? (piece.elements ?? withLinks(said)) : [said]));
     shown.push(piece);
+    if (cutAfter !== null) break;
   }
-  return { element: shown.length ? { type: "text", props: { maxLines: MAX_ROWS }, children } : null, shown };
+  if (!shown.length) return { tree: rowOf(items.length ? [textOf(items)] : []), shown };
+  if (cutAfter === null && !leavesItemsRow(texts, size)) return { tree: textOf([...children, ...(items.length ? [GAP, ...items] : [])]), shown };
+  return { tree: rowOf([textOf(children, cutAfter ?? MAX_ROWS), ...(items.length ? [textOf(items)] : [])]), shown };
 }
 
-function whatFits({ text, shorter, isMust, canBeCut, keeps }: Piece, fits: (said: string) => boolean, isFirst: boolean): string | null {
-  if (fits(text)) return text;
+// With its most rows said, Codex breaks a word longer than a row, such as an address, where it would cut it.
+const textOf = (children: Element[], maxLines = MAX_ROWS): Element => ({ type: "text", props: { maxLines }, children });
+// The items go to a row of their own where there isn't room for all of them after the text.
+const rowOf = (children: Element[]): UiTree => ({ type: "row", props: { gap: 2, rowGap: 0, wrap: "wrap" }, children });
+
+const startOf = ({ text, keeps }: Piece) => keeps ?? cutTo(text, SHORTEST_START);
+
+function whatFits(piece: Piece, hasRoom: (said: string) => boolean, { isFirst, isLast }: { isFirst: boolean; isLast: boolean }): string | null {
+  const { text, shorter, isMust, canBeCut } = piece;
+  if (hasRoom(text)) return text;
   const least = shorter ?? text;
-  if (isMust || fits(least)) return least;
-  // With the "…" after it.
-  return canBeCut ? startThatFits(least, keeps === undefined ? SHORTEST_START : textWidth(keeps) + 1, fits) : isFirst ? least : null;
+  if (isMust || hasRoom(least)) return least;
+  if (!canBeCut) return isFirst ? least : null;
+  if (!hasRoom(startOf(piece))) return null;
+  return isLast ? text : startThatFits(least, textWidth(startOf(piece)), hasRoom);
 }
 
-function startThatFits(text: string, shortest: number, fits: (start: string) => boolean): string | null {
-  for (let width = textWidth(text) - 1; width >= shortest; width--) {
-    const start = cutTo(text, width);
-    if (fits(start)) return start;
-  }
-  return null;
+function startThatFits(text: string, shortest: number, hasRoom: (start: string) => boolean): string {
+  let width = textWidth(text) - 1;
+  while (width > shortest && !hasRoom(cutTo(text, width))) width--;
+  return cutTo(text, width);
 }

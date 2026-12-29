@@ -1,6 +1,9 @@
 // The settings menu of one Codex session: the same menu as Claude Code's band has (settings/menu), with
 // what it needs done outside itself done here, in this process, as Codex has no scripts of its own to run
 // for it. Nothing it reads leaves this computer, and a change goes to Isoplan's app (change-setting.ts).
+//
+// Codex has neither a field in a menu nor a key for back, so what a line is for and what leads out
+// of a screen are said here in words of its own (text.ts).
 
 import os from "node:os";
 import { CODEX_WORDS } from "../../agent-words.js";
@@ -9,14 +12,14 @@ import { cachedRemoteNames } from "../../data-layer/remote-names.js";
 import { readSettingsLook } from "../../settings/look.js";
 import { createSettingsMenu, type SettingsMenu } from "../../settings/menu/menu.js";
 import type { SettingsMenuPorts, WaitingCommand } from "../../settings/menu/ports.js";
-import type { SettingsMenuItem } from "../../settings/menu/views.js";
+import type { SettingsMenuItem, SettingsScreen } from "../../settings/menu/views.js";
 import { typedRepo } from "../../settings/typed-repo.js";
 import type { CodexParts } from "../parts.js";
 import type { Thread } from "../thread/thread.js";
 import { changeSetting } from "./change-setting.js";
-import type { OpenMenu } from "./open-menu.js";
+import type { LineToType, OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
-import { SETTINGS_LEFT_TEXT } from "./text.js";
+import { emailTypedText, repoTypedText, SETTINGS_LEFT_TEXT, TYPE_EMAIL, TYPE_REPO } from "./text.js";
 import { within } from "./within.js";
 
 export interface CodexSettingsMenu {
@@ -34,6 +37,14 @@ export interface SettingsMenuOptions {
   redraw(): void;
   /** The repo a command waited for is in the office now: carries it out, and answers with what the person is told of it. */
   rerun(command: WaitingCommand): Promise<string | null>;
+}
+
+const isWayOut = ({ does }: SettingsMenuItem) => does.do === "back" || does.do === "close";
+
+/** What the screen's field is for. */
+function lineOf(screen: SettingsScreen | null): LineToType {
+  const typed = screen?.field?.typed || null;
+  return screen?.items[0]?.does.do === "check-repo" ? { ...TYPE_REPO, typed: typed && repoTypedText(typed) } : { ...TYPE_EMAIL, typed: typed && emailTypedText(typed) };
 }
 
 export function settingsMenu(parts: CodexParts, { thread, folder, redraw, rerun }: SettingsMenuOptions): CodexSettingsMenu {
@@ -64,11 +75,12 @@ export function settingsMenu(parts: CodexParts, { thread, folder, redraw, rerun 
     menu: {
       leftText: SETTINGS_LEFT_TEXT,
       screen: settings.screen,
-      hasField: settings.hasField,
-      fill: settings.fill,
+      line: () => (settings.hasField() ? lineOf(settings.screen()) : null),
+      fill: (text) => (settings.fill(text), settings.screen()?.items[0]),
+      isWayOut: (item) => isWayOut(item as SettingsMenuItem),
       back: settings.back,
       close: settings.close,
-      // It is given back the very choice it showed.
+      // It is given back a choice it showed.
       pick: async (item) => (await settings.pick(item as SettingsMenuItem), null),
       kept: () => kept.splice(0),
     },
