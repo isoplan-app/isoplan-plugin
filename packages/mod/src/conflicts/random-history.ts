@@ -63,19 +63,22 @@ export function randomHistories(seeds: readonly number[]): { stream: string; his
     // Now and then more changes to the file than one check has room for.
     for (let n = r.sometimes(6) ? 45 + r.under(20) : r.under(5); n > 0; n--) main = commit([main], edited(r, main.text));
     const branches: [Branch, Branch, Branch] = [main, main, main];
+    const past: Branch[][] = [[main], [main], [main]];
 
     for (let n = 1 + r.under(12); n > 0; n--) {
       const at = r.under(3);
       const here = branches[at]!;
-      const there = branches[(at + 1 + r.under(2)) % 3]!;
+      const other = (at + 1 + r.under(2)) % 3;
+      // As it is, or as it was some commits ago: two branches that each merge an earlier commit of the other's meet in more than one place.
+      const there = r.sometimes(35) ? r.one(past[other]!) : branches[other]!;
       const change = r.one(all);
       const does = r.under(100);
       branches[at] =
-        does < 38 ? commit([here], edited(r, here.text))
+        does < 34 ? commit([here], edited(r, here.text))
         : does < 58 ? commit([here, there], together(r, r.sometimes(80) ? (r.one(all).after) : here.text, here.text, there.text), r.one([here, there]).mode)
         : does < 74 ? commit([here], together(r, change.before, here.text, change.after))
-        : does < 80 ? commit([here], together(r, change.after, here.text, change.before))
-        : does < 85 ? commit([here], together(r, first, here.text, there.text))
+        : does < 79 ? commit([here], together(r, change.after, here.text, change.before))
+        : does < 83 ? commit([here], together(r, first, here.text, there.text))
         : does < 88 ? commit([here, there], here.text)
         : does < 90 ? commit([here, branches[0], there], together(r, first, here.text, there.text))
         : does < 92 ? commit([here], null)
@@ -84,6 +87,7 @@ export function randomHistories(seeds: readonly number[]): { stream: string; his
         // As it was at some commit before, all of it.
         : does < 98 ? commit([here], change.after)
         : there;
+      past[at]!.push(branches[at]!);
     }
     return { attributes, main: branches[0].mark, tips: [branches[1].mark, branches[2].mark] as [number, number] };
   });

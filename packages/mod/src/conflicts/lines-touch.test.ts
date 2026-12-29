@@ -29,7 +29,8 @@ test(`two changes touch exactly where git can't merge them (${CASES} at random, 
   for (let done = 0; done < CASES; done += AT_ONCE) {
     const r = random(SEED + done);
     const cases = Array.from({ length: Math.min(AT_ONCE, CASES - done) }, () => {
-      const base = randomText(r);
+      // Git leaves equal ends of longer files out, where it is asked for a diff with no lines around a change.
+      const base = randomText(r, r.sometimes(10) ? 250 : 30);
       const [mine, theirs] = twoSides(r, base);
       return { base: asText(base), mine: asText(mine), theirs: asText(theirs) };
     });

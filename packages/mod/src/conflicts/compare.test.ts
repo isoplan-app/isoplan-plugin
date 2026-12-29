@@ -318,6 +318,36 @@ describe("which commits both have", () => {
     expect(await asked(kim, sam)).toEqual(cannotTell("meet in more than one place"));
   });
 
+  // `git log` leaves such a branch out of the file's history, and the two meet in it.
+  test("a branch merged with nothing of it taken", async () => {
+    const { kim, sam } = twoClones();
+    sam.change("line 9\n", "line 9 tried\n");
+    const tried = sam.commit();
+    git(kim.dir, "fetch", "-q", sam.dir, "HEAD");
+    git(kim.dir, "merge", "-q", "-s", "ours", "--no-edit", tried);
+    kim.change("line 18\n", "line 18 kim\n");
+    sam.change("line 9 tried\n", "line 9 tried again\n");
+    const [kimsSide, samsSide] = await bothWays(kim, sam);
+    expect([kimsSide.result, samsSide.result]).toEqual(["touches", "touches"]);
+    expect(gitMerges(kim, sam)).toBe("conflict");
+  });
+
+  test("two branches made from such a merge", async () => {
+    const { kim, sam } = twoClones();
+    sam.change("line 9\n", "line 9 tried\n");
+    const tried = sam.commit();
+    git(kim.dir, "fetch", "-q", sam.dir, "HEAD");
+    git(kim.dir, "merge", "-q", "-s", "ours", "--no-edit", tried);
+    git(sam.dir, "fetch", "-q", kim.dir, "HEAD");
+    git(sam.dir, "reset", "-q", "--hard", "FETCH_HEAD");
+    // As it was on the branch nothing was taken from.
+    kim.change("line 9\n", "line 9 tried\n");
+    sam.change("line 9\n", "line 9 sam\n");
+    const [kimsSide, samsSide] = await bothWays(kim, sam);
+    expect([kimsSide.result, samsSide.result]).toEqual(["touches", "touches"]);
+    expect(gitMerges(kim, sam)).toBe("conflict");
+  });
+
   test("another repo's file is never taken for this one's", async () => {
     const [kim, sam] = [twoClones().kim, twoClones({ files: { "other.txt": "another first commit\n" } }).sam];
     expect(kim.read()).toBe(sam.read());

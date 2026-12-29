@@ -34,7 +34,7 @@ export type FileHistory = readonly FileCommit[];
 // commit's files, or checks signatures when it is set to.
 const LOG = ["-c", "log.follow=false", "-c", "log.showRoot=true", "-c", "log.showSignature=false", "--literal-pathspecs", "log", "--no-color", "--no-notes", "--full-history", "--topo-order", "--parents", "--diff-merges=separate", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=%x01%H %P"];
 
-export async function fileHistory(git: GitApart, path: string): Promise<FileHistory> {
+export async function fileHistory(git: Pick<GitApart, "ask" | "head">, path: string): Promise<FileHistory> {
   return parsed(await git.ask("read the file's history", [...LOG, git.head, "--", path]));
 }
 
