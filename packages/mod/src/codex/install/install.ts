@@ -18,6 +18,9 @@ import { putOwnPartsIn, recordCodex } from "./own-parts.js";
 /** What it tells of this computer (thread/shown.ts). Of the hooks only that this Codex opened without them: whether the person has let ones that were there run is asked of Codex (footer/hooks-approval.ts). */
 export type Installed = Pick<Shown, "codexTooOld"> & { hooks: "missing" | "not-approved" };
 
+/** What it works with of a session's server; the one that only starts (start/main.ts) has no more. */
+export type InstallParts = Pick<CodexParts, "claudeDir" | "codexHome" | "plugin" | "config" | "log">;
+
 export interface Install {
   codex: CodexClient;
   /** Says what it found, whenever that changes: every session's footer is drawn from it. */
@@ -30,7 +33,7 @@ export interface Install {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Puts in place what is missing or older. It settles once Isoplan's app may be started, which waits for it. */
-export async function installFromCodex(parts: CodexParts, install: Install): Promise<void> {
+export async function installFromCodex(parts: InstallParts, install: Install): Promise<void> {
   const { claudeDir, codexHome, plugin, log } = parts;
   const { codex, found, startMachine = startMachineFor } = install;
   if (!isNewEnough(codex)) {
@@ -44,7 +47,7 @@ export async function installFromCodex(parts: CodexParts, install: Install): Pro
 }
 
 // Codex's own part: at once where an office is connected, else as soon as one is.
-async function inCodex(parts: CodexParts, { codex, found, findCodex = recordRunningCodex }: Install): Promise<void> {
+async function inCodex(parts: InstallParts, { codex, found, findCodex = recordRunningCodex }: Install): Promise<void> {
   const { claudeDir, codexHome, plugin, config, log } = parts;
   const setUp = codexSetUp(codexHome, plugin.root);
   if (!(await hasGit())) log(NO_GIT);

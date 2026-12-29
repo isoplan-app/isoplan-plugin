@@ -147,7 +147,7 @@ Everything else in both files stays as it is, and each file as it was before Iso
 
 If you keep hooks of your own in `config.toml`, Codex says **1 warning** each time it opens from then on: it finds hooks in both files, and would rather have them in one. Both run. Move yours to `hooks.json` and it goes.
 
-Codex itself keeps the plugin under `plugins/cache/isoplan/` there, and names it in `config.toml`. With a Codex older than 0.178.0 Isoplan writes neither, and says so.
+Codex itself keeps the plugin under `plugins/cache/isoplan/` there, and names it in `config.toml`. `/mcp` lists two servers of Isoplan's: `isoplan`, which has its tools, and `isoplan-start`, which has none: Codex starts it with every session, and it puts back what is missing after the plugin was turned off or removed. With a Codex older than 0.178.0 Isoplan writes neither, and says so.
 
 The computer's part is the one Claude Code's plugin uses, in `~/.claude/isoplan/` (`$CLAUDE_CONFIG_DIR/isoplan/` when that is set), on a computer with no Claude Code too: the app that reports your sessions (see [The runner](#the-runner)), the pairing, the `isoplan://` link handler and the login item. Codex's plugin never touches Claude Code's `settings.json`. In that folder it adds:
 
@@ -166,7 +166,7 @@ Codex looks for a new version of the plugin each time it opens, and installs it 
 
 ### Turn it off or remove it in Codex
 
-**Turn it off** in Codex (`enabled = false` under `[plugins."isoplan@isoplan"]` in its `config.toml`) and its sessions stop reporting. Within about a minute Isoplan takes its hooks and its footer out of Codex's files, and puts them in again once the plugin is on and Codex is opened. The app on this computer then stops, unless Claude Code has the plugin on. If the app wasn't running, they go when you next log in.
+**Turn it off** in Codex (`enabled = false` under `[plugins."isoplan@isoplan"]` in its `config.toml`) and its sessions stop reporting. Within about a minute Isoplan takes its hooks and its footer out of Codex's files, and puts them in again once the plugin is on and Codex is opened; the next Codex you open has them. The app on this computer then stops, unless Claude Code has the plugin on. If the app wasn't running, they go when you next log in.
 
 **Remove it**, in a terminal:
 

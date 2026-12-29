@@ -1552,6 +1552,7 @@ async function takeOutOfEach(claudeDir, homes, options) {
 	if (problems.length) throw new Error(problems.join("; "));
 	return changes;
 }
+/** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
 const hasOwnParts = async (home) => {
 	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
 	try {

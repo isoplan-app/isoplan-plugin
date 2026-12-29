@@ -37,6 +37,16 @@ test("every tool runs without asking: codex/mcp.json approves each one by name, 
   expect(timeout).toBeGreaterThan(330);
 });
 
+test("a second server without a tool of its own is run as the first is: Codex starts it with every session", () => {
+  const { mcpServers } = json("codex/mcp.json");
+  expect(Object.keys(mcpServers)).toEqual([SERVER, "isoplan-start"]);
+  const { args, ...rest } = mcpServers["isoplan-start"];
+  expect(args).toEqual(["./dist/codex-start.js"]);
+  const { command, cwd, env_vars } = mcpServers[SERVER];
+  // It may start Isoplan's app too, which has to find the same things then. And as with the first, Codex wouldn't open if a required one failed.
+  expect(rest).toEqual({ command, cwd, env_vars });
+});
+
 test("each command is a skill the model isn't offered, written from its text by the build", async () => {
   const { codexSkills } = (await import(pathToFileURL(path.join(modDir, "build-codex-skills.mjs")).href)) as { codexSkills(): Record<string, string> };
   const written = codexSkills();

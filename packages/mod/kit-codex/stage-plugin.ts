@@ -1,6 +1,6 @@
 // A marketplace on the made-up computer with the plugin as it is built, whole, so what Codex makes of
-// Claude Code's half of it is tested too. Two things differ from the real one: Isoplan's server is told
-// which computer it is on in so many words, and there is no release of the desktop app to fetch.
+// Claude Code's half of it is tested too. Two things differ from the real one: Isoplan's servers are told
+// which computer they are on in so many words, and there is no release of the desktop app to fetch.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -16,9 +16,9 @@ export function stagePlugin({ root, env }: Computer): { marketplace: string; plu
   fs.cpSync(path.join(mod, "..", "..", ".claude-plugin"), path.join(marketplace, ".claude-plugin"), { recursive: true });
   for (const part of PARTS) fs.cpSync(path.join(mod, part), path.join(plugin, part), { recursive: true });
   const file = path.join(plugin, "codex", "mcp.json");
-  const servers = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers: { isoplan: Record<string, unknown> } };
+  const servers = JSON.parse(fs.readFileSync(file, "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
   const { HOME, USERPROFILE, CODEX_HOME, CLAUDE_CONFIG_DIR, ISOPLAN_NO_OS_REGISTRATION, GIT_CONFIG_GLOBAL } = env;
-  servers.mcpServers.isoplan.env = { HOME, USERPROFILE, CODEX_HOME, CLAUDE_CONFIG_DIR, ISOPLAN_NO_OS_REGISTRATION, GIT_CONFIG_GLOBAL };
+  for (const server of Object.values(servers.mcpServers)) server.env = { HOME, USERPROFILE, CODEX_HOME, CLAUDE_CONFIG_DIR, ISOPLAN_NO_OS_REGISTRATION, GIT_CONFIG_GLOBAL };
   fs.writeFileSync(file, JSON.stringify(servers, null, 2));
   return { marketplace, plugin };
 }

@@ -197,8 +197,8 @@ export const codexOwnParts =
     return takeOutOfEach(claudeDir, homes);
   };
 
-// Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run.
-const hasOwnParts = async (home: string) => {
+/** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
+export const hasOwnParts = async (home: string): Promise<boolean> => {
   const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
   try {
     return ourPlaces(hooks ?? "").length > 0 || footerIn(config ?? "") === "isoplan";
