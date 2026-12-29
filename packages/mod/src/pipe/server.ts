@@ -61,7 +61,7 @@ import { expertText } from "../ask/expert-text.js";
 import type { PipeMultiplayer } from "../multiplayer/request.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
-import { isAgentEventName, type AgentEvent } from "../data-layer/agent-events/event.js";
+import { isAgentEventName, isForkedFrom, type AgentEvent } from "../data-layer/agent-events/event.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
 import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type AboutAgentSession, type AgentAnswerToGive, type ExpertTold, type PipeAgentAnswer, type PipeAgentEvent, type PipeAgentFooter, type PipeAgentNotes, type PipeAgentSession, type PipeAgentWindow, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
@@ -240,6 +240,7 @@ const isAgentEvent = (m: { [K in keyof PipeAgentEvent]?: unknown }): m is PipeAg
   isAgentEventName(m.event) &&
   typeof m.at === "number" &&
   Number.isFinite(m.at) &&
+  (m.forkedFrom === undefined || isForkedFrom(m.forkedFrom)) &&
   !!m.data &&
   typeof m.data === "object" &&
   !Array.isArray(m.data);

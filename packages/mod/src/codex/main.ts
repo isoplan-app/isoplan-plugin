@@ -32,6 +32,8 @@ import { connectCommand } from "./install/connect-command.js";
 import { installFromCodex, type Installed } from "./install/install.js";
 import { createNewerPlugin } from "./install/newer-plugin.js";
 import { startApp } from "./install/start-app.js";
+import { createOriginOf } from "./interface/origin.js";
+import { createSessionReader } from "./interface/session-reader.js";
 import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
@@ -146,6 +148,8 @@ const link = createLink({
 });
 const inParts = { goesOn: plugin.text(GOES_ON_PROMPT).trim(), rest: plugin.text(THE_REST_PROMPT).trim() };
 const events = createEvents({ askApp, silence, connected: link.connected, parts: inParts, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
+// Whose copy a session is that began as a fork, before its agent's first call.
+const originOf = createOriginOf(createSessionReader({ codex: () => readCodexRecord(claudeDir) }));
 const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
 
 const checkMs = settings.codexHooksCheckSeconds * 1000;
@@ -185,7 +189,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = thread.shown.doing), draw(thread)), seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

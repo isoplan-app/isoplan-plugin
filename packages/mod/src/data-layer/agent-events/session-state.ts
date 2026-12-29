@@ -5,6 +5,7 @@
 import type { AgentFact } from "@isoplan/protocol";
 import type { Source } from "@isoplan/protocol/session-id";
 import type { Touch } from "../placed-files.js";
+import type { ForkedFrom } from "./event.js";
 import type { PromptStart } from "./prompt-names.js";
 
 /** The version of the saved form: one saved as another version isn't read. */
@@ -149,6 +150,8 @@ export interface SessionState {
   id: string;
   /** Its start was seen here, and it began with nothing in it: it wasn't resumed or forked from another. */
   fromStart: boolean;
+  /** Whose conversations it holds, for one that began as a copy; absent for any other. */
+  forkedFrom?: ForkedFrom;
   /** A person's prompt has been accepted: from then on it is reported. */
   prompted: boolean;
   /** The session's folder; null until an event names it. */

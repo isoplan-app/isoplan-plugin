@@ -5,7 +5,7 @@
 //
 // Left out, because only Claude Code has them here: questions, workflows, areas and open todos.
 
-import type { AgentFact, Facts, ReportFact } from "@isoplan/protocol";
+import { MAX_COPIED_FROM, type AgentFact, type Facts, type ReportFact } from "@isoplan/protocol";
 import { leadId, sessionId } from "@isoplan/protocol/session-id";
 import type { Attribution } from "../attribution.js";
 import type { Config } from "../config.js";
@@ -31,15 +31,15 @@ export const leadWorking = (state: SessionState, now: number, config: Pick<Confi
   return lead.turn.open && now - lead.lastAt <= config.stalledMinutes * 60000 && !endedInFailure(lead, now, config, state.ready);
 };
 
-/** The facts for an office of the repo at `where`, `wasHere` saying when the session was in it; or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. */
-export async function sessionFacts(state: SessionState, now: number, config: FactsConfig, where: Where, place: Attribution, wasHere: (at: number) => boolean): Promise<Facts | null> {
+/** The facts for an office of the repo at `where`, `wasHere` saying when the session was in it; or null while there is nothing to report: no prompt yet, quiet for too long, or gone quiet without one answer. The last two don't count while it `isOpen` (ReadInput). */
+export async function sessionFacts(state: SessionState, now: number, config: FactsConfig, where: Where, place: Attribution, wasHere: (at: number) => boolean, isOpen = false): Promise<Facts | null> {
   if (!state.prompted) return null;
   const idleMs = config.idleMinutes * 60000;
   const quiet = now - state.lastAt;
-  if (quiet > Math.max(idleMs, config.lightsOffHours * 3600000)) return null;
+  if (quiet > Math.max(idleMs, config.lightsOffHours * 3600000) && !isOpen) return null;
   const lit = quiet <= idleMs;
   const main = leadOf(state);
-  if (!lit && !main.tokens) return null;
+  if (!lit && !main.tokens && !isOpen) return null;
 
   const { source } = state;
   const id = sessionId(source, state.id);
@@ -58,6 +58,7 @@ export async function sessionFacts(state: SessionState, now: number, config: Fac
       status: quiet <= config.activeMinutes * 60000 ? "active" : "idle",
       lights: lit ? "on" : "off",
       ...(state.contextWindow && { contextWindow: state.contextWindow }),
+      ...(state.forkedFrom?.sessions.length && { copiedFrom: state.forkedFrom.sessions.slice(-MAX_COPIED_FROM).map((from) => sessionId(source, from)) }),
     },
     agents: [],
     edits: [],

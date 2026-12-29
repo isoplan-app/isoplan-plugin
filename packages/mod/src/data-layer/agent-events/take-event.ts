@@ -6,7 +6,7 @@ import { MAX_REPORT_LENGTH } from "@isoplan/protocol";
 import type { Config } from "../config.js";
 import type { Touch } from "../placed-files.js";
 import { cutReport } from "../reports.js";
-import type { AgentEvent } from "./event.js";
+import type { AgentEvent, ForkedFrom } from "./event.js";
 import { inFolder } from "./folders.js";
 import { firstTime, newAgent, type AgentState, type EndedBy, type SessionState } from "./session-state.js";
 import { spawnAnswered, spawnCalled, stoppedBy, threadOfTranscript } from "./subagents.js";
@@ -33,6 +33,8 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
   // The person's prompt has gone to the model once its lead does anything in a turn: the prompt's own
   // event may have been lost, with Isoplan's app starting again just then.
   if (lead && event.event !== "SessionStart" && event.event !== "PostCompact") state.prompted = true;
+
+  if (lead && event.forkedFrom) originRead(state, event.forkedFrom);
 
   switch (event.event) {
     case "SessionStart":
@@ -88,6 +90,11 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       agent.compacted = true;
       break;
   }
+}
+
+/** Keeps what was read of a copy's origin, which doesn't change: unless it is less than is known. */
+export function originRead(state: SessionState, origin: ForkedFrom): void {
+  if (origin.isAll || !state.forkedFrom?.isAll) state.forkedFrom = origin;
 }
 
 /**

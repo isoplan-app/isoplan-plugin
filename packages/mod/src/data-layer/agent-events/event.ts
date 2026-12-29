@@ -57,6 +57,19 @@ export interface AgentTokenUsage {
   total_tokens: number;
 }
 
+/** The sessions that one which began as a copy holds the conversation of. */
+export interface ForkedFrom {
+  /** Their bare ids, the one it was made from last. */
+  sessions: string[];
+  /** False when there may be more, which couldn't be read: of a copy, that it isn't known what is in it. */
+  isAll: boolean;
+}
+
+export const isForkedFrom = (from: unknown): from is ForkedFrom => {
+  const { sessions, isAll } = (from ?? {}) as { [K in keyof ForkedFrom]?: unknown };
+  return Array.isArray(sessions) && sessions.every((session) => typeof session === "string") && typeof isAll === "boolean";
+};
+
 /** Each event's `data`, by its name. */
 export interface AgentEventData {
   SessionStart: Omit<WithPermissions, "turn_id"> & {
@@ -104,6 +117,8 @@ interface From {
   thread: string;
   /** When the hook ran, in ms. */
   at: number;
+  /** Never the agent's: whose conversations the session holds, for one that began as a copy (codex/interface/origin.ts). With the first event of its lead's that a process tells. */
+  forkedFrom?: ForkedFrom;
 }
 
 /** One event: `data` is the one its `event` names. */

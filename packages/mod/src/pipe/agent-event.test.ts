@@ -80,7 +80,7 @@ test("an event without the token, malformed, or to a runner that takes none clos
   const { server, hello, said } = await runner({ agentEvent: async (event) => (taken.push(event), {}) });
   await hello("t1", "codex");
   await expect.poll(() => server.hooked("t1")).not.toBeNull();
-  const bad: Record<keyof AgentEvent | "token", unknown> = { token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", thread: "", event: "SessionEnd", at: "now", data: [] };
+  const bad: Record<keyof AgentEvent | "token", unknown> = { token: "0".repeat(64), source: "an-agent-from-later", session: "../t1", thread: "", event: "SessionEnd", at: "now", data: [], forkedFrom: { sessions: "t0", isAll: true } };
   for (const [field, value] of Object.entries(bad)) expect([field, await said({ ...prompt, [field]: value })]).toEqual([field, []]);
   expect(taken).toEqual([]);
 

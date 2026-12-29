@@ -140,7 +140,7 @@ export interface SourceRead {
   unstarted?: boolean;
   /** Transcripts that couldn't be read, counted, with the first error. */
   errors: { count: number; first: string | null };
-  /** The bare ids of the sessions it began as a copy of, the latest last (`copiedFrom` in its facts); absent when it is none. */
+  /** The bare ids of the sessions it began as a copy of, the latest last (`copiedFrom` in its facts); absent when it is none, and empty for a copy of which none is known. */
   copiedFrom?: string[];
   /** The session's folder is a workspace above several repos, so its own project is a local path. */
   workspace?: boolean;

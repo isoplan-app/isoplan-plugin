@@ -10,6 +10,7 @@
 
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import type { AgentAnswer } from "../../pipe/pipe.js";
+import type { OriginOf } from "../interface/origin.js";
 import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
@@ -21,6 +22,7 @@ import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
 import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
+import { withOrigin } from "./with-origin.js";
 
 export interface AgentEventToolOptions {
   threads: Threads;
@@ -29,6 +31,8 @@ export interface AgentEventToolOptions {
   seen(thread: Thread): void;
   /** The person typed a prompt in a session that Codex reads no footer of Isoplan's in (window/window-open.ts). */
   typedIn?(thread: Thread): void;
+  /** Whose copy a session is that began as one (with-origin.ts); without it, none is said to be. */
+  originOf?: OriginOf;
   tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
   log(text: string): void;
   now?: () => number;
@@ -39,10 +43,11 @@ const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]
 /** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
 const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
-export function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+export function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+  const addOrigin = withOrigin(originOf);
   /** Tells the app, and answers with what it says and the lines that wait for the person. */
   async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
-    const answer = await tellApp(thread, event);
+    const answer = await tellApp(thread, await addOrigin(event));
     if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
     return { ...answer, notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n") };
   }

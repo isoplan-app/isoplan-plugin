@@ -10,12 +10,12 @@ import type { ReadInput, SourceRead } from "../claude-code.js";
 import type { Config } from "../config.js";
 import { normalize } from "../git.js";
 import { createWorkspaceCheck, type WorkspaceIo } from "../workspace-folder.js";
-import type { AgentEvent } from "./event.js";
+import type { AgentEvent, ForkedFrom } from "./event.js";
 import { wasHere } from "./folders.js";
 import { isSessionName, savedStates } from "./saved-state.js";
 import { leadWorking, sessionFacts, viewMs } from "./session-facts.js";
 import { leadOf, newSession, type NotesState, type SessionState } from "./session-state.js";
-import { forgetOutOfView, takeEvent } from "./take-event.js";
+import { forgetOutOfView, originRead, takeEvent } from "./take-event.js";
 import { nameSeen } from "./title.js";
 
 export interface AgentSessionsIo extends WorkspaceIo {
@@ -52,6 +52,8 @@ export interface AgentSessions {
    * `goesOn`: on a Stop, the turn doesn't end, since it is answered with something for the agent to do.
    */
   take(event: AgentEvent, options?: { goesOn?: boolean }): Promise<void>;
+  /** Keeps what was read of a copy's origin since its start. Resolves once it is saved. */
+  keepOrigin(session: string, origin: ForkedFrom): Promise<void>;
   /** Takes what the agent shows at a session's footer. */
   footer(session: string, read: FooterRead): Promise<void>;
   /** When `session`'s footer was last read, in ms; null when it hasn't been since this started. */
@@ -116,6 +118,11 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
       changed(event.session);
       await saved.save(state);
     },
+    async keepOrigin(session, origin) {
+      const state = of(session, Date.now());
+      originRead(state, origin);
+      await saved.save(state);
+    },
     async footer(session, { name, contextWindow, used, ready, promptAt, at }) {
       footers.set(session, Math.max(at, footers.get(session) ?? 0));
       if (promptAt !== undefined) prompts.set(session, Math.max(promptAt, prompts.get(session) ?? 0));
@@ -132,7 +139,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
     },
     footerAt: (session) => footers.get(session) ?? null,
     promptAt: (session) => prompts.get(session) ?? null,
-    async read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null }) {
+    async read({ sessionId, cwd, now, config, resolve, projectOf, rootCommit = () => null, isOpen }) {
       const none = (status: string | null = null): SourceRead => ({ facts: null, status, errors: { count: 0, first: null } });
       const state = states.get(sessionId);
       if (!state?.prompted) return { ...none(), unstarted: true };
@@ -152,7 +159,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
         cache: places,
         now,
       });
-      return { ...none(), facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve)), workspace };
+      return { ...none(), facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve), isOpen), workspace, ...(state.forkedFrom && { copiedFrom: state.forkedFrom.sessions }) };
     },
     state: (session) => states.get(session) ?? null,
     async lead(session) {
