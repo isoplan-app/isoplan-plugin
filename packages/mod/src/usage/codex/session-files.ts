@@ -18,8 +18,9 @@ export interface SessionFile {
    * a file, so the time alone doesn't.
    */
   stamp: string;
-  /** The day it was last written. */
+  /** The day it was last written, and when (ms). */
   written: Day;
+  writtenAt: number;
 }
 
 const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
@@ -39,7 +40,7 @@ export async function sessionFiles(codexHome: string): Promise<SessionFile[]> {
       // Gone between the listing and now: moved or compressed, and found on the next pass.
       const stat = await fs.stat(file).catch(() => null);
       if (!stat?.isFile()) continue;
-      found.set(match[1]!, { name: match[1]!, path: file, compressed, stamp: [compressed ? "zst" : "plain", stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), written: localDay(stat.mtimeMs) });
+      found.set(match[1]!, { name: match[1]!, path: file, compressed, stamp: [compressed ? "zst" : "plain", stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), written: localDay(stat.mtimeMs), writtenAt: stat.mtimeMs });
     }
   }
   return [...found.values()];

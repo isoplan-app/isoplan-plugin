@@ -29,6 +29,8 @@ function computer() {
       const file = path.join(codexHome(codex), "sessions", ...day.split("-"), `rollout-${day}T12-00-00-${id}.jsonl`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+      const last = new Date(lines.at(-1)!.timestamp as string);
+      fs.utimesSync(file, last, last);
     },
     /** The plugin was opened in the Codex of these homes, with this config folder. */
     knows(claude: string, ...codex: string[]) {
@@ -95,6 +97,16 @@ test("a CODEX_HOME for work, that only the config folder for work knows, is coun
   c.knows(".claude", ".codex", "codex-work");
   expect(await c.count(".claude")).toEqual({ [DAY]: 2, [NEXT_DAY]: 2 });
   expect(await c.count("claude-work", "codex-work")).toEqual({});
+});
+
+test("a session that went on in one of two copies of a CODEX_HOME is counted as it went on, whichever Codex started the app", async () => {
+  const c = computer();
+  const began = oneReply(uuid(0, 1), 0);
+  const wentOn = [...began, ...oneReply(uuid(0, 1), A_DAY).slice(1).map((l) => ({ ...l, payload: { ...l.payload, response_id: "r2" } }))];
+  c.session(".codex", uuid(0, 1), 0, began);
+  c.session("codex-work", uuid(0, 1), 0, wentOn);
+  c.knows(".claude", ".codex", "codex-work");
+  for (const startedBy of [".codex", "codex-work"]) expect(await c.count(".claude", startedBy, "active")).toEqual({ [DAY]: 1, [NEXT_DAY]: 1 });
 });
 
 test("a session whose subagent worked in a copy of its CODEX_HOME is one session that day", async () => {

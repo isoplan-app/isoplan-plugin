@@ -14712,7 +14712,8 @@ async function sessionFiles(codexHome) {
 					stat.mtimeMs,
 					stat.ctimeMs
 				].join(":"),
-				written: localDay(stat.mtimeMs)
+				written: localDay(stat.mtimeMs),
+				writtenAt: stat.mtimeMs
 			});
 		}
 	}
@@ -15002,15 +15003,19 @@ function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }
 	};
 }
 /**
-* Every session file of `homes`, each session once, where one may be in two after its folder was copied. What
-* `state` has of a home that isn't counted here any more goes from it.
+* Every session file of `homes`, each session once. One may be in two after its folder was copied: then it is the
+* one last written, as the session may have gone on in either. What `state` has of a home that isn't counted here
+* any more goes from it.
 */
 async function filesIn(homes, state) {
 	const found = /* @__PURE__ */ new Map();
-	for (const home of homes) for (const file of await sessionFiles(home)) if (!found.has(file.name)) found.set(file.name, {
-		...file,
-		home
-	});
+	for (const home of homes) for (const file of await sessionFiles(home)) {
+		const other = found.get(file.name);
+		if (!other || file.writtenAt > other.writtenAt) found.set(file.name, {
+			...file,
+			home
+		});
+	}
 	for (const [name, kept] of Object.entries(state.files)) {
 		kept.home = found.get(name)?.home ?? kept.home ?? homes[0];
 		if (!kept.home || !homes.includes(kept.home)) delete state.files[name];
