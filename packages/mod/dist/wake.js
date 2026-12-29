@@ -2091,6 +2091,7 @@ const SESSION_TRACES = [
 	"update.json",
 	"update.lock",
 	"messages",
+	"heard",
 	"introduced.json",
 	"introduced-codex.json"
 ];

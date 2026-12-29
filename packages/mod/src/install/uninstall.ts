@@ -66,7 +66,7 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
 const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "heard", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
-const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "introduced.json", "introduced-codex.json"];
+const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "heard", "introduced.json", "introduced-codex.json"];
 
 /** What an agent other than Claude Code has in its own files, taken out: says what it changed. */
 export type OwnParts = Partial<Record<OtherAgent, (setUp: AgentSetUp) => Promise<string[]>>>;

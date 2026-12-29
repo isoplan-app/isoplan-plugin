@@ -173,6 +173,20 @@ test("uninstall: with confirm, a session's files written again during it keep th
   expect(fs.existsSync(path.join(s.claudeDir, "isoplan"))).toBe(false);
 });
 
+test("uninstall: with confirm, what a session says of a multiplayer session's conversation, written again during it, keeps the hooks for a later try", async () => {
+  const s = setup();
+  await s.install();
+  const heard = path.join(s.claudeDir, "isoplan", "heard", "s1");
+  // The session's hooks module says so in its own time, also once the uninstall has taken heard/ out.
+  const confirm = async () => (fs.mkdirSync(heard, { recursive: true }), fs.writeFileSync(path.join(heard, "h1.json"), JSON.stringify({ until: "said-1" })), true);
+  const first = await uninstall(s.paths, { confirm });
+  expect(first.isDone).toBe(false);
+  expect(first.changes[first.changes.length - 1]).toMatch(/wrote its files again; the hook stays/);
+  expect(s.read().hooks.Stop).toEqual([{ hooks: [s.wake] }]);
+  expect((await uninstall(s.paths, { confirm: async () => true })).isDone).toBe(true);
+  expect(fs.existsSync(path.join(s.claudeDir, "isoplan"))).toBe(false);
+});
+
 test("uninstall: stops the runner, and one with a stale lock only when its command line is this folder's runner", async () => {
   const s = setup();
   const lock = runnerLockPath(s.claudeDir);
