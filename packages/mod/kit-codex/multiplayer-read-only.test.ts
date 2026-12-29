@@ -72,8 +72,9 @@ test("its edits, its shells' and a program left open to type into are refused, a
   expect(JSON.stringify([...kit.office.agents().values()])).not.toContain("cart.ts");
   // The same once it has ended, without a word to say what to change instead.
   adam.tell({ state: "ended", listening: false, ended: "Adam ended it.", news: true });
-  await codex.until(/Multiplayer with Adam has ended · your agent is told not to change the code\s+here/, { ms: 40_000 });
+  await codex.until(/ended: Adam ended it\. To change the code, open a new Codex session: your agent here\s+is told not to\./, { ms: 40_000 });
   const after = await plays(kit, codex, "again");
+  await codex.until(/Multiplayer with Adam has ended · your agent is told not to change the code\s+here/, { ms: 40_000 });
   expect(after[0]).toContain(REFUSED);
   expect(after[0]).toContain("opens a new Codex session");
   expect(after[1]).toContain("first");
