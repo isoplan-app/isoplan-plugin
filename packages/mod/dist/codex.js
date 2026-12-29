@@ -28196,7 +28196,7 @@ async function whyNot(thread, ms, signal) {
 	if (shown.isConnected === false) return notConnectedSentence(CODEX_WORDS);
 	if (shown.app !== "up" && shown.app !== "connecting") return APP_AWAY_TEXT;
 	if (officesThatCan(thread).length) return NO_KEY_TEXT;
-	return [...shown.offices.values()].some(({ state }) => state === "connected") ? OFFICE_TOO_OLD_TEXT : OFFICE_NOT_YET_TEXT;
+	return [...shown.offices.values()].some(({ state }) => state === "connected" || state === "source-not-taken") ? OFFICE_TOO_OLD_TEXT : OFFICE_NOT_YET_TEXT;
 }
 //#endregion
 //#region src/codex/multiplayer/command.ts

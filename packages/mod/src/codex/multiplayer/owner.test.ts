@@ -78,6 +78,9 @@ test("without an office that can, the person reads why; as a session's first pro
   expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session isn't connected to your office yet. Try again in a few seconds." });
   takeLine(s.thread, { type: "status", state: "connected", server: SERVER, label: "Acme" });
   expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part." });
+  // One from before Codex takes none of its sessions, so it never says that this one is connected.
+  takeLine(s.thread, { type: "status", state: "source-not-taken", server: SERVER, label: "Acme" });
+  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part." });
   s.thread.shown.app = "down";
   expect(await s.type("$isoplan:multiplayer Sam")).toMatchObject({ say: expect.stringContaining("can't be reached") });
   s.thread.shown.isConnected = false;
