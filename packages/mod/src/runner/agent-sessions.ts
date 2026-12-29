@@ -23,8 +23,9 @@ import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.js";
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
+import { GOES_ON_PROMPT, THE_REST_PROMPT } from "../texts-that-fit.js";
 import { isHeld, lockPath } from "../wake/lock.js";
-import { createAgentNotes } from "./agent-notes.js";
+import { createAgentNotes, type AgentNotesOptions, type NoteToAdd } from "./agent-notes.js";
 import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
@@ -68,6 +69,8 @@ export interface AgentSessionsHereOptions {
   windows: () => Promise<AgentWindow[] | null>;
   /** Queues a line as the session's next prompt; false when it couldn't be. */
   queue: (session: string, line: string) => Promise<boolean>;
+  /** The most the agent keeps whole of what comes with a tool call's answer and with a prompt's. */
+  noteMaxBytes: AgentNotesOptions["maxBytes"];
   /** Tells an office that the session's agent has the reply to its question (ask/machine.ts). */
   replyRead: (read: { session: string; cwd: string; server: string; question: string }) => Promise<unknown>;
   shared: ReportSessionOptions["shared"];
@@ -90,6 +93,10 @@ export interface AgentSessionsHere {
   windowOpen(open: Omit<PipeAgentWindow, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
   /** The notes that wait for an agent of a session, for the tool it asks for them with. */
   notesFor(session: string, thread: string): Promise<AgentAnswerToGive>;
+  /** A note for the session's agent, the one the person talks to, and who hears that the agent has it (agent-notes.ts `add`): from what else of Isoplan's has something for it, such as its multiplayer session. */
+  note(session: string, note: NoteToAdd, had?: () => void): Promise<void>;
+  /** Takes back those with a key `isIt` says yes to (agent-notes.ts `drop`). */
+  dropNotes(session: string, isIt: (key: string) => boolean): Promise<void>;
   /** A handover of the session's person's was rejected, and this session is the one that is told (session-sharing.ts): its agent is too. */
   rejected(session: string, rejection: HandoverRejectedLine): void;
   /** What is known of a session, for the tools its agent hands over with. */
@@ -116,12 +123,18 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     config,
     queue: o.queue,
     nothingLeft: () => prompt(NOTHING_LEFT_PROMPT),
-    replyRead(session, { question, server }) {
-      const cwd = sessions.state(session)?.folder ?? connection(session)?.cwd ?? "";
-      // The office says the reply again to the session's next link, and is told then.
-      void o.replyRead({ session, cwd, server, question }).catch((err: Error) => log(`${server} couldn't be told that the reply to ${question} was read: ${err.message}`));
+    parts: async () => {
+      // A note is given all the same.
+      const words = (file: string) => prompt(file).catch((err: Error) => (log(`${file} couldn't be read: ${err.message}`), ""));
+      return { goesOn: await words(GOES_ON_PROMPT), rest: await words(THE_REST_PROMPT) };
     },
+    maxBytes: o.noteMaxBytes,
   });
+  const replyRead = (session: string, server: string, question: string) => {
+    const cwd = sessions.state(session)?.folder ?? connection(session)?.cwd ?? "";
+    // The office says the reply again to the session's next link, and is told then.
+    void o.replyRead({ session, cwd, server, question }).catch((err: Error) => log(`${server} couldn't be told that the reply to ${question} was read: ${err.message}`));
+  };
 
   const wake = (session: string, seenAt: number) => void notes.wake(session, seenAt).catch((err: Error) => log(`couldn't wake session ${session}: ${err.message}`));
   /** A session whose footer is drawn says by that that it is on a screen; any other is asked, once there is something to start its agent for. */
@@ -133,23 +146,24 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       .catch((err: Error) => log(`couldn't ask whether session ${session} is open: ${err.message}`));
   };
 
+  const note = async (session: string, about: NoteToAdd, had?: () => void, agent = session) => {
+    await notes.add(session, agent, about, had);
+    askIfOpen(session);
+  };
+
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
     const agent = parseSessionId(message.agent);
     if (!agent) return;
-    await notes.add(session, agent.id, {
-      line: fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) }),
-      text: conflictNoteText(message.text, instructions, NOTE_MAX),
-    });
-    askIfOpen(session);
+    const line = fill(await prompt(CONFLICT_LINE_PROMPT), { file: path.posix.basename(message.file.replaceAll("\\", "/")) });
+    await note(session, { line, text: conflictNoteText(message.text, instructions, NOTE_MAX) }, undefined, agent.id);
   };
 
   // An expert's replies and a lead's are for Claude Code alone.
   const replied = async (session: string, line: Extract<DataLayerLine, { type: "asked" }>) => {
     if (line.expert || line.lead || !line.server || (line.state !== "answered" && line.state !== "dropped")) return;
     const { question, server } = line;
-    await notes.add(session, session, { line: await prompt(LATE_REPLY_LINE_PROMPT), text: endText(line, true), key: `reply:${question}`, reply: { question, server } });
-    askIfOpen(session);
+    await note(session, { line: await prompt(LATE_REPLY_LINE_PROMPT), text: endText(line, true), key: `reply:${question}`, holds: false }, () => replyRead(session, server, question));
   };
 
   const closedWindows = createClosedWindows({ list: o.windows });
@@ -285,10 +299,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       wake(session, Math.min(at, Date.now()));
       return {};
     },
-    async notesFor(session, thread) {
-      const { texts, shown } = notes.take(session, thread);
-      return texts.length ? { context: texts.join("\n\n"), shown } : {};
-    },
+    notesFor: notes.take,
+    note: (session, about, had) => note(session, about, had),
+    dropNotes: notes.drop,
     rejected(session, rejection) {
       const said = `Isoplan: ${rejectionWords(rejection)}${rejection.reason ? "" : "."}`;
       // All of it is for their person too, who is shown it in the footer. As in Claude Code, the agent isn't started for it.

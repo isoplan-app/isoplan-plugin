@@ -114,17 +114,21 @@ export interface WaitingNote {
   id: string;
   /** The bare id of the agent it is for. */
   agent: string;
-  /** One short plain sentence: all the person sees of it. */
-  line: string;
+  /** One short plain sentence: all the person sees of it. Null for a quiet note, of which they see nothing: the agent is neither held nor started for it, and has it with its next tool call or prompt. */
+  line: string | null;
   /** The note as the agent reads it; `line` itself for one with nothing more to say. */
   text: string;
+  /** What the agent is told of notes of this kind, once before those that go together: whose words they are, say. */
+  heading?: string;
   at: number;
-  /** What it is about, for one that may come again: it is told once. */
+  /** What it is about, for one that may come again: it is told once. Saved with the session's state, so never anyone's words. */
   key?: string;
   /** False for one that an agent with nothing to do isn't started for. */
   starts?: false;
-  /** The late reply it is, whose office is told once the agent has it. */
-  reply?: { question: string; server: string };
+  /** False for one that a turn isn't held at its end for. */
+  holds?: false;
+  /** It has words that may not stay on this computer (ADR 0004): it is in no file, so whoever gave it gives it again once Isoplan's app has started again. */
+  isNeverSaved?: true;
   /** How the agent was asked to look, if it was: its turn was held at its end, or `line` was queued as its next prompt. */
   asked: "held" | "queued" | null;
 }

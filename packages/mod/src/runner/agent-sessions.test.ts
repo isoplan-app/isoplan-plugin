@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
 import { by } from "../data-layer/agent-events/sessions-fixture.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
@@ -46,6 +47,7 @@ async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions>
     onPaired: () => {},
     windows: async () => null,
     queue: async (_session, line) => (queued.push(line), true),
+    noteMaxBytes: { tool: TOOL_CONTEXT_MAX_BYTES, prompt: PROMPT_CONTEXT_MAX_BYTES },
     replyRead: async (reply) => void read.push(reply),
     shared: undefined,
     pairLinks: createPairLinks(),
@@ -188,6 +190,38 @@ test("a late reply to the agent's question starts it with one plain sentence, an
   await expect.poll(() => r.read).toEqual([{ session: "s1", cwd: repo.replaceAll("\\", "/"), server: o.url, question: "q1" }]);
   // Its window hears nothing of it: there is nothing there to tell the agent twice.
   expect(lines.some((line) => line.type === "asked")).toBe(false);
+});
+
+test("a note from another part of Isoplan's app reaches the agent like the office's own, says when it has, and can be taken back; one too long for a tool's answer comes in two, each saying so", async () => {
+  const { claudeDir, repo } = computerWithRepo("ws://127.0.0.1:9/data-layer");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  const r = await runner(claudeDir);
+  const { lines } = await r.connect("s1", repo);
+  const lead = by("s1", repo, { start: Date.now() - 60_000 });
+  const had: string[] = [];
+  await r.event(lead.prompt("Fix the cart"));
+  // In a script of three bytes a character, 5,000 characters are too long for Codex, which counts bytes.
+  await r.codex.note("s1", { line: null, text: "請".repeat(5000), key: "m1", isNeverSaved: true }, () => void had.push("m1"));
+  await r.codex.note("s1", { line: null, text: "Never told", key: "m2", isNeverSaved: true }, () => void had.push("m2"));
+  await r.codex.dropNotes("s1", (key) => key === "m2");
+  const first = (await r.event(lead.done()))!.context as string;
+  expect(Buffer.byteLength(first)).toBeLessThanOrEqual(9000);
+  expect(first).toMatch(/^請+\n\n\(Isoplan: this goes on\./);
+  expect(had).toEqual([]);
+  const second = (await r.event(lead.done()))!.context as string;
+  expect(second).toMatch(/^\(Isoplan: this goes on from the last part[^)]*\)\n\n請+$/);
+  expect((first + second).match(/請/g)).toHaveLength(5000);
+  await expect.poll(() => had).toEqual(["m1"]);
+  expect(await r.event(lead.done())).toEqual({ type: "agent-answer" });
+
+  // One that starts the agent does so in a session whose footer isn't Isoplan's too.
+  await r.event(lead.stop());
+  await r.codex.note("s1", { line: null, text: "Quiet", key: "m3" });
+  await r.codex.note("s1", { line: "Isoplan: Noor has a point for you.", text: "Use a table.", key: "p1" });
+  await expect.poll(() => lines.filter(({ type }) => type === "is-window-open").length).toBe(1);
+  await r.say({ type: "agent-window", source: "codex", session: "s1", at: Date.now() });
+  await expect.poll(() => r.queued).toEqual(["Isoplan: Noor has a point for you."]);
+  expect((await r.event(lead.prompt(r.queued[0]!)))!.context).toBe("Use a table.\n\nQuiet");
 });
 
 test("a session whose footer isn't Isoplan's is asked whether its window is open once there is something to start its agent for, and is started when it says so", async () => {

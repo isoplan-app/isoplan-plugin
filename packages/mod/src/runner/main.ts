@@ -135,6 +135,7 @@ import { createAgentSessionsHere } from "./agent-sessions.js";
 import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
+import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
 import { codexProcesses, isWindow } from "../codex/window/codex-processes.js";
 import { createCodexTakeDelivery } from "./codex-take-delivery.js";
@@ -436,6 +437,7 @@ async function worker(): Promise<number> {
       if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
       return !why;
     },
+    noteMaxBytes: { tool: TOOL_CONTEXT_MAX_BYTES, prompt: PROMPT_CONTEXT_MAX_BYTES },
     replyRead: async ({ session, cwd, server, question }) => {
       const told = await askFromMachine({ source: "codex", session, cwd, servers: [server], ack: question, appDir, scan: scanText, officeTakes: (at) => sourcesOfficesTake.takes(at, "codex") });
       if (told.failed) throw new Error(told.text);

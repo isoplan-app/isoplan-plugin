@@ -1,6 +1,6 @@
 // Each session's state on disk, <claude dir>/isoplan/agent-sessions/<source>/<session>.json, so nothing
 // is lost when Isoplan's app starts again: there is no transcript to read it from. It never leaves the
-// computer, and is readable by this user alone.
+// computer, and is readable by this user alone. A note whose words may not stay on this computer isn't in it.
 //
 // A file is written whole beside its place and moved there, so one is never half written. Saves of one
 // session that come while one is being written are made as one, of the state as it is by then.
@@ -34,7 +34,8 @@ export function savedStates(claudeDir: string, source: Source, log: (text: strin
     const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     try {
       await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      const { notes } = state;
+      await fs.writeFile(temp, JSON.stringify({ ...state, notes: { ...notes, waiting: notes.waiting.filter((n) => !n.isNeverSaved) } }), { mode: 0o600 });
       await move(temp, file);
     } catch (err) {
       log(`a ${source} session's state could not be saved: ${(err as Error).message}`);
