@@ -2,13 +2,14 @@
 // what is known of the thread. A message's outcome, and what the owner and their agent say, are for the
 // agent, which the app gives them itself (runner/multiplayer/); so nothing is done with those here.
 
+import { CODEX_WORDS } from "../../agent-words.js";
+import { leftBehindLine } from "../../hooks/multiplayer-notes.js";
 import { withCleanNames } from "../../hooks/multiplayer-names.js";
 import type { HeldEndedLine } from "../../lines.js";
 import type { MultiplayerLine } from "../../multiplayer/lines.js";
 import { endedHere, setEndedHere } from "../ended-here.js";
 import { ownersPointCame, ownersStateCame } from "../multiplayer/owner-news.js";
 import { tellPerson } from "../multiplayer/tell-person.js";
-import { leftBehindText } from "../multiplayer/words.js";
 import type { Thread } from "../thread/thread.js";
 import { endedText } from "./ended-text.js";
 
@@ -42,7 +43,7 @@ export function takeMultiplayerLine(thread: Thread, came: MultiplayerLine): void
       ownersPointCame(thread, line.point);
       break;
     case "multiplayer-left-behind":
-      tellPerson(thread, leftBehindText(line));
+      tellPerson(thread, leftBehindLine(line, CODEX_WORDS.multiplayerCommand));
       break;
   }
 }

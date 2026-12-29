@@ -49,7 +49,7 @@ export async function invitationSent(thread: Thread, used: Permission, person: s
   for (const until = Date.now() + NAME_WAIT_MS; !invited(thread) && Date.now() < until; ) await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
   const fact = invited(thread);
   // Once they have joined, that is what its person is told (owner-news.ts).
-  if (fact?.state !== "live") tellPerson(thread, invitedLine(fact?.other ?? person));
+  if (fact?.state !== "live") tellPerson(thread, invitedLine(fact?.other ?? person), fact?.id);
 }
 
 /** It waits on this computer until the office can be reached. */
@@ -78,5 +78,5 @@ export function invitedStateCame(thread: Thread): void {
   const fact = one.held && invited(thread);
   if (!fact) return;
   one.held = null;
-  if (fact.state !== "live") tellPerson(thread, invitedLine(fact.other));
+  if (fact.state !== "live") tellPerson(thread, invitedLine(fact.other), fact.id);
 }

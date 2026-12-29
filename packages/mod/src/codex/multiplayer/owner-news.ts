@@ -39,7 +39,7 @@ export function ownersStateCame(thread: Thread, { sessions, suggestion }: Multip
       setEndedHere(thread.shown, fact.id, "ended");
       tellPerson(thread, endedText(fact));
     }
-    if (fact.state === "live" && was?.state !== "live" && stands === null) tellPerson(thread, (before || was ? joinedLine : alreadyLine)(fact.other, HOW_TO_END));
+    if (fact.state === "live" && was?.state !== "live" && stands === null) tellPerson(thread, (before || was ? joinedLine : alreadyLine)(fact.other, HOW_TO_END), fact.id);
   }
   const { suggested } = of(thread);
   if (!suggestion || thread.shown.colleagueOf !== null || openHere(thread.shown).length || suggested.has(suggestion.person + suggestion.text)) return;

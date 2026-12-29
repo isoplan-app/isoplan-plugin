@@ -22,10 +22,13 @@ export function turnSeen(thread: Thread, seen: AgentEvent): void {
   else if (typeof turn === "string" && turn) running.set(thread, turn);
 }
 
+/** Whether the prompt that `event` tells of was added to a turn that runs. */
+export const isAddedToTurn = (thread: Thread, { data }: Extract<AgentEvent, { event: "UserPromptSubmit" }>): boolean => running.get(thread) === data.turn_id;
+
 /** The end to tell the app of, when the prompt `event`, used up, was added to a running turn; null when it had none. Once for each turn. */
 export function endOfTurn(thread: Thread, event: Extract<AgentEvent, { event: "UserPromptSubmit" }>): AgentEvent | null {
   const { prompt, ...data } = event.data;
-  if (running.get(thread) !== data.turn_id) return null;
+  if (!isAddedToTurn(thread, event)) return null;
   running.delete(thread);
   return { ...event, event: "Interrupt", data: { ...data, usedUp: true } };
 }

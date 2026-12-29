@@ -180,10 +180,10 @@ export const endsOnceReachedLine = (s: Pick<MultiplayerFact, "state" | "other">)
 /** What the command is answered with in a colleague's window, once it has nothing to say of the multiplayer session it was opened for. */
 export const colleaguesWindowLine = (owner: string) => `This window was opened to look at ${owner}'s work, so it stays read-only and nobody can be invited into it. For work of your own, open a new Claude Code window.`;
 /** The process went on under a new session id while this one took part: it goes on without this window, until someone ends it. */
-export function leftBehindLine({ role, state, other }: Pick<MultiplayerFact, "role" | "state" | "other">): string {
+export function leftBehindLine({ role, state, other }: Pick<MultiplayerFact, "role" | "state" | "other">, command = "/isoplan:multiplayer"): string {
   const back = "To go back to it: /resume.";
-  if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. ${back} To take the invitation back there: /isoplan:multiplayer end.`;
-  return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${back} To end it there: /isoplan:multiplayer end.`;
+  if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. ${back} To take the invitation back there: ${command} end.`;
+  return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${back} To end it there: ${command} end.`;
 }
 /** Whether the other person's agent and this one's read along in a live one, for whoever asks. */
 export function readsLine({ role, other, listening, otherAway }: Pick<MultiplayerFact, "role" | "other" | "listening" | "otherAway">): string {
