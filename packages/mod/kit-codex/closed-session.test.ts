@@ -113,11 +113,13 @@ test.each<[string, KitOptions, string, (codex: Screen, kit: CodexKit) => Promise
       await codex.until(/Side chat/);
       await sleep(35_000);
     },
-    // It asks whether to put the side chat away for good.
+    // It asks whether to put the side chat away for good: with a list, and in Codex 0.178 with two buttons.
     async (codex) => {
       await codex.press(KEYS.ctrlC);
-      await codex.until(/2\. Yes, archive/);
-      await codex.press("2");
+      await codex.until(/2\. Yes, archive|Cancel +Archive/);
+      if (codex.text().includes("2. Yes, archive")) return codex.press("2");
+      await codex.press("\x1b[C");
+      await codex.press(KEYS.enter);
     },
   ],
   [
