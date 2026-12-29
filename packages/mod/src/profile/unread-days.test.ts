@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gitRepo, tempRoot } from "../data-layer/fixture.js";
-import { counter, names, reply } from "../usage/claude/fixture.js";
+import { counter, did, names } from "../usage/claude/fixture.js";
 import { claudeCodeReader } from "../usage/claude/reader.js";
 import { A_DAY, codexFolder, oneReply, uuid, type CodexFolder, type Line } from "../usage/codex/fixture.js";
 import { codexReader } from "../usage/codex/reader.js";
@@ -32,8 +32,7 @@ async function connected() {
   fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/ana/tides.git\n');
   for (const day of DAYS) {
     const calls = [{ id: `e${day}`, name: "Edit", input: { file_path: path.join(repo, "a.ts") } }, { id: `k${day}`, name: "Skill", input: { skill: "grilling" } }];
-    const result = { type: "user", timestamp: `${day}T10:00:01Z`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `k${day}`, content: "ok" }] } };
-    c.lead(`s-${day}`, [reply(`r${day}`, `${day}T10:00:00Z`, { calls }), result]);
+    c.lead(`s-${day}`, did(`r${day}`, `${day}T10:00:00Z`, { calls }));
   }
   const accounts = await fakeAccounts();
   accounts.ticks = { version: 3, repos: ["github.com/ana/tides"], skills: ["grilling"] };

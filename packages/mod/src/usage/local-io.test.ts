@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { gitRepo } from "../data-layer/fixture.js";
-import { counter, reply, sum } from "./claude/fixture.js";
+import { counter, did, reply, sum } from "./claude/fixture.js";
 import { codexFolder, DAY, event, oneReply, uuid } from "./codex/fixture.js";
 import { isOnThisComputer } from "./local-io.js";
 
@@ -48,7 +48,7 @@ test("counting never asks about a network path a session names, in an edit, a co
   fs.writeFileSync(path.join(pointing, ".git"), `gitdir: ${HOST}/repo/.git\n`);
   const files = [`${HOST}/a/x.ts`, `${HOST.replace(/\//g, "\\")}\\b\\y.ts`, path.join(pointing, "z.ts")];
   c.lead("s1", [
-    reply("r1", "2026-12-19T10:00:00Z", {
+    ...did("r1", "2026-12-19T10:00:00Z", {
       cwd: c.home,
       calls: [...files.map((file_path, i) => ({ id: `e${i}`, name: "Edit", input: { file_path } })), { id: "b1", name: "Bash", input: { command: `cp notes.txt ${HOST}/drop && cp -r a b ${HOST}/other/` } }],
     }),
@@ -66,16 +66,16 @@ test("counting never asks about a network path a session names, in an edit, a co
   const theirs = await codex.count();
   expect(paths.length).toBeGreaterThan(5);
   expect(elsewhere(paths)).toEqual([]);
-  // Such files are in no repo, which isn't a folder that is gone.
-  for (const day of [claude.days["2026-12-19"]!, theirs.days[DAY]!]) expect(day).toMatchObject({ started: 1, repos: {}, unplaced: 0 });
+  // Files on another computer are in no repo, which isn't a folder that is gone. The checkout here is in one, known by where its .git points.
+  for (const day of [claude.days["2026-12-19"]!, theirs.days[DAY]!]) expect([day.started, Object.keys(day.repos), day.unplaced]).toEqual([1, [expect.stringMatching(/^local:.*\/isoplan-none\/repo$/)], 0]);
   codex.remove();
 });
 
 test("a folder that can't be looked at isn't one, and the rest of the session is still counted", async () => {
   const c = counter();
   const repo = gitRepo(path.join(c.home, "repo"));
-  const cp = (n: number) => reply(`r${n}`, `2026-12-19T10:00:0${n}Z`, { cwd: repo, calls: [{ id: `b${n}`, name: "Bash", input: { command: `cp notes.txt ${c.home.replace(/\\/g, "/")}/unreachable${n}/drop` } }] });
-  c.lead("s1", [cp(1), cp(2), reply("r3", "2026-12-19T10:00:03Z")]);
+  const cp = (n: number) => did(`r${n}`, `2026-12-19T10:00:0${n}Z`, { cwd: repo, calls: [{ id: `b${n}`, name: "Bash", input: { command: `cp notes.txt ${c.home.replace(/\\/g, "/")}/unreachable${n}/drop` } }] });
+  c.lead("s1", [...cp(1), ...cp(2), reply("r3", "2026-12-19T10:00:03Z")]);
   asked((p) => p.includes("/unreachable"));
   expect(sum(await c.count("2026-12-20T12:00:00Z")).written).toBe(3);
   expect(c.logged).toEqual([]);

@@ -3,6 +3,7 @@
 // - `assistant`: a reply, one line per block of it, each with the reply's id and all its usage so
 //   far. A reply counts once, on the day of its first line, so one that runs past midnight stays
 //   whole. Its Edit and Write calls and shell commands say which files it edited.
+// - `user` with the result of such a call: the files were edited, unless it was refused or failed.
 // - `user` with a Skill call's result: the skill was used, unless the call failed.
 // - `user` with a typed `/skill`, which makes no Skill call.
 // - `attachment` with the notes a hook gave the agent: Isoplan's possible conflicts are among them.
@@ -55,7 +56,7 @@ const CWD = Buffer.from('"cwd":');
 type Json = Record<string, any>;
 
 export function foldLine(line: Buffer, c: FoldContext): Folded {
-  const awaited = c.cursor.skillCalls && line.includes(RESULT);
+  const awaited = (c.cursor.skillCalls || c.cursor.editCalls) && line.includes(RESULT);
   if (!awaited && !line.includes(ASSISTANT) && !line.includes(HOOK_NOTE) && !line.includes(TYPED) && !(c.folder && line.includes(CWD))) return "read";
   let ev: Json;
   try {
@@ -74,6 +75,7 @@ export function foldLine(line: Buffer, c: FoldContext): Folded {
   const again = c.cursor.countedUpTo !== undefined && at <= c.cursor.countedUpTo;
   if (ev.type === "user") {
     skillResults(ev, c);
+    editResults(ev, c);
     const typed = typedSkill(ev);
     if (typed && !again && first(ev.uuid, c)) add((day(c, localDay(at)).skills ??= {}), typed, 1);
   } else if (ev.type === "attachment" && ev.attachment?.type === "hook_additional_context" && Array.isArray(ev.attachment.content)) {
@@ -119,13 +121,34 @@ function foldCall(call: Json, cwd: string | null, on: Day, c: FoldContext): void
   if (call.name === "Skill" && typeof input.skill === "string" && input.skill && typeof call.id === "string") {
     (c.cursor.skillCalls ??= {})[call.id] = { day: on, skill: input.skill.replace(/^\//, "") };
   }
+  if (typeof call.id !== "string") return;
   if (c.touchedTools.includes(call.name)) {
     const file = input.file_path ?? input.notebook_path;
-    if (typeof file === "string" && file && (cwd || isAbsolute(file))) c.edited(cwd ? join(cwd, file) : file, on);
+    if (typeof file === "string" && file && (cwd || isAbsolute(file))) (c.cursor.editCalls ??= {})[call.id] = { day: on, files: [cwd ? join(cwd, file) : file] };
   } else if (c.shellTools.includes(call.name) && typeof input.command === "string") {
-    for (const file of shellFiles(input.command, cwd, { powershell: call.name === "PowerShell", home: c.home, isDir: c.isDir }).writes) c.edited(file, on);
+    const files = shellFiles(input.command, cwd, { powershell: call.name === "PowerShell", home: c.home, isDir: c.isDir }).writes;
+    if (files.length) (c.cursor.editCalls ??= {})[call.id] = { day: on, files, shell: true };
   }
 }
+
+// How Claude Code starts the result of a command that ran and failed. A refused one has no exit code.
+const RAN = /^\s*(<error>)?\s*Exit code \d/;
+
+// An edit counts once its result is there, on the day of the call, unless the result is an error: it was
+// refused or failed. A command that ran and failed may have written its files first, so it still counts.
+function editResults(ev: Json, c: FoldContext): void {
+  const calls = c.cursor.editCalls;
+  if (!calls || !Array.isArray(ev.message?.content)) return;
+  for (const block of ev.message.content) {
+    const call = block?.type === "tool_result" && Object.hasOwn(calls, block.tool_use_id) ? calls[block.tool_use_id] : undefined;
+    if (!call) continue;
+    delete calls[block.tool_use_id];
+    if (block.is_error !== true || (call.shell && RAN.test(textOf(block.content)))) for (const file of call.files) c.edited(file, call.day);
+  }
+  if (!Object.keys(calls).length) delete c.cursor.editCalls;
+}
+
+const textOf = (content: unknown): string => (typeof content === "string" ? content : Array.isArray(content) && typeof content[0]?.text === "string" ? content[0].text : "");
 
 // A Skill call counts once its result is there and isn't an error, on the day of the call.
 function skillResults(ev: Json, c: FoldContext): void {

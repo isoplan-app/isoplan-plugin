@@ -27,6 +27,12 @@ export function reply(id: string, when: string, { written = 1, calls = [], entry
   return { ...made, timestamp: when, entrypoint, uuid: `${id}-${when}`, message: { ...made.message, content: calls.length ? calls.map((c) => ({ type: "tool_use", ...c })) : made.message.content } };
 }
 
+/** The reply `id` and the results of its calls. With `error`, each result is that error. */
+export function did(id: string, when: string, options: ReplyOptions, error?: string) {
+  const content = (options.calls ?? []).map((c) => ({ type: "tool_result", tool_use_id: c.id, content: error ?? "…", is_error: error !== undefined }));
+  return [reply(id, when, options), { type: "user", uuid: `${id}-results`, timestamp: when, message: { role: "user", content } }];
+}
+
 export const at = (when: string, l: Record<string, unknown>) => ({ ...l, timestamp: when });
 
 /** A home of its own, and a reader over it. Each `count` hands the last one's answer back, as history.json does: through JSON. */

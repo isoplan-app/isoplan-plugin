@@ -25,6 +25,7 @@ test("no repo's name, skill's name, path or read position reaches totals.json", 
   c.lead("secret-session", [
     reply("secret-reply", "2026-12-19T10:00:00Z", { model: "secret-gateway/opus", calls: [{ id: "k", name: "Skill", input: { skill: "secret-skill" } }, { id: "e", name: "Edit", input: { file_path: path.join(repo, "secret-file.ts") } }] }),
     at("2026-12-19T10:00:01Z", line.result(c.home, "k", {})),
+    at("2026-12-19T10:00:01Z", line.result(c.home, "e", {})),
   ]);
   const claude = claudeCodeReader({ claudeDir: c.claudeDir, home: c.home, names, touchedTools: ["Edit"], shellTools: [], settings: [], scratch: [] });
   // A reader that hands over more than it should, in every place it can.
