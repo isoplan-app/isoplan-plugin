@@ -49,6 +49,14 @@ test("a Codex session's question isn't sent to an office that doesn't take Codex
   expect(c.office.heard[0]).toMatchObject({ source: "claude-code", session: `claude-code:${THREAD}` });
 });
 
+test("a Codex session's question in an office this computer isn't paired with says that a link pairs it, not to try again", async () => {
+  const c = await computer();
+  const said = await c.ask({ source: "codex", officeTakes: () => null, isUnpaired: (server) => server === c.office.server });
+  expect(said).toEqual({ text: expect.stringContaining("This computer needs pairing with the office"), failed: true });
+  expect(said.text).not.toContain("Try again in a moment");
+  expect(c.office.heard).toEqual([]);
+});
+
 test("an office that refuses the pairing says where each agent's person finds the link", async () => {
   for (const source of ["codex", "claude-code"] as const) {
     const c = await computer({ refuses: "not-paired" });
