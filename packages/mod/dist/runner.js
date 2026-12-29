@@ -11989,16 +11989,6 @@ const builderToolUnreachableText = (words) => `Nothing was sent: Isoplan couldn'
 /** No office the session's link is connected to gives it the tools now. */
 const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session reports to takes the employee builder's tools now.";
 //#endregion
-//#region src/codex/codex-home.ts
-function codexHomeOf(env, home) {
-	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
-	try {
-		return fs.realpathSync.native(dir);
-	} catch {
-		return dir;
-	}
-}
-//#endregion
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
@@ -27021,6 +27011,16 @@ function applyClaudeDir(argv, env, home) {
 	if (!dir || dir.startsWith("--")) return;
 	if (path.resolve(dir) === path.resolve(home, ".claude")) delete env.CLAUDE_CONFIG_DIR;
 	else env.CLAUDE_CONFIG_DIR = dir;
+}
+//#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
 }
 //#endregion
 //#region src/install/whole-file.ts
@@ -47073,36 +47073,6 @@ function usageRecords(claudeDir, settings) {
 	};
 }
 //#endregion
-//#region src/usage/codex/homes.ts
-/** `named` and those recorded in `claudeDir`, each once, in one spelling. */
-async function codexHomesOf(claudeDir, named) {
-	const recorded = Object.keys(await readCodexFiles(claudeDir).catch(() => ({})));
-	return [...new Set([...named, ...recorded].map((dir) => codexHomeOf({ CODEX_HOME: dir }, "")))];
-}
-//#endregion
-//#region src/usage/codex/session-files.ts
-const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
-/** Whether a session in any of `codexHomes` was written to since `since` (ms). */
-async function anySessionSince(codexHomes, since) {
-	for (const codexHome of codexHomes) {
-		const root = path.join(codexHome, "sessions");
-		for (const relative of await namesIn(root).catch(() => [])) {
-			if (!FILE.test(path.basename(relative))) continue;
-			const stat = await fs$1.stat(path.join(root, relative)).catch(() => null);
-			if (stat?.isFile() && stat.mtimeMs >= since) return true;
-		}
-	}
-	return false;
-}
-async function namesIn(root) {
-	try {
-		return await fs$1.readdir(root, { recursive: true });
-	} catch (err) {
-		if (err.code === "ENOENT") return [];
-		throw err;
-	}
-}
-//#endregion
 //#region src/runner/profile-offer-to-the-floor.ts
 const LOOK_MS$1 = 6e4;
 function createProfileOfferToTheFloor({ folder, offices, settings, send, log, lookMs = LOOK_MS$1 }) {
@@ -47137,6 +47107,42 @@ function createProfileOfferToTheFloor({ folder, offices, settings, send, log, lo
 		endedOnTheFloor: () => void endOffer(folder).then(look, () => {}),
 		stop: () => clearInterval(timer)
 	};
+}
+//#endregion
+//#region src/usage/codex/homes.ts
+/** `named` and those recorded in `claudeDir`, each once, in one spelling. */
+async function codexHomesOf(claudeDir, named) {
+	const recorded = Object.keys(await readCodexFiles(claudeDir).catch(() => ({})));
+	return [...new Set([...named, ...recorded].map((dir) => codexHomeOf({ CODEX_HOME: dir }, "")))];
+}
+//#endregion
+//#region src/usage/codex/session-files.ts
+const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
+/** Whether a session in any of `codexHomes` was written to since `since` (ms). */
+async function anySessionSince(codexHomes, since) {
+	for (const codexHome of codexHomes) {
+		const root = path.join(codexHome, "sessions");
+		for (const relative of await namesIn(root).catch(() => [])) {
+			if (!FILE.test(path.basename(relative))) continue;
+			const stat = await fs$1.stat(path.join(root, relative)).catch(() => null);
+			if (stat?.isFile() && stat.mtimeMs >= since) return true;
+		}
+	}
+	return false;
+}
+async function namesIn(root) {
+	try {
+		return await fs$1.readdir(root, { recursive: true });
+	} catch (err) {
+		if (err.code === "ENOENT") return [];
+		throw err;
+	}
+}
+//#endregion
+//#region src/runner/session-written-since.ts
+/** Whether one was written to since `since` (ms). */
+async function sessionWrittenSince(io, claudeDir, since) {
+	return await anyRoomSince(io, path.join(claudeDir, "projects"), since) || anySessionSince(await codexHomesOf(claudeDir, []), since);
 }
 //#endregion
 //#region src/runner/without-office.ts
@@ -47936,7 +47942,7 @@ async function worker() {
 			offices: []
 		});
 		const now = () => config().catch(() => first);
-		const writtenSince = async (ms) => await anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - ms) || anySessionSince(await codexHomesOf(claudeDir, [codexHomeOf(process.env, os.homedir())]), Date.now() - ms);
+		const writtenSince = (ms) => sessionWrittenSince(io, claudeDir, Date.now() - ms);
 		if (await untilAnOffice({
 			job: profile,
 			hasOffice: async () => officesOf(await config()).some((o) => !o.plainRefused),

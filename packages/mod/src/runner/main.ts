@@ -84,7 +84,6 @@ import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
 import { bareId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
-import { codexHomeOf } from "../codex/codex-home.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { askingRemoteNames } from "../data-layer/remote-names.js";
@@ -192,9 +191,8 @@ import { applyClaudeDir, LOCK_REFRESH_MS, RUNNER_FRESH_MS, runnerCode, runnerLoc
 import { profileDir } from "../profile/folder.js";
 import { startProfileJob } from "../profile/profile-job.js";
 import { usageRecords } from "../profile/records.js";
-import { codexHomesOf } from "../usage/codex/homes.js";
-import { anySessionSince } from "../usage/codex/session-files.js";
 import { createProfileOfferToTheFloor } from "./profile-offer-to-the-floor.js";
+import { sessionWrittenSince } from "./session-written-since.js";
 import { untilAnOffice } from "./without-office.js";
 import { closeProcess, createStatus, sessionsSeen, statusPath } from "./status.js";
 import { watchForUninstalledPlugins } from "./uninstalled-plugins.js";
@@ -310,9 +308,7 @@ async function worker(): Promise<number> {
     void tidyStarts(claudeDir, () => true); // each kept as long as a colleague's: with no office, whose it was isn't read here
     const alone = createStatus({ file: statusPath(claudeDir), offices: [] });
     const now = () => config().catch(() => first);
-    // Codex's hooks tell of nothing before an office is connected, so its session files are looked at as Claude Code's are.
-    const writtenSince = async (ms: number) =>
-      (await anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - ms)) || anySessionSince(await codexHomesOf(claudeDir, [codexHomeOf(process.env, os.homedir())]), Date.now() - ms);
+    const writtenSince = (ms: number) => sessionWrittenSince(io, claudeDir, Date.now() - ms);
     const why = await untilAnOffice({
       job: profile,
       hasOffice: async () => officesOf(await config()).some((o) => !o.plainRefused),
