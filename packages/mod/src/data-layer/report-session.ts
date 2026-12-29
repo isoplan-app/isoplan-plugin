@@ -609,7 +609,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       onError: c.fail,
       ...(multiplayer && {
         // The invitations are the runner's own link's alone.
-        onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && multiplayer.took({ server, label }, message, sendMultiplayer)),
+        onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && message.type !== "multiplayer-joined" && multiplayer.took({ server, label }, message, sendMultiplayer)),
         onClose: c.guard(() => multiplayer.closed(server, sendMultiplayer)),
       }),
       answered: c.guard((id: string) => answered(id), false),

@@ -340,3 +340,12 @@ test("a shown message goes on the session's own link and says nothing; an invita
   expect(joined).toHaveLength(1);
   expect(sent).toEqual([]);
 });
+
+test("a person who joins in the session they ask in is asked for by that session, and never by one named from outside", async () => {
+  const { ask, run, joined } = open();
+  const here = { ...join, here: true as const };
+  expect(await ask(here, false)).toEqual({ text: PERSON_ONLY, failed: true });
+  await ask(here);
+  await run({ type: "multiplayer", v: 1, token: "t", session: "s1", cwd: "C:/w", request: { ...join, session: "codex:other" } as MultiplayerRequest }, true);
+  expect(joined.map((j) => (j as [string, { from?: unknown }])[1].from)).toEqual([{ source: "claude-code", session: "s1", cwd: "C:/w" }, undefined]);
+});

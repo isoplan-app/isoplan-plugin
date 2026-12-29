@@ -48,3 +48,13 @@ test("an answer goes only for an invitation that waits, and only on a connection
   expect(invitations.answer("ws://a", accept)).toEqual({ text: "Joining Adam. Your office is asked to open your session in a new terminal window." });
   expect(sent).toEqual([["ws://a", { type: "multiplayer-invitation-answer", v: 1, multiplayer: "mp-1", answer: "accept", place: "terminal" }]]);
 });
+
+test("whether the office takes a join from a session is said with its invitations, as it says it each time", () => {
+  const { invitations, lines, connected, hooks } = open();
+  invitations.take("ws://a", { ...message(), joinsFromSession: true });
+  connected.push(hooks("late", true));
+  invitations.rehooked("late");
+  invitations.take("ws://a", message());
+  expect(lines.new!.map((l) => l.joinsFromSession)).toEqual([true, undefined]);
+  expect(lines.late!.map((l) => l.joinsFromSession)).toEqual([true, undefined]);
+});

@@ -38,7 +38,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
-import type { Outcome } from "@isoplan/protocol";
+import type { MultiplayerStart, Outcome } from "@isoplan/protocol";
 import type { Source } from "@isoplan/protocol/session-id";
 import type { ExpertTextCode } from "../ask/expert-text.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
@@ -396,6 +396,8 @@ export interface PipeAnswer {
   held?: true;
   /** A refused outcome of a multiplayer session's message that has one already, so none is owed any more (isoplan-app#530). */
   settled?: true;
+  /** What the session that asked has joined, from its office (multiplayer/join-from-session.ts). */
+  start?: MultiplayerStart;
   code?: ExpertTextCode;
   /** A wake that failed in a session the runner drives. */
   driven?: true;

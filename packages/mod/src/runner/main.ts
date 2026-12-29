@@ -188,6 +188,7 @@ import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
 import { createForks } from "../multiplayer/forks.js";
 import { createInvitations } from "../multiplayer/invitations.js";
+import { createJoins, type JoiningSession } from "../multiplayer/join-from-session.js";
 import { createOfficeOfSession } from "../multiplayer/office-of-session.js";
 import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { createMultiplayerRequests, exchange } from "../multiplayer/send.js";
@@ -535,18 +536,19 @@ async function worker(): Promise<number> {
   const leftInRegistry = await recordsLeftIn(registryPath(claudeDir));
   let processRecords = () => leftInRegistry;
   // The invitations waiting for its person, and what a session asks about either.
-  const invitations = createInvitations({
-    hooked: () => pipe?.all() ?? [],
-    send: (server, message) => {
-      const index = answering.findIndex((office) => office.server === server);
-      return index >= 0 && live(index)(message);
-    },
-  });
+  const answerInvitation: Parameters<typeof createInvitations>[0]["send"] = (server, message) => {
+    const index = answering.findIndex((office) => office.server === server);
+    return index >= 0 && live(index)(message);
+  };
+  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation });
   const exchangeAs: typeof exchange = (sent) => exchange(sent, { officeTakes: sourcesOfficesTake.takes, isUnpaired: sourcesOfficesTake.isUnpaired });
   // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
   const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange: exchangeAs, log });
   await ends.resume();
-  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations, sourceOf, exchange: exchangeAs });
+  // Those joined in a session its person has open, where nothing is opened for them.
+  const joins = createJoins({ send: answerInvitation, colleagues: colleagueSessions, hooked: (session) => pipe?.hooked(session) ?? null, end: (end) => void ends.end(end).catch((err: Error) => log(`couldn't end ${end.multiplayer} for session ${end.session}: ${err.message}`)), log });
+  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...from }) : invitations.answer(server, a)) };
+  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations: answers, sourceOf, exchange: exchangeAs });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
@@ -1446,7 +1448,13 @@ async function worker(): Promise<number> {
           sharing.take(office.server, message);
         },
         // The rest is for sessions, on their own links.
-        onMultiplayer: (message) => (sourcesOfficesTake.heard(office.server, message), message.type === "multiplayer-invitations" && invitations.take(office.server, message)),
+        onMultiplayer: (message) => {
+          sourcesOfficesTake.heard(office.server, message);
+          if (message.type === "multiplayer-invitations") {
+            invitations.take(office.server, message);
+            joins.linked(office.server, message);
+          } else if (message.type === "multiplayer-joined") joins.joined(office.server, message);
+        },
         onEndProfileOffer: profileOffer.endedOnTheFloor,
         onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
@@ -1469,7 +1477,7 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), joins.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), sourcesOfficesTake.stopped(office.server), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.unpaired(office.server), said.unpaired()),
@@ -1495,6 +1503,8 @@ async function worker(): Promise<number> {
           sessionSharing: true,
           // It can open a colleague's session in a multiplayer session, and show its person's invitations (isoplan-app#530).
           multiplayer: true,
+          // And take them up in a Codex session they have open.
+          multiplayerInCodex: true,
         }),
       });
     },

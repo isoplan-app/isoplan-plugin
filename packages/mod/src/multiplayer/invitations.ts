@@ -23,28 +23,29 @@ export interface Invitations {
 }
 
 export function createInvitations(o: { hooked(): Hooks[]; send(server: string, message: MultiplayerInvitationAnswerMessage): boolean }): Invitations {
-  const waiting = new Map<string, MultiplayerInvitationsMessage["waiting"]>();
+  const said = new Map<string, MultiplayerInvitationsMessage>();
   const linked = new Set<string>();
   const line = (server: string): MultiplayerInvitationsLine => ({
     type: "multiplayer-invitations",
     server,
-    waiting: waiting.get(server)!.map((w) => ({ ...w, repo: w.project.split("/").pop() || w.project })),
+    waiting: said.get(server)!.waiting.map((w) => ({ ...w, repo: w.project.split("/").pop() || w.project })),
+    ...(said.get(server)!.joinsFromSession && { joinsFromSession: true }),
   });
   return {
     take(server, message) {
-      waiting.set(server, message.waiting);
+      said.set(server, message);
       linked.add(server);
       for (const hooks of o.hooked()) if (hooks.multiplayer) hooks.send(line(server));
     },
     unlinked: (server) => void linked.delete(server),
     rehooked(session) {
       const hooks = o.hooked().find((h) => h.session === session);
-      if (hooks?.multiplayer) for (const server of waiting.keys()) hooks.send(line(server));
+      if (hooks?.multiplayer) for (const server of said.keys()) hooks.send(line(server));
     },
     answer(server, { multiplayer, answer, place }) {
       // Without its list as it is now, whether the invitation is still there can't be said.
       if (!linked.has(server)) return { text: INVITATION_UNREACHABLE, failed: true };
-      const invitation = waiting.get(server)?.find((w) => w.id === multiplayer);
+      const invitation = said.get(server)?.waiting.find((w) => w.id === multiplayer);
       if (!invitation) return { text: INVITATION_GONE, failed: true };
       const sent = o.send(server, { type: "multiplayer-invitation-answer", v: PROTOCOL_VERSION, multiplayer, answer, ...(place && { place }) });
       return sent ? { text: answeredInvitationText(invitation.from, answer, place) } : { text: INVITATION_UNREACHABLE, failed: true };

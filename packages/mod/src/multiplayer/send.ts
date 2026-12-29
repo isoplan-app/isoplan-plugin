@@ -11,8 +11,9 @@
 //    is back too, since an office that started again takes none for a session it doesn't hold yet.
 // 5. An end, which has to hold whatever happens to the office or this runner, is ends.ts's.
 //
-// An answer to an invitation goes on the runner's own link instead (invitations.ts), and the word that
-// the agent was shown a message on the session's (in-sessions.ts).
+// An answer to an invitation goes on the runner's own link instead (invitations.ts, and
+// join-from-session.ts for one that joins in the session that asks), and the word that the agent was shown
+// a message on the session's (in-sessions.ts).
 
 import os from "node:os";
 import path from "node:path";
@@ -42,6 +43,7 @@ import { notSentText, OFFICE_NEEDS_UPDATING, OWNER_DIDNT_SAY, PERSON_ONLY, POINT
 import type { Ends } from "./ends.js";
 import type { SessionsMultiplayer } from "./in-sessions.js";
 import type { Invitations } from "./invitations.js";
+import type { JoiningSession } from "./join-from-session.js";
 import type { MultiplayerRequest, PipeMultiplayer } from "./request.js";
 
 const ANSWER_MS = 20000;
@@ -60,7 +62,7 @@ export interface MultiplayerRequestsOptions {
   outbox: Pick<Outbox, "send">;
   sessions: Pick<SessionsMultiplayer, "ownerSaid" | "shown" | "awaitsOffice">;
   ends: Pick<Ends, "end">;
-  invitations: Pick<Invitations, "answer">;
+  invitations: { answer(server: string, a: Parameters<Invitations["answer"]>[1] & { from?: JoiningSession }): Told | Promise<Told> };
   /** The coding agent a session runs in, by its bare id: Claude Code's by default. */
   sourceOf?(session: string): Source;
   /** Sends one message to one office as the session and gives its answer; by default on a link of its own. */
@@ -87,7 +89,7 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
       o.sessions.shown(session, request.server, request.point, request.revision);
       return { text: "" };
     }
-    if (doing === "answer-invitation") return o.invitations.answer(request.server, request);
+    if (doing === "answer-invitation") return o.invitations.answer(request.server, request.here ? { ...request, from: { source, session, cwd } } : request);
     if (doing === "give-outcome" && request.outcome === "owner-chose") {
       const really = await o.sessions.ownerSaid(session, request.server, request.point, request.ownerSaid!);
       if (really !== true) return { text: notSentText(doing, really === null ? POINT_NOT_HERE : OWNER_DIDNT_SAY), failed: true };

@@ -64,6 +64,8 @@ export interface MultiplayerInvitationsLine {
   type: "multiplayer-invitations";
   server: string;
   waiting: (MultiplayerInvitationsMessage["waiting"][number] & { repo: string })[];
+  /** They can be joined in a session its person has open (join-from-session.ts): without it, a session that can only be joined in offers none. */
+  joinsFromSession?: true;
 }
 
 /**
