@@ -1135,14 +1135,15 @@ function settingsIn(tables) {
 const isUnder = (name, of) => of.every((part, i) => name[i] === part);
 //#endregion
 //#region src/install/toml-flag.ts
-/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
-function tomlFlag(text, wanted) {
+function valueAt(text, wanted) {
 	try {
-		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value ?? null;
 	} catch {
 		return null;
 	}
 }
+/** The true or false setting at `wanted`, each part of its key by itself. */
+const tomlFlag = (text, wanted) => valueAt(text, wanted)?.isTrue ?? null;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */

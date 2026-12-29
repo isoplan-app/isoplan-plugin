@@ -54,7 +54,7 @@ export interface Config {
   approvedRefreshMinutes: number;
   /** A copy of that list not confirmed by the server for this long approves nothing. */
   approvedMaxAgeMinutes: number;
-  /** How often the plugin looks for a newer version of itself and installs it (src/update); 0 turns that off. */
+  /** How often the plugin looks for a newer version of itself and installs it (src/update), in Claude Code and in Codex; 0 turns that off. */
   updateCheckHours: number;
   /** How long the runner, reporting a session whose transcript has nothing to report yet, waits for it before it stops. */
   factsWaitSeconds: number;
@@ -89,6 +89,8 @@ export interface Config {
   codexFooterColumns: number;
   /** How long Codex may take to say whether the person let Isoplan's hooks run, and how soon it is asked again when it couldn't. */
   codexHooksCheckSeconds: number;
+  /** How long after a Codex has started no check is made for a newer version of its plugin (update/codex-check.ts): it looks itself then, and gives each of the few git commands that takes 30 s. */
+  codexOwnUpdateCheckSeconds: number;
   /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
   codexToolAnswerMaxBytes: number;
   /** The longest a menu of Isoplan's in Codex waits for an office or for Isoplan's app: to read the settings, and for a change. */

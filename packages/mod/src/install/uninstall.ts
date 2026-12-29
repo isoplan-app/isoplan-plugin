@@ -37,6 +37,7 @@ import { loadConfig } from "../data-layer/config.js";
 import { nodeIo } from "../data-layer/io.js";
 import { codexRecordPath } from "../runner/codex-record.js";
 import { recordedAppDir } from "../runner/start.js";
+import { codexUpdateLockPath, codexUpdateRecordPath } from "../update/codex-update-files.js";
 import { alive, holdOff, releaseLock, takeLock } from "../wake/lock.js";
 import { readWakeRecord, wakeRecordPath, type WakeRecord } from "../wake/wake.js";
 import { agentsWithPluginOn, agentsSetUpPath, agentStates, isHeld, otherAgents, recordAgent, recordInstalledAgain, recordUninstalled, type AgentSetUp, type OtherAgent } from "./agents-set-up.js";
@@ -59,7 +60,7 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // handoffs' briefs and launchers (handoffs/), the hooks module's record of each session's context
 // window (windows/), each office's list of repos and pairing lock (offices/),
 // the one list and lock a version before #105 kept (approved.json, pairing.lock), the update
-// check's record and lock (src/update), the locks of a link handler's or login item's registration
+// checks' records and locks (src/update), the locks of a link handler's or login item's registration
 // that was killed part way (link-handler.lock, login-item.lock) and an install's (install.lock), the launchers and tasks of starts
 // outside the floor (starts/), owner messages waiting for their session (messages/), what the hooks modules
 // say of a multiplayer session's conversation, without its words (heard/), GitHub repos'
@@ -68,7 +69,7 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // hooks told of their sessions (agent-sessions/), where Codex is (codex.json), and the key of the
 // person's profile (profile/account.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "heard", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json", "profile/account.json"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "codex-update.json", "codex-update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "heard", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json", "profile/account.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
 const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "heard", "introduced.json", "introduced-codex.json"];
 
@@ -173,7 +174,7 @@ async function leave(paths: Place & SettingsPlace, agent: Source, { optOut = fal
     const told = agentSessionsDir(claudeDir, agent);
     await remove(told);
     await fs.rmdir(path.dirname(told)).catch(() => {}); // unless another agent's are in it
-    if (agent === "codex") await remove(codexRecordPath(claudeDir));
+    if (agent === "codex") for (const file of [codexRecordPath, codexUpdateRecordPath, codexUpdateLockPath]) await remove(file(claudeDir));
     if (await underInstallLock(claudeDir, () => recordAgent(claudeDir, agent, null))) changes.push(`took ${nameOf(agent)} out of ${agentsSetUpPath(claudeDir)}`);
   }
   await remove(uninstallLogPath(claudeDir));

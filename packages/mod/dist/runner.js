@@ -27496,14 +27496,17 @@ function settingsIn(tables) {
 const isUnder = (name, of) => of.every((part, i) => name[i] === part);
 //#endregion
 //#region src/install/toml-flag.ts
-/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
-function tomlFlag(text, wanted) {
+function valueAt(text, wanted) {
 	try {
-		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value ?? null;
 	} catch {
 		return null;
 	}
 }
+/** The true or false setting at `wanted`, each part of its key by itself. */
+const tomlFlag = (text, wanted) => valueAt(text, wanted)?.isTrue ?? null;
+/** The same for one whose value is a word in quotes. */
+const tomlString = (text, wanted) => valueAt(text, wanted)?.text ?? null;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -27887,6 +27890,10 @@ async function readCodexRecord(claudeDir) {
 	}
 }
 //#endregion
+//#region src/update/codex-update-files.ts
+const codexUpdateRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.json");
+const codexUpdateLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.lock");
+//#endregion
 //#region src/pipe/pipe.ts
 const pipeInfoPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "pipe.json");
 /** A new address for a worker's pipe, its name random: a named pipe on Windows, else a socket in this user's own folder. */
@@ -27953,6 +27960,8 @@ const writeLine = (socket, value) => {
 //#region src/update/one-check.ts
 const readRecord = (file) => fs$1.readFile(file, "utf8").then((text) => JSON.parse(text), () => ({}));
 const isWithin = (gapMs, record, now) => typeof record.checkedAt === "number" && now - record.checkedAt < gapMs;
+/** Whether no check started within the gap. */
+const isDue = async ({ record, gapMs, now = Date.now }) => !isWithin(gapMs, await readRecord(record), now());
 /** Makes `check`, unless another is running or one started within the gap. It gets the record, with what writes it again. */
 async function oneCheck({ lock, record: file, gapMs, staleMs, now = Date.now, isAlive = alive }, check) {
 	if (!await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: staleMs })) return {
@@ -32184,10 +32193,11 @@ const SHOWS_NOTHING = /* @__PURE__ */ new Set([
 	"exec",
 	"e",
 	"queue",
-	"mcp-server"
+	"mcp-server",
+	"plugin"
 ]);
 const isWindow = ({ subcommand }) => !SHOWS_NOTHING.has(subcommand);
-const WINDOWS_SCRIPT = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | Where-Object { $_.CommandLine -and $_.CreationDate } | ForEach-Object { \"$($_.ProcessId) $($_.CreationDate.Ticks) $($_.CommandLine -replace '\\s+', ' ')\" }";
+const WINDOWS_SCRIPT = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | Where-Object { $_.CommandLine -and $_.CreationDate } | ForEach-Object { \"$($_.ProcessId) $($_.CreationDate.ToUniversalTime().Ticks) $($_.CommandLine -replace '\\s+', ' ')\" }";
 const listCommand = (platform, uid) => platform === "win32" ? [
 	"powershell.exe",
 	"-NoProfile",
@@ -32219,6 +32229,12 @@ function parseCodexProcesses(stdout) {
 			subcommand: word.startsWith("-") ? "" : word
 		}];
 	});
+}
+const EPOCH_TICKS = 621355968000000000n;
+/** When it started, in ms; NaN when that can't be read. */
+function startedAt({ key }) {
+	const at = key.slice(key.indexOf(" ") + 1);
+	return /^\d+$/.test(at) ? Number((BigInt(at) - EPOCH_TICKS) / 10000n) : Date.parse(at);
 }
 /** Null when the system couldn't be asked. */
 async function codexProcesses({ platform = process.platform, uid = process.getuid?.() ?? -1, run = runHidden$1 } = {}) {
@@ -47322,11 +47338,11 @@ function errorName(err) {
 //#region src/profile/profile-job.ts
 /** The first look waits, so the app has its sessions on the floor first. */
 const FIRST_LOOK_MS = 1e4;
-const LOOK_MS$2 = 15e3;
+const LOOK_MS$3 = 15e3;
 /** A count that failed isn't tried again before this, and looks that keep failing are at most this far apart. */
 const COUNT_AGAIN_MS = 36e5;
 /** The job over given parts, which its tests stand in for. */
-function runProfileJob(folder, { config, count, stopCount, send, log, now = Date.now, firstLookMs = FIRST_LOOK_MS, lookMs = LOOK_MS$2 }) {
+function runProfileJob(folder, { config, count, stopCount, send, log, now = Date.now, firstLookMs = FIRST_LOOK_MS, lookMs = LOOK_MS$3 }) {
 	let stopped = false;
 	let looking = null;
 	const over = (at, ms) => now() < at || now() - at >= ms;
@@ -47455,8 +47471,8 @@ function usageRecords(claudeDir, settings) {
 }
 //#endregion
 //#region src/runner/profile-offer-to-the-floor.ts
-const LOOK_MS$1 = 6e4;
-function createProfileOfferToTheFloor({ folder, offices, settings, send, log, lookMs = LOOK_MS$1 }) {
+const LOOK_MS$2 = 6e4;
+function createProfileOfferToTheFloor({ folder, offices, settings, send, log, lookMs = LOOK_MS$2 }) {
 	/** What each office was last told on its link, true while it is offered. */
 	const told = Array.from({ length: offices }, () => false);
 	const takes = Array.from({ length: offices }, () => false);
@@ -47546,138 +47562,6 @@ async function untilAnOffice({ job, hasOffice, startAtLogin, lit, inUse, gone, c
 		looked = Date.now();
 		if (!(await job.connected() ? await startAtLogin().catch(() => true) || await lit() : await inUse())) return "done";
 	}
-}
-//#endregion
-//#region src/runner/status.ts
-const statusPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "status.json");
-function createStatus({ file, offices, pid = process.pid, now = Date.now }) {
-	const status = {
-		pid,
-		offices: offices.map(({ server, label }) => ({
-			server,
-			label,
-			open: false,
-			since: now()
-		})),
-		pairs: [],
-		sessions: []
-	};
-	let writing = Promise.resolve();
-	const write = () => {
-		const text = JSON.stringify(status, null, 2) + "\n";
-		writing = writing.then(async () => {
-			await fs$1.mkdir(path.dirname(file), { recursive: true });
-			const temp = `${file}.${pid}`;
-			await fs$1.writeFile(temp, text);
-			await fs$1.rename(temp, file);
-		}).catch(() => {});
-	};
-	const change = (server, to) => {
-		const office = status.offices.find((o) => o.server === server);
-		if (!office) return;
-		to(office);
-		write();
-	};
-	write();
-	return {
-		opening: (server) => change(server, (o) => delete o.stopped),
-		opened: (server) => change(server, (o) => {
-			o.open = true;
-			o.since = now();
-			status.pairs = status.pairs.filter((p) => p.server !== server);
-		}),
-		closed: (server) => change(server, (o) => {
-			if (o.open) o.since = now();
-			o.open = false;
-		}),
-		stopped: (server, why) => change(server, (o) => o.stopped = why),
-		pair: (line) => {
-			status.pairs = [...status.pairs.filter((p) => p.server !== line.server), {
-				server: line.server,
-				...line.label && { label: line.label },
-				url: line.url,
-				expires: line.expires
-			}];
-			write();
-		},
-		email: (server, email) => {
-			if (status.offices.find((o) => o.server === server)?.email === email) return;
-			change(server, (o) => {
-				if (email) o.email = email;
-				else delete o.email;
-			});
-		},
-		sessions: (list) => {
-			if (JSON.stringify(list) === JSON.stringify(status.sessions)) return;
-			status.sessions = list;
-			write();
-		},
-		written: () => writing
-	};
-}
-/**
-* The sessions for the menu: each one reported now (its transcript's id and folder), and each process
-* of the runner's still running (registry.ts). A driven session or a take's first turn is headless,
-* closed by its session's id or its process's; a fork, which shares its lead's id, is listed on its own
-* and closed by its process's. A session the runner started with `claude --bg` (`background`, bare
-* ids) is headless with no close. A session in a terminal or the Claude app has no close.
-* `background` is the worker's memory alone: after the runner restarts, a `claude --bg` session it
-* started before is listed as one in a terminal or the Claude app, and one a person has since attached
-* to from a terminal is still listed as headless. Each goes by its driven name, else the title its latest
-* report pass worked out for the offices (`titles`, bare ids, the worker's memory too), else its folder's name.
-*/
-function sessionsSeen(reported, records, background = /* @__PURE__ */ new Set(), titles = /* @__PURE__ */ new Map()) {
-	const closeOf = (r) => r.kind === "driven" ? r.session : `pid:${r.pid}`;
-	const drivenNames = new Map(records.flatMap((r) => r.kind === "driven" && r.driven?.name ? [[bareId(r.session), r.driven.name]] : []));
-	const nameOf = (r) => r.driven?.name || drivenNames.get(bareId(r.session)) || titles.get(bareId(r.session)) || path.basename(r.folder);
-	const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [bareId(r.session), r]));
-	const listed = /* @__PURE__ */ new Set();
-	const seen = reported.map(({ session, cwd }) => {
-		const r = own.get(session);
-		if (!r) return {
-			name: titles.get(session) || path.basename(cwd),
-			headless: background.has(session),
-			folder: cwd,
-			id: session
-		};
-		listed.add(r);
-		return {
-			name: nameOf(r),
-			headless: true,
-			close: closeOf(r),
-			folder: r.folder,
-			id: session,
-			...r.pid !== null && { pid: r.pid }
-		};
-	});
-	for (const r of records) if (r.pid !== null && !listed.has(r)) seen.push({
-		name: nameOf(r),
-		headless: true,
-		close: closeOf(r),
-		...r.kind === "fork" && { fork: true },
-		folder: r.folder,
-		id: bareId(r.session),
-		pid: r.pid
-	});
-	return seen.sort((a, b) => a.name.localeCompare(b.name) || Number(b.headless) - Number(a.headless));
-}
-/**
-* Closes a fork or a take's first turn by the `pid:<pid>` sessionsSeen gave it: ends its process and
-* waits up to `waitMs` for it to go. A take's first turn is put in `closing` (bare id) first, so its
-* failure says it was closed from the menu, and taken out again if its process is still running.
-* Answers the record of the process that ended, or null.
-*/
-async function closeProcess(close, records, o) {
-	const record = records.find((r) => r.kind !== "driven" && r.pid !== null && `pid:${r.pid}` === close);
-	if (!record) return null;
-	const pid = record.pid;
-	const id = bareId(record.session);
-	if (record.kind === "desktop-read") o.closing.add(id);
-	o.kill(pid);
-	for (const until = Date.now() + o.waitMs; o.alive(pid) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
-	if (!o.alive(pid)) return record;
-	o.closing.delete(id);
-	return null;
 }
 //#endregion
 //#region src/install/quiet-file.ts
@@ -48117,6 +48001,241 @@ async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
 	return takeOutOfEach(claudeDir, still);
 }
 //#endregion
+//#region src/update/codex-check.ts
+/** No check was made, as a Codex has just started and looks itself: ask again soon. */
+const CODEX_IS_STARTING = "codex-is-starting";
+const SAID_CHARS = 1e3;
+/** The marketplace the plugin of this CODEX_HOME came from, where it is one to look in for a newer version; else null. */
+async function marketplaceOf(setUp) {
+	const marketplace = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(setUp.plugin)?.[1];
+	if (!marketplace || await isThere$1(setUp.plugin) !== true || await setUpState(setUp) !== "enabled") return null;
+	const config = await fs$1.readFile(configPath(setUp.home), "utf8").catch(() => "");
+	return tomlString(config, [
+		"marketplaces",
+		marketplace,
+		"source_type"
+	]) !== "local" && tomlFlag(config, [
+		"marketplaces",
+		marketplace,
+		"auto_update"
+	]) !== false ? marketplace : null;
+}
+async function toCheck(claudeDir) {
+	const entry = (await otherAgents(claudeDir)).codex;
+	const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
+	return (await Promise.all([...homes.values()].map(async (one) => ({
+		home: one.home,
+		marketplace: await marketplaceOf(one)
+	})))).flatMap(({ home, marketplace }) => marketplace ? [{
+		home,
+		marketplace
+	}] : []);
+}
+/** Those that never look themselves: what hands a session a message, and Codex's commands for plugins. */
+const NEVER_LOOKS = /* @__PURE__ */ new Set(["queue", "plugin"]);
+const startsHere = async () => (await codexProcesses())?.filter(({ subcommand }) => !NEVER_LOOKS.has(subcommand)).map(startedAt) ?? null;
+/** Checks, unless no Codex here has the plugin to update, one was made within `gapMs` or is running, or a Codex is looking itself. */
+async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = startsHere, env = process.env, now = Date.now }) {
+	const skipped = {
+		ran: false,
+		said: []
+	};
+	const record = codexUpdateRecordPath(claudeDir);
+	if (!await isDue({
+		record,
+		gapMs,
+		now
+	})) return skipped;
+	const all = await toCheck(claudeDir);
+	if (!all.length) return skipped;
+	if ((await codexStarts())?.some((at) => now() - at < ownCheckMs)) return CODEX_IS_STARTING;
+	return oneCheck({
+		lock: codexUpdateLockPath(claudeDir),
+		record,
+		gapMs,
+		staleMs: 10 * COMMAND_TIMEOUT_MS,
+		now
+	}, async () => {
+		const codex = await readCodexRecord(claudeDir);
+		if (!codex) return ["it isn't known here where Codex is, so its plugin can't be updated: Isoplan learns it as a Codex session opens"];
+		const said = [];
+		for (const { home, marketplace } of all) {
+			const args = [
+				"plugin",
+				"marketplace",
+				"upgrade",
+				marketplace
+			];
+			const ofCodex = codexEnv(env, home);
+			const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
+			said.push(`codex ${args.join(" ")}, for ${home}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+		}
+		return said;
+	});
+}
+//#endregion
+//#region src/update/codex-updates.ts
+const LOOK_MS$1 = 6e4;
+function keepCodexPluginUpdated({ claudeDir, config, log, check = checkCodexPlugin }) {
+	let isFirst = true;
+	let broken = "";
+	const look = async () => {
+		const { updateCheckHours, codexOwnUpdateCheckSeconds } = await config();
+		if (!updateCheckHours) return;
+		const everyMs = updateCheckHours * 36e5;
+		const checked = await check({
+			claudeDir,
+			gapMs: isFirst ? Math.min(START_GAP_MS, everyMs) : everyMs,
+			ownCheckMs: codexOwnUpdateCheckSeconds * 1e3
+		});
+		broken = "";
+		if (checked === "codex-is-starting") return;
+		isFirst = false;
+		for (const text of checked.said) log(`update check: ${text}`);
+	};
+	const next = async () => {
+		await look().catch((err) => {
+			const why = String(err?.message ?? err);
+			if (why !== broken) log(`couldn't check for a newer version of the plugin in Codex: ${why}`);
+			broken = why;
+		});
+		setTimeout(() => void next(), LOOK_MS$1).unref();
+	};
+	next();
+}
+//#endregion
+//#region src/runner/status.ts
+const statusPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "status.json");
+function createStatus({ file, offices, pid = process.pid, now = Date.now }) {
+	const status = {
+		pid,
+		offices: offices.map(({ server, label }) => ({
+			server,
+			label,
+			open: false,
+			since: now()
+		})),
+		pairs: [],
+		sessions: []
+	};
+	let writing = Promise.resolve();
+	const write = () => {
+		const text = JSON.stringify(status, null, 2) + "\n";
+		writing = writing.then(async () => {
+			await fs$1.mkdir(path.dirname(file), { recursive: true });
+			const temp = `${file}.${pid}`;
+			await fs$1.writeFile(temp, text);
+			await fs$1.rename(temp, file);
+		}).catch(() => {});
+	};
+	const change = (server, to) => {
+		const office = status.offices.find((o) => o.server === server);
+		if (!office) return;
+		to(office);
+		write();
+	};
+	write();
+	return {
+		opening: (server) => change(server, (o) => delete o.stopped),
+		opened: (server) => change(server, (o) => {
+			o.open = true;
+			o.since = now();
+			status.pairs = status.pairs.filter((p) => p.server !== server);
+		}),
+		closed: (server) => change(server, (o) => {
+			if (o.open) o.since = now();
+			o.open = false;
+		}),
+		stopped: (server, why) => change(server, (o) => o.stopped = why),
+		pair: (line) => {
+			status.pairs = [...status.pairs.filter((p) => p.server !== line.server), {
+				server: line.server,
+				...line.label && { label: line.label },
+				url: line.url,
+				expires: line.expires
+			}];
+			write();
+		},
+		email: (server, email) => {
+			if (status.offices.find((o) => o.server === server)?.email === email) return;
+			change(server, (o) => {
+				if (email) o.email = email;
+				else delete o.email;
+			});
+		},
+		sessions: (list) => {
+			if (JSON.stringify(list) === JSON.stringify(status.sessions)) return;
+			status.sessions = list;
+			write();
+		},
+		written: () => writing
+	};
+}
+/**
+* The sessions for the menu: each one reported now (its transcript's id and folder), and each process
+* of the runner's still running (registry.ts). A driven session or a take's first turn is headless,
+* closed by its session's id or its process's; a fork, which shares its lead's id, is listed on its own
+* and closed by its process's. A session the runner started with `claude --bg` (`background`, bare
+* ids) is headless with no close. A session in a terminal or the Claude app has no close.
+* `background` is the worker's memory alone: after the runner restarts, a `claude --bg` session it
+* started before is listed as one in a terminal or the Claude app, and one a person has since attached
+* to from a terminal is still listed as headless. Each goes by its driven name, else the title its latest
+* report pass worked out for the offices (`titles`, bare ids, the worker's memory too), else its folder's name.
+*/
+function sessionsSeen(reported, records, background = /* @__PURE__ */ new Set(), titles = /* @__PURE__ */ new Map()) {
+	const closeOf = (r) => r.kind === "driven" ? r.session : `pid:${r.pid}`;
+	const drivenNames = new Map(records.flatMap((r) => r.kind === "driven" && r.driven?.name ? [[bareId(r.session), r.driven.name]] : []));
+	const nameOf = (r) => r.driven?.name || drivenNames.get(bareId(r.session)) || titles.get(bareId(r.session)) || path.basename(r.folder);
+	const own = new Map(records.filter((r) => r.kind !== "fork" && (r.kind === "driven" || r.pid !== null)).map((r) => [bareId(r.session), r]));
+	const listed = /* @__PURE__ */ new Set();
+	const seen = reported.map(({ session, cwd }) => {
+		const r = own.get(session);
+		if (!r) return {
+			name: titles.get(session) || path.basename(cwd),
+			headless: background.has(session),
+			folder: cwd,
+			id: session
+		};
+		listed.add(r);
+		return {
+			name: nameOf(r),
+			headless: true,
+			close: closeOf(r),
+			folder: r.folder,
+			id: session,
+			...r.pid !== null && { pid: r.pid }
+		};
+	});
+	for (const r of records) if (r.pid !== null && !listed.has(r)) seen.push({
+		name: nameOf(r),
+		headless: true,
+		close: closeOf(r),
+		...r.kind === "fork" && { fork: true },
+		folder: r.folder,
+		id: bareId(r.session),
+		pid: r.pid
+	});
+	return seen.sort((a, b) => a.name.localeCompare(b.name) || Number(b.headless) - Number(a.headless));
+}
+/**
+* Closes a fork or a take's first turn by the `pid:<pid>` sessionsSeen gave it: ends its process and
+* waits up to `waitMs` for it to go. A take's first turn is put in `closing` (bare id) first, so its
+* failure says it was closed from the menu, and taken out again if its process is still running.
+* Answers the record of the process that ended, or null.
+*/
+async function closeProcess(close, records, o) {
+	const record = records.find((r) => r.kind !== "driven" && r.pid !== null && `pid:${r.pid}` === close);
+	if (!record) return null;
+	const pid = record.pid;
+	const id = bareId(record.session);
+	if (record.kind === "desktop-read") o.closing.add(id);
+	o.kill(pid);
+	for (const until = Date.now() + o.waitMs; o.alive(pid) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
+	if (!o.alive(pid)) return record;
+	o.closing.delete(id);
+	return null;
+}
+//#endregion
 //#region src/runner/start-outside-caller.ts
 const DETACHED_PROCESS = 8;
 const WMI_MS = 2e4;
@@ -48311,6 +48430,11 @@ async function worker() {
 		pluginDirs: pluginDirsOf(process.env)
 	};
 	watchForUninstalledPlugins(paths, log);
+	keepCodexPluginUpdated({
+		claudeDir,
+		config,
+		log
+	});
 	let first = await config();
 	let offices = officesOf(first);
 	for (const { server } of offices.filter((o) => o.plainRefused)) log(`the runner doesn't answer through ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`);

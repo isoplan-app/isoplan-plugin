@@ -476,14 +476,15 @@ function settingsIn(tables) {
 const isUnder = (name, of) => of.every((part, i) => name[i] === part);
 //#endregion
 //#region src/install/toml-flag.ts
-/** The setting at `wanted`, each part of its key by itself; null when the text doesn't say, or can't be read as TOML. */
-function tomlFlag(text, wanted) {
+function valueAt(text, wanted) {
 	try {
-		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value.isTrue ?? null;
+		return settingsIn(readToml(text)).filter(({ name }) => name.length === wanted.length && isUnder(name, wanted)).at(-1)?.key.value ?? null;
 	} catch {
 		return null;
 	}
 }
+/** The true or false setting at `wanted`, each part of its key by itself. */
+const tomlFlag = (text, wanted) => valueAt(text, wanted)?.isTrue ?? null;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -2048,6 +2049,10 @@ const agentSessionsDir = (claudeDir, source) => path.join(claudeDir, "isoplan", 
 //#region src/runner/codex-record.ts
 const codexRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex.json");
 //#endregion
+//#region src/update/codex-update-files.ts
+const codexUpdateRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.json");
+const codexUpdateLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.lock");
+//#endregion
 //#region src/install/uninstall.ts
 const WRITTEN = [
 	"runner",
@@ -2067,6 +2072,8 @@ const WRITTEN = [
 	"approved.json",
 	"update.json",
 	"update.lock",
+	"codex-update.json",
+	"codex-update.lock",
 	"link-handler.lock",
 	"login-item.lock",
 	"install.lock",
@@ -2166,7 +2173,11 @@ async function leave(paths, agent, { optOut = false, confirm, ownParts = {} }) {
 		const told = agentSessionsDir(claudeDir, agent);
 		await remove(told);
 		await fs.rmdir(path.dirname(told)).catch(() => {});
-		if (agent === "codex") await remove(codexRecordPath(claudeDir));
+		if (agent === "codex") for (const file of [
+			codexRecordPath,
+			codexUpdateRecordPath,
+			codexUpdateLockPath
+		]) await remove(file(claudeDir));
 		if (await underInstallLock(claudeDir, () => recordAgent(claudeDir, agent, null))) changes.push(`took ${nameOf(agent)} out of ${agentsSetUpPath(claudeDir)}`);
 	}
 	await remove(uninstallLogPath(claudeDir));

@@ -118,6 +118,23 @@ test("Codex's plugin goes first: its own part does, Claude Code's stays as it wa
   expect(c.settings()).toEqual(person);
 });
 
+test("each agent's record of its update checks goes with its plugin", async () => {
+  const c = await both();
+  for (const name of ["update.json", "update.lock", "codex-update.json", "codex-update.lock"]) c.write(path.join(c.isoplan, name), "{}");
+  c.codex.uninstall();
+  await c.inBackground();
+  expect(c.files()!.filter((name) => name.includes("update"))).toEqual(["update.json", "update.lock"]);
+  c.codex.install("0.31.0");
+  await c.codex.start("0.31.0");
+  c.write(path.join(c.isoplan, "codex-update.json"), "{}");
+  c.claude.uninstall();
+  await c.inBackground();
+  expect(c.files()!.filter((name) => name.includes("update"))).toEqual(["codex-update.json"]);
+  c.codex.uninstall();
+  await c.inBackground();
+  expect(c.files()).toEqual(["config.json"]);
+});
+
 test("both gone before anything noticed: one uninstall takes out both agents' parts and everything shared", async () => {
   const c = await both();
   c.claude.uninstall();

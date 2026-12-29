@@ -38,6 +38,7 @@
   "codexFooterRows": 3,
   "codexFooterColumns": 48,
   "codexHooksCheckSeconds": 10,
+  "codexOwnUpdateCheckSeconds": 180,
   "codexToolAnswerMaxBytes": 38000,
   "codexMenuWaitSeconds": 60,
   "codexConfirmCodeSeconds": 120,

@@ -47,6 +47,8 @@
 //
 // Codex's sessions are told of by its hooks, over the same pipe, and reported beside those
 // (agent-sessions.ts, joined-reporting.ts, isoplan-app#489); the office's notes go back the same way.
+// It also keeps the plugin up to date in Codex (update/codex-updates.ts), with no office too; Claude Code's
+// is checked for with each of its sessions.
 //
 // The worker also drives its person's sessions from the floor (session.ts; its hello says `drive`),
 // for every office through one driver, and records every process it starts for that, and every
@@ -195,6 +197,7 @@ import { usageRecords } from "../profile/records.js";
 import { createProfileOfferToTheFloor } from "./profile-offer-to-the-floor.js";
 import { sessionWrittenSince } from "./session-written-since.js";
 import { untilAnOffice } from "./without-office.js";
+import { keepCodexPluginUpdated } from "../update/codex-updates.js";
 import { closeProcess, createStatus, sessionsSeen, statusPath } from "./status.js";
 import { watchForUninstalledPlugins } from "./uninstalled-plugins.js";
 
@@ -297,6 +300,8 @@ async function worker(): Promise<number> {
   const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
   // Also with no office, where it may run for a person's profile alone and no agent's hook says that its plugin has gone.
   watchForUninstalledPlugins(paths, log);
+  // Also with no office: the plugin updates itself for a person who has it for their profile alone.
+  keepCodexPluginUpdated({ claudeDir, config, log });
   let first = await config();
   // Plain ws:// to another machine would send the machine's credential unencrypted.
   let offices = officesOf(first);
