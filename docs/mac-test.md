@@ -277,7 +277,11 @@ codex plugin add isoplan@isoplan
 codex plugin list
 ```
 
-To test a branch before its release, check it out in a clone and give that folder's path to `marketplace add` instead.
+That is the last release. To test a branch before its release, use this for the first line:
+
+```sh
+codex plugin marketplace add isoplan-app/isoplan-plugin --ref BRANCH --sparse .claude-plugin --sparse packages/mod
+```
 
 **You should see** `isoplan@isoplan` listed as installed and enabled.
 
