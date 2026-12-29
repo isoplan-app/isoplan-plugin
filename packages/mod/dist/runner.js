@@ -30934,6 +30934,13 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 	let isListing = false;
 	/** The windows the system named last, and when. */
 	let named = null;
+	/** Its own window, where that is what keeps it; otherwise each that ran. */
+	const among = ({ parent }, keys) => {
+		const own = [...windows.values()].find(({ pid, key }) => pid === parent && keys.has(key));
+		return own ? /* @__PURE__ */ new Set([own.key]) : keys;
+	};
+	/** The server that kept it has ended, and it with that: its window waits for it. */
+	const isServerGone = ({ parent }) => parent !== null && ![...windows.values()].some(({ pid }) => pid === parent) && !isAlive(parent);
 	async function note() {
 		isListing = true;
 		while (waiting.size) {
@@ -30955,7 +30962,7 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 			for (const window of windows.values()) if (!keys.has(window.key)) window.endedAt ??= now();
 			for (const session of asking) {
 				const shown = sessions.get(session);
-				if (shown) shown.by = keys;
+				if (shown) shown.by = among(shown, keys);
 			}
 			asking = /* @__PURE__ */ new Set();
 			for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS$1) sessions.delete(id);
@@ -30969,13 +30976,17 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 	/** Finds the windows that have ended, and the session each showed. */
 	function look(times) {
 		for (const window of windows.values()) if (window.endedAt === null && !isAlive(window.pid)) window.endedAt = now();
-		for (const window of [...windows.values()].sort((a, b) => a.endedAt - b.endedAt)) {
-			const { key, endedAt } = window;
-			if (window.isDecided || endedAt === null || now() - endedAt < silentMs(times)) continue;
-			const may = [...sessions.values()].filter((s) => s.by?.has(key) && s.closedAt === null && s.readAt <= endedAt && s.readAt >= endedAt - times.windowEndSeconds * 1e3);
+		const isOpenEnded = (window) => window.endedAt !== null && !window.isDecided;
+		for (const window of [...windows.values()].filter(isOpenEnded).sort((a, b) => a.endedAt - b.endedAt)) {
+			const key = window.key;
+			const endedAt = window.endedAt;
+			if (now() - endedAt < silentMs(times)) continue;
+			const hasMadeWay = (s) => [...sessions.values()].some(({ since }) => since > s.readAt && since <= endedAt + silentMs(times));
+			const may = [...sessions.values()].filter((s) => (!s.by || s.by.has(key)) && !isServerGone(s) && s.closedAt === null && s.readAt <= endedAt && s.readAt >= endedAt - times.windowEndSeconds * 1e3 && !hasMadeWay(s));
 			if (may.length > 1 && now() - endedAt < times.windowEndSeconds * 1e3) continue;
-			window.isDecided = true;
 			const last = may.sort((a, b) => b.readAt - a.readAt)[0];
+			if (may.filter((s) => last.readAt - s.readAt < silentMs(times)).length > [...windows.values()].filter(isOpenEnded).length) continue;
+			window.isDecided = true;
 			if (last) last.closedAt = endedAt;
 		}
 	}
@@ -30986,21 +30997,23 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 		return ends.includes(null) ? null : Math.max(...ends);
 	};
 	return {
-		read(session, at, times, { isUsed = true } = {}) {
+		read(session, at, times, { isUsed = true, parent = null } = {}) {
 			const shown = sessions.get(session);
 			if (shown && at <= shown.readAt) return;
 			look(times);
 			const longMs = times.windowEndSeconds * 1e3;
-			const isBack = !shown || at - shown.readAt > longMs || allEndedAt(shown) !== null && now() - shown.askedAt > longMs;
+			const isBack = !shown || parent !== shown.parent || at - shown.readAt > longMs || allEndedAt(shown) !== null && now() - shown.askedAt > longMs;
 			if (shown) Object.assign(shown, {
 				readAt: at,
 				isUsed,
+				parent,
 				closedAt: null
 			});
 			else sessions.set(session, {
 				since: at,
 				readAt: at,
 				isUsed,
+				parent,
 				askedAt: 0,
 				by: null,
 				isSure: false,
@@ -31008,7 +31021,7 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 			});
 			const read = sessions.get(session);
 			if (!isBack && named && at > named.at && !waiting.has(session) && !asking.has(session)) Object.assign(read, {
-				by: named.keys,
+				by: among(read, named.keys),
 				isSure: true
 			});
 			if (!isBack) return;
@@ -31041,7 +31054,8 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 		},
 		undecidedFor(times) {
 			look(times);
-			const left = [...windows.values()].flatMap(({ endedAt, isDecided }) => endedAt === null || isDecided ? [] : [endedAt + silentMs(times) - now()]);
+			const longMs = times.windowEndSeconds * 1e3;
+			const left = [...windows.values()].flatMap(({ endedAt, isDecided }) => endedAt === null || isDecided || now() - endedAt >= longMs ? [] : [endedAt + silentMs(times) - now()]);
 			return left.length ? Math.max(100, ...left) : 0;
 		}
 	};
@@ -31484,10 +31498,13 @@ function createAgentSessionsHere(o) {
 				}
 			};
 		},
-		async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
+		async footer({ session, name, contextWindow, used, ready, promptAt, parent, at }) {
 			const readAt = Math.min(at, Date.now());
 			const times = await config();
-			closedWindows.read(session, readAt, times, { isUsed: used });
+			closedWindows.read(session, readAt, times, {
+				isUsed: used,
+				parent
+			});
 			leftForAnother.read(session, readAt, times);
 			await sessions.footer(session, {
 				name,
@@ -44923,7 +44940,7 @@ const isStartSession = (m) => m.type === "start-session" && typeof m.session ===
 const isReport = (m) => m.type === "report" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string") && typeof m.key === "string" && m.key.length > 0 && m.key.length <= 100 && (m.kind === void 0 || m.kind === "escalation" || m.kind === "gate") && (typeof m.task === "string" && typeof m.attempt === "string" || m.kind === "gate" && m.task === void 0 && m.attempt === void 0 && typeof m.sessions === "number") && (m.kind !== void 0 || m.outcome === "succeeded" || m.outcome === "failed") && typeof m.text === "string" && (m.files === void 0 || Array.isArray(m.files) && m.files.every((f) => typeof f === "string")) && (m.pr === void 0 || typeof m.pr === "string");
 const isBuilderTool = (m) => m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 const isAgentEvent = (m) => m.type === "agent-event" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread) && isAgentEventName(m.event) && typeof m.at === "number" && Number.isFinite(m.at) && !!m.data && typeof m.data === "object" && !Array.isArray(m.data);
-const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && (m.ready === void 0 || typeof m.ready === "boolean") && (m.promptAt === void 0 || typeof m.promptAt === "number" && Number.isFinite(m.promptAt)) && typeof m.at === "number" && Number.isFinite(m.at);
+const isAgentFooter = (m) => m.type === "agent-footer" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && (m.name === null || typeof m.name === "string") && (m.contextWindow === null || typeof m.contextWindow === "number") && typeof m.used === "boolean" && (m.ready === void 0 || typeof m.ready === "boolean") && (m.promptAt === void 0 || typeof m.promptAt === "number" && Number.isFinite(m.promptAt)) && (m.parent === void 0 || Number.isInteger(m.parent)) && typeof m.at === "number" && Number.isFinite(m.at);
 const isAgentWindow = (m) => m.type === "agent-window" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.at === "number" && Number.isFinite(m.at);
 const isAgentNotes = (m) => m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
 const isAgentSession = (m) => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);

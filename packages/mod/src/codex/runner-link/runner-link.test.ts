@@ -205,7 +205,7 @@ test("the app hears of a footer read when it says something new, and otherwise o
   closing.push(app.stop);
   const s = server(app.claudeDir);
   let now = 1000;
-  const footerRead = createFooterReads({ askApp: s.askApp, everyMs: 3000, now: () => now });
+  const footerRead = createFooterReads({ askApp: s.askApp, everyMs: 3000, parent: 4711, now: () => now });
   const read = (id: string, thread: object) => footerRead(s.threads.read(readSnapshot({ [SNAPSHOT_KEY]: { thread: { id, workspace: { cwd: "/repo" }, ...thread } } })!, now));
   const thread = lead(s.threads);
   s.link.connect(thread);
@@ -214,7 +214,7 @@ test("the app hears of a footer read when it says something new, and otherwise o
   now += 1000;
   await read("t1", { name: "1", agent: { state: "ready" } });
   // A number typed for Isoplan is no name for the work.
-  expect(app.footers).toMatchObject([{ session: "t1", name: null, ready: true, used: false }]);
+  expect(app.footers).toMatchObject([{ session: "t1", name: null, ready: true, used: false, parent: 4711 }]);
   expect(app.footers[0]).not.toHaveProperty("promptAt");
   await read("t1", { name: "Fix the login", agent: { state: "working" }, usage: { total: {}, context: { context_window_size: 200000 } } });
   expect(app.footers.at(-1)).toMatchObject({ name: "Fix the login", ready: false, used: true, contextWindow: 200000 });
@@ -224,7 +224,7 @@ test("the app hears of a footer read when it says something new, and otherwise o
   s.threads.of("t2").session = "t1";
   await read("t2", { name: "Helper", agent: { state: "ready" }, usage: { context: { context_window_size: 100 } } });
   expect(app.footers).toHaveLength(4);
-  expect(app.footers.at(-1)).toMatchObject({ session: "t1", name: null, contextWindow: null, used: true, at: now });
+  expect(app.footers.at(-1)).toMatchObject({ session: "t1", name: null, contextWindow: null, used: true, parent: 4711, at: now });
   expect(app.footers.at(-1)).not.toHaveProperty("ready");
   // A prompt Isoplan used is told at the next read, as the app hears of it in no other way.
   thread.promptAt = now;

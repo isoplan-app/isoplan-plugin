@@ -272,10 +272,10 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         },
       };
     },
-    async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
+    async footer({ session, name, contextWindow, used, ready, promptAt, parent, at }) {
       const readAt = Math.min(at, Date.now());
       const times = await config();
-      closedWindows.read(session, readAt, times, { isUsed: used });
+      closedWindows.read(session, readAt, times, { isUsed: used, parent });
       leftForAnother.read(session, readAt, times);
       await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: readAt });
       if (sessions.notes(session).waiting.length) wake(session, sessions.footerAt(session)!);

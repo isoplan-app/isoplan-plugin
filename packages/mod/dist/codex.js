@@ -22888,7 +22888,7 @@ function createEvents({ askApp, silence, connected, answerMs, retryMs, log }) {
 //#endregion
 //#region src/codex/runner-link/footer-reads.ts
 /** Answers what takes in a thread's newest footer read. It settles once the app has been told, and never fails; the footer doesn't wait for it. */
-function createFooterReads({ askApp, everyMs, now = Date.now }) {
+function createFooterReads({ askApp, everyMs, parent = process.ppid, now = Date.now }) {
 	const told = /* @__PURE__ */ new Map();
 	const telling = /* @__PURE__ */ new Set();
 	return async (thread) => {
@@ -22915,6 +22915,7 @@ function createFooterReads({ askApp, everyMs, now = Date.now }) {
 			source: "codex",
 			session: thread.session,
 			...read,
+			parent,
 			at: readAt
 		}, "agent-answer").catch(() => null);
 		if (answer && typeof answer !== "string" && !answer.answer.unregistered) told.set(thread.id, {

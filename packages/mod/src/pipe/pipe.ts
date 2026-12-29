@@ -279,6 +279,11 @@ export interface PipeAgentFooter {
    * other sign of those, as they begin no turn. Absent while none did.
    */
   promptAt?: number;
+  /**
+   * The process that keeps the session, by its number: the agent's window, or the server its windows
+   * share (runner/closed-windows.ts). Absent from an earlier version's.
+   */
+  parent?: number;
   /** When it was read, in ms. */
   at: number;
 }

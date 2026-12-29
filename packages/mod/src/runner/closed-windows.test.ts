@@ -7,6 +7,9 @@ const TIMES = { footerSilentSeconds: 1.5, windowEndSeconds: 5 };
 let time = 0;
 beforeEach(() => void (time = 1_000_000));
 
+/** The number of Codex's background server. */
+const SERVER = 1000;
+
 /** Sessions, each shown by the window of its name; `s1` may be one that another window shows. */
 function computer(...open: string[]) {
   const pids = new Map<string, number>();
@@ -23,11 +26,13 @@ function computer(...open: string[]) {
       await wait;
       return now;
     },
-    isAlive: (pid) => !!running?.some((name) => pids.get(name) === pid),
+    isAlive: (pid) => (pid === SERVER ? isServerUp : !!running?.some((name) => pids.get(name) === pid)),
     now: () => time,
   });
   const shows = new Map<string, string>();
   const unused = new Set<string>();
+  const parents = new Map<string, number>();
+  let isServerUp = true;
   const c = {
     /** `isUnused`: nothing has been asked of the session yet. */
     open(name: string, session = name, isUnused = false) {
@@ -42,6 +47,9 @@ function computer(...open: string[]) {
       if (isUnused) unused.add(session!);
       session ? shows.set(name, session) : shows.delete(name);
     },
+    /** What started the session's part of Isoplan says who that was: the window itself, or the server it shares. */
+    keeps: (name: string, by: "itself" | "the server") => void parents.set(name, by === "itself" ? pids.get(name)! : SERVER),
+    endServer: () => void (isServerUp = false),
     ask: (session: string) => void unused.delete(session),
     listed: () => listed,
     cantList: () => void (running = null),
@@ -51,7 +59,7 @@ function computer(...open: string[]) {
     /** Reads every footer on a screen each second, for as long as this. */
     async pass(seconds: number) {
       for (let i = 0; i < seconds; i++) {
-        for (const name of running ?? []) if (shows.has(name)) windows.read(shows.get(name)!, time, TIMES, { isUsed: !unused.has(shows.get(name)!) });
+        for (const name of running ?? []) if (shows.has(name)) windows.read(shows.get(name)!, time, TIMES, { isUsed: !unused.has(shows.get(name)!), parent: parents.get(name) });
         for (let turn = 0; turn < 8; turn++) await null;
         time += 1000;
         closed();
@@ -192,6 +200,18 @@ test("a session with a side chat beside it, of which nothing was asked yet, may 
   expect(c.mayBeOpen()).toEqual(["s2"]);
 });
 
+test("a session that makes way for a side chat isn't taken for that of an unknown window that closes just after", async () => {
+  const c = computer("s1");
+  c.open("other");
+  c.look("other", null);
+  await c.pass(3);
+  c.look("s1", "side", true);
+  await c.pass(2);
+  c.close("other");
+  await c.pass(10);
+  expect([c.closed(), c.mayBeOpen()]).toEqual([[], ["s1"]]);
+});
+
 test("a session whose window went on to one that is in use isn't open, nor is one whose window closed unseen", async () => {
   const c = computer("s1", "s2");
   await c.pass(3);
@@ -230,6 +250,67 @@ test("while no footer can be read, as Codex's server is away, each session whose
   c.look("s2", "s2");
   await c.pass(10);
   expect([c.mayBeOpen(), c.closed()]).toEqual([["s1", "s2", "s3"], []]);
+});
+
+test("a window that closes while no footer is read at all isn't taken for that of the one read last", async () => {
+  const c = computer("s1", "s2");
+  // The person's own Codex elsewhere, whose footer isn't Isoplan's.
+  c.open("other");
+  c.look("other", null);
+  await c.pass(3);
+  // Codex's server is away, and its person closes one of the two that wait for it.
+  c.look("s1", null);
+  c.look("s2", null);
+  await c.pass(1);
+  c.close("s1");
+  await c.pass(20);
+  expect([c.closed(), c.mayBeOpen(), c.undecidedFor()]).toEqual([[], ["s1", "s2"], 0]);
+  // A window opened now starts that server again, and is read before the one that waited is.
+  c.open("s3");
+  await c.pass(4);
+  expect(c.closed()).toEqual([]);
+  c.look("s2", "s2");
+  await c.pass(1);
+  expect(c.closed()).toEqual(["s1"]);
+
+  // Both close: there is no choice to make.
+  const both = computer("s1", "s2");
+  both.open("other");
+  both.look("other", null);
+  await both.pass(3);
+  both.close("s1");
+  both.close("s2");
+  await both.pass(7);
+  expect(both.closed()).toEqual(["s1", "s2"]);
+});
+
+test("a session whose server went away is no window's that closed; one that has its own window is closed with that alone", async () => {
+  const c = computer("s1");
+  c.keeps("s1", "the server");
+  c.open("other");
+  c.look("other", null);
+  await c.pass(3);
+  c.endServer();
+  c.look("s1", null);
+  await c.pass(2);
+  c.close("other");
+  await c.pass(10);
+  expect([c.closed(), c.mayBeOpen()]).toEqual([[], ["s1"]]);
+
+  const own = computer("s1", "s2");
+  own.keeps("s1", "itself");
+  own.keeps("s2", "itself");
+  own.open("other");
+  own.look("other", null);
+  await own.pass(3);
+  // A program that a debugger holds, or a computer that is out of breath, answers nothing.
+  own.look("s1", null);
+  own.close("other");
+  await own.pass(10);
+  expect([own.closed(), own.mayBeOpen()]).toEqual([[], ["s1", "s2"]]);
+  own.close("s1");
+  await own.pass(3);
+  expect([own.closed(), own.mayBeOpen()]).toEqual([["s1"], ["s2"]]);
 });
 
 test("one whose window may not have been among those the system named isn't said to be open", async () => {
