@@ -27902,6 +27902,11 @@ async function readCodexRecord(claudeDir) {
 //#region src/update/codex-update-files.ts
 const codexUpdateRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.json");
 const codexUpdateLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-update.lock");
+/**
+* Held in a CODEX_HOME while a check has Codex update the plugin there. A person with several folders for
+* Claude Code has an Isoplan app for each, with a record and a lock of its own, and one Codex.
+*/
+const homeLockPath = (home) => path.join(home, ".tmp", "isoplan-update.lock");
 //#endregion
 //#region src/pipe/pipe.ts
 const pipeInfoPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "pipe.json");
@@ -48015,6 +48020,7 @@ async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
 const CODEX_IS_STARTING = "codex-is-starting";
 const SAID_CHARS = 1e3;
 const SETTLE_MS = 1e3;
+const STALE_MS = 10 * COMMAND_TIMEOUT_MS;
 const GIVE_UP = {
 	GIT_HTTP_LOW_SPEED_LIMIT: "1",
 	GIT_HTTP_LOW_SPEED_TIME: "20"
@@ -48090,7 +48096,7 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 		lock: codexUpdateLockPath(claudeDir),
 		record,
 		gapMs,
-		staleMs: 10 * COMMAND_TIMEOUT_MS,
+		staleMs: STALE_MS,
 		now
 	}, async () => {
 		const codex = await readCodexRecord(claudeDir);
@@ -48099,22 +48105,33 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 		for (const one of all) {
 			const { home, id, marketplace } = one;
 			const ofCodex = envFor(home, env);
+			const say = (args, what) => said.push(`codex ${args.join(" ")}, for ${home}${what}`);
 			const run = async (args, why = "") => {
 				const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
-				said.push(`codex ${args.join(" ")}, for ${home}${why}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+				say(args, `${why}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
 			};
-			const wasNamed = await isNamed(one);
-			await run([
+			const upgrade = [
 				"plugin",
 				"marketplace",
 				"upgrade",
 				marketplace
-			]);
-			if (await wasRemoved(one, wasNamed)) await run([
-				"plugin",
-				"remove",
-				id
-			], ", as it was removed while that ran");
+			];
+			const lock = homeLockPath(home);
+			if (!await takeLock(lock, process.pid, alive, false, now(), { freshMs: STALE_MS })) {
+				say(upgrade, ": not run, as another Isoplan app on this computer is at it");
+				continue;
+			}
+			try {
+				const wasNamed = await isNamed(one);
+				await run(upgrade);
+				if (await wasRemoved(one, wasNamed)) await run([
+					"plugin",
+					"remove",
+					id
+				], ", as it was removed while that ran");
+			} finally {
+				await releaseLock(lock, process.pid).catch(() => {});
+			}
 		}
 		return said;
 	});

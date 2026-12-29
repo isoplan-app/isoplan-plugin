@@ -9,7 +9,7 @@ import { tempRoot } from "../data-layer/fixture.js";
 import { writeCodexRecord } from "../runner/codex-record.js";
 import { takeLock } from "../wake/lock.js";
 import { checkCodexPlugin, CODEX_IS_STARTING } from "./codex-check.js";
-import { codexUpdateLockPath, codexUpdateRecordPath } from "./codex-update-files.js";
+import { codexUpdateLockPath, codexUpdateRecordPath, homeLockPath } from "./codex-update-files.js";
 import type { Checked } from "./one-check.js";
 
 const GIT = 'source_type = "git"\nsource = "https://github.com/isoplan-app/isoplan-plugin.git"';
@@ -146,6 +146,18 @@ test("in a CODEX_HOME that is in a project, the git that Codex runs goes by none
   const [line] = await c.said();
   expect(line).toMatch(/^codex plugin marketplace upgrade isoplan, for .*: /);
   expect(line).not.toMatch(/somebody|failed/);
+});
+
+test("where another Isoplan app on this computer is at the same CODEX_HOME, only the others are looked after", async () => {
+  const c = await computer();
+  const { home } = await c.home("home");
+  const { home: second } = await c.home("second");
+  // Another app has a folder of its own, and so a lock of its own for its checks.
+  await takeLock(homeLockPath(home), process.ppid);
+  expect(await c.said()).toEqual([`codex plugin marketplace upgrade isoplan, for ${home}: not run, as another Isoplan app on this computer is at it`, expect.stringMatching(/up to date\.$/)]);
+  expect(c.ran().map((ran) => ran.home)).toEqual([second]);
+  expect(fs.existsSync(homeLockPath(home))).toBe(true);
+  expect(fs.existsSync(homeLockPath(second))).toBe(false);
 });
 
 test("a Codex that isn't known here, or isn't there any more, is said once in each interval", async () => {

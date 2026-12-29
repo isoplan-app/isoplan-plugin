@@ -12,7 +12,8 @@
 // - One added from a folder isn't upgraded, and the command fails, so it isn't run there (source).
 // - Two at once: the later one to finish finds the marketplace changed and fails (source). Where that is
 //   Codex's own, it says so in the person's window. So none is made while a Codex that has just started may
-//   be at it.
+//   be at it. Of two of ours, by two Isoplan apps, both fail as a rule and the old version stays, so the
+//   second leaves it to the first.
 // - It goes by the plugins that config.toml names as it starts, so one that the person removes while it
 //   fetches gets its folder back. Nothing loads that, but Isoplan tells by the folder that Codex has the
 //   plugin, and would leave its hooks in, each of which then fails in the person's window. So it is taken
@@ -32,7 +33,8 @@ import { isThere } from "../install/folder-gone.js";
 import { isInToml, tomlFlag, tomlString } from "../install/toml-flag.js";
 import { codexEnv } from "../runner/codex-answerer.js";
 import { readCodexRecord } from "../runner/codex-record.js";
-import { codexUpdateLockPath, codexUpdateRecordPath } from "./codex-update-files.js";
+import { alive, releaseLock, takeLock } from "../wake/lock.js";
+import { codexUpdateLockPath, codexUpdateRecordPath, homeLockPath } from "./codex-update-files.js";
 import { isDue, oneCheck, type Checked } from "./one-check.js";
 import { failureOf, linesOf } from "./said.js";
 import { COMMAND_TIMEOUT_MS, commandEnv, gitChoices, runHidden } from "./update.js";
@@ -43,6 +45,8 @@ export const CODEX_IS_STARTING = "codex-is-starting";
 // The most of what Codex printed that goes to the log.
 const SAID_CHARS = 1000;
 const SETTLE_MS = 1000;
+// A lock held for longer than this was left by a check that never ended.
+const STALE_MS = 10 * COMMAND_TIMEOUT_MS;
 
 // Codex gives each git command 30 s and then ends git alone, not the program that git reaches the network
 // with: one whose server had stopped answering held Codex up until our own five minutes were over, and ran
@@ -121,22 +125,33 @@ export async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStar
   const all = await toCheck(claudeDir);
   if (!all.length) return skipped;
   if ((await codexStarts())?.some((at) => now() - at < ownCheckMs)) return CODEX_IS_STARTING;
-  return oneCheck({ lock: codexUpdateLockPath(claudeDir), record, gapMs, staleMs: 10 * COMMAND_TIMEOUT_MS, now }, async () => {
+  return oneCheck({ lock: codexUpdateLockPath(claudeDir), record, gapMs, staleMs: STALE_MS, now }, async () => {
     const codex = await readCodexRecord(claudeDir);
     if (!codex) return ["it isn't known here where Codex is, so its plugin can't be updated: Isoplan learns it as a Codex session opens"];
     const said: string[] = [];
     for (const one of all) {
       const { home, id, marketplace } = one;
       const ofCodex = envFor(home, env);
+      const say = (args: string[], what: string) => said.push(`codex ${args.join(" ")}, for ${home}${what}`);
       // In Codex's own folder, so no project's settings are in effect.
       const run = async (args: string[], why = "") => {
         const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
         // All of it in one line: why it failed isn't in the last.
-        said.push(`codex ${args.join(" ")}, for ${home}${why}: ${[failureOf(r), linesOf(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+        say(args, `${why}: ${[failureOf(r), linesOf(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
       };
-      const wasNamed = await isNamed(one);
-      await run(["plugin", "marketplace", "upgrade", marketplace]);
-      if (await wasRemoved(one, wasNamed)) await run(["plugin", "remove", id], ", as it was removed while that ran");
+      const upgrade = ["plugin", "marketplace", "upgrade", marketplace];
+      const lock = homeLockPath(home);
+      if (!(await takeLock(lock, process.pid, alive, false, now(), { freshMs: STALE_MS }))) {
+        say(upgrade, ": not run, as another Isoplan app on this computer is at it");
+        continue;
+      }
+      try {
+        const wasNamed = await isNamed(one);
+        await run(upgrade);
+        if (await wasRemoved(one, wasNamed)) await run(["plugin", "remove", id], ", as it was removed while that ran");
+      } finally {
+        await releaseLock(lock, process.pid).catch(() => {});
+      }
     }
     return said;
   });

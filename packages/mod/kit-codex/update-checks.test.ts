@@ -12,6 +12,7 @@ import { footerIn } from "../src/codex/install/footer-text.js";
 import { hooksPath } from "../src/codex/install/own-parts.js";
 import { codexUpdateRecordPath } from "../src/update/codex-update-files.js";
 import { addAnotherPlugin } from "./another-plugin.js";
+import { isoplanApp } from "./isoplan-app.js";
 import { codexKit, sleep, type CodexKit } from "./kit.js";
 import type { Computer } from "./made-up-computer.js";
 import { appsVersion, hasUpdated, NEW, publish, UPDATE, used, versionsHere, WARNING } from "./new-version.js";
@@ -24,12 +25,12 @@ import { tellWhereCodexIs } from "./where-codex-is.js";
  * A check is due whenever the app looks, which is once a minute. `ownSeconds` is how long a Codex that has
  * started is left to look itself: any on this real computer, another test's too, so it is next to nothing here.
  */
-function checkOften({ computer }: CodexKit, ownSeconds = 0.001): void {
+function checkOften({ computer }: Pick<CodexKit, "computer">, ownSeconds = 0.001): void {
   const file = path.join(computer.claudeDir, "isoplan", "config.json");
   fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, "utf8")) as object), updateCheckHours: 0.005, codexOwnUpdateCheckSeconds: ownSeconds }));
 }
 const NEXT_LOOK = { timeout: 90_000 };
-const checks = (kit: CodexKit) => kit.app.log().split("\n").filter((line) => line.includes("update check: codex"));
+const checks = (kit: Pick<CodexKit, "app">) => kit.app.log().split("\n").filter((line) => line.includes("update check: codex"));
 
 /** Every file under `home`, with what is in it. */
 function filesOf(home: string): Map<string, string> {
@@ -106,6 +107,27 @@ test("with no Codex open: it changes what Codex's own command changes and no mor
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
   expect(codex.text(true)).not.toMatch(/Hooks need review/);
   expect(codex.text()).not.toMatch(UPDATE);
+});
+
+test("two Isoplan apps, each with a folder of its own, and one Codex: one of them looks at a time, and the plugin is up to date after that", { timeout: 300_000 }, async () => {
+  // Each git takes long enough for the other app to be at it as well.
+  const kit = await codexKit({ fromGit: { answersInMs: 3000 }, app: false });
+  const { computer } = kit;
+  const claudeDir = path.join(computer.root, "claude-2");
+  fs.cpSync(computer.claudeDir, claudeDir, { recursive: true });
+  const second = { ...computer, claudeDir, env: { ...computer.env, CLAUDE_CONFIG_DIR: claudeDir } };
+  const other = { computer: second, app: isoplanApp(second, path.join(computer.root, "market", "packages", "mod")) };
+  onTestFinished(() => other.app.stop());
+  for (const one of [kit, other]) {
+    await hasBeenOpened(one.computer);
+    checkOften(one);
+  }
+  publish(kit);
+  await Promise.all([kit.app.start(), other.app.start()]);
+  const both = () => [kit, other].map((one) => checks(one)[0]);
+  await expect.poll(both, NEXT_LOOK).toEqual([expect.any(String), expect.any(String)]);
+  expect(both()).toEqual(expect.arrayContaining([expect.stringMatching(/Upgraded marketplace `isoplan`/), expect.stringMatching(/not run, as another Isoplan app on this computer is at it/)]));
+  expect(versionsHere(kit)).toEqual([NEW]);
 });
 
 test("a server that takes the connection and never answers: the check ends well before its five minutes, and none of its programs run on", { timeout: 300_000 }, async () => {
