@@ -74,6 +74,8 @@ test("a session that is open and quiet still counts, though another window close
   const other = await kit.open();
   await other.type("hello from the other");
   await other.until(/Done\./);
+  // One that closes sooner than anyone closes one isn't known to have been open (runner/closed-windows.ts).
+  await sleep(4000);
   await expect.poll(() => fs.readdirSync(live).length, { timeout: 40_000 }).toBe(2);
   expect(await other.quit()).toBe(true);
   await expect.poll(() => fs.readdirSync(live).length, { timeout: 10_000 }).toBe(1);

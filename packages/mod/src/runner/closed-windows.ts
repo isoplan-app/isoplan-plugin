@@ -11,7 +11,9 @@
 // Each only where the session was shown by one of them, and only once a footer that is still on a screen
 // would have been read again. A session whose footer is read after all, or again, isn't closed.
 //
-// A person with a footer of their own has none of this: nothing says which session a window shows.
+// A person with a footer of their own has none of this: nothing says which session a window shows. Nor has a
+// window that closes within about three seconds of opening: it takes that long until its footer has been read
+// and the system has said which windows there are.
 
 import type { Config } from "../data-layer/config.js";
 import { alive } from "../wake/lock.js";
