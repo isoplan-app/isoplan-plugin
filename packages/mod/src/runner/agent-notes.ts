@@ -193,7 +193,9 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
         const prompt = event.data.prompt.trim();
         const { queued } = sessions.notes(session);
         const isQueued = queued.includes(prompt);
-        if (isQueued) await keep(session, (n) => n, queued.filter((l) => l !== prompt));
+        const stillQueued = queued.filter((l) => l !== prompt);
+        // The agent was started for all that waited then, and may be given only some of it now: it is started again for the rest.
+        if (isQueued) await keep(session, (n) => (n.asked === "queued" && !stillQueued.length ? { ...n, asked: null } : n), stillQueued);
         const note = await give(session, waitingFor(session, session), maxBytes.prompt);
         return note.context || !isQueued ? note : { context: await nothingLeft() };
       }

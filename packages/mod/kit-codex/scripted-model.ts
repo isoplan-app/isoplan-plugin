@@ -77,6 +77,7 @@ export async function startModel(scripts: Record<string, Step[]> = {}): Promise<
 
   const server = http.createServer(async (request, response) => {
     let sent = "";
+    request.setEncoding("utf8");
     for await (const piece of request) sent += String(piece);
     if (!request.url?.includes("/responses")) return void response.writeHead(200, { "content-type": "application/json" }).end('{"models":[],"data":[]}');
     const body = JSON.parse(sent || "{}") as ModelRequest;

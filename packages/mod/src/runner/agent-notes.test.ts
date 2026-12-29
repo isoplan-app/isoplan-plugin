@@ -438,6 +438,25 @@ test("a prompt has room for more than a tool result, and an agent that ends its 
   expect(await said(lead.prompt("Go on"))).toEqual({ context: long });
 });
 
+test("an agent started for more than goes with a prompt is started again for what is left, once each", async () => {
+  const { notes, said, shows, queued, lead } = await editing();
+  await said(lead.stop());
+  const [one, two] = ["a", "b"].map((letter) => letter.repeat(2500)) as [string, string];
+  await notes.add("s1", "s1", { ...REPLY, text: one, key: "reply:q1" });
+  await notes.add("s1", "s1", { ...REPLY, text: two, key: "reply:q2" });
+  await shows();
+  expect(await said(lead.prompt(REPLY.line))).toEqual({ context: one });
+  await shows();
+  expect(queued).toHaveLength(1);
+  expect(await said(lead.stop())).toEqual(NOTHING);
+  await shows();
+  expect(queued).toHaveLength(2);
+  expect(await said(lead.prompt(REPLY.line))).toEqual({ context: two });
+  expect(await said(lead.stop())).toEqual(NOTHING);
+  await shows();
+  expect(queued).toHaveLength(2);
+});
+
 test("words that may not be kept on the computer are in no file of Isoplan's while they wait: an app that starts again is given them again", async () => {
   const { store, notes, said, lead } = await editing();
   await notes.add("s1", "s1", heard("Only between us."));

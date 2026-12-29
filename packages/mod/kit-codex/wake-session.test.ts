@@ -3,10 +3,11 @@
 // line for later, or run it with nobody there, so the note waits.
 
 import { expect, test } from "vitest";
-import { codexKit, editStep, KEYS, sleep, type CodexKit, type KitOptions } from "./kit.js";
+import { codexKit, editStep, KEYS, shellStep, sleep, type CodexKit, type KitOptions } from "./kit.js";
 import type { Step } from "./scripted-model.js";
 import type { Screen } from "./screen.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
+import { leave } from "./work-menus.js";
 
 const EDIT = editStep("*** Update File: cart.ts\n@@\n-export const total = 1;\n+export const total = 2;");
 const NOTE = "Possible conflict: cart.ts was also edited 1m ago by Kim";
@@ -97,6 +98,25 @@ test.each([
   await sleep(LOOKED_MS);
   expect(kit.model.requests).toHaveLength(before + 1);
   expect(kit.model.wasTold(LINE)).toBe(false);
+});
+
+test.each([
+  ["as Codex opens one by default", true],
+  ["in a window of its own", false],
+])("a menu of Isoplan's opened while the agent works ends its turn, and once it is closed a note starts the agent as it would any other: a session %s", async (_, background) => {
+  // The menu is opened by the prompt between them, which Codex takes with the first one's result.
+  const { kit, codex } = await afterEdit({ background, approvals: "on-request" }, [EDIT, { ...shellStep("echo one"), after: () => sleep(4000) }, { say: "Never." }]);
+  await codex.type("$isoplan:menu");
+  await codex.until(/Acme · member[^]*Close/, { ms: 30_000 });
+  await leave(codex);
+  await codex.until(/Your agent stopped for this/, { ms: 30_000 });
+  await expect.poll(() => status(kit), { timeout: 30_000 }).toBe("idle");
+  const before = kit.model.requests.length;
+  conflict(kit);
+  await woken(kit, codex);
+  await sleep(LOOKED_MS);
+  expect(kit.model.requests).toHaveLength(before + 1);
+  expect(kit.app.keeps(NOTE)).toBe(false);
 });
 
 test.each([
