@@ -90,8 +90,8 @@ export function officePieces(thread: Thread, { alone }: { alone: boolean }): Pie
     .filter((line) => !(line.state === "source-not-taken" && isSaid.has(line.server)) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
     .flatMap((line) => officeText(line, undefined) ?? [])
     .map((text) => theirs(text, Infinity));
-  // What to try is said on this computer once, so whole; but never beside anything the person has to see to, an office out of reach included.
-  const introduces = alone && shown.isFirst && shown.app === "up" && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+  // What to try is said on this computer once, so whole; but never beside anything the person has to see to, an office out of reach or a newer version included, for which it would leave no room.
+  const introduces = alone && shown.isFirst && shown.app === "up" && !shown.hasNewerPlugin && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
   return texts.map((text, i) => (introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text }));
 }
 

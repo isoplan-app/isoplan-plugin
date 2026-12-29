@@ -16692,7 +16692,7 @@ function officePieces(thread, { alone }) {
 	if (!offices.length) return alone ? [{ text: "ready" }] : [];
 	const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
 	const texts = offices.filter((line) => !(line.state === "source-not-taken" && isSaid.has(line.server)) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => theirs(text, Infinity));
-	const introduces = alone && shown.isFirst && shown.app === "up" && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+	const introduces = alone && shown.isFirst && shown.app === "up" && !shown.hasNewerPlugin && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
 	return texts.map((text, i) => introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text });
 }
 const updatedPiece = () => ({ text: updatedText(CODEX_WORDS) });

@@ -44,6 +44,8 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
     // What to try next waits until the office can be reached.
     [{ isFirst: true, offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
+    // An update is to be seen to, and there isn't room for both.
+    [{ isFirst: true, hasNewerPlugin: true }, "Acme ✓  close Codex and open it again to update"],
   ];
   for (const [shown, said] of says) expect(isoplansWords(session(shown)), JSON.stringify(shown)).toBe(`Isoplan  ${said}`);
 });
