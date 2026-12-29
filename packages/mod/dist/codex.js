@@ -18506,6 +18506,22 @@ async function inCodex(parts, { codex, found, findCodex = recordRunningCodex }) 
 	if (isNew || !wasConnected) found({ hooks: "not-approved" });
 }
 //#endregion
+//#region src/codex/install/newer-plugin.ts
+const LOOK_MS$1 = 1e4;
+/** Answers what looks, though no more often than every `LOOK_MS`. It never fails. */
+function createNewerPlugin({ plugin: { root, version }, found, now = Date.now }) {
+	let isOver = path.basename(root) !== version;
+	let lookedAt = -Infinity;
+	return async () => {
+		if (isOver || now() - lookedAt < LOOK_MS$1) return;
+		lookedAt = now();
+		const beside = await fs$1.readdir(path.dirname(root)).catch(() => []);
+		if (isOver || !beside.some((name) => /^\d+\.\d+\.\d+/.test(name) && compareVersions(version, name) < 0)) return;
+		isOver = true;
+		found();
+	};
+}
+//#endregion
 //#region src/codex/mcp/cut-answer.ts
 /** `text` in at most `maxBytes` of UTF-8, at a whole character, with a last line that says what is missing. */
 function cutAnswer(text, maxBytes) {
@@ -24235,10 +24251,19 @@ const silence = createAppSilence({
 	},
 	log
 });
+let hasNewerPlugin = false;
 const threads = createThreads(() => ({
 	...installed,
-	isAppSilent: silence.isSilent()
+	isAppSilent: silence.isSilent(),
+	...hasNewerPlugin && { hasNewerPlugin }
 }));
+const lookForNewer = createNewerPlugin({
+	plugin,
+	found() {
+		hasNewerPlugin = true;
+		for (const { shown } of threads.all()) shown.hasNewerPlugin = true;
+	}
+});
 const found = (part) => {
 	Object.assign(installed, part);
 	for (const { shown } of threads.all()) shown.codexTooOld = installed.codexTooOld ?? null;
@@ -24326,11 +24351,13 @@ const hooks = createHooksApproval({
 const hookSeen = (thread) => {
 	hooks.came(thread);
 	link.connect(thread);
+	lookForNewer();
 };
 const footerSeen = (thread) => {
 	link.connect(thread);
 	footerRead(thread);
 	hooks.look(thread);
+	lookForNewer();
 };
 const draw = drawFooter({
 	size: {

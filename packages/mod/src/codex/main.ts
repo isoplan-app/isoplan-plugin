@@ -28,6 +28,7 @@ import { createListHooks } from "./footer/list-hooks.js";
 import { agentEventTool } from "./hook-tool/agent-event-tool.js";
 import { connectCommand } from "./install/connect-command.js";
 import { installFromCodex, type Installed } from "./install/install.js";
+import { createNewerPlugin } from "./install/newer-plugin.js";
 import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
@@ -84,7 +85,15 @@ const silence = createAppSilence({
   },
   log,
 });
-const threads = createThreads(() => ({ ...installed, isAppSilent: silence.isSilent() }));
+let hasNewerPlugin = false as boolean;
+const threads = createThreads(() => ({ ...installed, isAppSilent: silence.isSilent(), ...(hasNewerPlugin && { hasNewerPlugin }) }));
+const lookForNewer = createNewerPlugin({
+  plugin,
+  found() {
+    hasNewerPlugin = true;
+    for (const { shown } of threads.all()) shown.hasNewerPlugin = true;
+  },
+});
 const found = (part: Partial<Installed>) => {
   Object.assign(installed, part);
   for (const { shown } of threads.all()) shown.codexTooOld = installed.codexTooOld ?? null;
@@ -143,11 +152,13 @@ const hooks = createHooksApproval({
 const hookSeen = (thread: Thread) => {
   hooks.came(thread);
   link.connect(thread);
+  void lookForNewer();
 };
 const footerSeen = (thread: Thread) => {
   link.connect(thread);
   void footerRead(thread);
   void hooks.look(thread);
+  void lookForNewer();
 };
 const draw = drawFooter({ size: { rows: settings.codexFooterRows, columns: settings.codexFooterColumns }, folderInGit: createFolderInGit(createGit({ ...io, run: null })) });
 const promptSteps = [

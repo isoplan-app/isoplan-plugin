@@ -22,3 +22,30 @@ export function stagePlugin({ root, env }: Computer): { marketplace: string; plu
   fs.writeFileSync(file, JSON.stringify(servers, null, 2));
   return { marketplace, plugin };
 }
+
+/**
+ * How long GitHub takes to answer git, at the least, as measured with the real marketplace. Codex puts the
+ * plugin's folder in place anew once it has fetched the marketplace, and on Windows it can't while Isoplan's
+ * server is starting in it: from here that was half of all first starts with an answer at once, and none of
+ * them with one like GitHub's.
+ */
+const GITHUB_MS = 2500;
+
+/** Makes the marketplace a git repo, which Codex takes for the plugin's own on GitHub; its name there. */
+export function asGitRepo({ git }: Computer, marketplace: string, answersInMs = GITHUB_MS): string {
+  const inIt = (...args: string[]) => git("-C", marketplace, ...args);
+  inIt("init", "-q", "-b", "main");
+  commitPlugin({ git }, marketplace);
+  const answer = path.join(marketplace, "..", "github.sh");
+  fs.writeFileSync(answer, `sleep ${answersInMs / 1000}\nexec git-upload-pack '${marketplace.replaceAll("\\", "/")}'\n`);
+  // Codex puts ".git" after the address, which is a second word that the script leaves alone.
+  git("config", "--global", "protocol.ext.allow", "always");
+  git("config", "--global", `url.ext::sh ${answer.replaceAll("\\", "/").replaceAll(" ", "% ")} .insteadOf`, "https://github.com/isoplan-app/isoplan-plugin");
+  return "isoplan-app/isoplan-plugin";
+}
+
+/** What is in the marketplace's folder is what its repo has from now on. */
+export function commitPlugin({ git }: Pick<Computer, "git">, marketplace: string): void {
+  git("-C", marketplace, "add", "-A", "-f");
+  git("-C", marketplace, "commit", "-q", "--allow-empty", "-m", "Isoplan");
+}
