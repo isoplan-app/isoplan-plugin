@@ -115,11 +115,11 @@ export interface Host {
   };
 }
 
-/** The band above the prompt's input (`AbovePrompt`), a tool call's row (`ToolUse`), the result under it (`ToolResult`) or a prompt's row (`UserMessage`), as much of each as this module reads. */
+/** The band above the prompt's input (`AbovePrompt`), a tool call's row (`ToolUse`) or the result under it (`ToolResult`), as much of each as this module reads. */
 export interface RenderInput {
   surface: string;
   component: string;
-  props: { hasSurvey?: boolean; isWorking?: boolean; maxRows?: number; tool?: string; input?: unknown; isErrored?: boolean; isExpanded?: boolean; text?: string; origin?: PromptOrigin };
+  props: { hasSurvey?: boolean; isWorking?: boolean; maxRows?: number; tool?: string; input?: unknown; isErrored?: boolean; isExpanded?: boolean; };
   /** What the surface measured; `isFullscreen` false on the terminal's main screen, where a click never reaches a Button. */
   viewport?: { isFullscreen?: boolean };
 }
@@ -245,5 +245,5 @@ export interface On {
   (event: "ui.key", hook: Hook<UiKeyInput, Record<string, never>>): Registration<UiKeyInput, Record<string, never>>;
   /** A hook on `{ command }` alone hears that command. */
   (event: "command.run", matcher: { command: string }, hook: Hook<CommandRunInput, CommandRunResult>): Registration<CommandRunInput, CommandRunResult>;
-  (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" | "ToolResult" | "UserMessage" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
+  (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" | "ToolResult" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }

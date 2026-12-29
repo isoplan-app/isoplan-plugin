@@ -63,7 +63,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
     if (has === null) ack();
     if (has !== false || theirs || shownBefore || !conflict.path || !conflict.proposed) return;
     const { path, proposed } = conflict;
-    return telling.note(about, { agent: conflict.agent, text: await here.notes.agreedButChanged({ file: conflict.file, with: conflict.with, blocks: await beside(path, proposed.what, "the agreed lines") }) });
+    return telling.note(about, { agent: conflict.agent, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.agreedButChanged({ file: conflict.file, with: conflict.with, blocks: await beside(path, proposed.what, "the agreed lines") }) });
   }
 
   if (shownBefore) return;
@@ -101,7 +101,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
       here.log(`conflict ${id}: the office didn't take an agree: ${answer.code}`);
     }
     if (inAnswer) return;
-    await telling.note(about, { agent: conflict.agent, revision, text: await here.notes.proposed({ file: conflict.file, with: conflict.with, blocks: await beside(path, what, nameForAgents(conflict.with)), why: what.why, noMoreRounds: conflict.noMoreRounds }) });
+    await telling.note(about, { agent: conflict.agent, revision, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.proposed({ file: conflict.file, with: conflict.with, blocks: await beside(path, what, nameForAgents(conflict.with)), why: what.why, noMoreRounds: conflict.noMoreRounds }) });
   }
 
   async function beside(path: string, what: ConflictProposal, theirName: string): Promise<string[]> {

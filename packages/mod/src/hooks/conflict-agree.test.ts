@@ -8,9 +8,10 @@ import type { ConflictNoteLine, ConflictNoticeLine } from "../conflicts/lines.js
 import type { ConflictRequest } from "../conflicts/request.js";
 import type { Host, On, ToolCallResult } from "./host.js";
 
+const STARTS = "Isoplan: Sam's agent changed the same lines of src/cart.ts. See to the conflict as Isoplan's note says.";
 const LEAD = "claude-code:s1:lead";
 const about = { v: 1, server: "wss://office.example/data-layer", id: "cf-1" } as const;
-const found: ConflictNoteLine = { type: "conflict-note", ...about, agent: LEAD, text: "Isoplan: git can't merge the two. Call agree_on_conflict." };
+const found: ConflictNoteLine = { type: "conflict-note", ...about, agent: LEAD, text: "Isoplan: git can't merge the two. Call agree_on_conflict.", starts: STARTS };
 const proposed: ConflictNoteLine = { ...found, text: "Isoplan: Sam's agent proposes these. Call agree_on_conflict.", revision: 2 };
 const today: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam" } };
 const notice: ConflictNoticeLine = { type: "conflict-notice", ...about, revision: 3, how: "resolved", with: "Sam", title: "Cart total", severity: "medium", summary: "The discount comes off before the rounding." };
@@ -41,13 +42,18 @@ function host() {
   const tools: { name: string; isDeferred?: boolean }[] = [];
   const requests: ConflictRequest[] = [];
   const wakes: string[] = [];
-  const state = { id: "s1", answer: { exitCode: 0, stdout: "Proposed to Sam's agent.\n" } };
+  const appended: string[] = [];
+  const state = { id: "s1", answer: { exitCode: 0, stdout: "Proposed to Sam's agent.\n" }, wake: 0, append: async (): Promise<object> => ({}) };
   const queue: (string | null)[] = [];
   let ready = () => {};
   const push = (line: object | null) => (queue.push(line && JSON.stringify(line)), ready());
   const $ = {
     plugin: { root: "C:\\plugins\\isoplan" },
-    session: { id: async () => state.id, cwd: async () => "C:/w/shop", messages: async () => [] },
+    session: { id: async () => state.id, cwd: async () => "C:/w/shop", messages: async () => [], append: async ({ message }: { message: { content: { text: string }[] } }) => {
+      const r = await state.append();
+      appended.push(message.content[0]!.text);
+      return r;
+    } },
     prompt: { submit: async () => ({}) },
     turn: { abort: async () => Promise.reject(new Error("$.turn.abort: no turn is running")) },
     env: { get: async () => undefined },
@@ -69,7 +75,7 @@ function host() {
           requests.push(request);
           return { stderr: "", ...(request.do === "shown" ? { exitCode: 0, stdout: "" } : state.answer) };
         }
-        if (argv.includes("--wake")) wakes.push(init!.stdin!);
+        if (argv.includes("--wake")) return wakes.push(init!.stdin!), { exitCode: state.wake, stdout: "", stderr: "" };
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     },
@@ -80,7 +86,7 @@ function host() {
     ui: { status: () => {}, log: (text: string, o?: { to?: string }) => void (o?.to !== "debug" && said.push(text)), invalidate: () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Button", "Link"].map((type) => [type, (props: object) => ({ type, props })])) },
     clock: { now: async () => 0, sleep: async () => {}, after: () => ({ cancel: () => {} }) },
   } as unknown as Host;
-  return { $, said, tools, requests, wakes, state, push };
+  return { $, said, tools, requests, wakes, appended, state, push };
 }
 
 const settle = async () => {
@@ -140,7 +146,8 @@ test("an agent that has ended its turn is woken by it", async () => {
   await turn.starts();
   await turn.ends();
   await lines(open(), proposed);
-  expect(h.wakes).toEqual([`${proposed.text}\n\n${LOAD}`]);
+  expect(h.appended).toEqual([`${proposed.text}\n\n${LOAD}`]);
+  expect(h.wakes).toEqual([STARTS]);
   expect(h.requests).toEqual([{ do: "shown", server: about.server, id: "cf-1", revision: 2 }]);
 });
 
@@ -247,25 +254,35 @@ test("while the two are agreeing, conflict_resolved says which tool to use; afte
   expect(await call("conflict_resolved", report)).toEqual({ result: expect.stringMatching(/^Noted/) });
 });
 
-test("a note that started a turn isn't drawn as its prompt, unless it is opened; any other prompt is", async () => {
-  const refused = { ...found, id: "cf-2", text: "Isoplan: what you said wasn't taken." };
+test("the note that wakes an agent is for it alone: the turn starts with a line its person can read", async () => {
   await turn.starts();
   await turn.ends();
   await lines(open(), found);
+  expect(h.appended).toEqual([`${found.text}\n\n${LOAD}`]);
+  expect(h.wakes).toEqual([STARTS]);
+  expect(h.requests).toEqual([{ do: "shown", server: about.server, id: "cf-1" }]);
+});
+
+test("a Claude Code that can't put it in the conversation starts the turn with the note itself", async () => {
+  h.state.append = async () => Promise.reject(new Error("$.session.append is not a function"));
+  await turn.starts();
   await turn.ends();
-  await lines(refused);
-  expect(h.wakes).toHaveLength(2);
-  const row = (text: string, props: object = {}) => raise<unknown>("ui.render", { component: "UserMessage", surface: "terminal", props: { text, origin: { kind: "plugin", name: "isoplan" }, isExpanded: false, ...props } }, () => "the engine's row");
-  for (const text of h.wakes) {
-    expect(await row(text)).not.toBe("the engine's row");
-    expect(JSON.stringify(await row(text))).not.toContain("Isoplan:");
-    expect(await row(text, { isExpanded: true })).toBe("the engine's row");
-    expect(await row(text, { origin: { kind: "composer" } })).toBe("the engine's row");
-  }
-  expect(await row("Isoplan: Sam's agent answered your question.")).toBe("the engine's row");
-  // In a session that was opened again, too.
-  await lines({ type: "runner", state: "down" });
-  expect(await row(`Isoplan: another note.\n\n${LOAD}`)).not.toBe("the engine's row");
+  await lines(open(), found);
+  expect(h.wakes).toEqual([`${found.text}\n\n${LOAD}`]);
+});
+
+test("a turn that can't start yet doesn't put the note in the conversation again", async () => {
+  await turn.starts();
+  await turn.ends();
+  h.state.wake = 1;
+  await lines(open(), found);
+  expect(h.requests).toEqual([]);
+  h.state.wake = 0;
+  await turn.starts();
+  await turn.ends();
+  expect(h.appended).toHaveLength(1);
+  expect(h.wakes).toEqual([STARTS, STARTS]);
+  expect(h.requests).toEqual([{ do: "shown", server: about.server, id: "cf-1" }]);
 });
 
 test.each(["ToolUse", "ToolResult"])("the call's own %s shows nothing of what was written for an agent", async (component) => {

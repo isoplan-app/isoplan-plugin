@@ -18,7 +18,7 @@ export interface Telling {
   /** Who shows it from now on, who is told all that waits; null: nobody does. */
   to(tell: Tell | null): void;
   /** A note for the agent, in place of one that waits. Done once it was said. */
-  note(about: About, note: Pick<ConflictNoteLine, "agent" | "text" | "revision" | "quiet">): Promise<void>;
+  note(about: About, note: Pick<ConflictNoteLine, "agent" | "text" | "starts" | "revision" | "quiet">): Promise<void>;
   /** The office's own note, held while the two are compared. */
   held(about: About, note: ConflictMessage): void;
   /** The office's own note, as it was before the two could be compared: whoever shows it doesn't say so. */

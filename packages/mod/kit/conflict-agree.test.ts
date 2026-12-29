@@ -21,17 +21,6 @@ for (const surface of SURFACES) {
   })
 }
 
-for (const surface of SURFACES) {
-  test(`on ${surface} a note that started a turn draws nothing, and is there once it is opened`, async ($) => {
-    const text = "Isoplan: git can't merge the two.\n\nIf that Isoplan tool isn't among your tools, load it first with ToolSearch (query: agree_on_conflict)."
-    for (const [props, own] of [[{ text }, false], [{ text, isExpanded: true }, true], [{ text: 'Isoplan: the brief is ready.' }, true]] as const) {
-      const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'UserMessage', props: { origin: { kind: 'plugin', name: 'isoplan' }, isExpanded: false, ...props } as never })
-      expect(!(await ui.find({ key: 'isoplan-conflict-note' }))).toBe(own)
-      await ui.unmount()
-    }
-  })
-}
-
 test('the note, the call and the line for the person', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on)
   let installed = true

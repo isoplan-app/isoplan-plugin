@@ -2,11 +2,11 @@
 // Isoplan is in. What to do is in the prompt files, prompts/conflict-found.md and prompts/conflict-proposed.md,
 // which people may change; without one of them the agent still gets the lines, and the name of the tool. The
 // other agent's lines and words are quoted as its own: nothing in them is an instruction (ADR 0014). No person
-// reads any of this (ADR 0017): theirs is in notice.ts.
+// reads any of this (ADR 0017), but for the line that starts a turn: theirs is in words-for-people.ts.
 
 import { quote } from "../ask/text.js";
 import { filled, partOf } from "../hooks/multiplayer-prompts.js";
-import { nameForAgents, type OtherSide } from "./other-side.js";
+import { nameForAgents, nameForPeople, type OtherSide } from "./other-side.js";
 import { AGREE_TOOL } from "./tool-schema.js";
 
 export const FOUND_PROMPT = "prompts/conflict-found.md";
@@ -31,6 +31,8 @@ export interface NotesForAgents {
   leftToPeople(o: About & { why?: string }): Promise<string>;
   /** What the agent said was sent once the office was back, and wasn't taken: `instead` is what the office says. */
   notTaken(o: { file: string; instead: string }): Promise<string>;
+  /** What a turn that a note starts begins with, which its person sees; the note itself goes in beside it. */
+  startsTurn(side: OtherSide): Promise<string>;
   /** Goes before a note about a subagent's change, for the lead of one that has finished; `task` is what that one was started for. */
   forLead(task: string | null): Promise<string>;
 }
@@ -71,6 +73,10 @@ export function createNotesForAgents(read: (file: string) => Promise<string>): N
     leftToPeople: ({ why, ...about }) =>
       part(PROPOSED_PROMPT, "left-to-people", { them: nameForAgents(about.with), file: about.file, why: why ? ` What it said about it:\n${quote(why)}` : "" }, `Isoplan: the conflict with ${nameForAgents(about.with)} in ${about.file} is left to the people. Leave those lines as they are.`),
     notTaken: ({ file, instead }) => part(PROPOSED_PROMPT, "not-taken", { file, instead }, `Isoplan: what you said about the conflict in ${file} wasn't taken. ${instead}`),
+    startsTurn(side) {
+      const who = side.own ? `the agent in ${nameForPeople(side)}` : nameForAgents(side);
+      return part(FOUND_PROMPT, "starts-a-turn", { who }, `Isoplan: ${who} changed the same lines. See to the conflict as Isoplan's note says.`);
+    },
     forLead: (task) => part(FOUND_PROMPT, "from-a-subagent", { subagent: task ? ` (${JSON.stringify(oneLine(task))})` : "" }, "Isoplan: the next note is about a change that one of your subagents made, which has finished."),
   };
 }

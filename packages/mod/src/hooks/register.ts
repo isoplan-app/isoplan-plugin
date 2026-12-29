@@ -220,7 +220,7 @@ import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, isConflictTool, readConflictPrompt } from "./conflict-register.js";
-import { agreeRow, agreeToolCall, conflictLine, conflictNoteShown, conflictPromptRow, conflictsAppGone, conflictsForgotten, officesNoteCame, type ConflictAbout, type ConflictNotes } from "./conflict-agree.js";
+import { agreeRow, agreeToolCall, conflictLine, conflictNoteShown, conflictsAppGone, conflictsForgotten, officesNoteCame, startsTurnWith, type ConflictAbout, type ConflictNotes } from "./conflict-agree.js";
 import { isConflictsLine } from "../conflicts/lines.js";
 import { CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { createHandoverMenu, type HandoverMenuItem } from "../band/handover-menu.js";
@@ -646,7 +646,6 @@ export function register(on: On): void {
   // conflict_resolved's row, drawn as the conflict notice (conflict-register.ts); any other row, and one that fails, is the engine's.
   on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, (own) => agreeRow($, own, next), theme)).catch(($, e, next) => next(e));
   on("ui.render", { component: "ToolResult" }, agreeRow).catch(($, e, next) => next(e));
-  on("ui.render", { component: "UserMessage" }, conflictPromptRow).catch(($, e, next) => next(e));
 }
 
 // Runs the question's call, so the terminal shows it, and answers it with the floor's answers if
@@ -2121,7 +2120,7 @@ async function wake($: Host): Promise<void> {
     if ((!first && !note) || mainTurn !== "ended") return;
     if (note && (!first || note.at < first[1].at)) {
       notes.get(forLead)!.splice(at, 1);
-      if (await wakeWith($, note.text)) {
+      if (await wakeWith($, await startsTurnWith($, note))) {
         mainTurn = "running";
         noteShown($, note);
       } else if (lead === forLead) notes.set(forLead, [note, ...(notes.get(forLead) ?? [])]);

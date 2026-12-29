@@ -12,8 +12,10 @@
 //   one registered with the note wouldn't be there. A note that names it says how to load it.
 // - Its row in the transcript is empty, and so is its result's: the one was written for the other agent, the
 //   other for this one, and the person reads how the conflict ended in a line of its own, which Claude Code
-//   begins with the plugin's name. A note that starts a turn isn't drawn as that turn's prompt either. Rows
-//   they open (ctrl+o) are Claude Code's own, with all of it.
+//   begins with the plugin's name. Rows they open (ctrl+o) are Claude Code's own.
+// - Claude Code shows what starts a turn, and lets no plugin draw it another way (seen in 2.1.358). So a note
+//   that starts one goes into the conversation first, for the model alone, and the turn begins with a line
+//   that its person can read too.
 
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
@@ -46,7 +48,6 @@ let files: string[] = []; // the files it is for now
 const held = new Map<string, ConflictMessage>(); // the offices' own notes, by conflict, while two changes are compared
 const given = new Map<string, Pick<ConflictNoteLine, "revision" | "text">>(); // the last note the agent was given of each conflict
 const read = new Map<string, number>(); // the last line the person was shown of each
-const mayStart = new Set<string>(); // the notes that may have started a turn, as the agent has them
 
 function addAgreeTool($: Host): void {
   if (adding) return;
@@ -75,7 +76,6 @@ export function conflictLine($: Host, line: ConflictsLine, notes: ConflictNotes)
   // The runner says a line again until it knows it was shown.
   if (last && (line.revision === undefined ? last.text === line.text : last.revision === line.revision)) return shown($, line);
   const text = line.text.includes(AGREE_TOOL) ? `${line.text}\n\n${LOAD_IT}` : line.text;
-  if (!line.quiet) mayStart.add(text);
   notes.add({ agent: line.agent, text, ...(line.quiet && { noWake: true }), conflict: { id: line.id, line } });
 }
 
@@ -90,6 +90,19 @@ export function conflictNoteShown($: Host, { id, line }: ConflictAbout): void {
   if (!line) return;
   given.set(id, { text: line.text, revision: line.revision });
   shown($, line);
+}
+
+/** What the turn that a note starts begins with, once the note itself is in the conversation; the note, where it can't be put there. From then on the line is all that is left of the note to give. */
+export async function startsTurnWith($: Host, note: { text: string; conflict?: ConflictAbout }): Promise<string> {
+  const starts = note.conflict?.line?.starts;
+  if (!starts || note.text === starts) return note.text;
+  try {
+    const r = await $.session.append!({ message: { type: "user", content: [{ type: "text", text: note.text }] } }); // throws when the host has none
+    if (typeof r.deny !== "string") note.text = starts;
+  } catch {
+    // The note is what starts the turn.
+  }
+  return note.text;
 }
 
 /** The person reads how a conflict stands. A line already read isn't shown twice. */
@@ -133,13 +146,6 @@ export function agreeToolCall($: Host, e: ToolCallInput, isConflictResolved: (to
 
 // The row of an earlier session's call too, before this one registered the tool.
 const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${AGREE_TOOL}$`);
-
-/** The row of a turn's prompt: nothing for one of these notes, unless it is opened. One that an earlier process gave tells by how it says to load the tool. */
-export async function conflictPromptRow($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): Promise<RenderNode> {
-  const { text, origin, isExpanded } = e.props;
-  if (!text || isExpanded || origin?.kind !== "plugin" || origin.name !== "isoplan" || !(mayStart.has(text) || text.includes(LOAD_IT))) return next(e);
-  return $.ui.resolve(e).Box({ key: "isoplan-conflict-note", children: [] });
-}
 
 /** agree_on_conflict's row in the transcript, or its result's: nothing, unless it is opened. Any other is `next`'s. */
 export async function agreeRow($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): Promise<RenderNode> {

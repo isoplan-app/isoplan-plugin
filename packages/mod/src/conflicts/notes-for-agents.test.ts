@@ -19,6 +19,14 @@ test("a conflict is shown as git marks it, with whose the other lines are, what 
   wholeOf(text);
 });
 
+test("a turn that a note starts begins with a line for its person too: who it is about, and nothing written for an agent", async () => {
+  expect(await notes.startsTurn(sam)).toBe("Isoplan: Sam's agent changed the same lines. See to the conflict as Isoplan's note says.");
+  expect(await notes.startsTurn({ person: "Kim", own: true, title: "Fix the total" })).toBe('Isoplan: the agent in your session "Fix the total" changed the same lines. See to the conflict as Isoplan\'s note says.');
+  // Without the prompt file, too.
+  const without = createNotesForAgents(() => Promise.reject(new Error("no file")));
+  expect(await without.startsTurn(sam)).toMatch(/^Isoplan: Sam's agent changed the same lines\./);
+});
+
 test("with the other session closed, or no more rounds, it says so in its own words", async () => {
   const closed = await notes.found({ file: "a.ts", with: { ...sam, closed: true }, blocks: [block] });
   expect(closed).toMatch(/The other session is closed, so no agent there can answer\./);

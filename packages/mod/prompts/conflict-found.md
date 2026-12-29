@@ -1,4 +1,4 @@
-What an agent is told once Isoplan has compared its change to a file with another agent's. Only the part under one heading is sent, so each part must make sense alone; this first part is never sent. Keep the headings as they are. In every part, {{them}} becomes the other agent, such as "Sam's agent", {{file}} the file, and {{conflict}} the lines where the two clash.
+What an agent is told once Isoplan has compared its change to a file with another agent's. Only the part under one heading is sent, so each part must make sense alone; this first part is never sent. Keep the headings as they are. In every part, {{them}} becomes the other agent, such as "Sam's agent", {{file}} the file, and {{conflict}} the lines where the two clash. The part starts-a-turn is the only one that the agent's person sees too: Claude Code shows what begins a turn. In it, {{who}} is the other agent as that person knows it.
 
 ## conflict
 
@@ -60,3 +60,7 @@ Isoplan: git can merge your change to {{file}} and theirs as the two files are n
 ## from-a-subagent
 
 Isoplan: the next note is about a change that one of your subagents made, which has finished{{subagent}}. See to it yourself.
+
+## starts-a-turn
+
+Isoplan: {{who}} changed the same lines. See to the conflict as Isoplan's note says.

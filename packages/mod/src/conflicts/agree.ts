@@ -132,9 +132,9 @@ async function answeredLate(here: ConflictsHere, mine: SessionConflicts, office:
   const { id, server, agent, file } = conflict;
   if (answer.code === "unknown-conflict") {
     lost(mine, office, conflict);
-    return mine.telling.note({ server, id }, { agent, text: await here.notes.notTaken({ file, instead: answer.instead! }) });
+    return mine.telling.note({ server, id }, { agent, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.notTaken({ file, instead: answer.instead! }) });
   }
-  if (!answer.ok && answer.code !== "already-proposed" && answer.conflict?.state !== "for-people") await mine.telling.note({ server, id }, { agent, text: await here.notes.notTaken({ file, instead: answer.instead! }) });
+  if (!answer.ok && answer.code !== "already-proposed" && answer.conflict?.state !== "for-people") await mine.telling.note({ server, id }, { agent, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.notTaken({ file, instead: answer.instead! }) });
   if (answer.conflict) await toldOf(here, mine, office, answer.conflict);
 }
 

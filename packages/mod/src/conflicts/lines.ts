@@ -24,6 +24,8 @@ export interface ConflictNoteLine extends Line {
   text: string;
   /** What the office is told was shown; absent when it waits for nothing. */
   revision?: number;
+  /** What a turn that the note starts begins with, where people see that: a line they can read, and the note goes in beside it. Absent when it starts none. */
+  starts?: string;
   /** There is nothing to do now: it waits for the agent's next tool result or its person's next prompt, and starts no turn. */
   quiet?: true;
 }
