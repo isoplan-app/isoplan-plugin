@@ -123,7 +123,8 @@ export function invitationOffice(): InvitationOffice {
           return { type: "multiplayer-answer", key, ok: true, point: points.get(id) };
         },
         "multiplayer-end"({ key }) {
-          fact = { ...fact!, state: "ended", listening: false, ended: "Sam ended it." };
+          // Both sessions are told, the one that ended it too.
+          it.tell({ state: "ended", listening: false, ended: "Sam ended it.", news: true });
           return { type: "multiplayer-answer", key, ok: true, multiplayer: fact };
         },
       },

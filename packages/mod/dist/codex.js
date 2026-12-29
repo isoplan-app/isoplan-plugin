@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import fs, { createWriteStream, realpath, statSync } from "node:fs";
 import fs$1 from "node:fs/promises";
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -545,7 +545,7 @@ const BIGINT_FORMAT_RANGES = {
 	int64: [/* @__PURE__*/ BigInt("-9223372036854775808"), /* @__PURE__*/ BigInt("9223372036854775807")],
 	uint64: [/* @__PURE__*/ BigInt(0), /* @__PURE__*/ BigInt("18446744073709551615")]
 };
-function pick$1(schema, mask) {
+function pick$2(schema, mask) {
 	const currDef = schema._zod.def;
 	const checks = currDef.checks;
 	if (checks && checks.length > 0) throw new Error(".pick() cannot be used on object schemas containing refinements");
@@ -5686,7 +5686,7 @@ const ZodObject = /*@__PURE__*/ $constructor("ZodObject", (inst, def) => {
 		return merge(this, other);
 	},
 	pick(mask) {
-		return pick$1(this, mask);
+		return pick$2(this, mask);
 	},
 	omit(mask) {
 		return omit(this, mask);
@@ -12532,7 +12532,7 @@ async function hasWakeHooks({ claudeDir, settings }) {
 //#endregion
 //#region src/install/toml-text.ts
 const BLANK = /(?:\s|#[^\n]*)*/y;
-const NAME$1 = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
+const NAME$2 = /[ \t]*(?:[\w-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')[ \t]*/y;
 const LONG_STRING = /"""(?:[^\\]|\\[^])*?"{3,5}(?!")|'''[^]*?'{3,5}(?!')/y;
 const STRING = /"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/y;
 const DATE_AND_TIME = /\d{4}-\d\d-\d\d \d\d:[\d:.Z+-]+/y;
@@ -12567,7 +12567,7 @@ function readToml(text) {
 	const name = () => {
 		const parts = [];
 		do
-			parts.push(unquote(need(NAME$1).trim()));
+			parts.push(unquote(need(NAME$2).trim()));
 		while (eat(/\./y));
 		return parts;
 	};
@@ -13153,6 +13153,7 @@ const CLAUDE_CODE_WORDS = {
 	peopleCommand: "/isoplan:people",
 	reposCommand: "/isoplan:repos",
 	menuCommand: "/isoplan:menu",
+	multiplayerCommand: "/isoplan:multiplayer",
 	takeCommand: (code) => `/isoplan:take ${code}`,
 	menuPlace: "in the Isoplan band above the prompt",
 	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
@@ -13182,6 +13183,7 @@ const CODEX_WORDS = {
 	peopleCommand: "$isoplan:people",
 	reposCommand: "$isoplan:repos",
 	menuCommand: "$isoplan:menu",
+	multiplayerCommand: "$isoplan:multiplayer",
 	takeCommand: (code) => `$isoplan:take ${code}`,
 	menuPlace: "in Isoplan's footer under the prompt",
 	settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
@@ -13747,7 +13749,12 @@ const RUNNER_FILES = [
 	"prompts/employee-builder-from-suggestion.md",
 	"prompts/employee-builder-system.md",
 	"prompts/multiplayer-colleague.md",
+	"prompts/multiplayer-colleague-codex.md",
+	"prompts/joined-after-esc.md",
 	"prompts/multiplayer-watch.md",
+	"prompts/multiplayer-points.md",
+	"prompts/multiplayer-brief-in-codex.md",
+	"prompts/multiplayer-lines-in-codex.md",
 	"prompts/conflict-check-tool.md",
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
@@ -14163,6 +14170,1040 @@ async function loadPatterns(modFile, ownerFile, log) {
 function scan(text, patterns) {
 	if (!patterns) return UNREADABLE;
 	return patterns.find((p) => p.regex.test(text))?.name ?? null;
+}
+//#endregion
+//#region src/data-layer/shell-writes.ts
+/** The deepest a shell inside a shell is read, and a substitution inside a substitution, and the longest command read at all. */
+const MAX_DEPTH$1 = 3;
+const MAX_WITHIN = 8;
+const MAX_LENGTH = 32768;
+/**
+* { writes, reads, dirs }: the absolute paths `command` writes and reads, and the folders its
+* programs run in, in order, each once. Relative paths resolve against `cwd`, or against where a
+* `cd` in the command moved to; with no cwd they are skipped.
+*/
+function shellFiles(command, cwd, { powershell = false, cmd = false, home = null, isDir = () => false, depth = 0, within = 0, environment = null, windows, everyRedirect = false, onCommand, onUnread } = {}) {
+	const shell = cmd ? "cmd" : powershell ? "powershell" : "bash";
+	const win = windows ?? (Boolean(cwd) && isWindowsPath(cwd));
+	let dir = cwd ? normalize(cwd) : null;
+	let pushed = [];
+	const found = {
+		writes: /* @__PURE__ */ new Set(),
+		reads: /* @__PURE__ */ new Set(),
+		dirs: /* @__PURE__ */ new Set()
+	};
+	if (command.length > MAX_LENGTH) return {
+		writes: [],
+		reads: [],
+		dirs: []
+	};
+	const at = (w) => place(w, dir, win, home);
+	const keep = (set, p) => {
+		if (p) set.add(p);
+	};
+	const ctx = { isDir: (w) => !!at(w) && isDir(at(w)) };
+	const readAs = (text, as) => {
+		const got = shellFiles(text, dir, {
+			home,
+			isDir,
+			depth,
+			within,
+			environment,
+			windows: win,
+			everyRedirect,
+			onCommand,
+			onUnread,
+			...as
+		});
+		for (const k of [
+			"writes",
+			"reads",
+			"dirs"
+		]) for (const p of got[k]) found[k].add(p);
+	};
+	const read = (s, piped) => {
+		for (const text of s.inner) if (within < MAX_WITHIN) readAs(text, {
+			powershell,
+			cmd,
+			within: within + 1
+		});
+		else onUnread?.();
+		for (const w of s.writes) keep(found.writes, at(w));
+		let words = s.words;
+		const settings = [];
+		if (shell === "bash") for (; words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0].text); words = words.slice(1)) settings.push(words[0]);
+		const told = (program, args, outputs = []) => {
+			const [from, input] = [dir, s.given];
+			onCommand?.({
+				shell,
+				name: program ? commandName(program) : "",
+				args,
+				program,
+				outputs,
+				isFed: piped || input !== void 0 || !!s.isRead,
+				environment,
+				windows: win,
+				runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place(w, d, win, home)),
+				place: (w, d = from) => place(w, d, win, home),
+				writes: (as, given) => pick$1(shell, as, CMD_WRITERS, PS_WRITERS, WRITERS)?.([...given], ctx) ?? [],
+				runs: (as, given) => {
+					const line = shellLine(as, [...given], command, true);
+					return line === "input" ? input !== void 0 ? {
+						text: input,
+						as: shellOf(as),
+						unsafe: true
+					} : piped ? "unread" : null : line;
+				}
+			});
+		};
+		if (shell === "powershell" && words[0]?.unsafe) {
+			if (words[0].braces) return told(words[0], words.slice(1), s.writes);
+			const run = assigned(words);
+			if (run) told(run[0], run.slice(1));
+		}
+		if (!words.length || words[0].unsafe) {
+			const named = words.length && /^[^=]*[\\/][\w.@+-]+$/.test(words[0].text) ? {
+				text: words[0].text,
+				unsafe: true
+			} : null;
+			if (named || s.writes.length) told(named, words.slice(1), s.writes);
+			return;
+		}
+		const name = commandName(words[0]);
+		if (name === "git") words = [
+			words[0],
+			...settings.flatMap(gitSetting),
+			...words.slice(1)
+		];
+		const switches = shell === "cmd" ? words.slice(1).filter((w) => /^\/[a-z?](:\S*)?$/i.test(w.text)) : [];
+		const args = shell === "cmd" ? words.slice(1).filter((w) => !switches.includes(w)) : words.slice(1);
+		if (!onCommand) {
+			const line = shellLine(name, words.slice(1), command);
+			const inner = line === "input" ? s.given === void 0 ? null : {
+				text: s.given,
+				as: shellOf(name)
+			} : line;
+			if (inner && inner !== "unread") {
+				if (depth < MAX_DEPTH$1) readAs(inner.text, {
+					powershell: false,
+					cmd: false,
+					...inner.as,
+					depth: depth + 1
+				});
+				return;
+			}
+		}
+		if (CD.has(name)) {
+			const { named, positional } = shell === "powershell" ? psArgs(args) : {
+				named: {},
+				positional: shell === "bash" ? posix(args).positional : args
+			};
+			const to = named.path || named.literalpath || (shell === "cmd" && positional.length > 1 ? {
+				text: positional.map((w) => w.text).join(" "),
+				unsafe: positional.some((w) => w.unsafe)
+			} : positional[0]);
+			if (name === "pushd" || name === "push-location") pushed.push(dir);
+			const next = to && to !== true && to.text !== "-" ? at(to) : null;
+			const otherDrive = shell === "cmd" && name !== "pushd" && next && dir && /^[A-Z]:/.test(next) && next.slice(0, 2) !== dir.slice(0, 2) && !switches.some((w) => /^\/d$/i.test(w.text));
+			if (s.writes.length) told(words[0], words.slice(1), s.writes);
+			if (!otherDrive) dir = next;
+			return;
+		}
+		if (name === "popd" || name === "pop-location") {
+			dir = pushed.length ? pushed.pop() : null;
+			return;
+		}
+		told(words[0], words.slice(1), s.writes);
+		environment = activated(name, words, at) ?? (name === "deactivate" ? null : environment);
+		keep(found.dirs, runsIn(name, args, dir, (w, from) => place(w, from, win, home)));
+		const writer = pick$1(shell, name, CMD_WRITERS, PS_WRITERS, WRITERS);
+		if (writer) for (const w of writer(args, ctx)) keep(found.writes, at(w));
+		const reader = pick$1(shell, name, CMD_READERS, PS_READERS, READERS);
+		if (reader) {
+			for (const r of reader(args, ctx)) if (r.text !== "-") keep(found.reads, at(r));
+		}
+	};
+	const now = () => ({
+		dir,
+		pushed: [...pushed],
+		environment
+	});
+	const back = (to) => {
+		if (to) ({dir, pushed, environment} = to);
+	};
+	const brackets = [];
+	const blocks = [];
+	const parts = segments(tokens(command, shell, everyRedirect));
+	parts.forEach((part, k) => {
+		if (typeof part === "string") {
+			if (shell === "bash" && part === "(") brackets.push(now());
+			if (shell === "bash" && part === ")") back(brackets.pop());
+			return;
+		}
+		const [piped, pipes] = [parts[k - 1] === "|", parts[k + 1] === "|"];
+		const began = shell !== "powershell" && (piped || pipes) ? now() : void 0;
+		if (shell === "bash") {
+			for (const w of part.words) if (BLOCK_BEGINS.has(w.text)) blocks.push({
+				began: now(),
+				piped
+			});
+			else if (!BLOCK_GOES_ON.has(w.text)) break;
+		}
+		read(part, piped);
+		back(began);
+		if (shell === "bash" && BLOCK_ENDS.has(part.words[0]?.text ?? "")) {
+			const block = blocks.pop();
+			if (block && (block.piped || pipes)) back(block.began);
+		}
+	});
+	return {
+		writes: [...found.writes],
+		reads: [...found.reads],
+		dirs: [...found.dirs]
+	};
+}
+const BLOCK_BEGINS = /* @__PURE__ */ new Set([
+	"while",
+	"until",
+	"for",
+	"select",
+	"if",
+	"case",
+	"{"
+]);
+const BLOCK_GOES_ON = /* @__PURE__ */ new Set([
+	"then",
+	"do",
+	"else",
+	"elif",
+	"!",
+	"time"
+]);
+const BLOCK_ENDS = /* @__PURE__ */ new Set([
+	"done",
+	"fi",
+	"esac",
+	"}"
+]);
+/** Each simple command's words, those in its substitutions too, with the text they stand in. For the assignments among them. */
+function commandWords(command, shell, within = 0) {
+	return segments(tokens(command, shell, true)).flatMap((s) => typeof s === "string" ? [] : [{
+		text: command,
+		words: s.words
+	}, ...within < MAX_WITHIN ? s.inner.flatMap((text) => commandWords(text, shell, within + 1)) : []]);
+}
+const gitSetting = (w) => {
+	const given = /^GIT_(DIR|WORK_TREE)=(.*)$/s.exec(w.text);
+	return given ? [{
+		text: `--${given[1] === "DIR" ? "git-dir" : "work-tree"}=${given[2]}`,
+		unsafe: w.unsafe
+	}] : [];
+};
+const isBare$1 = (w) => w.start === void 0 || w.end - w.start === w.text.length;
+/** The command that PowerShell's `$x = git push` runs, with spaces around the `=` or without; null when the words give a variable no command, but a text or a sum, or nothing. */
+function assigned(words) {
+	const [, name, value] = /^([^=]*\$[^=]*)(?:=(.*))?$/s.exec(words[0]?.text ?? "") ?? [];
+	if (name === void 0) return null;
+	const at = value === void 0 ? 1 : 0;
+	const sign = words[at];
+	if (!sign || at && !sign.text.startsWith("=")) return null;
+	const text = at ? sign.text.slice(1) : value;
+	const run = text ? {
+		text,
+		unsafe: /[$*?]/.test(text)
+	} : words[at + 1];
+	return run && !run.unsafe && isBare$1(text ? sign : run) ? [run, ...words.slice(at + (text ? 1 : 2))] : null;
+}
+function activated(name, words, at) {
+	const script = (name === "source" || name === "." || name === "call") && words[1] ? words[1] : words[0];
+	return /^(.+)\/(?:bin|scripts)\/activate(?:\.\w+)?$/i.exec(at(script) ?? "")?.[1] ?? null;
+}
+/** A command's name: lower-cased, without its folder or extension. */
+const commandName = (w) => base(w.text).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
+function pick$1(shell, name, cmd, ps, common) {
+	const own = shell === "cmd" ? cmd : shell === "powershell" ? ps : null;
+	if (own && Object.hasOwn(own, name)) return own[name];
+	if (shell === "cmd") return void 0;
+	return Object.hasOwn(common, name) ? common[name] : void 0;
+}
+/** How each shell's own command line is read. */
+const SHELLS = {
+	cmd: { cmd: true },
+	powershell: { powershell: true },
+	pwsh: { powershell: true },
+	bash: {},
+	sh: {},
+	zsh: {}
+};
+const shellOf = (name) => SHELLS[name] ?? {};
+/** The options for reading `name`'s command line; null when it is no shell. */
+const readAsShell = (name) => Object.hasOwn(SHELLS, name) ? SHELLS[name] : null;
+const PS_VALUED = /^(ex\w*|ep|v(e\w*)?|w(i\w*)?|wo\w*|wd|i|if|inp\w*|o|of|outp\w*|config\w*|cu\w*|set\w*|ps\w*|ea|encodeda\w*)$/;
+const begins = (name, whole) => whole.startsWith(name);
+function shellLine(name, args, src, unsafe = false) {
+	if (!Object.hasOwn(SHELLS, name)) return null;
+	const as = shellOf(name);
+	const rest = (from) => {
+		const words = args.slice(from);
+		if (!words.length) return null;
+		if (words.length === 1) return words[0].unsafe && !unsafe ? null : {
+			text: words[0].text,
+			as,
+			unsafe: words[0].unsafe
+		};
+		const [first, last] = [words[0], words[words.length - 1]];
+		if (first.start === void 0 || last.end === void 0) return null;
+		return {
+			text: src.slice(first.start, last.end),
+			as
+		};
+	};
+	let i = 0;
+	let line = false;
+	if (name === "cmd") {
+		for (; args[i]?.text.startsWith("/"); i++) {
+			const t = args[i].text;
+			if (t === "/?") return null;
+			if (!/^\/\/?[ck]$/i.test(t)) continue;
+			const given = rest(i + 1);
+			if (given && args.length - i - 1 > 1 && /^".*"$/s.test(given.text)) given.text = given.text.slice(1, -1);
+			return given && t.startsWith("//") ? {
+				text: given.text.replace(/(?<!\S)\/(?=\/[a-z?](?!\S))/gi, ""),
+				as
+			} : given;
+		}
+		return "input";
+	}
+	if (name === "powershell" || name === "pwsh") {
+		for (; i < args.length; i++) {
+			const option = /^(?:--?|\/)([a-z]+|\?)$/i.exec(args[i].text)?.[1]?.toLowerCase();
+			if (option === void 0) break;
+			if (option === "?" || option === "h" || option === "help" || name === "pwsh" && begins(option, "version")) return null;
+			if (begins(option, "command") || option === "cwa") {
+				line = true;
+				i++;
+				break;
+			}
+			if (begins(option, "file")) return args[i + 1]?.text === "-" ? "input" : null;
+			if (begins(option, "encodedcommand") || option === "ec") return "unread";
+			if (PS_VALUED.test(option)) i++;
+		}
+		if (!args[i] || args[i].text === "-") return "input";
+		return line || name === "powershell" ? rest(i) : null;
+	}
+	let input = false;
+	for (; i < args.length && /^[-+]/.test(args[i].text); i++) {
+		const t = args[i].text;
+		if (t === "-" || t === "--") {
+			i++;
+			break;
+		}
+		if (t === "--version" || t === "--help") return null;
+		if (t.startsWith("--")) {
+			if (t === "--rcfile" || t === "--init-file") i++;
+			continue;
+		}
+		if (/^-\w*n/.test(t)) return null;
+		if (/^-\w*c/.test(t)) line = true;
+		if (/^-\w*s/.test(t)) input = true;
+		i += t.match(/[oO]/g)?.length ?? 0;
+	}
+	const w = args[i];
+	if (line) return w && (!w.unsafe || unsafe) ? {
+		text: w.text,
+		as,
+		unsafe: w.unsafe
+	} : null;
+	if (!w || input || w.text === "/dev/stdin") return "input";
+	return w.text.startsWith("<(") ? "unread" : null;
+}
+function runsIn(name, args, dir, at) {
+	const flag = (names) => {
+		let hit = null;
+		for (let i = 0; i < args.length; i++) {
+			const t = args[i].text;
+			if (t === "--") break;
+			const eq = /^(--?[A-Za-z-]+)=(.*)$/.exec(t);
+			if (eq && names.includes(eq[1])) hit = {
+				text: eq[2],
+				unsafe: args[i].unsafe
+			};
+			else if (names.includes(t) && args[i + 1]) hit = args[++i];
+		}
+		return hit;
+	};
+	if (name === "git") return gitDir(args, dir, at);
+	const to = name === "npm" ? flag(["--prefix", "-C"]) : name === "pnpm" ? flag(["-C", "--dir"]) : name === "yarn" ? flag(["--cwd"]) : name === "make" || name === "gmake" ? flag(["-C", "--directory"]) : null;
+	return to ? at(to, dir) : dir;
+}
+function gitDir(args, dir, at) {
+	let here = dir;
+	let tree = null;
+	let gitDirAt = null;
+	for (let i = 0; i < args.length; i++) {
+		const t = args[i].text;
+		const eq = /^(--git-dir|--work-tree)=(.*)$/.exec(t);
+		const value = (w) => w ? at(w, here) : null;
+		if (t === "--") break;
+		if (t === "-C" && args[i + 1]) {
+			here = at(args[++i], here);
+			if (!here) return null;
+		} else if (eq) eq[1] === "--git-dir" ? gitDirAt = value({
+			text: eq[2],
+			unsafe: args[i].unsafe
+		}) : tree = value({
+			text: eq[2],
+			unsafe: args[i].unsafe
+		});
+		else if (t === "--git-dir") gitDirAt = value(args[++i]);
+		else if (t === "--work-tree") tree = value(args[++i]);
+		else if (t === "-c" || t === "--namespace") i++;
+		else if (!t.startsWith("-")) break;
+	}
+	if (tree) return tree;
+	if (gitDirAt) return /\/\.git$/i.test(gitDirAt) ? gitDirAt.slice(0, -5) || "/" : gitDirAt;
+	return here;
+}
+const CD = /* @__PURE__ */ new Set([
+	"cd",
+	"pushd",
+	"chdir",
+	"set-location",
+	"sl",
+	"push-location"
+]);
+const WRITERS = {
+	tee: (args) => posix(args).positional,
+	touch: (args) => posix(args, [
+		"-d",
+		"-t",
+		"-r"
+	]).positional,
+	sed: (args) => sedFiles(args, SED).written,
+	gsed: (args) => sedFiles(args, SED).written,
+	perl: (args) => sedFiles(args, PERL).written,
+	awk: awkFiles,
+	gawk: awkFiles,
+	yq: yqFiles,
+	sort: sortedTo,
+	sponge: (args) => posix(args).positional,
+	cp: (args, ctx) => copyTarget(args, ["-S"], ctx),
+	mv: (args, ctx) => copyTarget(args, ["-S"], ctx),
+	install: (args, ctx) => copyTarget(args, [
+		"-m",
+		"-o",
+		"-g",
+		"-S"
+	], ctx),
+	"set-content": (args) => one(psArgs(args), ["path", "literalpath"]),
+	"add-content": (args) => one(psArgs(args), ["path", "literalpath"]),
+	"out-file": (args) => one(psArgs(args), [
+		"filepath",
+		"literalpath",
+		"path"
+	]),
+	"new-item": newItem,
+	rm: (args, ctx) => {
+		const { flags, positional } = posix(args);
+		return flags.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === "--recursive") ? [] : positional.filter((w) => !ctx.isDir(w));
+	}
+};
+const copyItem = (args, ctx) => {
+	const { named, positional } = psArgs(args);
+	const dest = named.destination && named.destination !== true ? named.destination : positional.length >= 2 ? positional[positional.length - 1] : null;
+	const from = [named.path, named.literalpath].find((v) => !!v && v !== true);
+	const sources = from ? [from] : dest === named.destination ? positional : positional.slice(0, -1);
+	return dest ? into(dest, sources, ctx) : [];
+};
+const removeItem = (args, ctx) => {
+	const { named, positional } = psArgs(args);
+	if (named.recurse) return [];
+	const hit = [named.path, named.literalpath].find((v) => !!v && v !== true);
+	return (hit ? [hit] : positional).filter((w) => !ctx.isDir(w));
+};
+const PS_WRITERS = {
+	"copy-item": copyItem,
+	cpi: copyItem,
+	copy: copyItem,
+	cp: copyItem,
+	"move-item": copyItem,
+	mi: copyItem,
+	move: copyItem,
+	mv: copyItem,
+	"remove-item": removeItem,
+	ri: removeItem,
+	rm: removeItem,
+	del: removeItem,
+	erase: removeItem,
+	sort: () => []
+};
+const lastOf = (args, ctx) => args.length >= 2 ? into(args[args.length - 1], args.slice(0, -1), ctx) : [];
+const CMD_WRITERS = {
+	copy: lastOf,
+	xcopy: lastOf,
+	move: lastOf,
+	del: (args, ctx) => args.filter((w) => !ctx.isDir(w)),
+	erase: (args, ctx) => args.filter((w) => !ctx.isDir(w))
+};
+const CMD_READERS = { type: (args) => args };
+const READERS = {
+	cat: (args) => posix(args).positional,
+	head: (args) => posix(args, ["-n", "-c"]).positional,
+	tail: (args) => posix(args, [
+		"-n",
+		"-c",
+		"-s"
+	]).positional,
+	less: (args) => posix(args).positional,
+	more: (args) => posix(args).positional,
+	sed: (args) => sedFiles(args, SED).read,
+	gsed: (args) => sedFiles(args, SED).read
+};
+const getContent = (args) => one(psArgs(args), ["path", "literalpath"]);
+const PS_READERS = {
+	"get-content": getContent,
+	gc: getContent,
+	cat: getContent,
+	type: getContent
+};
+function posix(args, valued = []) {
+	const flags = [];
+	const positional = [];
+	for (let i = 0; i < args.length; i++) {
+		const t = args[i].text;
+		if (t === "--") {
+			positional.push(...args.slice(i + 1));
+			break;
+		}
+		if (t.startsWith("-") && t.length > 1) {
+			flags.push(t);
+			if (valued.includes(t)) i++;
+		} else positional.push(args[i]);
+	}
+	return {
+		flags,
+		positional
+	};
+}
+const SED = {
+	edits: /^-[nrEszu]*i/,
+	script: /^-[a-zA-Z]*[ef]$/
+};
+const PERL = {
+	edits: /^-[acnpsStTuUwWXl0-7]*i/,
+	script: /^-[a-zA-Z0-9]*[eE]$/
+};
+function sedFiles(args, tool) {
+	let inplace = false;
+	let script = false;
+	const positional = [];
+	for (let i = 0; i < args.length; i++) {
+		const t = args[i].text;
+		if (t === "--") {
+			positional.push(...args.slice(i + 1));
+			break;
+		}
+		if (t.startsWith("--")) {
+			if (t.startsWith("--in-place")) inplace = true;
+			if (/^--(expression|file)(=|$)/.test(t)) {
+				script = true;
+				if (!t.includes("=")) i++;
+			}
+		} else if (t.startsWith("-") && t.length > 1) {
+			if (tool.edits.test(t)) {
+				inplace = true;
+				if (tool === SED && t.endsWith("i") && args[i + 1] && /^(\.\w+)?$/.test(args[i + 1].text)) i++;
+			}
+			if (tool.script.test(t)) {
+				script = true;
+				i++;
+			}
+		} else positional.push(args[i]);
+	}
+	const files = positional.slice(script ? 0 : 1);
+	return inplace ? {
+		written: files,
+		read: []
+	} : {
+		written: [],
+		read: files
+	};
+}
+function awkFiles(args) {
+	if (!args.some((a, i) => /^(-i|--include=)inplace$/.test(a.text) || (a.text === "-i" || a.text === "--include") && args[i + 1]?.text === "inplace")) return [];
+	const { flags, positional } = posix(args, [
+		"-i",
+		"--include",
+		"-f",
+		"--file",
+		"-v",
+		"--assign",
+		"-F",
+		"--field-separator"
+	]);
+	return positional.slice(flags.some((f) => /^(-f|--file)/.test(f)) ? 0 : 1).filter((w) => !/^[A-Za-z_]\w*=/.test(w.text));
+}
+function yqFiles(args) {
+	const { flags, positional } = posix(args, [
+		"-o",
+		"--output-format",
+		"-p",
+		"--input-format",
+		"-I",
+		"--indent",
+		"--from-file",
+		"--expression"
+	]);
+	if (!flags.some((f) => /^-[a-zA-Z]*i/.test(f) || f === "--inplace")) return [];
+	const files = positional.slice(/^(e|eval|ea|eval-all)$/.test(positional[0]?.text ?? "") ? 1 : 0);
+	return flags.some((f) => /^--(from-file|expression)/.test(f)) ? files : files.slice(1);
+}
+function sortedTo(args) {
+	return args.flatMap((a, i) => {
+		const given = /^(?:-[bdfghiMnRruVcCmsz]*o|--output=)(.+)$/s.exec(a.text)?.[1];
+		if (given) return [{
+			...a,
+			text: given
+		}];
+		return /^(-[bdfghiMnRruVcCmsz]*o|--output)$/.test(a.text) && args[i + 1] ? [args[i + 1]] : [];
+	});
+}
+function copyTarget(args, valued, ctx) {
+	const { flags, positional } = posix(args, valued);
+	if (flags.some((f) => f === "-d" || f === "-t" || f.startsWith("--target-directory") || f === "--directory")) return [];
+	if (positional.length < 2) return [];
+	return into(positional[positional.length - 1], positional.slice(0, -1), ctx);
+}
+function into(target, sources, ctx) {
+	if (!(sources.length !== 1 || /[\\/]$/.test(target.text) || target.text === "." || target.text === ".." || ctx.isDir(target))) return [target];
+	return sources.map((s) => ({
+		text: target.text.replace(/[\\/]+$/, "") + "/" + base(s.text),
+		unsafe: target.unsafe || s.unsafe
+	}));
+}
+const PS_SWITCHES = /* @__PURE__ */ new Set([
+	"force",
+	"nonewline",
+	"passthru",
+	"append",
+	"noclobber",
+	"whatif",
+	"confirm",
+	"asbytestream",
+	"verbose",
+	"debug",
+	"raw",
+	"wait",
+	"recurse",
+	"container"
+]);
+function psArgs(args) {
+	const named = Object.create(null);
+	const positional = [];
+	for (let i = 0; i < args.length; i++) {
+		const m = /^-([A-Za-z]+)(?::([\s\S]*))?$/.exec(args[i].text);
+		if (!m) positional.push(args[i]);
+		else if (m[2] !== void 0) named[m[1].toLowerCase()] = {
+			text: m[2],
+			unsafe: args[i].unsafe
+		};
+		else if (PS_SWITCHES.has(m[1].toLowerCase())) named[m[1].toLowerCase()] = true;
+		else named[m[1].toLowerCase()] = args[++i] || true;
+	}
+	return {
+		named,
+		positional
+	};
+}
+function one({ named, positional }, keys) {
+	const hit = keys.map((k) => named[k]).find((v) => !!v && v !== true) || positional[0];
+	return hit ? [hit] : [];
+}
+function newItem(args) {
+	const parsed = psArgs(args);
+	const type = parsed.named.itemtype || parsed.named.type;
+	if (!type || type === true || type.text.toLowerCase() !== "file") return [];
+	const [path] = one(parsed, ["path"]);
+	const name = parsed.named.name;
+	if (!name || name === true) return path ? [path] : [];
+	return [path ? {
+		text: path.text + "/" + name.text,
+		unsafe: path.unsafe || name.unsafe
+	} : name];
+}
+function place(w, dir, win, home = null) {
+	if (!w || w.unsafe || !w.text || w.text.startsWith("/dev/") || /^(nul|\$null)$/i.test(w.text)) return null;
+	const tilde = /^~(?=[\\/]|$)/.test(w.text);
+	if (w.text.startsWith("~") && !(tilde && home)) return null;
+	const text = tilde ? normalize(home) + w.text.slice(1) : w.text;
+	const p = win ? text.replace(/^\/([a-zA-Z])(?=\/|$)/, (_, d) => d.toUpperCase() + ":") : text;
+	if (isAbsolute(p)) return normalize(p);
+	return dir ? join(dir, p) : null;
+}
+const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
+function segments(toks) {
+	const out = [];
+	let cur = {
+		words: [],
+		writes: [],
+		inner: []
+	};
+	let after = null;
+	const end = () => {
+		if (cur.words.length || cur.writes.length || cur.inner.length) out.push(cur);
+		cur = {
+			words: [],
+			writes: [],
+			inner: []
+		};
+		after = null;
+	};
+	for (const t of toks) if (!("op" in t)) {
+		if (t.inner) cur.inner.push(...t.inner);
+		if (after === "write") cur.writes.push(t);
+		else if (after === "here-string") cur.given = t.text;
+		else if (after === "read") cur.isRead = true;
+		else if (after !== "skip") cur.words.push(t);
+		after = null;
+	} else if (t.op === "heredoc") cur.given = t.body ?? "";
+	else if (t.op === "write" || t.op === "read" || t.op === "skip" || t.op === "here-string") after = t.op;
+	else {
+		end();
+		if (t.op !== ";" || out.at(-1) !== "|") out.push(t.op);
+	}
+	end();
+	return out;
+}
+function tokens(src, shell, everyRedirect) {
+	const ps = shell === "powershell";
+	const cmd = shell === "cmd";
+	const out = [];
+	const heredocs = [];
+	const run = new Map(substitutions(src, shell).map((r) => [r.from, r]));
+	let word = null;
+	let i = 0;
+	let begin = 0;
+	const add = (s, unsafe = false) => {
+		word = word || {
+			text: "",
+			unsafe: false,
+			start: begin
+		};
+		word.text += s;
+		if (unsafe) word.unsafe = true;
+	};
+	const addRun = ({ from, to, text }) => {
+		add(src.slice(from, to), true);
+		(word.inner ??= []).push(text);
+		return to;
+	};
+	const flush = () => {
+		if (word) out.push({
+			...word,
+			end: i
+		});
+		word = null;
+	};
+	const op = (o) => {
+		flush();
+		out.push({ op: o });
+	};
+	const escape = ps ? "`" : cmd ? "^" : "\\";
+	const opened = [];
+	const compares = /* @__PURE__ */ new Set();
+	let compared = 0;
+	while (i < src.length) {
+		if (!word) begin = i;
+		const ch = src[i];
+		if (everyRedirect && shell === "bash" && !word && i >= compared && (ch === "$" ? src.startsWith("((", i + 1) : (ch === "[" || ch === "(") && src[i + 1] === ch && beginsCommand(out.at(-1)))) {
+			const { at, end } = comparisons(src, ch === "$" ? i + 1 : i);
+			for (const one of at) compares.add(one);
+			compared = end;
+		}
+		const runs = run.get(i);
+		if (compares.has(i)) {
+			flush();
+			i++;
+		} else if (runs) i = addRun(runs);
+		else if (ch === "\n") {
+			op(";");
+			i = skipHeredocs(src, i + 1, heredocs);
+			heredocs.length = 0;
+		} else if (ch === " " || ch === "	" || ch === "\r") {
+			flush();
+			i++;
+		} else if (ch === "#" && !word && !cmd) while (i < src.length && src[i] !== "\n") i++;
+		else if (ch === escape) {
+			if (src[i + 1] !== "\n") add(src[i + 1] || "");
+			i += 2;
+		} else if (ps && ch === "@" && !word && (src[i + 1] === "'" || src[i + 1] === "\"") && /^\r?\n/.test(src.slice(i + 2))) {
+			const q = src[i + 1];
+			const end = src.indexOf("\n" + q + "@", i + 2);
+			const stop = end < 0 ? src.length : end;
+			add(src.slice(i + 2, stop), q === "\"" && src.slice(i + 2, stop).includes("$"));
+			i = end < 0 ? src.length : end + 3;
+		} else if (ch === "'" && !cmd) {
+			let j = i + 1;
+			let text = "";
+			for (;;) {
+				const k = src.indexOf("'", j);
+				if (k < 0) {
+					text += src.slice(j);
+					j = src.length;
+					break;
+				}
+				text += src.slice(j, k);
+				j = k + 1;
+				if (!(ps && src[j] === "'")) break;
+				text += "'";
+				j++;
+			}
+			add(text);
+			i = j;
+		} else if (ch === "\"") {
+			let j = i + 1;
+			while (j < src.length && src[j] !== "\"") {
+				const inside = run.get(j);
+				if (inside) {
+					j = addRun(inside);
+					continue;
+				}
+				if (src[j] === escape && !cmd && j + 1 < src.length) {
+					const n = src[j + 1];
+					if (ps || "$`\"\\\n".includes(n)) {
+						if (n !== "\n") add(n);
+						j += 2;
+						continue;
+					}
+				}
+				if (cmd ? src[j] === "%" : src[j] === "$" || !ps && src[j] === "`") add(src[j], true);
+				else add(src[j]);
+				j++;
+			}
+			add("");
+			i = j + 1;
+		} else if ((cmd ? ch === "%" : ch === "$" || !ps && ch === "`") || ch === "*" || ch === "?") {
+			add(ch, true);
+			i++;
+		} else if (ch === ";" || ch === "(" || ch === ")") {
+			op(ch);
+			i++;
+		} else if (ch === "|") {
+			op(src[i + 1] === "|" ? ";" : "|");
+			i += src[i + 1] === "|" ? 2 : 1;
+		} else if (ch === "&") {
+			if (src[i + 1] === ">") {
+				op(everyRedirect ? "write" : "skip");
+				i += src[i + 2] === ">" ? 3 : 2;
+			} else {
+				op(";");
+				i += src[i + 1] === "&" ? 2 : 1;
+			}
+		} else if (ch === ">") {
+			const w = word;
+			const fd = w && (/^\d+$/.test(w.text) || ps && w.text === "*") ? w.text : "1";
+			if (fd !== "1" || w && w.text === "1") word = null;
+			flush();
+			i++;
+			if (src[i] === ">") i++;
+			if (src[i] === "&") {
+				op(everyRedirect && shell === "bash" && !/^\s*[\d$-]/.test(src.slice(i + 1, i + 9)) ? "write" : "skip");
+				i++;
+			} else {
+				if (src[i] === "|") i++;
+				op(fd === "1" || everyRedirect ? "write" : "skip");
+			}
+		} else if (ch === "<") {
+			flush();
+			if (shell === "bash" && src[i + 1] === "<" && src[i + 2] !== "<") {
+				i += 2;
+				const strip = src[i] === "-";
+				if (strip) i++;
+				const d = readDelimiter(src, i);
+				const token = { op: "heredoc" };
+				out.push(token);
+				heredocs.push({
+					delim: d.text,
+					strip,
+					token
+				});
+				i = d.end;
+			} else {
+				op(src[i + 1] === "<" ? "here-string" : "read");
+				i += src[i + 1] === "<" ? 3 : 1;
+			}
+		} else if (ps && (ch === "{" || ch === "}")) {
+			const block = ch === "{" ? !/[$@]/.test(src[i - 1] ?? "") : opened.pop() ?? true;
+			if (ch === "{") opened.push(block);
+			add(ch);
+			if (block) (word.braces ??= []).push({
+				at: word.text.length - 1,
+				typed: i
+			});
+			i++;
+		} else {
+			add(ch);
+			i++;
+		}
+	}
+	flush();
+	return out;
+}
+const beginsCommand = (before) => !before || ("op" in before ? /^[;|()]$/.test(before.op) : [
+	"if",
+	"elif",
+	"while",
+	"until",
+	"then",
+	"do",
+	"else",
+	"!",
+	"{",
+	"time"
+].includes(before.text));
+function comparisons(src, from) {
+	const at = [];
+	const test = src[from] === "[";
+	const quote = (i) => {
+		const close = src[i];
+		for (i++; i < src.length && src[i] !== close; i++) if (src[i] === "\\" && close !== "'") i++;
+		return i;
+	};
+	const brackets = (i) => {
+		for (let deep = 0; i < src.length; i++) if (src[i] === "\\") i++;
+		else if (src[i] === "'" || src[i] === "\"") i = quote(i);
+		else if (src[i] === "(") deep++;
+		else if (src[i] === ")" && --deep === 0) break;
+		return i;
+	};
+	for (let i = from + 2; i < src.length; i++) {
+		const ch = src[i];
+		if (src.startsWith(test ? "]]" : "))", i)) return {
+			at,
+			end: i
+		};
+		if (ch === "'" || ch === "\"" || ch === "`") i = quote(i);
+		else if (ch === "$" && src[i + 1] === "(") i = brackets(i + 1);
+		else if (ch === "\\") i++;
+		else if (ch === "<" || ch === ">") at.push(i);
+		else if (!test && ch === "(") i = brackets(i);
+		else if (!test && ch === ")") return {
+			at: [],
+			end: i
+		};
+	}
+	return {
+		at: [],
+		end: src.length
+	};
+}
+/** Every substitution in a command, those in double quotes and in one another too; none in cmd, which has none. */
+function substitutions(src, shell) {
+	const found = [];
+	if (shell === "cmd" || !/[$<]\(|`/.test(src)) return found;
+	const ps = shell === "powershell";
+	const open = [];
+	let heredocs = [];
+	for (let i = 0; i < src.length;) {
+		const ch = src[i];
+		const around = open.at(-1)?.is;
+		const quoted = around === "\"";
+		if (ch === (ps ? "`" : "\\")) i += 2;
+		else if (ch === "`") {
+			let end = i + 1;
+			while (end < src.length && src[end] !== "`") end += src[end] === "\\" ? 2 : 1;
+			if (end < src.length) found.push({
+				from: i,
+				to: end + 1,
+				text: src.slice(i + 1, end).replace(/\\([\\`$])/g, "$1")
+			});
+			i = end < src.length ? end + 1 : i + 1;
+		} else if (ps && !quoted && ch === "@" && /^["']\r?\n/.test(src.slice(i + 1, i + 4))) {
+			const end = src.indexOf("\n" + src[i + 1] + "@", i + 2);
+			i = end < 0 ? src.length : end + 3;
+		} else if (ch === "\"") {
+			if (!quoted) open.push({
+				is: "\"",
+				from: i
+			});
+			else if (ps && src[i + 1] === "\"") i++;
+			else open.pop();
+			i++;
+		} else if ((ch === "$" ? ps || src[i + 2] !== "(" : ch === "<" && !ps && !quoted) && src[i + 1] === "(") {
+			open.push({
+				is: "$(",
+				from: i
+			});
+			i += 2;
+		} else if (quoted) i++;
+		else if (ch === "'") {
+			const end = src.indexOf("'", i + 1);
+			i = end < 0 ? src.length : end + 1;
+		} else if (ch === "(") {
+			open.push({
+				is: around === "((" || src[i + 1] === "(" ? "((" : "(",
+				from: i
+			});
+			i++;
+		} else if (ch === ")") {
+			const was = open.pop();
+			if (was?.is === "$(") found.push({
+				from: was.from,
+				to: i + 1,
+				text: src.slice(was.from + 2, i)
+			});
+			i++;
+		} else if (ch === "\n") {
+			i = skipHeredocs(src, i + 1, heredocs);
+			heredocs = [];
+		} else if (!ps && ch === "<" && src[i + 1] === "<") {
+			const heredoc = src[i + 2] !== "<" && around !== "((";
+			i += src[i + 2] === "<" ? 3 : 2;
+			if (!heredoc) continue;
+			const strip = src[i] === "-";
+			const d = readDelimiter(src, strip ? i + 1 : i);
+			heredocs.push({
+				delim: d.text,
+				strip
+			});
+			i = d.end;
+		} else if (ch === "#" && /[\s;|&(]/.test(src[i - 1] ?? " ")) while (i < src.length && src[i] !== "\n") i++;
+		else i++;
+	}
+	return found;
+}
+function readDelimiter(src, i) {
+	while (src[i] === " " || src[i] === "	") i++;
+	let text = "";
+	while (i < src.length && !/[\s;|&<>()]/.test(src[i])) if (src[i] === "'" || src[i] === "\"") {
+		const k = src.indexOf(src[i], i + 1);
+		const end = k < 0 ? src.length : k;
+		text += src.slice(i + 1, end);
+		i = end + 1;
+	} else {
+		if (src[i] !== "\\") text += src[i];
+		i++;
+	}
+	return {
+		text,
+		end: i
+	};
+}
+function skipHeredocs(src, i, heredocs) {
+	for (const h of heredocs) {
+		const body = [];
+		while (i < src.length) {
+			const nl = src.indexOf("\n", i);
+			const lineEnd = nl < 0 ? src.length : nl;
+			let line = src.slice(i, lineEnd).replace(/\r$/, "");
+			if (h.strip) line = line.replace(/^\t+/, "");
+			i = nl < 0 ? src.length : nl + 1;
+			if (line === h.delim) break;
+			body.push(line);
+		}
+		if (h.token) h.token.body = body.join("\n");
+	}
+	return i;
 }
 new TextEncoder();
 new TextEncoder();
@@ -15063,7 +16104,7 @@ const isList = (value) => {
 	return !!v && typeof v.version === "string" && Array.isArray(v.repos) && v.repos.every((r) => typeof r === "string");
 };
 /** Whether `a` is a later list than `b`: a newer version, by when it was first had, or the same one confirmed later. */
-const later = (a, b) => !b || (a.version !== b.version ? a.fetched > b.fetched : a.checked > b.checked);
+const later$1 = (a, b) => !b || (a.version !== b.version ? a.fetched > b.fetched : a.checked > b.checked);
 /**
 * The approved repos as approved.json has them from `server`, for a command that only reads (the
 * handoff and ask-the-room commands); null with no copy, or one past `maxAgeMs`.
@@ -15111,7 +16152,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 	};
 	async function keep(mine) {
 		const theirs = await readApproved(file, server);
-		const kept = theirs && !later(mine, theirs) ? theirs.version === mine.version ? {
+		const kept = theirs && !later$1(mine, theirs) ? theirs.version === mine.version ? {
 			...theirs,
 			checked: Math.max(theirs.checked, mine.checked)
 		} : theirs : mine;
@@ -15121,7 +16162,7 @@ function createApproved({ server, file, pairing, refreshMs, maxAgeMs, log, get =
 	}
 	async function check(ask) {
 		const shared = await readApproved(file, server);
-		if (shared && shared.checked > failedAt && later(shared, list)) take(shared);
+		if (shared && shared.checked > failedAt && later$1(shared, list)) take(shared);
 		if (!ask && now() < nextAt) return null;
 		let token;
 		try {
@@ -15651,14 +16692,14 @@ function openAppOutsideCaller(app, claudeDir, options) {
 /** What the agent is told at the end of a part, and before the next one. */
 const GOES_ON_PROMPT = "prompts/note-goes-on.md";
 const THE_REST_PROMPT = "prompts/note-the-rest.md";
-const BETWEEN = "\n\n";
+const BETWEEN$1 = "\n\n";
 const bytes = (text) => Buffer.byteLength(text);
 /** As much of `texts` as goes in `maxBytes` of UTF-8. */
 function textsThatFit(texts, maxBytes, words) {
 	let context = "";
 	for (const [i, { text, heading }] of texts.entries()) {
-		const before = heading === void 0 || i > 0 && heading === texts[i - 1].heading ? "" : heading + BETWEEN;
-		const longer = `${context}${i ? BETWEEN : ""}${before}${text}`;
+		const before = heading === void 0 || i > 0 && heading === texts[i - 1].heading ? "" : heading + BETWEEN$1;
+		const longer = `${context}${i ? BETWEEN$1 : ""}${before}${text}`;
 		if (bytes(longer) <= maxBytes) context = longer;
 		else if (i) return {
 			context,
@@ -15666,12 +16707,12 @@ function textsThatFit(texts, maxBytes, words) {
 			rest: null
 		};
 		else {
-			const after = BETWEEN + words.goesOn;
-			const [part, rest] = cut$1(text, maxBytes - bytes(before + after));
+			const after = BETWEEN$1 + words.goesOn;
+			const [part, rest] = cut$2(text, maxBytes - bytes(before + after));
 			return {
 				context: before + part + after,
 				whole: 0,
-				rest: words.rest + BETWEEN + rest
+				rest: words.rest + BETWEEN$1 + rest
 			};
 		}
 	}
@@ -15682,7 +16723,7 @@ function textsThatFit(texts, maxBytes, words) {
 	};
 }
 /** `text` in two, the first at most `maxBytes` long: between two lines or words where there are any in its second half, and never inside a character. */
-function cut$1(text, maxBytes) {
+function cut$2(text, maxBytes) {
 	const all = Buffer.from(text);
 	let end = Math.max(0, maxBytes);
 	while (end > 0 && (all[end] & 192) === 128) end--;
@@ -15704,6 +16745,9 @@ const nothingShown = () => ({
 	waiting: null,
 	rejected: [],
 	remindChoices: [],
+	invitations: /* @__PURE__ */ new Map(),
+	multiplayer: /* @__PURE__ */ new Map(),
+	colleagueOf: null,
 	isFirst: false,
 	hasNewerPlugin: false,
 	codexTooOld: null,
@@ -15775,19 +16819,20 @@ function createThreads(known = () => ({})) {
 //#endregion
 //#region src/codex/prompt/for-isoplan.ts
 /** Isoplan's commands in Codex: the plugin's skills (codex/skill-texts). */
-const COMMANDS = [
+const COMMANDS$1 = [
 	"handover",
 	"take",
 	"connect",
 	"settings",
 	"menu",
 	"people",
-	"repos"
+	"repos",
+	"multiplayer"
 ];
 /** The command a prompt starts with, when it is one of Isoplan's; null otherwise. */
 function commandIn(prompt) {
 	const [, linked, plain, rest = ""] = /^\s*(?:\[\$isoplan:([\w-]+)\]\([^)]*\)|\$isoplan:([\w-]+))(?:\s+([^]*))?$/i.exec(prompt) ?? [];
-	const name = COMMANDS.find((c) => c === (linked ?? plain)?.toLowerCase());
+	const name = COMMANDS$1.find((c) => c === (linked ?? plain)?.toLowerCase());
 	return name ? {
 		name,
 		args: rest.trim()
@@ -15852,37 +16897,37 @@ const STATES$1 = /* @__PURE__ */ new Set([
 	"thinking"
 ]);
 const object = (value) => isObject$1(value) ? value : {};
-const text$2 = (value) => typeof value === "string" && value ? value : null;
+const text$3 = (value) => typeof value === "string" && value ? value : null;
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 /** The snapshot in a read's `_meta`; null when there is none, or it names no thread. */
 function readSnapshot(meta) {
 	const sent = object(meta[SNAPSHOT_KEY]);
 	const thread = object(sent.thread);
-	const id = text$2(thread.id);
+	const id = text$3(thread.id);
 	if (!id) return null;
 	const model = object(thread.model);
 	const usage = object(thread.usage);
 	const context = object(usage.context);
 	const app = object(sent.app);
 	const items = object(sent.config).statusline_items;
-	const name = text$2(model.display_name);
+	const name = text$3(model.display_name);
 	const state = object(thread.agent).state;
 	return {
 		thread: id,
-		name: text$2(thread.name),
-		folder: text$2(object(thread.workspace).cwd),
+		name: text$3(thread.name),
+		folder: text$3(object(thread.workspace).cwd),
 		state: STATES$1.has(state) ? state : null,
 		model: name ? {
 			name,
-			reasoning: text$2(model.reasoning_level)
+			reasoning: text$3(model.reasoning_level)
 		} : null,
 		contextWindow: number(context.context_window_size),
 		contextUsedPercent: number(context.used_percentage),
 		isUsed: isObject$1(usage.total),
-		approvals: text$2(object(thread.approval).policy),
-		reviewer: text$2(object(thread.approval).reviewer),
+		approvals: text$3(object(thread.approval).policy),
+		reviewer: text$3(object(thread.approval).reviewer),
 		items: Array.isArray(items) ? items.filter((item) => typeof item === "string") : [],
-		codex: text$2(app.cli_version),
+		codex: text$3(app.cli_version),
 		elements: number(app.ui_extensions_version) ?? 1,
 		sent
 	};
@@ -16096,12 +17141,12 @@ const PARTED = {
 const ITEM_COLUMNS = 400;
 const NEVER_PARTED_COLUMNS = 24;
 const model = ({ thread }) => object(thread.model);
-const reasoning = (known) => text$2(model(known).reasoning_level) ?? "default";
-const tier = (known) => text$2(model(known).service_tier_display_name);
+const reasoning = (known) => text$3(model(known).reasoning_level) ?? "default";
+const tier = (known) => text$3(model(known).service_tier_display_name);
 const context = ({ thread }) => object(object(thread.usage).context);
 const cost = ({ thread }) => object(object(thread.usage).cost);
 const total = ({ thread }) => object(object(thread.usage).total);
-const said$4 = (value, say) => {
+const said$5 = (value, say) => {
 	const n = number(value);
 	return n === null ? null : say(n);
 };
@@ -16114,25 +17159,25 @@ const STATES = {
 	thinking: "Thinking"
 };
 const ITEMS = {
-	model: ["status-model", (k) => text$2(model(k).display_name)],
-	"model-with-reasoning": ["status-model", (k) => text$2(model(k).display_name) && [
-		text$2(model(k).display_name),
-		text$2(model(k).reasoning_level) ?? "default",
+	model: ["status-model", (k) => text$3(model(k).display_name)],
+	"model-with-reasoning": ["status-model", (k) => text$3(model(k).display_name) && [
+		text$3(model(k).display_name),
+		text$3(model(k).reasoning_level) ?? "default",
 		tier(k)?.toLowerCase()
 	].filter(Boolean).join(" ")],
 	reasoning: ["status-model", reasoning],
-	"current-dir": ["status-path", ({ folder }) => folder && folderText(folder)],
+	"current-dir": ["status-path", ({ folder }) => folder && folderText$1(folder)],
 	"project-name": ["status-path", ({ folder, git }) => folder && (git()?.project ?? (path.basename(folder) || folder))],
 	"git-branch": ["status-branch", ({ git }) => git()?.branch],
 	"run-state": ["status-state", ({ snapshot }) => snapshot.state && STATES[snapshot.state]],
-	"context-remaining": ["status-usage", (k) => said$4(context(k).used_percentage, (used) => `Context ${100 - Math.min(100, Math.round(used))}% left`)],
-	"context-used": ["status-usage", (k) => said$4(context(k).used_percentage, (used) => `Context ${Math.min(100, Math.round(used))}% used`)],
-	"context-window-size": ["status-usage", (k) => said$4(context(k).context_window_size, (size) => `${compact(size)} window`)],
+	"context-remaining": ["status-usage", (k) => said$5(context(k).used_percentage, (used) => `Context ${100 - Math.min(100, Math.round(used))}% left`)],
+	"context-used": ["status-usage", (k) => said$5(context(k).used_percentage, (used) => `Context ${Math.min(100, Math.round(used))}% used`)],
+	"context-window-size": ["status-usage", (k) => said$5(context(k).context_window_size, (size) => `${compact(size)} window`)],
 	"used-tokens": ["status-usage", (k) => sum(total(k), "other_input_tokens", "cache_write_input_tokens", "output_tokens") > 0 && `${compact(sum(total(k), "other_input_tokens", "cache_write_input_tokens", "output_tokens"))} used`],
-	"total-input-tokens": ["status-usage", (k) => said$4(total(k).total_input_tokens, (n) => `${compact(n)} in`)],
-	"total-output-tokens": ["status-usage", (k) => said$4(total(k).output_tokens, (n) => `${compact(n)} out`)],
-	"thread-credits": ["status-usage", (k) => said$4(cost(k).total_credits, (n) => `${compact(n)} credits`)],
-	"estimated-thread-cost": ["status-usage", (k) => said$4(cost(k).total_cost_usd, (usd) => `~$${usd.toFixed(usd > 0 && usd < .01 ? 4 : 2)}`)],
+	"total-input-tokens": ["status-usage", (k) => said$5(total(k).total_input_tokens, (n) => `${compact(n)} in`)],
+	"total-output-tokens": ["status-usage", (k) => said$5(total(k).output_tokens, (n) => `${compact(n)} out`)],
+	"thread-credits": ["status-usage", (k) => said$5(cost(k).total_credits, (n) => `${compact(n)} credits`)],
+	"estimated-thread-cost": ["status-usage", (k) => said$5(cost(k).total_cost_usd, (usd) => `~$${usd.toFixed(usd > 0 && usd < .01 ? 4 : 2)}`)],
 	"five-hour-limit": ["status-limit", (k) => limitText(k, (minutes) => minutes < DAY$1, "primary_limit")],
 	"weekly-limit": ["status-limit", (k) => limitText(k, (minutes) => minutes > DAY$1, "secondary_limit")],
 	"codex-version": ["status-metadata", ({ snapshot }) => snapshot.codex],
@@ -16140,14 +17185,14 @@ const ITEMS = {
 	"thread-id": ["status-metadata", ({ snapshot }) => snapshot.thread],
 	profile: ["status-metadata", ({ snapshot }) => labelled("profile", object(snapshot.sent.config).profile)],
 	provider: ["status-metadata", (k) => labelled("provider", model(k).provider)],
-	permissions: ["status-mode", ({ thread }) => text$2(object(thread.permissions).display_name)],
+	permissions: ["status-mode", ({ thread }) => text$3(object(thread.permissions).display_name)],
 	"approval-mode": ["status-mode", ({ snapshot: { approvals, reviewer } }) => approvals === "on-request" ? reviewer === "auto-review" ? "Approve for me" : "Ask for approval" : approvals],
 	"fast-mode": ["status-mode", (k) => tier(k) ?? "Standard"],
-	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$2(model(k).access_program) ?? "") ? "on" : "off"}`],
+	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$3(model(k).access_program) ?? "") ? "on" : "off"}`],
 	"raw-output": ["status-mode", ({ snapshot }) => object(snapshot.sent.app).display_mode === "raw" && "raw output"],
 	"thread-name": ["status-thread", ({ snapshot: { name } }) => name !== null && !isForIsoplan(name) && name],
 	"thread-title": ["status-thread", ({ snapshot: { name, thread } }) => name !== null && !isForIsoplan(name) ? name : thread],
-	"workspace-headline": ["status-thread", ({ snapshot }) => text$2(object(object(snapshot.sent.account).workspace).headline)]
+	"workspace-headline": ["status-thread", ({ snapshot }) => text$3(object(object(snapshot.sent.account).workspace).headline)]
 };
 /** The items as they are now, with what parts them. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
 function codexItems({ snapshot, folder }, folderInGit) {
@@ -16171,7 +17216,7 @@ function codexItems({ snapshot, folder }, folderInGit) {
 		}];
 	}).flatMap((item, i) => i ? [PARTED, item] : [item]);
 }
-const labelled = (label, value) => text$2(value) && `${label}: ${text$2(value)}`;
+const labelled = (label, value) => text$3(value) && `${label}: ${text$3(value)}`;
 /**
 * The home folder as Codex knows it: on Windows the one the system has for the person, whatever USERPROFILE
 * says, and elsewhere HOME's.
@@ -16186,7 +17231,7 @@ function homeFolder() {
 }
 const home = homeFolder();
 /** The folder from the person's home on. */
-function folderText(folder) {
+function folderText$1(folder) {
 	const fromHome = path.relative(home, folder);
 	return !fromHome.startsWith("..") && !path.isAbsolute(fromHome) ? ["~", ...fromHome ? [fromHome] : []].join(path.sep) : folder;
 }
@@ -16410,6 +17455,49 @@ const elsewhereText = (row) => row.count === 1 ? `Handover from ${row.from} wait
 /** That a handover this person made was rejected, as the band and the lead's note say it. */
 const rejectionWords = (row) => `${row.by} rejected your handover in ${row.repo}${row.reason ? `: "${row.reason}"` : ""}`;
 //#endregion
+//#region src/codex/footer/keys.ts
+const key = (number, label) => ({
+	text: together(`${number} ${label}`),
+	elements: [{
+		type: "text",
+		props: { weight: "bold" },
+		children: [String(number)]
+	}, together(` ${label}`)],
+	isMust: true
+});
+/** A prompt is sent with Enter, and a number too. */
+const thenEnter = () => ({
+	text: together("then Enter"),
+	isMust: true
+});
+//#endregion
+//#region src/codex/footer/held-up.ts
+const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
+const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
+//#endregion
+//#region src/codex/footer/offered-invitation.ts
+/** What to type for each. They never change place: where one can't be done, its number is left out. */
+const INVITATION_NUMBERS = {
+	join: 1,
+	remindLater: 2,
+	decline: 3
+};
+/** Until when each is hidden in a session, by its id. */
+const hidden = /* @__PURE__ */ new WeakMap();
+function hideInvitation({ shown }, id, until) {
+	hidden.set(shown, new Map(hidden.get(shown)).set(id, until));
+}
+/** Those that wait and aren't hidden here, in an office that takes this session. */
+const waitingInvitations = (thread, now = Date.now()) => [...thread.shown.invitations.values()].flat().filter((invitation) => !isHeldUp(thread.shown, invitation) && (hidden.get(thread.shown)?.get(invitation.id) ?? 0) <= now);
+/** Those this session could join, were its hooks and Isoplan's app there. */
+const joinableInvitations = (thread, now) => isLead(thread) && isFresh(thread) && thread.shown.colleagueOf === null ? waitingInvitations(thread, now).filter(({ here }) => here) : [];
+/** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
+function offeredInvitation(thread, now) {
+	const { app, hooks, list, doing } = thread.shown;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+	return joinableInvitations(thread, now)[0] ?? null;
+}
+//#endregion
 //#region src/codex/footer/offered-handover.ts
 /** What to type for each. They never change place: where one can't be done, its number is left out. */
 const HANDOVER_NUMBERS = {
@@ -16419,18 +17507,16 @@ const HANDOVER_NUMBERS = {
 };
 /** The handovers for this session's repo, while nothing was asked of it yet. */
 const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
-const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
-const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
 /** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
 const waitsForPairing = (shown, { server }) => shown.offices.get(server)?.state === "pairing";
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
 const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
 /** Those it could take once their office is updated, or this computer paired with it. */
 const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
-/** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
+/** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
 function offeredHandover(thread) {
 	const { app, hooks, list, doing, remindChoices } = thread.shown;
-	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
 	const [handover] = takeableHandovers(thread);
 	if (!handover) return null;
 	return {
@@ -16441,24 +17527,11 @@ function offeredHandover(thread) {
 }
 //#endregion
 //#region src/codex/footer/handover-line.ts
-const NAME_COLUMNS = 40;
-const TITLE_COLUMNS = 60;
 const REASON_COLUMNS = 300;
-/** A prompt is sent with Enter, and a number too. */
-const THEN_ENTER_TEXT = "then Enter";
-const key = (number, label) => ({
-	text: together(`${number} ${label}`),
-	elements: [{
-		type: "text",
-		props: { weight: "bold" },
-		children: [String(number)]
-	}, together(` ${label}`)],
-	isMust: true
-});
-const fromText = (w) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
+const fromText = (w) => `Handover from ${theirs(w.from, 40)}`;
 /** The repo is this session's own, so it goes first where there isn't room for all of it. */
 const whatItIs = (w) => {
-	const [title, repo] = [w.title && theirs(w.title, TITLE_COLUMNS), theirs(w.repo, NAME_COLUMNS)];
+	const [title, repo] = [w.title && theirs(w.title, 60), theirs(w.repo, 40)];
 	return title ? {
 		text: `${title} · ${repo}`,
 		shorter: title,
@@ -16477,7 +17550,7 @@ function heldUpPieces(thread) {
 	const [first] = unpaired;
 	const pairFirst = unpaired.length > 1 ? `${unpaired.length} handovers waiting: to take one, pair this computer first` : first && `${fromText(first)}: to take it, pair this computer first`;
 	const outdated = heldUpHandovers(thread).filter((handover) => !waitsForPairing(shown, handover));
-	return [...pairFirst ? [pairFirst] : [], ...outdated.map((handover) => `${fromText(handover)}: ${theirs(shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`)].map((text) => ({
+	return [...pairFirst ? [pairFirst] : [], ...outdated.map((handover) => `${fromText(handover)}: ${theirs(shown.offices.get(handover.server)?.label ?? handover.server, 40)} needs updating before Codex can take it`)].map((text) => ({
 		text,
 		isMust: true
 	}));
@@ -16492,10 +17565,7 @@ function takePieces(thread) {
 		key(HANDOVER_NUMBERS.take, TAKE_LABEL),
 		...offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : [],
 		...offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : [],
-		{
-			text: together(THEN_ENTER_TEXT),
-			isMust: true
-		}
+		thenEnter()
 	] : [];
 	const link = offered && summaryLink(handover, true);
 	return [
@@ -16521,7 +17591,7 @@ function takePieces(thread) {
 * none itself, the first is what the person has to act on, so it is always there, and it says how to read
 * about it here: the menu that opens has them all, with what else can be done about them.
 */
-function elsewherePieces(thread) {
+function elsewherePieces$1(thread) {
 	const { shown } = thread;
 	const waiting = waitingHandovers(shown).filter((handover) => !waitsForPairing(shown, handover));
 	const isAllThereIs = !takeableHandovers(thread).length && !heldUpPieces(thread).length;
@@ -16535,14 +17605,14 @@ function elsewherePieces(thread) {
 	}).filter((row) => row.kind === "elsewhere").flatMap((row, i) => {
 		const untitled = {
 			...row,
-			from: theirs(row.from, NAME_COLUMNS),
-			repo: theirs(row.repo, NAME_COLUMNS),
+			from: theirs(row.from, 40),
+			repo: theirs(row.repo, 40),
 			title: void 0
 		};
 		const shorter = elsewhereText(untitled);
 		const text = elsewhereText({
 			...untitled,
-			...row.title && { title: theirs(row.title, TITLE_COLUMNS) }
+			...row.title && { title: theirs(row.title, 60) }
 		});
 		if (i > 0 || !isAllThereIs) return [{
 			text,
@@ -16560,7 +17630,7 @@ function elsewherePieces(thread) {
 }
 /** Each with what it says of whose it was, so the footer can mark the ones it showed. */
 const rejectedPieces = (shown) => shown.rejected.map((rejection) => {
-	const [by, repo] = [theirs(rejection.by, NAME_COLUMNS), theirs(rejection.repo, NAME_COLUMNS)];
+	const [by, repo] = [theirs(rejection.by, 40), theirs(rejection.repo, 40)];
 	const said = (reason) => rejectionWords({
 		...rejection,
 		by,
@@ -16574,6 +17644,77 @@ const rejectedPieces = (shown) => shown.rejected.map((rejection) => {
 		rejection
 	};
 });
+//#endregion
+//#region src/multiplayer/menu-words.ts
+/** In a session that is open: Claude Code opens one of its own, and says where. */
+const JOIN_LABEL = "Join";
+const DECLINE_LABEL = "Decline";
+const KEEP_INVITATION_LABEL = "No, keep it";
+const CONFIRM_DECLINE_LABEL = "Yes, decline";
+/** An invitation nobody has answered. */
+const TAKE_BACK_LABEL = "Take it back";
+const END_LABEL = "End it";
+const KEEP_SESSION_LABEL = "No, keep it going";
+const CONFIRM_END_LABEL = "Yes, end it";
+const declineQuestion = (from) => `Decline ${from}'s invitation?`;
+const remindOfInvitationQuestion = (from) => `Remind you of ${from}'s invitation in:`;
+const endQuestion = (other) => `End the multiplayer session with ${other}?`;
+const END_DETAIL = "It ends for both of you, and can't be started again: it takes a new invitation.";
+//#endregion
+//#region src/codex/footer/invitation-line.ts
+const invites = ({ from }) => `${theirs(from, 40)} invites you`;
+/** What to do about it, while something is to be done before it can be joined here. */
+const toJoinText = (invitation) => `${invites(invitation)}: to join,`;
+function invitationPieces(thread) {
+	const offered = offeredInvitation(thread);
+	const joinable = joinableInvitations(thread);
+	const invitation = offered ?? joinable[0];
+	if (!invitation) return elsewherePieces(thread);
+	const { page, title } = invitation;
+	const text = `${invites(invitation)} · ${theirs(title, 60)}${joinable.length > 1 ? ` · 1 of ${joinable.length}` : ""}`;
+	if (!offered) return [{
+		text,
+		shorter: invites(invitation),
+		isMust: true
+	}];
+	return [
+		{
+			text,
+			shorter: invites(invitation),
+			isMust: true
+		},
+		key(INVITATION_NUMBERS.join, JOIN_LABEL),
+		...thread.shown.remindChoices.length ? [key(INVITATION_NUMBERS.remindLater, REMIND_LATER_LABEL)] : [],
+		key(INVITATION_NUMBERS.decline, DECLINE_LABEL),
+		thenEnter(),
+		...page && /^https?:/.test(page) ? [{
+			text: together(SUMMARY_LABEL),
+			elements: [{
+				type: "link",
+				props: { href: page },
+				children: [together(SUMMARY_LABEL)]
+			}]
+		}] : []
+	];
+}
+function elsewherePieces(thread) {
+	if (thread.shown.colleagueOf !== null) return [];
+	return waitingInvitations(thread).map((invitation, i) => {
+		const where = `: open a new Codex session in ${theirs(invitation.repo, 40)} to join`;
+		const shorter = invites(invitation) + where;
+		const text = `${invites(invitation)} · ${theirs(invitation.title, 60)}${where}`;
+		return i === 0 ? {
+			text,
+			shorter,
+			isMust: true
+		} : {
+			text,
+			shorter,
+			canBeCut: true,
+			keeps: invites(invitation)
+		};
+	});
+}
 //#endregion
 //#region src/codex/footer/list-page.ts
 const GAP = 2;
@@ -16692,6 +17833,211 @@ function choiceIn(text) {
 	}, together(text.slice(number.length))];
 }
 //#endregion
+//#region src/codex/ended-here.ts
+const endings = /* @__PURE__ */ new WeakMap();
+const endedHere = (shown, id) => endings.get(shown)?.get(id) ?? null;
+/** Null: it goes on, as the office didn't take the end. */
+function setEndedHere(shown, id, stands) {
+	const all = endings.get(shown) ?? /* @__PURE__ */ new Map();
+	endings.set(shown, all);
+	if (stands) all.set(id, stands);
+	else all.delete(id);
+}
+//#endregion
+//#region src/codex/footer/multiplayer-line.ts
+const NO_CHANGES_TEXT = "your agent is told not to change the code here";
+const ENDS_LATER_TEXT = "ends once your office can be reached";
+const AWAY_TEXT$1 = "their session is closed or offline now";
+const withWhom = (name) => `Multiplayer with ${theirs(name, 40)}`;
+/** The colleague's part of the session, as its office last said; null when none said. */
+const colleaguesFact = ({ multiplayer }) => [...multiplayer.values()].flat().findLast(({ role }) => role === "colleague") ?? null;
+function multiplayerPieces({ shown }) {
+	const { colleagueOf, multiplayer } = shown;
+	if (colleagueOf === null) return [];
+	const fact = colleaguesFact(shown);
+	if (!fact) return [{
+		text: multiplayer.size ? `Copy of a multiplayer session with ${theirs(colleagueOf, 40)} · ${NO_CHANGES_TEXT}` : withWhom(colleagueOf),
+		isMust: true
+	}];
+	const what = withWhom(fact.other);
+	const stands = endedHere(shown, fact.id);
+	if (stands === "held") return [{
+		text: `${what} · ${ENDS_LATER_TEXT}`,
+		isMust: true
+	}];
+	if (fact.state === "ended" || stands === "ended") return [{
+		text: `${what} has ended · ${NO_CHANGES_TEXT}`,
+		isMust: true
+	}];
+	return [{
+		text: fact.otherAway ? `${what} · ${AWAY_TEXT$1}` : what,
+		shorter: what,
+		isMust: true
+	}];
+}
+//#endregion
+//#region src/hooks/multiplayer-state.ts
+/** An invitation nobody has answered: taking it back ends nothing. */
+const unanswered = (s) => s.state === "writing" || s.state === "invited";
+const cut$1 = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
+/** `text` as quoted data: each line after "> ". */
+const quote = (text) => cut$1(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
+//#endregion
+//#region src/hooks/multiplayer-notes.ts
+/** Each kind of message, as people read it. */
+const KIND_WORDS = {
+	"heads-up": "Be aware of this",
+	blocker: "You can't do that",
+	"different-approach": "I'd do it differently",
+	question: "A question"
+};
+const endsByItself = (owner) => `If ${owner} stays away for days, the multiplayer session ends by itself.`;
+const HOW_TO_END$1 = "To end it: /isoplan:multiplayer end. While your agent works, press 0 twice at the empty prompt instead and choose End it, under Multiplayer session if a handover is listed first.";
+/** The other person joined just now. `howToEnd`: as its person does that in the agent the session runs in. */
+const joinedLine = (other, howToEnd = HOW_TO_END$1) => `${other} joined. ${other}'s agent now reads what you and your agent write to each other, without tool output. ${howToEnd}`;
+/** The session was multiplayer already when this window came to know of it: its person is told that they are read, too. */
+const alreadyLine = (other, howToEnd = HOW_TO_END$1) => `This session is multiplayer with ${other}. ${other}'s agent reads what you and your agent write to each other, without tool output. ${howToEnd}`;
+const invitedLine = (other) => `You invited ${other}. Once they join, their agent reads what you and your agent write to each other, without tool output. Either of you can end it at any time.`;
+/** Their invitation waits on this computer until the office can be reached. */
+const invitationHeldLine = (person) => `Your office can't be reached now. Once it can, your invitation goes to ${person}.`;
+/** The command, while it waits there. */
+const invitationWaitsLine = (person) => `Your invitation to ${person} waits until your office can be reached. Before that, you can't take it back or invite someone else.`;
+/** A colleague's message, as it comes. */
+const pointLine = (p) => `${p.from}: ${KIND_WORDS[p.kind]}. ${onOneLine$1(p.text)}`;
+const onOneLine$1 = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+const staysReadOnly = (role) => role === "colleague" ? " This window stays read-only: for changes of your own, open a new one." : "";
+/** It ended, as the office says it. */
+const endedLine = (fact) => `Your multiplayer session with ${fact.other} ended${fact.ended ? `: ${fact.ended}` : "."}${staysReadOnly(fact.role)}`;
+/** Its person ended it here, or took their invitation back. */
+const endedHereLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back.` : `Your multiplayer session with ${s.other} has ended.${staysReadOnly(s.role)}`;
+/** They asked for that, and it couldn't be done. */
+const notEndedLine = (s, why) => unanswered(s) ? `The invitation to ${s.other} couldn't be taken back. ${why}` : `The multiplayer session with ${s.other} couldn't be ended. ${why}`;
+/** Their end of it waits on this computer until the office can be reached. */
+const endsOnceReachedLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back as soon as your office can be reached.` : `Your multiplayer session with ${s.other} ends as soon as your office can be reached. Nothing is passed on until then.`;
+/** Whether the other person's agent and this one's read along in a live one, for whoever asks. */
+function readsLine({ role, other, listening, otherAway }) {
+	if (role === "colleague") return otherAway ? ownerAwayLine(other) : `Your agent reads what ${other} and their agent write to each other.`;
+	return listening && !otherAway ? `${other}'s agent reads what you and your agent write to each other, without tool output.` : `${other}'s session is closed or offline now, so their agent isn't reading along.`;
+}
+/** The first the colleague hears of it, while the owner's session isn't connected. */
+const ownerAwayLine = (owner) => `${owner}'s session is closed or offline now. What you send reaches ${owner}'s agent once it is connected again. ${endsByItself(owner)}`;
+/** The owner answered a colleague's question here, in these words. `held`: it waits on this computer until the office can be reached. */
+const answeredLine = (other, words, held = false) => held ? `Your office can't be reached now. Once it can, ${other} gets your answer: ${onOneLine$1(words)}` : `${other} has your answer: ${onOneLine$1(words)}`;
+/** The owner decided on a colleague's message here: the choice they took, or their own words. `held` as for an answer. */
+const choseLine = (other, choice, held = false) => held ? `Your office can't be reached now. Once it can, ${other} is told you chose: ${onOneLine$1(choice)}` : `${other} is told you chose: ${onOneLine$1(choice)}`;
+/** Isoplan's suggestion to bring someone in. */
+const suggestionLine = (s, command = "/isoplan:multiplayer") => `${onOneLine$1(s.text)} To bring ${s.person} in: ${command} ${s.person}`;
+//#endregion
+//#region src/codex/multiplayer/open-here.ts
+/** Either side's. */
+const openHere = (shown) => [...shown.multiplayer].flatMap(([server, facts]) => facts.filter((fact) => fact.state !== "ended" && endedHere(shown, fact.id) !== "ended").map((fact) => ({
+	...fact,
+	server
+})));
+/** The person's own, which they invited someone into. */
+const ownersOpen = (shown) => openHere(shown).filter(({ role }) => role === "owner");
+//#endregion
+//#region src/codex/multiplayer/tell-person.ts
+function tellPerson({ shown, toSay }, text) {
+	shown.said = text;
+	if (!toSay.includes(text)) toSay.push(text);
+}
+//#endregion
+//#region src/codex/multiplayer/invitation.ts
+const invitations = /* @__PURE__ */ new WeakMap();
+function of$1(thread) {
+	let one = invitations.get(thread);
+	if (!one) invitations.set(thread, one = {
+		permission: null,
+		held: null
+	});
+	return one;
+}
+/** Its person typed the command, with `typed` after it. */
+const allowInvitation = (thread, typed) => void invitations.set(thread, {
+	permission: {
+		typed,
+		busy: false
+	},
+	held: null
+});
+const permission = (thread) => of$1(thread).permission;
+/** Whom the invitation is for that waits here, as its person typed them; null when none does. */
+function heldInvitation(thread) {
+	const { held } = of$1(thread);
+	return held && !held.isLost ? held.person : null;
+}
+const invited = (thread) => ownersOpen(thread.shown).find(({ state }) => state !== "writing");
+const LOOK_MS$5 = 50;
+const NAME_WAIT_MS = 1500;
+/** The office took the invitation that `used` allowed: its person reads who was invited, by the name the office has for them. */
+async function invitationSent(thread, used, person) {
+	const one = of$1(thread);
+	if (one.permission === used) one.permission = null;
+	for (const until = Date.now() + NAME_WAIT_MS; !invited(thread) && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS$5));
+	const fact = invited(thread);
+	if (fact?.state !== "live") tellPerson(thread, invitedLine(fact?.other ?? person));
+}
+/** It waits on this computer until the office can be reached. */
+function invitationHeld(thread, used, person, key) {
+	const one = of$1(thread);
+	if (one.permission === used) one.permission = null;
+	one.held = {
+		typed: used.typed,
+		person,
+		key
+	};
+	tellPerson(thread, invitationHeldLine(person));
+}
+/** The office refused the one that waited here: as with one refused at once, its person's agent may put it right and try again. */
+function heldInvitationRefused(thread, key) {
+	const { held } = of$1(thread);
+	if (held && held.key === key) allowInvitation(thread, held.typed);
+}
+/** The app is gone, with what it held in its memory. One the office took just before still shows in its state. */
+function heldInvitationLost(thread) {
+	const { held } = of$1(thread);
+	if (held) held.isLost = true;
+}
+/** An office's state came: once it has the invitation that waited here, its person reads that it went out. */
+function invitedStateCame(thread) {
+	const one = of$1(thread);
+	const fact = one.held && invited(thread);
+	if (!fact) return;
+	one.held = null;
+	if (fact.state !== "live") tellPerson(thread, invitedLine(fact.other));
+}
+//#endregion
+//#region src/codex/footer/owner-line.ts
+const AWAY_TEXT = "their session is closed or offline now";
+function stands(shown, fact) {
+	if (endedHere(shown, fact.id) === "held") return `${unanswered(fact) ? "the invitation is taken back" : "ends"} once your office can be reached`;
+	switch (fact.state) {
+		case "writing": return "your agent is writing a short brief";
+		case "invited": return "waiting for them to join";
+		case "starting": return "opening";
+		default: return fact.otherAway ? AWAY_TEXT : null;
+	}
+}
+function ownerPieces(thread) {
+	const { shown } = thread;
+	if (shown.colleagueOf !== null) return [];
+	const waits = heldInvitation(thread);
+	const pieces = ownersOpen(shown).map((fact) => {
+		const what = `Multiplayer with ${theirs(fact.other, 40)}`;
+		const how = stands(shown, fact);
+		return {
+			text: how === null ? what : `${what} · ${how}`,
+			...fact.state === "live" && { shorter: what },
+			isMust: true
+		};
+	});
+	return pieces.length || waits === null ? pieces : [{
+		text: `Your invitation to ${theirs(waits, 40)} waits until your office can be reached`,
+		isMust: true
+	}];
+}
+//#endregion
 //#region src/band/status-text.ts
 /** A newer version of the plugin is on this computer than the session runs. */
 const updatedText = (words) => `${words.reload} to update`;
@@ -16799,8 +18145,9 @@ function hooksPiece(thread) {
 		case "missing":
 		case "not-approved":
 		case "partly-approved": {
+			const [invitation] = joinableInvitations(thread);
 			const [handover] = takeableHandovers(thread);
-			const what = handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
+			const what = invitation ? toJoinText(invitation) : handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
 			return must(`${what} ${CODEX_WORDS.approveHooks}`);
 		}
 		case "turned-off": return must("doesn't get all of this session, as a hook of its own is off: turn it on in /hooks");
@@ -16848,10 +18195,13 @@ function isoplanPieces(thread) {
 	if (blocked) return [...said, blocked];
 	const toActOn = [
 		...said,
+		...multiplayerPieces(thread),
+		...ownerPieces(thread),
 		...pairingPieces(shown),
+		...invitationPieces(thread),
 		...takePieces(thread),
 		...heldUpPieces(thread),
-		...elsewherePieces(thread),
+		...elsewherePieces$1(thread),
 		...rejectedPieces(shown)
 	];
 	const pieces = [...toActOn, ...shown.conflict ? conflictPieces(shown.conflict, { alone: !toActOn.length }) : []];
@@ -16883,7 +18233,7 @@ const MAX_JSON = 65536;
 const MAX_TEXT = 16384;
 const MAX_NODES = 256;
 const MAX_DEPTH = 16;
-const TYPES = /* @__PURE__ */ new Set([
+const TYPES$1 = /* @__PURE__ */ new Set([
 	"text",
 	"link",
 	"row",
@@ -16904,7 +18254,7 @@ function whyNotSendable(tree) {
 			text += Buffer.byteLength(element);
 			return null;
 		}
-		if (!TYPES.has(element?.type)) return `an element of type ${String(element?.type)}`;
+		if (!TYPES$1.has(element?.type)) return `an element of type ${String(element?.type)}`;
 		if (element.type === "spacer") return null;
 		const props = "props" in element && element.props ? element.props : {};
 		for (const name of ["color", "background"]) if (props[name] !== void 0 && !COLOR.test(String(props[name]))) return `the colour ${String(props[name])}`;
@@ -17029,7 +18379,7 @@ const TOOL = [
 	"tool_input",
 	"tool_use_id"
 ];
-const END = [
+const END$1 = [
 	...TURN_ALLOWED,
 	"stop_hook_active",
 	"last_assistant_message"
@@ -17060,12 +18410,12 @@ const FIELDS = {
 		"agent_type"
 	],
 	SubagentStop: [
-		...END,
+		...END$1,
 		"agent_id",
 		"agent_type",
 		"agent_transcript_path"
 	],
-	Stop: END,
+	Stop: END$1,
 	Interrupt: TURN_ALLOWED,
 	PostCompact: [...TURN, "trigger"]
 };
@@ -17308,8 +18658,11 @@ const TAILS = [
 	2 ** 22,
 	2 ** 26
 ];
-/** Who sent the prompt of the turn `turn`, by Codex's `transcript`; null for a session that keeps none. */
-async function typedBy(transcript, turn) {
+/** Who sent the prompt of the turn `turn` whose hook runs now, by Codex's `transcript`; null for a session that keeps none. */
+const typedBy = (transcript, turn) => inTranscript(transcript, turn, ({ by, hasPrompt }) => by === "program" && hasPrompt ? "person" : by);
+/** Who began the turn `turn`, so who sent the first prompt in it. */
+const beganBy = (transcript, turn) => inTranscript(transcript, turn, ({ by }) => by);
+async function inTranscript(transcript, turn, read) {
 	if (!transcript || !turn) return "unknown";
 	let file;
 	try {
@@ -17323,8 +18676,8 @@ async function typedBy(transcript, turn) {
 			const from = Math.max(0, size - tail);
 			const bytes = Buffer.alloc(size - from);
 			const { bytesRead } = await file.read(bytes, 0, bytes.length, from);
-			const by = beganBy(bytes.toString("utf8", 0, bytesRead), turn);
-			if (by || from === 0) return by ?? "unknown";
+			const beginning = beginningIn(bytes.toString("utf8", 0, bytesRead), turn);
+			if (beginning || from === 0) return beginning ? read(beginning) : "unknown";
 		}
 		return "unknown";
 	} catch {
@@ -17333,13 +18686,19 @@ async function typedBy(transcript, turn) {
 		await file.close().catch(() => {});
 	}
 }
-function beganBy(lines, turn) {
+function beginningIn(lines, turn) {
+	let hasPrompt = false;
 	for (const line of lines.split("\n").reverse()) {
-		if (!line.includes("\"task_started\"") || !line.includes(turn)) continue;
+		const [isBeginning, isPrompt] = [line.includes("\"task_started\""), !hasPrompt && line.includes("\"UserMessage\"")];
+		if (!isBeginning && !isPrompt || !line.includes(turn)) continue;
 		try {
 			const { type, payload } = JSON.parse(line);
-			if (type !== "event_msg" || payload?.type !== "task_started" || payload.turn_id !== turn) continue;
-			return BEGAN_BY[String(payload.turn_attribution?.turn_trigger)] ?? "unknown";
+			if (type !== "event_msg" || payload?.turn_id !== turn) continue;
+			if (payload.type === "item_completed" && payload.item?.type === "UserMessage") hasPrompt = true;
+			if (payload.type === "task_started") return {
+				by: BEGAN_BY[String(payload.turn_attribution?.turn_trigger)] ?? "unknown",
+				hasPrompt
+			};
 		} catch {}
 	}
 	return null;
@@ -17347,10 +18706,10 @@ function beganBy(lines, turn) {
 //#endregion
 //#region src/codex/thread/footer-caught-up.ts
 const MOST_MS = 1500;
-const LOOK_MS$3 = 25;
+const LOOK_MS$4 = 25;
 async function footerCaughtUp(thread, signal, mostMs = MOST_MS) {
 	const end = Date.now() + mostMs;
-	while (thread.drawnDoing !== null && thread.drawnDoing !== thread.shown.doing && !signal.aborted && Date.now() < end) await new Promise((r) => setTimeout(r, LOOK_MS$3));
+	while (thread.drawnDoing !== null && thread.drawnDoing !== thread.shown.doing && !signal.aborted && Date.now() < end) await new Promise((r) => setTimeout(r, LOOK_MS$4));
 }
 //#endregion
 //#region src/codex/hook-tool/hook-answer.ts
@@ -17359,11 +18718,17 @@ const usedUp = (say) => JSON.stringify({
 	decision: "block",
 	reason: say
 });
+/** The agent's call isn't run. The model is told why, and Codex shows the person the same. */
+const refusedCall = (why) => JSON.stringify({ hookSpecificOutput: {
+	hookEventName: "PreToolUse",
+	permissionDecision: "deny",
+	permissionDecisionReason: why
+} });
 /** Each line with whose it is, but one that says so itself. */
-const named$3 = (notice) => notice.split("\n").map((line) => /^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`).join("\n");
+const named$5 = (notice) => notice.split("\n").map((line) => /^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`).join("\n");
 /** What Isoplan's app had to say back to `event`. */
 function hookAnswer(event, { context, notice, hold }) {
-	const shown = notice && { systemMessage: named$3(notice) };
+	const shown = notice && { systemMessage: named$5(notice) };
 	if (event === "Stop" && hold) return JSON.stringify({
 		decision: "block",
 		reason: hold,
@@ -17409,12 +18774,34 @@ function readEvent(args, thread, at) {
 	};
 }
 //#endregion
+//#region src/codex/prompt/persons-turn.ts
+const turns = /* @__PURE__ */ new WeakMap();
+/** A prompt in the session's own thread that goes on to the model; the same one may be told twice. */
+function promptWent(thread, prompt) {
+	const turn = turns.get(thread);
+	if (turn?.began.data.turn_id !== prompt.data.turn_id) turns.set(thread, {
+		began: prompt,
+		wasAddedTo: false
+	});
+	else if (turn.began !== prompt) turn.wasAddedTo = true;
+}
+/** Where Codex doesn't say who began it, one that began with a line of Isoplan's own isn't theirs. */
+async function isPersonsTurn(thread) {
+	const turn = turns.get(thread);
+	if (!turn || turn.wasAddedTo) return true;
+	const { transcript_path: transcript, turn_id: id, prompt } = turn.began.data;
+	const by = await beganBy(transcript, id);
+	return by === "unknown" ? !prompt.startsWith("Isoplan: ") : by === "person";
+}
+//#endregion
 //#region src/codex/hook-tool/running-turn.ts
 const AGENT_STOPPED_TEXT = "Your agent stopped for this: type \"go on\" when you want it to continue.";
 /** The turn each session's last hook was of, once something was asked of its model in it. */
 const running = /* @__PURE__ */ new WeakMap();
 /** A hook of the session's own thread, which goes on to the app. */
-function turnSeen(thread, { event, data }) {
+function turnSeen(thread, seen) {
+	const { event, data } = seen;
+	if (seen.event === "UserPromptSubmit") promptWent(thread, seen);
 	const turn = "turn_id" in data ? data.turn_id : null;
 	if (event === "Interrupt") running.delete(thread);
 	else if (typeof turn === "string" && turn) running.set(thread, turn);
@@ -17473,15 +18860,17 @@ const SHOWS_LINE = /* @__PURE__ */ new Set([
 	"Stop",
 	"UserPromptSubmit"
 ]);
-function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, tell: tellApp, log, now = Date.now }) {
+function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, log, now = Date.now }) {
 	const addOrigin = withOrigin(originOf);
 	/** Tells the app, and answers with what it says and the lines that wait for the person. */
 	async function tell(thread, event) {
 		const answer = await tellApp(thread, await addOrigin(event));
 		if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
+		const lines = thread.toSay.splice(0);
+		if (thread.shown.said !== null && lines.includes(thread.shown.said)) thread.shown.said = null;
 		return {
 			...answer,
-			notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n")
+			notice: [...lines, answer.notice].filter(Boolean).join("\n")
 		};
 	}
 	async function answer(args, call) {
@@ -17496,6 +18885,8 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 		seen(thread);
 		if (event.event !== "UserPromptSubmit" || !isLeads) {
 			if (isLeads) turnSeen(thread, event);
+			const why = event.event === "PreToolUse" ? await readsOnly(thread, event) : null;
+			if (why !== null) return refusedCall(why);
 			return hookAnswer(event.event, await tell(thread, event));
 		}
 		thread.promptAt = event.at;
@@ -17504,14 +18895,35 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 		let by = null;
 		const typed = () => by ??= typedBy(transcript, turn);
 		if (typedIn && thread.readAt === null) typed().then((who) => who === "person" && typedIn(thread));
+		let hasGoneBack = false;
+		const tellNow = async () => {
+			thread.isPrompted = true;
+			turnSeen(thread, event);
+			const { context } = await tellApp(thread, await addOrigin(event));
+			if (context) thread.owed.push(context);
+			if (!hasGoneBack && !call.signal.aborted) return;
+			const { prompt: _, ...data } = event.data;
+			turnSeen(thread, {
+				...event,
+				event: "Interrupt",
+				data
+			});
+			await tellApp(thread, {
+				...event,
+				event: "Interrupt",
+				data
+			});
+		};
 		const used = await runSteps(steps, {
 			text,
 			thread,
 			folder: thread.folder ?? cwd,
 			signal: call.signal,
 			forms: call.forms,
-			typedBy: typed
+			typedBy: typed,
+			tellApp: tellNow
 		}, log);
+		hasGoneBack = used?.to === "person";
 		if (used?.to === "person") {
 			await footerCaughtUp(thread, call.signal);
 			const end = endOfTurn(thread, event);
@@ -17543,6 +18955,2270 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 			log(`a hook failed: ${String(err?.stack ?? err)}`);
 			return "{}";
 		}) })
+	};
+}
+//#endregion
+//#region src/data-layer/agent-events/which-shell.ts
+const TEXT = /(?<![^\s;(){}|&])#[^\n]*|'[^']*'|"(?:[\\`][\s\S]|[^"\\`])*"/y;
+const HERE_DOCUMENT = /<<(-?)[ \t]*(["']?)([\w.-]+)\2/y;
+const POWERSHELL_TEXT = /@(["'])[ \t]*\r?\n[\s\S]*?\n\1@/;
+/** Whether `command` holds a here-document that is Bash's own. */
+function hasHereDocument(command) {
+	if (POWERSHELL_TEXT.test(command)) return false;
+	const at = (pattern, i) => (pattern.lastIndex = i, pattern.exec(command));
+	const lines = command.split(/\r?\n/);
+	const last = new Map(lines.map((line, i) => [line, i]));
+	const lastIndented = new Map(lines.map((line, i) => [line.replace(/^\t+/, ""), i]));
+	let line = 0;
+	for (let i = 0; i < command.length; i++) {
+		const text = at(TEXT, i)?.[0];
+		if (text) {
+			line += text.split("\n").length - 1;
+			i += text.length - 1;
+		} else if (command[i] === "\n") line++;
+		else if (command[i] === "<" && command[i + 1] === "<") {
+			const [, tabs, , word] = command[i + 2] === "<" ? [] : at(HERE_DOCUMENT, i) ?? [];
+			if (word && ((tabs ? lastIndented : last).get(word) ?? 0) > line) return true;
+			while (command[i + 1] === "<") i++;
+		} else if (command[i] === "\\") i++;
+	}
+	return false;
+}
+//#endregion
+//#region src/data-layer/agent-events/tool-files.ts
+/** The tool Codex edits files with. */
+const PATCH_TOOL = "apply_patch";
+//#endregion
+//#region src/hooks/multiplayer-read-only-words.ts
+/** Tells a command's options from the rest. `valued`: the ones that take the next word. */
+function split(args, valued = []) {
+	const takes = (flag) => valued instanceof RegExp ? valued.test(flag) : valued.includes(flag);
+	const flags = [];
+	const plain = [];
+	const values = /* @__PURE__ */ new Map();
+	for (let i = 0; i < args.length; i++) {
+		const word = args[i];
+		if (word.text === "--") {
+			plain.push(...args.slice(i + 1));
+			break;
+		}
+		if (!word.text.startsWith("-") || word.text === "-") {
+			plain.push(word);
+			continue;
+		}
+		const given = /^(--?[\w-]+)=(.*)$/s.exec(word.text);
+		const flag = given ? given[1] : word.text;
+		flags.push(flag);
+		if (given) values.set(flag, {
+			text: given[2],
+			unsafe: word.unsafe
+		});
+		else if (takes(flag) && args[i + 1]) values.set(flag, args[++i]);
+	}
+	return {
+		flags,
+		plain,
+		values
+	};
+}
+/** Whether an option is given, and not with `=false`. */
+const isOn = ({ flags, values }, ...names) => names.some((n) => flags.includes(n) && values.get(n)?.text !== "false");
+/** Where the first word is that is no option, nor what one in `valued` takes; -1 with none. */
+function firstPlain(args, valued = []) {
+	for (let i = 0; i < args.length; i++) {
+		if (!args[i].text.startsWith("-")) return i;
+		if (valued.includes(args[i].text)) i++;
+	}
+	return -1;
+}
+/** Whether a command only says how it is used, or which version it is. `--version` with a word after it is the version of something else, as in `dotnet add package x --version 2`. */
+const onlyHelps = (args) => split(args).flags.includes("--help") || args[0]?.text === "--version" || args.at(-1)?.text === "--version";
+/** The files named, or the folder it runs in with none named. */
+const filesOrFolder = (files) => files.length ? { files } : "its folder";
+//#endregion
+//#region src/hooks/multiplayer-read-only-code-tools.ts
+const has$2 = (args, ...flags) => args.some((a) => flags.includes(a.text));
+const first = ({ plain }) => plain[0]?.text;
+const readsInput = ({ plain }) => plain.some((w) => w.text === "-");
+const fixes = {
+	writes: ({ flags }) => flags.includes("--fix"),
+	valued: [
+		"--config",
+		"-c",
+		"--ext",
+		"--format",
+		"-f",
+		"--max-warnings",
+		"--rule"
+	]
+};
+const gofmt = { writes: (_, args) => has$2(args, "-w") };
+const updates = (...flags) => ({
+	writes: (given) => isOn(given, ...flags),
+	skip: Infinity
+});
+const TOOLS = {
+	vitest: updates("-u", "--update"),
+	jest: updates("-u", "--updateSnapshot"),
+	prettier: {
+		writes: ({ flags }) => flags.includes("--write") || flags.includes("-w"),
+		valued: [
+			"--config",
+			"--ignore-path",
+			"--parser",
+			"--log-level",
+			"--plugin"
+		]
+	},
+	eslint: fixes,
+	stylelint: fixes,
+	oxlint: fixes,
+	biome: {
+		writes: ({ flags }) => flags.some((f) => /^--(write|fix|apply|apply-unsafe)$/.test(f)),
+		skip: 1,
+		valued: ["--config-path"]
+	},
+	gofmt,
+	goimports: gofmt,
+	go: {
+		writes: (given, args) => first(given) === "fmt" && !has$2(args, "-n") || first(given) === "get" || first(given) === "mod" && given.plain[1]?.text === "tidy" && !has$2(args, "-diff"),
+		skip: Infinity
+	},
+	rustfmt: {
+		writes: (given) => given.plain.length > 0 && !given.flags.includes("--check") && given.values.get("--emit")?.text !== "stdout",
+		valued: [
+			"--edition",
+			"--config",
+			"--config-path",
+			"--emit"
+		]
+	},
+	cargo: {
+		writes: ({ plain }, args) => {
+			const command = plain.find((w) => !w.text.startsWith("+"))?.text;
+			if (command === "fmt") return !has$2(args, "--check");
+			if (command === "clippy") return has$2(args, "--fix");
+			return /^(fix|add|remove|rm|update)$/.test(command ?? "") && !has$2(args, "--dry-run");
+		},
+		skip: Infinity
+	},
+	black: {
+		writes: (given) => given.plain.length > 0 && !readsInput(given) && !given.flags.some((f) => /^(--check|--diff|-c|--code)$/.test(f)),
+		valued: [
+			"-c",
+			"--code",
+			"-l",
+			"--line-length",
+			"-t",
+			"--target-version",
+			"--config",
+			"--include",
+			"--exclude",
+			"--extend-exclude",
+			"--force-exclude",
+			"-W",
+			"--workers"
+		]
+	},
+	isort: {
+		writes: (given) => given.plain.length > 0 && !readsInput(given) && !given.flags.some((f) => /^(-c|--check|--check-only|--diff|-d|--show-files|--show-config)$/.test(f)),
+		valued: [
+			"--profile",
+			"--settings-path",
+			"--sp",
+			"-l",
+			"--line-length"
+		]
+	},
+	ruff: {
+		writes: (given) => {
+			const { flags } = given;
+			if (flags.includes("--diff") || readsInput(given)) return false;
+			return first(given) === "format" ? !flags.includes("--check") : flags.includes("--fix") || flags.includes("--fix-only");
+		},
+		skip: 1,
+		valued: [
+			"--config",
+			"--select",
+			"--ignore",
+			"--output-format",
+			"--line-length",
+			"--target-version"
+		]
+	},
+	dotnet: {
+		writes: (given) => first(given) === "format" && !given.flags.includes("--verify-no-changes"),
+		skip: Infinity
+	},
+	"php-cs-fixer": {
+		writes: (given) => /^(fix|f)$/.test(first(given) ?? "") && !given.flags.includes("--dry-run"),
+		skip: 1,
+		valued: ["--config", "--rules"]
+	},
+	rubocop: {
+		writes: ({ flags }) => flags.some((f) => /^(-a|-A|-x|--autocorrect|--autocorrect-all|--auto-correct|--auto-correct-all|--fix-layout)$/.test(f)),
+		valued: [
+			"--only",
+			"--except",
+			"-c",
+			"--config",
+			"-f",
+			"--format"
+		]
+	},
+	deno: {
+		writes: (given) => first(given) === "fmt" && !given.flags.includes("--check") && !readsInput(given),
+		skip: 1,
+		valued: [
+			"-c",
+			"--config",
+			"--ext",
+			"--ignore"
+		]
+	},
+	terraform: {
+		writes: (given) => first(given) === "fmt" && !isOn(given, "-check") && given.values.get("-write")?.text !== "false" && !readsInput(given),
+		skip: 1
+	},
+	dart: {
+		writes: (given) => first(given) === "format" && !/^(none|show|json)$/.test((given.values.get("--output") ?? given.values.get("-o"))?.text ?? ""),
+		skip: 1,
+		valued: [
+			"-o",
+			"--output",
+			"-l",
+			"--line-length"
+		]
+	},
+	shfmt: {
+		writes: ({ flags }) => flags.includes("-w") || flags.includes("--write"),
+		valued: [
+			"-i",
+			"--indent",
+			"-ln",
+			"--language-dialect"
+		]
+	},
+	"golangci-lint": {
+		writes: (given) => first(given) === "run" && isOn(given, "--fix"),
+		skip: Infinity
+	},
+	autopep8: {
+		writes: ({ flags }) => flags.some((f) => /^(-[arv]*i[arv]*|--in-place)$/.test(f)),
+		valued: [
+			"-j",
+			"--jobs",
+			"-p",
+			"--max-line-length",
+			"--select",
+			"--ignore",
+			"--exclude",
+			"--indent-size"
+		]
+	},
+	"clang-format": { writes: (_, args) => has$2(args, "-i", "--i") }
+};
+const isCodeTool = (name) => Object.hasOwn(TOOLS, name);
+/** What one of these tools rewrites; null for any other command. */
+function codeToolChange(name, args) {
+	if (!isCodeTool(name)) return null;
+	const { writes, skip = 0, valued } = TOOLS[name];
+	const given = split(args, valued);
+	return writes(given, args) ? filesOrFolder(given.plain.slice(skip)) : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-packages.ts
+const words = (text) => text.split(" ");
+const JS_INSTALLS = words("install i ci clean-install add a");
+const JS_CHANGES = words("remove rm uninstall un unlink update up upgrade upgrade-interactive dedupe link ln version publish init");
+const JS_OWN = {
+	npm: {
+		installs: words("in ins inst insta instal isnt isnta isntal isntall it install-test ic install-clean isntall-clean cit install-ci-test clean-install-test sit"),
+		changes: words("r udpate ddp rb rebuild innit create prune shrinkwrap")
+	},
+	pnpm: {
+		installs: words("it install-test"),
+		changes: words("rb rebuild create prune import patch patch-commit patch-remove")
+	},
+	yarn: {
+		installs: [],
+		changes: words("create patch patch-commit")
+	},
+	bun: {
+		installs: [],
+		changes: words("create patch")
+	}
+};
+const JS_SECOND = {
+	npm: { pkg: /^(set|delete|fix)$/ },
+	pnpm: { pkg: /^(set|delete|fix)$/ },
+	yarn: {
+		set: /./,
+		global: /^(add|remove|upgrade)$/,
+		workspaces: /^focus$/
+	}
+};
+const JS_SCRIPTS = /* @__PURE__ */ new Set([
+	"run",
+	"run-script",
+	"test",
+	"t"
+]);
+const JS_VALUED = [
+	"--prefix",
+	"-C",
+	"--dir",
+	"--cwd",
+	"--filter",
+	"-F",
+	"--workspace",
+	"--registry",
+	"--loglevel",
+	"--reporter",
+	"--cache",
+	"--config",
+	"--store-dir",
+	"--cache-folder",
+	"--modules-folder",
+	"--network-timeout",
+	"--network-concurrency",
+	"--node-linker",
+	"--child-concurrency",
+	"--package-import-method",
+	"--virtual-store-dir",
+	"--lockfile-dir",
+	"--fetch-retries",
+	"--fetch-timeout",
+	"--mutex",
+	"--backend"
+];
+/** A JavaScript package manager's own options that take the next word. `-w` names a workspace for npm alone. */
+const valuedOf = (name) => name === "npm" ? [...JS_VALUED, "-w"] : JS_VALUED;
+const isJsManager = (name) => Object.hasOwn(JS_OWN, name);
+/** Whether a word after pnpm, yarn or bun is a command of theirs this knows, and not a script or a tool of the project's. */
+const isJsCommand = (word) => JS_INSTALLS.includes(word) || JS_CHANGES.includes(word) || JS_SCRIPTS.has(word);
+const PIP_VALUED = words("-t --target -r --requirement -c --constraint -i --index-url --extra-index-url -f --find-links --prefix --root --cache-dir --timeout --retries --proxy --trusted-host --platform --python-version --no-binary --only-binary --log --python -p --progress-bar --upgrade-strategy --config-settings -C --report --src --cert --client-cert --exists-action --keyring-provider --use-feature --implementation --abi");
+const pip = (runs) => ({
+	installs: ["install", "sync"],
+	changes: ["uninstall"],
+	valued: PIP_VALUED,
+	runs,
+	keeps: (command, rest) => {
+		const { flags, plain } = split(rest, PIP_VALUED);
+		return command === "install" && !plain.length && flags.some((f) => /^(-r.*|--requirement)$/.test(f)) && !flags.some((f) => /^(-e.*|--editable|-t|--target|--prefix|--root)$/.test(f));
+	}
+});
+const only = (name) => (command) => command === name;
+const PIP = pip("pip install -r <file>");
+const UV_PIP = pip("uv pip install -r <file>");
+const OTHERS = {
+	pip: PIP,
+	pipenv: {
+		installs: words("install sync"),
+		changes: words("uninstall update upgrade lock")
+	},
+	poetry: {
+		installs: words("add install sync"),
+		changes: words("remove lock update init"),
+		valued: words("-C --directory -P --project"),
+		runs: "poetry install",
+		keeps: only("install")
+	},
+	uv: {
+		installs: words("add install sync"),
+		changes: words("remove lock init"),
+		valued: words("--directory --project -p --python"),
+		runs: "uv sync --frozen",
+		keeps: (command, rest) => command === "sync" && isOn(split(rest), "--frozen", "--locked"),
+		folder: { init: 0 }
+	},
+	composer: {
+		installs: words("install i require add"),
+		changes: words("update u upgrade remove create-project"),
+		valued: words("-d --working-dir"),
+		runs: "composer install",
+		keeps: (command) => command === "install" || command === "i",
+		folder: { "create-project": 1 }
+	},
+	bundle: {
+		installs: words("install add"),
+		changes: words("update require remove lock"),
+		runs: "bundle install",
+		keeps: only("install")
+	},
+	dotnet: {
+		installs: ["add"],
+		changes: ["remove"]
+	},
+	deno: {
+		installs: ["add"],
+		changes: ["remove"]
+	},
+	corepack: {
+		installs: [],
+		changes: words("use up")
+	}
+};
+const JS_RUNS = {
+	npm: "npm ci",
+	pnpm: "pnpm install --frozen-lockfile",
+	yarn: "yarn install --frozen-lockfile",
+	bun: "bun install --frozen-lockfile"
+};
+function jsKeeps(name, command, rest) {
+	if (name === "npm") return /^(ci|ic|clean-install|install-clean)$/.test(command);
+	const given = split(rest, valuedOf(name));
+	return (command === "install" || command === "i") && !given.plain.length && !isOn(given, "--lockfile-only", "--fix-lockfile") && isOn(given, "--frozen-lockfile", ...name === "yarn" ? ["--immutable"] : []);
+}
+const asks = (args) => args.some((a) => a.text === "-v" || a.text === "-h");
+function jsChange(name, args) {
+	const at = firstPlain(args, valuedOf(name));
+	if (at < 0) return name === "yarn" && !asks(args) && !jsKeeps(name, "install", args) ? "its folder" : null;
+	const command = args[at].text;
+	const rest = args.slice(at + 1);
+	const own = JS_OWN[name];
+	if (command === "audit") return rest.some((a) => a.text === "fix" || a.text === "--fix") ? "its folder" : null;
+	if (command === "version") return split(rest).plain.length ? "its folder" : null;
+	if ([
+		...JS_INSTALLS,
+		...JS_CHANGES,
+		...own.installs,
+		...own.changes
+	].includes(command)) return rest.some((a) => a.text === "--dry-run") || jsKeeps(name, command, rest) ? null : "its folder";
+	if (JS_SECOND[name]?.[command]?.test(split(rest).plain[0]?.text ?? "")) return "its folder";
+	if (name === "npm" && !JS_SCRIPTS.has(command)) return null;
+	const script = command === "run" || command === "run-script" ? split(rest).plain[0]?.text ?? "" : command;
+	const stores = script === "t" || script.includes("test");
+	return rest.some((a) => a.text === "--fix" || a.text === "--write" || stores && /^(-u|--update|--updateSnapshot)$/.test(a.text)) ? "its folder" : null;
+}
+const managerOf = (name) => /^pip[\d.]*$/.test(name) ? PIP : Object.hasOwn(OTHERS, name) ? OTHERS[name] : null;
+function otherManager(name, args) {
+	const manager = managerOf(name);
+	if (!manager) return null;
+	const at = firstPlain(args, manager.valued);
+	if (name === "uv" && args[at]?.text === "pip") return {
+		manager: UV_PIP,
+		command: args[at + 1]?.text,
+		rest: args.slice(at + 2)
+	};
+	return {
+		manager,
+		command: args[at]?.text,
+		rest: args.slice(at < 0 ? 0 : at + 1)
+	};
+}
+/** A package manager's own options before its command that take the next word; null for any other program. */
+function ownValued(name) {
+	if (isJsManager(name)) return valuedOf(name);
+	const manager = managerOf(name);
+	return manager && (manager.valued ?? []);
+}
+/** What a package manager's command changes; null for any other command. */
+function packageChange(name, args, { inTemporary }) {
+	if (isJsManager(name)) return jsChange(name, args);
+	const other = otherManager(name, args);
+	if (!other) return null;
+	const { manager, rest } = other;
+	const isPip = manager === PIP || manager === UV_PIP;
+	const command = other.command ?? (name === "bundle" && !asks(args) ? "install" : void 0);
+	if (command === void 0 || rest.some((a) => a.text === "--dry-run" || a.text === "--check")) return null;
+	if ((name === "poetry" || name === "uv") && command === "version") return split(rest).plain.length ? "its folder" : null;
+	if (![...manager.installs, ...manager.changes].includes(command) || manager.keeps?.(command, rest)) return null;
+	const { plain, values } = split(rest, manager.valued);
+	const into = isPip ? values.get("-t") ?? values.get("--target") : plain[manager.folder?.[command] ?? -1];
+	if (into) return { files: [into] };
+	return isPip && inTemporary ? null : "its folder";
+}
+/** The install that is let through in place of this one; null for a command that is no install, or whose manager has none. */
+function installThatRuns(name, args) {
+	if (isJsManager(name)) {
+		const at = firstPlain(args, valuedOf(name));
+		const command = at < 0 ? "install" : args[at].text;
+		return [...JS_INSTALLS, ...JS_OWN[name].installs].includes(command) || name === "yarn" && command === "global" ? JS_RUNS[name] : null;
+	}
+	const other = otherManager(name, args);
+	return other && other.manager.installs.includes(other.command ?? "install") ? other.manager.runs ?? null : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-behind.ts
+const WRAPPERS = {
+	sudo: [
+		"-u",
+		"-g",
+		"-h",
+		"-p",
+		"-C",
+		"-D",
+		"-R",
+		"-T",
+		"-U",
+		"-r",
+		"-t"
+	],
+	env: [
+		"-u",
+		"--unset",
+		"-C",
+		"--chdir"
+	],
+	timeout: [
+		"-k",
+		"--kill-after",
+		"-s",
+		"--signal"
+	],
+	nice: ["-n", "--adjustment"],
+	ionice: [
+		"-c",
+		"-n",
+		"-p"
+	],
+	stdbuf: [
+		"-i",
+		"-o",
+		"-e"
+	],
+	time: ["-f", "-o"],
+	exec: ["-a"],
+	xargs: [
+		"-I",
+		"-n",
+		"-P",
+		"-L",
+		"-d",
+		"-E",
+		"-s",
+		"-a",
+		"--max-args",
+		"--max-procs",
+		"--delimiter",
+		"--arg-file",
+		"--replace"
+	],
+	"invoke-command": [
+		"-computername",
+		"-session",
+		"-credential",
+		"-argumentlist",
+		"-inputobject",
+		"-filepath",
+		"-throttlelimit"
+	],
+	...Object.fromEntries([
+		"nohup",
+		"setsid",
+		"command",
+		"then",
+		"do",
+		"else",
+		"if",
+		"elif",
+		"while",
+		"until",
+		"!",
+		"{",
+		"foreach-object",
+		"foreach",
+		"%",
+		"try",
+		"catch",
+		"finally"
+	].map((name) => [name, []]))
+};
+/** How many find commands one may run in another before that can't be read. */
+const FINDS_AT_MOST = 5;
+/** How many commands may each only run the next, blocks in one another included, before that can't be read. */
+const WRAPPERS_AT_MOST = 100;
+const unread = (name) => ({
+	name,
+	args: [],
+	program: null,
+	unread: true
+});
+/** What a command runs in the end, one or more: the command behind its wrappers, and those of find's -exec. `outside`: whether a file is in no temporary folder. */
+const simplest = (c, outside) => (c.shell === "powershell" ? inBlocks(c) : [c]).flatMap((each) => unwrapped(each, c.shell, outside));
+function inBlocks({ args, program }) {
+	const parts = [[]];
+	const add = (w) => void parts.at(-1).push(w);
+	for (const w of program ? [program, ...args] : args) {
+		if (!w.braces) {
+			add(w);
+			continue;
+		}
+		let [at, start] = [0, w.start];
+		const upTo = (to, end) => {
+			if (to > at) add({
+				text: w.text.slice(at, to),
+				unsafe: w.unsafe,
+				start,
+				end
+			});
+		};
+		for (const brace of w.braces) {
+			upTo(brace.at, brace.typed);
+			if (w.text[brace.at] === "{") add({
+				text: "{",
+				unsafe: false,
+				start: brace.typed,
+				end: brace.typed + 1
+			});
+			else parts.push([]);
+			[at, start] = [brace.at + 1, brace.typed + 1];
+		}
+		upTo(w.text.length, w.end);
+	}
+	return parts.flatMap(([first, ...rest]) => first ? [{
+		name: commandName(first),
+		args: rest,
+		program: first
+	}] : []);
+}
+function toolOf(name) {
+	const tool = name.replace(/\.ps1$/, "");
+	return tool !== name && (isJsManager(tool) || isCodeTool(tool) || /^(npx|pnpx|bunx|corepack)$/.test(tool)) ? tool : name;
+}
+function unwrapped({ name, args, program }, shell, outside, finds = 0) {
+	for (let wrappers = 0;; wrappers++) {
+		if (wrappers > WRAPPERS_AT_MOST) return [unread(name)];
+		const run = shell === "powershell" && program ? assigned([program, ...args]) : null;
+		if (run) {
+			program = run[0];
+			args = run.slice(1);
+			name = commandName(program);
+		}
+		name = shell === "powershell" && name === "icm" ? "invoke-command" : toolOf(name);
+		if (!Object.hasOwn(WRAPPERS, name)) {
+			const behind = launched({
+				name,
+				args,
+				program
+			});
+			if (behind === null) break;
+			if (behind === "nothing") return [];
+			({name, args, program} = behind);
+			continue;
+		}
+		const valued = WRAPPERS[name];
+		let i = 0;
+		for (; i < args.length && (args[i].text.startsWith("-") || /^[A-Za-z_]\w*=/.test(args[i].text)); i++) if (valued.includes(shell === "powershell" ? args[i].text.toLowerCase() : args[i].text)) i++;
+		const given = args.slice(0, i);
+		if (name === "command" && given.some((a) => /^-[a-z]*[vV]/.test(a.text))) return [];
+		if (name === "timeout") i++;
+		if (name === "catch") while (args[i] && !args[i].text.startsWith("{")) i++;
+		const behind = args[i];
+		if (name === "invoke-command" && !behind?.text.startsWith("{")) return [unread(name)];
+		if (!behind) return [];
+		args = args.slice(i + 1);
+		if (name === "xargs" && !given.some((a) => /^(-[Ii]|--replace)/.test(a.text))) args = [...args, {
+			text: "$",
+			unsafe: true
+		}];
+		name = commandName(behind);
+		program = behind;
+	}
+	const found = [{
+		name,
+		args,
+		program
+	}];
+	if (name !== "find") return found;
+	const behind = executed(args, outside);
+	if (behind.length && finds === FINDS_AT_MOST) return [...found, unread(name)];
+	return [...found, ...behind.flatMap((each) => unwrapped(each, shell, outside, finds + 1))];
+}
+const toolName = (w) => commandName({
+	...w,
+	text: w.text.replace(/(?<=.)@[^@/\\]*$/, "")
+});
+function launched({ name, args, program }) {
+	const from = (at, valued = []) => {
+		const rest = args.slice(at);
+		const line = rest.findIndex((a) => a.text === "-c" || a.text === "--call");
+		const tool = firstPlain(rest, valued);
+		if (line >= 0 && (tool < 0 || line < tool)) return rest[line + 1] ? {
+			name: "sh",
+			args: [{
+				text: "-c",
+				unsafe: false
+			}, rest[line + 1]],
+			program: null
+		} : "nothing";
+		return tool < 0 ? "nothing" : {
+			name: toolName(rest[tool]),
+			args: rest.slice(tool + 1),
+			program: rest[tool]
+		};
+	};
+	if (name === "npx" || name === "bunx" || name === "pnpx") return from(0, [
+		"-p",
+		"--package",
+		"-w",
+		"--workspace"
+	]);
+	if (name === "uvx") return from(0, [
+		"--from",
+		"--with",
+		"-p",
+		"--python"
+	]);
+	if (name === "corepack") return isJsManager(args[0]?.text ?? "") ? from(0) : null;
+	if (/^(python[\d.]*|py)$/.test(name)) {
+		const module = args.findIndex((a) => a.text === "-m");
+		const run = module >= 0 && firstPlain(args, ["-W", "-X"]) === module + 1 ? from(module + 1) : null;
+		return run && run !== "nothing" ? {
+			...run,
+			program
+		} : run;
+	}
+	const at = firstPlain(args, valuedOf(name));
+	if (at < 0) return null;
+	const command = args[at].text;
+	if (isJsManager(name)) {
+		if (command === "exec" || command === "dlx" || command === "x") return from(at + 1, [
+			"-p",
+			"--package",
+			"-w",
+			"--workspace"
+		]);
+		if (command === "workspace" && name === "yarn") return args[at + 2] ? {
+			name,
+			args: args.slice(at + 2),
+			program
+		} : "nothing";
+		const script = command === "run" || command === "run-script" ? firstPlain(args.slice(at + 1)) + at + 1 : name === "npm" || isJsCommand(command) ? -1 : at;
+		return script > at - 1 && args[script] && isCodeTool(toolName(args[script])) ? {
+			name: toolName(args[script]),
+			args: args.slice(script + 1),
+			program: args[script]
+		} : null;
+	}
+	if (name === "uv" && command === "tool" && args[at + 1]?.text === "run") return from(at + 2, [
+		"--from",
+		"--with",
+		"-p",
+		"--python"
+	]);
+	if (name === "uv" && command === "run") return from(at + 1, [
+		"--with",
+		"--with-requirements",
+		"--extra",
+		"--group",
+		"--project",
+		"--directory",
+		"--package",
+		"-p",
+		"--python",
+		"--env-file"
+	]);
+	if ((name === "poetry" || name === "pipenv") && command === "run") return from(at + 1);
+	if ((name === "bundle" || name === "composer") && command === "exec") return from(at + 1);
+	return null;
+}
+function executed(args, outside) {
+	const starts = startsOf(args);
+	const from = starts.find((w) => outside(w)) ?? starts[0] ?? {
+		text: ".",
+		unsafe: false
+	};
+	const file = from.text.slice(0, 1e3).replace(/[\\/]+$/, "") + "/found";
+	const found = [];
+	for (let i = 0; i < args.length; i++) {
+		const program = args[i + 1];
+		if (!/^-(exec|ok)(dir)?$/.test(args[i].text) || !program) continue;
+		const words = [];
+		for (i += 2; i < args.length && args[i].text !== ";" && args[i].text !== "+"; i++) {
+			const w = args[i];
+			words.push(w.text.includes("{}") ? {
+				...w,
+				text: w.text.replaceAll("{}", file),
+				unsafe: w.unsafe || from.unsafe
+			} : w);
+		}
+		found.push({
+			name: commandName(program),
+			args: words,
+			program
+		});
+	}
+	return found;
+}
+/** The folders find looks in. */
+const startsOf = (args) => {
+	const at = args.findIndex((a) => /^[-(!]/.test(a.text));
+	return at < 0 ? args : args.slice(0, at);
+};
+function onlyUnknown(text) {
+	const line = text.trim();
+	return /^\$(\w+|\{[^{}]*\}|[@*])$/.test(line) || substitutions(line, "bash").some((s) => s.from === 0 && s.to === line.length);
+}
+const readable = (text, as) => /^\s*([$`]|$)/.test(text) ? "unread" : {
+	text,
+	as
+};
+/** The command line that a shell, `eval`, Invoke-Expression or Start-Process runs; null for any other command. */
+function lineRun({ name, args }, { shell, runs }) {
+	const own = runs(name, args);
+	if (own) return own !== "unread" && own.unsafe && onlyUnknown(own.text) ? "unread" : own;
+	if (shell === "bash") {
+		if (name === "eval") return !args.length || args.length === 1 && printsSettings(args[0]) ? null : readable(args.map((a) => a.text).join(" "), {});
+		return (name === "source" || name === ".") && args[0]?.text.startsWith("<(") ? "unread" : null;
+	}
+	if (shell !== "powershell") return null;
+	if (name === "invoke-expression" || name === "iex") {
+		const { named, positional } = psArgs(args);
+		return readable(named.command && named.command !== true ? named.command.text : positional.map((a) => a.text).join(" "), { powershell: true });
+	}
+	return /^(start-process|saps|start)$/.test(name) ? started(args) : null;
+}
+const PRINTS_SETTINGS = [
+	"fnm env",
+	"pyenv init",
+	"pyenv virtualenv-init",
+	"rbenv init",
+	"nodenv init",
+	"direnv export",
+	"direnv hook",
+	"conda shell.",
+	"opam env",
+	"mise activate",
+	"mise env",
+	"brew shellenv",
+	"ssh-agent"
+];
+function printsSettings(w) {
+	const [line, more] = w.inner ?? [];
+	if (line === void 0 || more !== void 0 || w.text !== `$(${line})` && w.text !== `\`${line}\``) return false;
+	const commands = [];
+	shellFiles(line, null, { onCommand: (c) => void commands.push(c) });
+	const [only, another] = commands;
+	if (!only || another) return false;
+	const typed = [only.name, only.args[firstPlain(only.args)]?.text ?? ""].join(" ").trim();
+	return PRINTS_SETTINGS.some((p) => typed === p || typed.startsWith(p) && (p.endsWith(".") || !p.includes(" ")));
+}
+const STARTS_VALUED = /^-(windowstyle|workingdirectory|verb|credential|redirectstandard(input|output|error))$/i;
+const STARTS_SWITCH = /^-(wait|nonewwindow|passthru|usenewenvironment|loaduserprofile|argumentlist|args|filepath)$/i;
+function started(args) {
+	const words = [];
+	for (let i = 0; i < args.length; i++) if (STARTS_VALUED.test(args[i].text)) i++;
+	else if (!STARTS_SWITCH.test(args[i].text)) words.push(args[i]);
+	const [program, ...rest] = words;
+	if (!program) return "unread";
+	const given = rest.map((w) => w.text).join(" ").replace(/,/g, " ").trim();
+	const as = readAsShell(commandName(program));
+	if (!as) return readable(`${program.text} ${given}`, { powershell: true });
+	const text = /(?:^|\s)(?:\/[ck]|-(?:command|[a-z]*c))\s+(.+)$/is.exec(given)?.[1];
+	if (text) return readable(text, as);
+	return !given || given.startsWith("$") || /(^|\s)-e/i.test(given) ? "unread" : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-files.ts
+const files = (words) => {
+	const named = words.filter((w) => w !== void 0);
+	return named.length ? { files: named } : null;
+};
+const has$1 = (flags, test) => flags.some((f) => test.test(f));
+const COMMANDS = {
+	patch: (args) => {
+		const { flags, plain, values } = split(args, [
+			"-d",
+			"--directory",
+			"-i",
+			"--input",
+			"-o",
+			"--output",
+			"-p",
+			"--strip",
+			"-r",
+			"--reject-file",
+			"-F",
+			"--fuzz"
+		]);
+		const to = values.get("-o") ?? values.get("--output") ?? plain[0] ?? values.get("-d") ?? values.get("--directory");
+		return has$1(flags, /^--dry-run$/) || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
+	},
+	unlink: (args) => files(split(args).plain),
+	ln: (args) => {
+		const { plain, values } = split(args, [
+			"-t",
+			"--target-directory",
+			"-S",
+			"--suffix"
+		]);
+		const into = values.get("-t") ?? values.get("--target-directory");
+		return into ? files([into]) : plain.length > 1 ? files([plain.at(-1)]) : plain.length ? "its folder" : null;
+	},
+	dd: (args) => files(args.filter((a) => a.text.startsWith("of=")).map((a) => ({
+		...a,
+		text: a.text.slice(3)
+	}))),
+	truncate: (args) => files(split(args, [
+		"-s",
+		"--size",
+		"-r",
+		"--reference"
+	]).plain),
+	shred: (args) => files(split(args, [
+		"-n",
+		"--iterations",
+		"-s",
+		"--size"
+	]).plain),
+	tar: (args) => {
+		const { flags, values } = split(args, [
+			"-C",
+			"--directory",
+			"-f",
+			"--file"
+		]);
+		const short = [.../^-/.test(args[0]?.text ?? "-") ? [] : [args[0].text], ...flags.filter((f) => /^-\w/.test(f))].join("");
+		if (!short.includes("x") && !has$1(flags, /^--(extract|get)$/)) return null;
+		if (short.includes("O") || has$1(flags, /^--to-stdout$/)) return null;
+		const into = values.get("-C") ?? values.get("--directory");
+		return filesOrFolder(into ? [into] : []);
+	},
+	unzip: (args) => {
+		const { flags, plain, values } = split(args, [
+			"-d",
+			"-x",
+			"-P"
+		]);
+		const into = values.get("-d");
+		return !plain.length || has$1(flags, /^-[a-zA-Z]*[lptvzZ]/) ? null : filesOrFolder(into ? [into] : []);
+	},
+	gzip: zipped,
+	gunzip: zipped,
+	"7z": sevenZip,
+	"7za": sevenZip,
+	"7zz": sevenZip,
+	rsync: (args) => {
+		const { flags, plain } = split(args, [
+			"-e",
+			"--rsh",
+			"-f",
+			"--filter",
+			"--exclude",
+			"--include",
+			"--exclude-from",
+			"--include-from",
+			"--files-from"
+		]);
+		return plain.length < 2 || has$1(flags, /^(--dry-run|--list-only|-[a-zA-Z]*n[a-zA-Z]*)$/) ? null : files([plain.at(-1)]);
+	},
+	curl: (args) => curled(args),
+	wget: (args) => {
+		const { flags, plain, values } = split(args, [
+			"-O",
+			"--output-document",
+			"-P",
+			"--directory-prefix",
+			"-o",
+			"--output-file",
+			"-U",
+			"--user-agent",
+			"--header",
+			"-t",
+			"--tries",
+			"-T",
+			"--timeout"
+		]);
+		const at = args.findIndex((a) => /^-[a-zA-Z]*O/.test(a.text));
+		const glued = at < 0 ? void 0 : /^-[a-zA-Z]*O(.*)$/s.exec(args[at].text)[1];
+		const to = values.get("--output-document") ?? (glued ? {
+			...args[at],
+			text: glued
+		} : at < 0 ? void 0 : args[at + 1]) ?? values.get("-P") ?? values.get("--directory-prefix");
+		return !plain.length || flags.includes("--spider") || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
+	}
+};
+function zipped(args) {
+	const { flags, plain } = split(args, ["-S", "--suffix"]);
+	return has$1(flags, /^(-[a-zA-Z0-9]*[clt]|--stdout|--to-stdout|--list|--test$)/) ? null : files(plain.filter((w) => w.text !== "-"));
+}
+function sevenZip(args) {
+	if (!/^[xe]$/.test(split(args).plain[0]?.text ?? "") || args.some((a) => a.text === "-so")) return null;
+	const into = args.find((a) => /^-o./.test(a.text));
+	return filesOrFolder(into ? [{
+		...into,
+		text: into.text.slice(2)
+	}] : []);
+}
+const CURL_VALUED = "AbcCdDeEFhHKmoPQrtTuUwxXyYz";
+const CURL_VALUED_LONG = [
+	"--output",
+	"--output-dir",
+	"--header",
+	"--data",
+	"--data-raw",
+	"--data-binary",
+	"--request",
+	"--user",
+	"--user-agent",
+	"--url",
+	"--write-out",
+	"--max-time",
+	"--connect-timeout",
+	"--retry",
+	"--proxy",
+	"--form",
+	"--cookie",
+	"--referer",
+	"--cacert"
+];
+function curled(args) {
+	const to = [];
+	let remoteName = false;
+	let dir;
+	for (let i = 0; i < args.length; i++) {
+		const word = args[i];
+		const long = /^(--[\w-]+)(?:=(.*))?$/s.exec(word.text);
+		if (long) {
+			const value = long[2] !== void 0 ? {
+				...word,
+				text: long[2]
+			} : CURL_VALUED_LONG.includes(long[1]) ? args[++i] : void 0;
+			if (long[1] === "--output" && value) to.push(value);
+			if (long[1] === "--output-dir") dir = value;
+			if (/^--remote-name(-all)?$/.test(long[1])) remoteName = true;
+		} else if (/^-\w/.test(word.text)) {
+			const letters = word.text.slice(1);
+			const at = [...letters].findIndex((c) => CURL_VALUED.includes(c));
+			if (letters.slice(0, at < 0 ? void 0 : at).includes("O")) remoteName = true;
+			if (at < 0) continue;
+			const value = at < letters.length - 1 ? {
+				...word,
+				text: letters.slice(at + 1)
+			} : args[++i];
+			if (letters[at] === "o" && value) to.push(value);
+		}
+	}
+	if (remoteName) return filesOrFolder(dir ? [dir] : []);
+	const written = to.filter((w) => w.text !== "-").map((w) => dir && !/^([\\/]|[A-Za-z]:)/.test(w.text) && !w.unsafe ? {
+		text: `${dir.text}/${w.text}`,
+		unsafe: dir.unsafe
+	} : w);
+	return files(written);
+}
+function powershellFiles(name, args) {
+	const { named, positional } = psArgs(args);
+	const word = (key) => named[key] && named[key] !== true ? named[key] : void 0;
+	if (/^(invoke-webrequest|iwr|invoke-restmethod|irm|curl|wget)$/.test(name) && word("outfile")) return files([word("outfile")]);
+	if (name === "expand-archive") {
+		const into = word("destinationpath") ?? positional[word("path") || word("literalpath") ? 0 : 1];
+		return filesOrFolder(into ? [into] : []);
+	}
+	if (/^(start-process|saps|start)$/.test(name)) return files([word("redirectstandardoutput"), word("redirectstandarderror")]);
+	return null;
+}
+/** What one of these commands writes or deletes; null for any other command. */
+function fileChange(name, args, shell) {
+	if (name === "rmdir" || name === "rd" && shell === "cmd") return shell === "powershell" ? null : files(shell === "cmd" ? args.filter((a) => !/^\/[a-z]$/i.test(a.text)) : split(args).plain);
+	return (shell === "powershell" ? powershellFiles(name, args) : null) ?? (Object.hasOwn(COMMANDS, name) ? COMMANDS[name](args) : null);
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-gh.ts
+const PULL_REQUEST = /* @__PURE__ */ new Set([
+	"merge",
+	"close",
+	"reopen",
+	"edit",
+	"create",
+	"new",
+	"ready",
+	"review",
+	"lock",
+	"update-branch",
+	"revert"
+]);
+const VALUED = [
+	"-R",
+	"--repo",
+	"-t",
+	"--title",
+	"--subject",
+	"-b",
+	"--body",
+	"-F",
+	"--body-file",
+	"-D",
+	"--dir",
+	"-O",
+	"--output",
+	"-n",
+	"--name",
+	"-p",
+	"--pattern"
+];
+/** What a gh command line changes, without `gh` itself. */
+function ghChange(args) {
+	const { flags, plain, values } = split(args, VALUED);
+	const downloads = () => {
+		const to = values.get("--output") ?? values.get("-O") ?? values.get("--dir") ?? values.get("-D");
+		return to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
+	};
+	if (flags.includes("--help") || flags.includes("-h") && plain[0]?.text !== "api") return null;
+	const [group, action] = [plain[0]?.text, plain[1]?.text];
+	if (group === "co") return "its folder";
+	if (action === void 0) return null;
+	switch (group) {
+		case "pr":
+			if (action === "checkout") return "its folder";
+			return PULL_REQUEST.has(action) && !flags.includes("--dry-run") ? "anywhere" : null;
+		case "repo":
+			if (action === "clone") return filesOrFolder(plain.slice(3, 4));
+			return action === "view" || action === "list" ? null : "anywhere";
+		case "release":
+			if (action === "download") return downloads();
+			return action === "view" || action === "list" ? null : "anywhere";
+		case "issue": return action === "develop" && (flags.includes("--checkout") || flags.includes("-c")) ? "its folder" : null;
+		case "gist": return action === "clone" ? filesOrFolder(plain.slice(3, 4)) : null;
+		case "secret":
+		case "variable": return /^(set|delete|remove)$/.test(action) ? "anywhere" : null;
+		case "workflow": return /^(run|enable|disable)$/.test(action) ? "anywhere" : null;
+		case "run":
+			if (action === "download") return downloads();
+			return /^(rerun|cancel|delete)$/.test(action) ? "anywhere" : null;
+		case "api": return apiChange(args.slice(args.indexOf(plain[0]) + 1));
+		default: return null;
+	}
+}
+function apiChange(args) {
+	const { flags, plain, values } = split(args, [
+		"-X",
+		"--method",
+		"-f",
+		"--raw-field",
+		"-F",
+		"--field",
+		"--input",
+		"-H",
+		"--header",
+		"-q",
+		"--jq",
+		"-t",
+		"--template",
+		"--cache",
+		"--hostname",
+		"-p",
+		"--preview"
+	]);
+	const glued = args.map((a) => /^-X(\w+)$/.exec(a.text)?.[1]).find(Boolean);
+	const method = (values.get("--method") ?? values.get("-X"))?.text ?? glued;
+	if (method !== void 0) return /^(GET|HEAD)$/i.test(method) ? null : "anywhere";
+	if (!flags.some((f) => /^(-f|-F|--raw-field|--field|--input)/.test(f))) return null;
+	const query = plain[0]?.text === "graphql" ? args.find((a) => /^query=/.test(a.text)) : void 0;
+	return query && !/^query=\s*[$@`]/.test(query.text) && !/\bmutation\b/.test(query.text) ? null : "anywhere";
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-git.ts
+const ALWAYS = /* @__PURE__ */ new Set([
+	"add",
+	"am",
+	"checkout",
+	"checkout-index",
+	"cherry-pick",
+	"citool",
+	"clean",
+	"commit",
+	"fast-import",
+	"filter-branch",
+	"filter-repo",
+	"flow",
+	"gc",
+	"maintenance",
+	"merge",
+	"mv",
+	"prune",
+	"pull",
+	"read-tree",
+	"rebase",
+	"repack",
+	"reset",
+	"restore",
+	"revert",
+	"rm",
+	"stage",
+	"subtree",
+	"switch",
+	"update-index",
+	"update-ref"
+]);
+const HAS_DRY_RUN = /* @__PURE__ */ new Set([
+	"add",
+	"clean",
+	"commit",
+	"fetch",
+	"mv",
+	"notes",
+	"prune",
+	"pull",
+	"push",
+	"reflog",
+	"remote",
+	"rm",
+	"stage",
+	"worktree"
+]);
+const HAS_SHORT_DRY_RUN = /* @__PURE__ */ new Set([
+	"add",
+	"clean",
+	"mv",
+	"notes",
+	"prune",
+	"push",
+	"reflog",
+	"remote",
+	"rm",
+	"stage",
+	"worktree"
+]);
+const SHORT_DRY_RUN = /^-[46AdfikqruvxX]*n[46AdfiknqruvxX]*$/;
+const COMMIT_VALUED = /^(-[a-zA-Z]*[mFtCc]|--(message|file|template|reuse-message|reedit-message|author|date|fixup|squash|trailer))$/;
+const LISTS_REFS = /^(-l|-n\d*|--list|--contains|--no-contains|--merged|--no-merged|--points-at)$/;
+const REF_LIST_VALUES = [
+	"--sort",
+	"--format",
+	"--contains",
+	"--no-contains",
+	"--merged",
+	"--no-merged",
+	"--points-at"
+];
+const shows = (...names) => (args) => {
+	const first = split(args, ["--ref"]).plain[0]?.text;
+	return first === void 0 || names.includes(first) ? null : "its folder";
+};
+const SOMETIMES = {
+	apply: (args) => args.some((a) => /^--(check|stat|numstat|summary)$/.test(a.text)) && !args.some((a) => a.text === "--apply") ? null : "its folder",
+	archive: (args) => {
+		const file = split(args, ["-o", "--output"]).values;
+		const to = file.get("--output") ?? file.get("-o");
+		return to ? { files: [to] } : null;
+	},
+	bisect: shows("log", "view", "visualize", "terms", "help"),
+	bundle: (args) => {
+		const [action, file] = split(args).plain;
+		return action?.text === "create" && file && file.text !== "-" ? { files: [file] } : null;
+	},
+	branch: (args) => {
+		const { flags, plain } = split(args, REF_LIST_VALUES);
+		if (flags.some((f) => /^-[a-zA-Z]*[dDfmMcCut]/.test(f) || /^--(delete|force|move|copy|set-upstream-to|set-upstream|unset-upstream|edit-description|track|no-track|create-reflog)$/.test(f))) return "its folder";
+		return !plain.length || flags.some((f) => LISTS_REFS.test(f) || /^-[a-z]*[ar]/.test(f) || /^--(all|remotes|show-current)$/.test(f)) ? null : "its folder";
+	},
+	clone: (args) => {
+		const [, to] = split(args, [
+			"--depth",
+			"-b",
+			"--branch",
+			"-o",
+			"--origin",
+			"-c",
+			"--config",
+			"--reference",
+			"--reference-if-able",
+			"--filter",
+			"-j",
+			"--jobs",
+			"--template",
+			"-u",
+			"--upload-pack",
+			"--separate-git-dir",
+			"--shallow-since",
+			"--shallow-exclude"
+		]).plain;
+		return filesOrFolder(to ? [to] : []);
+	},
+	config: (args) => {
+		const { flags, plain, values } = split(args, [
+			"--type",
+			"--default",
+			"-f",
+			"--file",
+			"--blob",
+			"--value",
+			"--comment",
+			"--url"
+		]);
+		const first = plain[0]?.text;
+		const has = (test) => flags.some((f) => test.test(f));
+		if (!(has(/^(--add|--unset|--unset-all|--replace-all|--rename-section|--remove-section|--edit|-e)$/) || /^(set|unset|rename-section|remove-section|edit)$/.test(first ?? "") || plain.length > 1 && first !== "get" && first !== "list" && !has(/^(--get.*|--list|-l)$/))) return null;
+		if (has(/^--(global|system)$/)) return "anywhere";
+		const file = values.get("--file") ?? values.get("-f");
+		return filesOrFolder(file ? [file] : []);
+	},
+	fetch: (args) => {
+		return split(args, [
+			"--depth",
+			"--deepen",
+			"--shallow-since",
+			"--shallow-exclude",
+			"-j",
+			"--jobs",
+			"-o",
+			"--server-option",
+			"--upload-pack",
+			"--refmap",
+			"--filter",
+			"--negotiation-tip"
+		]).plain.slice(1).some((r) => /^[^:]*:(?!refs\/remotes\/).+/.test(r.text)) ? "its folder" : null;
+	},
+	"format-patch": (args) => {
+		const { flags, values } = split(args, ["-o", "--output-directory"]);
+		const to = values.get("-o") ?? values.get("--output-directory");
+		return flags.includes("--stdout") ? null : filesOrFolder(to ? [to] : []);
+	},
+	init: (args) => filesOrFolder(split(args, [
+		"-b",
+		"--initial-branch",
+		"--template",
+		"--separate-git-dir",
+		"--object-format"
+	]).plain),
+	lfs: shows("ls-files", "status", "env", "logs", "version"),
+	"merge-file": (args) => {
+		const given = split(args, ["-L"]);
+		return isOn(given, "-p", "--stdout") ? null : { files: given.plain.slice(0, 1) };
+	},
+	mergetool: (args) => args.some((a) => a.text === "--tool-help") ? null : "its folder",
+	notes: shows("list", "show", "get-ref"),
+	reflog: (args) => /^(expire|delete)$/.test(split(args).plain[0]?.text ?? "") ? "its folder" : null,
+	remote: (args) => /^(add|remove|rm|rename|set-url|set-head|set-branches)$/.test(split(args).plain[0]?.text ?? "") ? "its folder" : null,
+	push: () => "anywhere",
+	replace: (args) => split(args).plain.length && !args.some((a) => a.text === "-l" || a.text === "--list") ? "its folder" : null,
+	rerere: (args) => /^(clear|forget|gc)$/.test(split(args).plain[0]?.text ?? "") ? "its folder" : null,
+	"sparse-checkout": shows("list", "check-rules"),
+	stash: (args) => args[0]?.text === "list" || args[0]?.text === "show" ? null : args[0]?.text === "drop" || args[0]?.text === "clear" ? "anywhere" : "its folder",
+	submodule: shows("status", "summary"),
+	"symbolic-ref": (args) => {
+		const { flags, plain } = split(args, ["-m"]);
+		return plain.length > 1 || flags.includes("-d") || flags.includes("--delete") ? "its folder" : null;
+	},
+	tag: (args) => {
+		const { flags, plain } = split(args, REF_LIST_VALUES);
+		return !plain.length || flags.some((f) => LISTS_REFS.test(f) || f === "-v" || f === "--verify") ? null : "its folder";
+	},
+	worktree: (args) => {
+		const { flags, plain } = split(args, [
+			"--reason",
+			"-b",
+			"-B"
+		]);
+		const [action, folder, at] = plain;
+		if (action === void 0 || action.text === "list") return null;
+		if (action.text === "remove" && folder) return { files: [folder] };
+		if (action.text !== "add" || !folder) return "its folder";
+		const has = (test) => flags.some((f) => test.test(f));
+		return has(/^(-b|-B|--orphan)$/) || !(has(/^(--detach|-f?d)$/) || at && NO_BRANCH$1.test(at.text)) ? "its folder" : { files: [folder] };
+	}
+};
+const NO_BRANCH$1 = /^((refs\/)?(remotes|tags)\/.+|(origin|upstream)\/.+|HEAD|@|[\da-f]{7,40}|[^@]*[~^]\d*)$/;
+const WITH_OUTPUT = /* @__PURE__ */ new Set([
+	"diff",
+	"log",
+	"show",
+	"whatchanged",
+	"diff-tree",
+	"diff-index",
+	"diff-files",
+	"format-patch"
+]);
+/** Git's own options, before the command, that take the next word. */
+const GIT_VALUED = [
+	"-C",
+	"-c",
+	"--git-dir",
+	"--work-tree",
+	"--namespace",
+	"--exec-path",
+	"--config-env"
+];
+function parts$1(all) {
+	const at = firstPlain(all, GIT_VALUED);
+	return at < 0 ? {
+		own: all,
+		rest: []
+	} : {
+		own: all.slice(0, at),
+		rest: all.slice(at)
+	};
+}
+/** A git command line without the work tree it is pointed at: it runs in the folder of the repo, whose index and branches it changes wherever that tree is. */
+function withoutWorkTree(all) {
+	const { own, rest } = parts$1(all);
+	return [...own.filter((w, i) => !/^--work-tree(=|$)/.test(w.text) && own[i - 1]?.text !== "--work-tree"), ...rest];
+}
+/** How a refused git command would go through, to follow what it changes; null for one that wouldn't. */
+function gitThatRuns(all) {
+	const [command, action] = split(parts$1(all).rest).plain;
+	return command?.text === "worktree" && action?.text === "add" ? "with `--detach`, and into that folder, it goes through" : null;
+}
+/** What a git command line changes, without `git` itself. */
+function gitChange(all) {
+	const { own, rest } = parts$1(all);
+	if (own.some((w) => /^(--help|-h|--version|-v)$/.test(w.text))) return null;
+	const command = rest[0]?.text;
+	if (command === void 0) return null;
+	const args = rest.slice(1);
+	const { flags, values } = split(args, command === "commit" ? COMMIT_VALUED : ["--output"]);
+	if (flags.includes("--help") || flags.includes("-h")) return null;
+	if ((command === "am" || command === "rebase") && flags.includes("--show-current-patch")) return null;
+	if (HAS_DRY_RUN.has(command) && flags.includes("--dry-run")) return null;
+	if (HAS_SHORT_DRY_RUN.has(command) && flags.some((f) => SHORT_DRY_RUN.test(f))) return null;
+	const output = WITH_OUTPUT.has(command) ? values.get("--output") : void 0;
+	if (output) return { files: [output] };
+	if (ALWAYS.has(command)) return "its folder";
+	return Object.hasOwn(SOMETIMES, command) ? SOMETIMES[command](args) : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-named.ts
+const WITH_COMMANDS = {
+	git: GIT_VALUED,
+	gh: ["-R", "--repo"],
+	go: ["-C"]
+};
+/**
+* A command by its name and first words, as far as they are plain. Not an address, which can hold a password, nor a
+* file in /tmp, which can be this check's own word for a variable. `option`: one to name with it, wherever it stands.
+*/
+function named$4({ name, args }, option = null) {
+	const valued = Object.hasOwn(WITH_COMMANDS, name) ? WITH_COMMANDS[name] : ownValued(name);
+	const told = valued ? args.slice(Math.max(0, firstPlain(args, valued))) : args;
+	const words = [name.slice(0, 40)];
+	const most = told[0]?.text.startsWith("-") ? 5 : 3;
+	for (const w of told) {
+		if (words.length === most || !/^(?!.*:\/\/|\/tmp\b)[\w@./:=+~-]{1,40}$/.test(w.text)) break;
+		words.push(w.text);
+	}
+	while (words.length > 1 && words.at(-1).startsWith("-")) words.pop();
+	const said = `\`${words.join(" ").replace(/[`\s]+/g, " ").trim()}\``;
+	return option === null || words.some((w) => w === option || w.startsWith(option + "=")) ? said : `${said} with \`${option}\``;
+}
+const OPTIONS_AT_MOST = 20;
+/**
+* The option that alone makes a refused command a change, as `-u` does `npm test -- -u`; null when it would be refused
+* without any one of them. `refused`: whether the command is, given these arguments.
+*/
+function optionToBlame(args, refused) {
+	const tried = /* @__PURE__ */ new Set();
+	for (const [i, { text }] of args.entries()) {
+		const option = /^--?\w[\w-]{0,39}(?==|$)/.exec(text)?.[0];
+		if (!option || tried.has(text)) continue;
+		if (tried.size === OPTIONS_AT_MOST) break;
+		tried.add(text);
+		if (!refused(args.filter((a) => a.text !== text)) && !refused(args.filter((_, k) => k !== i && k !== i + 1))) return option;
+	}
+	return null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-temporary-bash.ts
+const SYSTEM = /* @__PURE__ */ new Set([
+	"TMPDIR",
+	"TEMP",
+	"TMP"
+]);
+const MADE = "/tmp/made";
+const LONGEST$1 = 1e3;
+const USED = /\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)(?::?[-=]([^{}]*)|%%?\/)?\}/g;
+/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
+function bashWithTemporary(command, path, system) {
+	if (!command.includes("$") && !command.includes("`")) return command;
+	const first = given$1(command, path, system);
+	let text = systemOut(command, (name) => !first.has(name), path, system);
+	text = mktempOut(text, path);
+	for (let pass = 0; pass < 5; pass++) {
+		const held = given$1(text, path, system);
+		const next = text.replace(USED, (whole, bare, braced) => nearest(held.get(bare ?? braced)) ?? whole);
+		if (next === text || next.length > 65536) return next;
+		text = next;
+	}
+	return text;
+}
+const nearest = (held) => !held?.length || held.includes(null) ? null : held.reduce((a, b) => b.split("/").length < a.split("/").length ? b : a);
+function systemOut(command, theirs, path, system) {
+	for (let pass = 0; pass < 3; pass++) {
+		const next = command.replace(USED, (whole, bare, braced, or) => {
+			const name = bare ?? braced;
+			const other = (or ?? "").replace(/^(["'])(.*)\1$/s, "$2");
+			return SYSTEM.has(name) && theirs(name) && (!other || path(systemOut(other, theirs, path, system)) !== null) ? whole.endsWith("/}") && !other ? "/tmp" : system : whole;
+		});
+		if (next === command) break;
+		command = next;
+	}
+	return command;
+}
+function given$1(command, path, system) {
+	const all = /* @__PURE__ */ new Map();
+	const give = (name, value) => {
+		const from = value !== null && SYSTEM.has(name) && !all.has(name) ? systemOut(value, (n) => n === name, path, system) : value;
+		const held = all.get(name) ?? [];
+		held.push(from === null ? null : path(from));
+		all.set(name, held);
+	};
+	const assigns = (w) => {
+		const m = /^([A-Za-z_]\w*)(\[[^\]]*\]|\+|\[[^\]]*\]\+)?=(.*)$/s.exec(w.text);
+		if (m) give(m[1], m[2] ? null : m[3]);
+		return m !== null;
+	};
+	for (const { words } of commandWords(command, "bash")) {
+		let i = 0;
+		while (words[i] && /^(while|until|if|elif|then|do|else|!|\{|time)$/.test(words[i].text)) i++;
+		while (words[i] && assigns(words[i])) i++;
+		const [name, ...args] = words.slice(i);
+		if (!name) continue;
+		if (/^(export|local|declare|typeset|readonly)$/.test(name.text)) args.forEach(assigns);
+		else if (name.text === "for" || name.text === "select") args.slice(0, 1).forEach((w) => give(w.text, null));
+		else if (/^(read|mapfile|readarray|getopts)$/.test(name.text)) args.forEach((w) => give(w.text, null));
+		else if (name.text === "printf" && args[0]?.text === "-v" && args[1]) give(args[1].text, null);
+	}
+	return all;
+}
+function mktempOut(command, path) {
+	if (!command.includes("mktemp")) return command;
+	let out = "";
+	let from = 0;
+	for (const s of substitutions(command, "bash").sort((a, b) => a.from - b.from)) {
+		if (s.from < from || s.text.length > LONGEST$1 || !/^\s*mktemp\b/.test(s.text)) continue;
+		const commands = [];
+		shellFiles(s.text, null, {
+			everyRedirect: true,
+			onCommand: (c) => void commands.push(c)
+		});
+		if (!commands.length || !commands.every((c) => c.name === "mktemp" && c.outputs.every((w) => w.text === "/dev/null") && makesTemporary(c, path))) continue;
+		out += command.slice(from, s.from) + MADE;
+		from = s.to;
+	}
+	return out + command.slice(from);
+}
+function makesTemporary({ args }, path) {
+	const { flags, plain, values } = split(args, [
+		"-p",
+		"-t",
+		"--suffix"
+	]);
+	if (args.some((a) => a.text.includes(".."))) return false;
+	const folder = values.get("-p") ?? values.get("--tmpdir");
+	if (folder && path(folder.text) === null) return false;
+	const inIt = folder !== void 0 || flags.some((f) => f === "--tmpdir" || /^-[a-z]*t$/.test(f));
+	return plain.every((w) => /^[\\/~$]|^[A-Za-z]:/.test(w.text) ? path(w.text) !== null : inIt);
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-temporary-powershell.ts
+const FILE = "/tmp/made";
+const NAME$1 = "made";
+const DEEPEST = 10;
+/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
+function powershellWithTemporary(command, path, system) {
+	const first = given(command, path);
+	let text = command.replace(/\$env:LOCALAPPDATA[\\/]Temp(?![\w.-])|\$\{env:LOCALAPPDATA\}[\\/]Temp(?![\w.-])/gi, "/tmp").replace(/\$(env:(?:TEMP|TMP|TMPDIR))(?!\w)|\$\{(env:(?:TEMP|TMP|TMPDIR))\}/gi, (whole, bare, braced) => first.has((bare ?? braced).toLowerCase()) ? whole : system).replace(/\$\(\s*\[(?:System\.)?IO\.Path\]::GetTempPath\(\)\s*\)/gi, "/tmp/");
+	for (let pass = 0; pass < 5; pass++) {
+		const held = given(text, path);
+		const next = bracketsOut(text.replace(/\$(?:\{((?:env:)?\w+)\}|((?:env:)?[A-Za-z_]\w*)(?!\w))(?!\s*[-+*/]?=(?!=))/gi, (whole, braced, bare) => nearest(held.get((braced ?? bare).toLowerCase())) ?? whole), path);
+		if (next === text || next.length > 65536) return next;
+		text = next;
+	}
+	return text;
+}
+function given(command, path) {
+	const all = /* @__PURE__ */ new Map();
+	if (!command.includes("$")) return all;
+	const give = (name, value) => {
+		const key = name.toLowerCase();
+		const held = all.get(key) ?? [];
+		held.push(value);
+		all.set(key, held);
+	};
+	const readers = /* @__PURE__ */ new Map();
+	for (const { text, words } of commandWords(command, "powershell")) words.forEach((w, i) => {
+		if (!w.unsafe || /["']/.test(text[w.start])) return;
+		const [, name, how] = /^\{?(?:\[[\w.[\]]+\])?\$\{?((?:env:)?\w+)\}?(?:([-+*/]?)=(?!=)|$)/i.exec(w.text) ?? [];
+		if (name === void 0) return;
+		const next = words[i + 1];
+		const sign = how !== void 0 ? w : next && /^[-+*/]?=(?!=)/.test(next.text) ? next : null;
+		if (!sign) {
+			if (i === 0 && next?.text === "in") give(name, null);
+			return;
+		}
+		if (how || /^[-+*/]/.test(sign === w ? "" : sign.text)) return give(name, null);
+		const reader = readers.get(text) ?? readerOf(text);
+		readers.set(text, reader);
+		const value = reader.sum(text.indexOf("=", sign.start) + 1, 0);
+		give(name, value && /^[^\S\n]*(?:[;|)}#\r\n]|$)/.test(text.slice(value.end, value.end + 200)) ? path(value.text) : null);
+	});
+	return all;
+}
+function bracketsOut(command, path) {
+	if (!/\/tmp|GetTemp|New-TemporaryFile/i.test(command)) return command;
+	const reader = readerOf(command);
+	let out = "";
+	for (let i = 0; i < command.length;) {
+		const ch = command[i];
+		const to = ch === "'" || ch === "\"" ? reader.quote(i)?.end : void 0;
+		const value = ch === "(" || ch === "[" ? reader.term(i, 0) : null;
+		const known = value && path(value.text);
+		out += known ?? command.slice(i, to ?? i + 1);
+		i = known ? value.end : to ?? i + 1;
+	}
+	return out;
+}
+function readerOf(src) {
+	const runs = new Map(substitutions(src, "powershell").map((s) => [s.from, s.to]));
+	const past = (pattern, at) => {
+		pattern.lastIndex = at;
+		const found = pattern.exec(src);
+		return found && {
+			text: found[0],
+			end: at + found[0].length
+		};
+	};
+	const variable = (at) => runs.get(at) ?? past(/\$(?:\{[\w:]+\}|[\w:]+)/y, at)?.end;
+	const sum = (at, deep) => {
+		let all = term(at, deep);
+		while (all) {
+			const plus = past(/\s*\+/y, all.end);
+			if (!plus) return all;
+			const next = term(plus.end, deep);
+			all = next && {
+				text: all.text + next.text,
+				end: next.end
+			};
+		}
+		return null;
+	};
+	const term = (from, deep) => {
+		if (deep > DEEPEST) return null;
+		const at = past(/\s*/y, from).end;
+		const ch = src[at];
+		if (ch === "'" || ch === "\"") return quote(at);
+		if (ch === "(") {
+			const inside = sum(at + 1, deep + 1);
+			const end = inside && past(/\s*\)/y, inside.end)?.end;
+			return end ? asked({
+				text: inside.text,
+				end
+			}) : null;
+		}
+		if (ch === "[") return type(at, deep);
+		if (ch === "$") {
+			const end = variable(at);
+			return end === void 0 ? null : asked({
+				text: NAME$1,
+				end
+			});
+		}
+		const word = past(/[\w./:\\~%-]+/y, at);
+		return word && (command(word.text.toLowerCase(), word.end, deep) ?? word);
+	};
+	const quote = (at) => {
+		const double = src[at] === "\"";
+		let text = "";
+		for (let i = at + 1; i < src.length;) {
+			const ch = src[i];
+			if (ch === src[at] && src[i + 1] !== ch) return {
+				text,
+				end: i + 1
+			};
+			const run = double && ch === "$" ? variable(i) : void 0;
+			const two = ch === src[at] || double && ch === "`";
+			text += run !== void 0 ? NAME$1 : two ? src[i + 1] ?? "" : ch;
+			i = run ?? i + (two ? 2 : 1);
+		}
+		return null;
+	};
+	const type = (at, deep) => {
+		const found = past(/\[(?:System\.)?(?:IO\.Path\]::(?:GetTempPath|GetTempFileName|GetRandomFileName)|guid\]::NewGuid)\(\)/iy, at);
+		if (found) return asked({
+			text: /GetTempPath/i.test(found.text) ? "/tmp/" : /GetTempFileName/i.test(found.text) ? FILE : NAME$1,
+			end: found.end
+		});
+		const parts = [];
+		for (let end = past(/\[(?:System\.)?IO\.Path\]::Combine\(/iy, at)?.end; end !== void 0;) {
+			const part = sum(end, deep + 1);
+			const after = part && past(/\s*[,)]/y, part.end);
+			if (!after) return null;
+			parts.push(part.text);
+			if (after.text.endsWith(")")) return {
+				text: joined$2(parts),
+				end: after.end
+			};
+			end = after.end;
+		}
+		return null;
+	};
+	const command = (name, at, deep) => {
+		if (!/^(join-path|new-item|ni|mkdir|md|new-temporaryfile|new-guid|get-random|get-date)$/.test(name)) return null;
+		const named = /* @__PURE__ */ new Map();
+		const plain = [];
+		let end = at;
+		for (let next = past(NEXT_WORD, end); next; next = past(NEXT_WORD, end)) {
+			const option = past(/-[A-Za-z]+(?!\S)/y, next.end);
+			const value = option && !/^-(force|recurse)$/i.test(option.text) ? past(/[^\S\n]+(?=[^\s;|)}&#-])/y, option.end) : null;
+			const given = option && !value ? {
+				text: "",
+				end: option.end
+			} : term(value?.end ?? next.end, deep + 1);
+			if (!given) return null;
+			if (option) named.set(option.text.toLowerCase(), given.text);
+			else plain.push(given.text);
+			end = given.end;
+		}
+		if (name === "new-temporaryfile") return {
+			text: FILE,
+			end
+		};
+		if (name === "new-guid" || name === "get-random" || name === "get-date") return {
+			text: NAME$1,
+			end
+		};
+		const path = named.get("-path") ?? plain.shift();
+		if (path === void 0) return null;
+		const rest = name === "join-path" ? [named.get("-childpath") ?? plain.shift() ?? "", ...plain] : [named.get("-name") ?? ""];
+		return {
+			text: joined$2([path, ...rest]),
+			end
+		};
+	};
+	const asked = (value) => {
+		const members = past(/(?:\.\w+(?:\([^()\n]*\))?)+/y, value.end);
+		if (!members) return value;
+		return value.text === NAME$1 || /^(?:\.(?:FullName|Path|ToString\(\)|Trim\(\)))+$/i.test(members.text) ? {
+			text: value.text,
+			end: members.end
+		} : null;
+	};
+	return {
+		sum,
+		term,
+		quote
+	};
+}
+const NEXT_WORD = /[^\S\n]+(?=[^\s;|)}&#])/y;
+const joined$2 = (parts) => parts.filter((p) => p !== "").map((p, i) => (i ? p.replace(/^[\\/]+/, "") : p).replace(/[\\/]+$/, "")).join("/");
+//#endregion
+//#region src/hooks/multiplayer-read-only-temporary.ts
+const TEMPORARY = [
+	"/tmp",
+	"/private/tmp",
+	"/var/tmp",
+	"/var/folders",
+	"/private/var/folders"
+];
+const LONGEST_PATH = 1024;
+function inTemporary(p, own) {
+	const same = (s) => (isWindowsPath(s) || /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s).replace(/\/+$/, "");
+	const at = same(normalize(p));
+	return [...TEMPORARY, ...own.map((t) => normalize(t))].some((t) => at === same(t) || at.startsWith(same(t) + "/"));
+}
+function isTemporary(w, place, own) {
+	let known = w;
+	if (w.unsafe) {
+		const at = w.text.search(/[*?$`<%]/);
+		if (/^[$`<%]/.test(w.text) || at >= 0 && /(^|[\\/])\.\.([\\/]|$)/.test(w.text.slice(at))) return false;
+		known = {
+			text: at < 0 ? w.text : /^(.*[\\/])?/s.exec(w.text.slice(0, at))[0] || ".",
+			unsafe: false
+		};
+	}
+	const p = place(known);
+	return p !== null && inTemporary(p, own);
+}
+/** The command with each temporary folder or file that a variable names, or a command in it makes, written out. */
+function withTemporary(command, shell, own) {
+	const path = (text) => temporaryPath(text, own);
+	const system = own.some((folder) => folder.endsWith("/")) ? "/tmp/" : "/tmp";
+	if (shell === "bash") return bashWithTemporary(command, path, system);
+	if (shell === "powershell") return powershellWithTemporary(command, path, system);
+	const given = new Set([...command.matchAll(/\bset\s+(?:\/[ap]\s+)?"?(TEMP|TMP)\s*=/gi)].map((m) => m[1].toUpperCase()));
+	return command.replace(/%(TEMP|TMP)%/gi, (whole, name) => given.has(name.toUpperCase()) ? whole : "/tmp");
+}
+function temporaryPath(text, own) {
+	if (text.includes("..") || text.length > LONGEST_PATH) return null;
+	let known = text;
+	for (let before = ""; before !== known;) {
+		before = known;
+		known = known.replace(/\$?\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`|\$\$|\$\{[^{}]*\}|\$\w+/g, "made");
+	}
+	const path = known.replace(/[^\w.:\\/~-]/g, "-").replace(/^\/([A-Za-z])(?=\/)/, "$1:").replace(/\\/g, "/");
+	return isAbsolute(path) && inTemporary(path, own) ? path : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-why-refused.ts
+const READ_AT_MOST = 32768;
+const LINES_AT_MOST = 6;
+/**
+* Why the command is refused, in words that go on from "since"; null when it may run. It is refused when it changes
+* the code in one of the ways this knows: it writes or deletes outside the temporary folders, or has a tool do it.
+*/
+function whyRefused(command, cwd, o, lines = 0) {
+	const text = command.length > READ_AT_MOST ? command : withTemporary(command, o.powershell ? "powershell" : o.cmd ? "cmd" : "bash", o.temporary);
+	if (text.length > READ_AT_MOST) return "the command is too long to be checked; split it into shorter ones";
+	const commands = [];
+	let unread = false;
+	shellFiles(text, cwd, {
+		powershell: o.powershell,
+		cmd: o.cmd,
+		home: o.home,
+		environment: o.environment,
+		windows: o.windows,
+		everyRedirect: true,
+		onCommand: (c) => void commands.push(c),
+		onUnread: () => unread = true
+	});
+	for (const c of commands) {
+		const why = whyOf(c, o, lines);
+		if (why !== null) return why;
+	}
+	return unread ? unreadable("a command in `$( )`") : null;
+}
+const unreadable = (what) => `what ${what} would run can't be read beforehand; type that command out in full`;
+const OUTSIDE = "outside the system's temporary folder";
+function whyOf(c, { home, temporary, alsoRefused }, lines) {
+	const isIn = (p) => p !== null && inTemporary(p, temporary);
+	const outside = (w, place = c.place) => !isDevice(w.text) && !isTemporary(w, place, temporary);
+	const behind = simplest(c, outside);
+	if (c.outputs.some((w) => outside(w))) {
+		const from = behind[0] ?? c;
+		return `${/^(|done|fi|esac|\})$/.test(from.name) ? "its output" : `the output of ${named$4(from)}`} goes, or may go, to a file ${OUTSIDE}`;
+	}
+	for (const each of behind) {
+		const { name, args, program } = each;
+		const line = each.unread ? "unread" : lineRun(each, c);
+		if (line === "unread" || line && lines === LINES_AT_MOST) return unreadable(named$4({
+			name,
+			args: []
+		}));
+		const also = alsoRefused?.(each, c) ?? null;
+		if (also !== null) return also;
+		if (line) {
+			const why = whyRefused(line.text, c.runsIn(name, args), {
+				home,
+				temporary,
+				alsoRefused,
+				environment: c.environment,
+				windows: c.windows,
+				...line.as
+			}, lines + 1);
+			if (why !== null) return why;
+		}
+		const environment = program && /[\\/]/.test(program.text) && name !== "uv" ? !outside(program) : isIn(c.environment);
+		const refused = (args) => {
+			const change = changeOf({
+				...each,
+				args
+			}, c.shell, environment);
+			const folder = c.runsIn(name, args);
+			const placed = name === "git" ? (w) => c.place(w, folder) : c.place;
+			const files = change !== null && typeof change === "object" ? change.files : [];
+			return change === "anywhere" || change === "its folder" && !(isIn(folder) && (name !== "git" || isIn(c.runsIn(name, withoutWorkTree(args))))) || files.some((w) => outside(w, placed)) || [...c.writes(name, args), ...alsoWritten(name, args, c)].some((w) => outside(w)) || deletesOutside(name, args, c, outside);
+		};
+		if (!refused(args)) continue;
+		const option = optionToBlame(args, refused);
+		const install = option === null ? installThatRuns(name, args) : null;
+		if (install) return `${named$4(each)} can install more than the lockfile says; \`${install}\` goes through`;
+		const instead = name === "git" ? gitThatRuns(args) : null;
+		return `${named$4(each, option)} changes, or may change, something ${OUTSIDE}${instead ? `; ${instead}` : ""}`;
+	}
+	return null;
+}
+function changeOf({ name, args }, shell, inTemporaryEnvironment) {
+	if (name === "git") return gitChange(args);
+	if (name === "gh") return ghChange(args);
+	return onlyHelps(args) ? null : fileChange(name, args, shell) ?? codeToolChange(name, args) ?? packageChange(name, args, { inTemporary: inTemporaryEnvironment });
+}
+const isDevice = (text) => /^(\/dev\/\S+|nul|\$null)$/i.test(text);
+const PS_CHANGES = /* @__PURE__ */ new Set([
+	"remove-item",
+	"ri",
+	"rm",
+	"rmdir",
+	"rd",
+	"del",
+	"erase",
+	"clear-content",
+	"clc",
+	"rename-item",
+	"ren",
+	"rni",
+	"move-item",
+	"move",
+	"mv",
+	"mi"
+]);
+const PS_PUTS = /* @__PURE__ */ new Set([
+	"set-content",
+	"sc",
+	"add-content",
+	"ac"
+]);
+const PS_COPIES = /* @__PURE__ */ new Set([
+	"copy-item",
+	"copy",
+	"cp",
+	"cpi"
+]);
+const PIPED = {
+	text: "$_",
+	unsafe: true
+};
+function alsoWritten(name, args, c) {
+	if (c.shell === "cmd") return name === "ren" || name === "rename" || name === "move" ? args.filter((a) => !/^\/[a-z-]+$/i.test(a.text)).slice(0, 1) : [];
+	if (c.shell === "powershell") {
+		const { named, positional } = psArgs(args);
+		const path = [named.path, named.literalpath].find((v) => !!v && v !== true) ?? positional[0];
+		if (PS_CHANGES.has(name) || PS_PUTS.has(name)) return [path ?? PIPED];
+		if (PS_COPIES.has(name)) {
+			const into = Object.entries(named).find(([key]) => key.length > 2 && "destination".startsWith(key))?.[1];
+			return into && into !== true ? [into] : path && positional.length > (named.path || named.literalpath ? 0 : 1) ? [] : [PIPED];
+		}
+		if (name === "tee-object") {
+			const file = [named.filepath, named.literalpath].find((v) => !!v && v !== true) ?? (named.variable ? void 0 : positional[0]);
+			return file ? [file] : [];
+		}
+		if (name !== "new-item" && name !== "ni") return [];
+		const type = named.itemtype ?? named.type;
+		if (type && type !== true && /^(directory|d)$/i.test(type.text)) return [];
+		const called = named.name && named.name !== true ? named.name : void 0;
+		return path ? [path] : called ? [called] : [];
+	}
+	if (![
+		"cp",
+		"mv",
+		"install"
+	].includes(name)) return [];
+	const into = args.flatMap((a, i) => {
+		const given = /^--target-directory=(.+)$/s.exec(a.text)?.[1];
+		return given ? [{
+			...a,
+			text: given
+		}] : (a.text === "-t" || a.text === "--target-directory") && args[i + 1] ? [args[i + 1]] : [];
+	});
+	return name === "mv" ? args.filter((a) => !a.text.startsWith("-")) : into;
+}
+function deletesOutside(name, args, c, outside) {
+	const gone = foldersDeleted(name, args, c);
+	return gone !== null && (!gone.length || gone.some((w) => outside(w)));
+}
+function foldersDeleted(name, args, c) {
+	const flags = args.filter((a) => a.text.startsWith("-") || c.shell === "cmd" && /^\/[a-z]$/i.test(a.text));
+	const rest = args.filter((a) => !flags.includes(a));
+	if (c.shell === "cmd") return [
+		"rd",
+		"rmdir",
+		"del",
+		"erase"
+	].includes(name) && flags.some((f) => /^\/s$/i.test(f.text)) ? rest : null;
+	if (name === "find") {
+		if (!args.some((a, i) => a.text === "-delete" || /^-(exec|execdir|ok)$/.test(a.text) && args[i + 1]?.text === "rm")) return null;
+		return startsOf(args);
+	}
+	const powershell = c.shell === "powershell" ? [
+		"rm",
+		"ri",
+		"rd",
+		"rmdir",
+		"del",
+		"erase"
+	].includes(name) : false;
+	if (name === "remove-item" || powershell) return flags.some((f) => /^-r(e(c(u(r(se?)?)?)?)?)?(:|$)/i.test(f.text)) ? rest.filter((w) => !/^(ignore|silentlycontinue|stop|continue)$/i.test(w.text)) : null;
+	if (name === "rm") return flags.some((f) => /^-[a-zA-Z]*[rR]/.test(f.text) || f.text === "--recursive") ? rest : null;
+	return null;
+}
+//#endregion
+//#region src/runner/expert-state.ts
+/** Writes `value` as JSON whole: a reader never sees half of it. */
+async function writeJson(file, value) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
+	for (let tries = 0;; tries++) try {
+		return await fs$1.rename(temp, file);
+	} catch (err) {
+		if (tries >= 5 || ![
+			"EPERM",
+			"EBUSY",
+			"EACCES"
+		].includes(err.code ?? "")) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+//#endregion
+//#region src/multiplayer/session-record.ts
+function createSessionRecord({ file, about, isEntry, whose, onlyReads, log }) {
+	const sessions = /* @__PURE__ */ new Map();
+	let isRead = false;
+	let wasDamaged = false;
+	let logged = "";
+	let writing = Promise.resolve();
+	const couldnt = (what, err) => {
+		const text = `couldn't ${what} ${file}: ${err.message}. Until that works, which are ${whose} sessions isn't known, and on a computer with more than one office, what sessions say goes to none of them`;
+		if (text !== logged) log(text);
+		logged = text;
+		return false;
+	};
+	/** Whether the file has been read, now or before. Not awaited, so whoever asks for a session gets it from the file. */
+	function read() {
+		if (isRead) return true;
+		let text = null;
+		try {
+			text = fs.readFileSync(file, "utf8");
+		} catch (err) {
+			if (err.code !== "ENOENT") return couldnt("read", err);
+		}
+		const listed = text === null ? [] : listedIn(text);
+		if (!listed && !onlyReads) {
+			const aside = `${file}.damaged-${Date.now()}`;
+			try {
+				fs.renameSync(file, aside);
+			} catch (err) {
+				return couldnt("move aside the damaged", err);
+			}
+			log(`${file} is damaged, so it is kept as ${aside} and a new one is begun: which were ${whose} sessions before now isn't known any more. On a computer with more than one office, what sessions say goes to none of them until the Isoplan app starts again`);
+		}
+		wasDamaged = !listed;
+		for (const s of (listed ?? []).filter(isEntry)) sessions.set(s.session, s);
+		isRead = true;
+		return true;
+	}
+	return {
+		load: async () => void read(),
+		add(entry) {
+			const write = writing.then(async () => {
+				if (!read()) throw new Error(`${file} can't be read now`);
+				await writeJson(file, {
+					about,
+					version: 1,
+					sessions: [...new Map(sessions).set(entry.session, entry).values()]
+				});
+				sessions.set(entry.session, entry);
+			});
+			writing = write.catch(() => {});
+			return write;
+		},
+		get: (session) => (read(), sessions.get(session) ?? null),
+		any: () => read() && sessions.size > 0,
+		isWhole: () => read() && !wasDamaged
+	};
+}
+/** The sessions a record's text lists, or null when it is damaged. */
+function listedIn(text) {
+	try {
+		const listed = JSON.parse(text)?.sessions;
+		return Array.isArray(listed) ? listed : null;
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/multiplayer/colleague-sessions.ts
+const colleagueSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-colleague-sessions.json");
+const isEntry$1 = (v) => {
+	const s = v;
+	return !!s && typeof s === "object" && typeof s.session === "string" && typeof s.server === "string" && typeof s.owner === "string";
+};
+/** `onlyReads`: in a script beside the runner, which keeps the record. */
+function createColleagueSessions({ file, onlyReads, log }) {
+	const record = createSessionRecord({
+		file,
+		about: "The sessions Isoplan opened here as a colleague's in a multiplayer session, and their copies. Written by Isoplan's runner.",
+		isEntry: isEntry$1,
+		whose: "the colleague's",
+		...onlyReads && { onlyReads },
+		log
+	});
+	return {
+		...record,
+		tell(session, hooks) {
+			const s = record.get(session);
+			if (s) hooks?.send({
+				type: "multiplayer-colleague-session",
+				owner: s.owner
+			});
+		}
+	};
+}
+//#endregion
+//#region src/codex/hook-tool/open-shell.ts
+const SHELL = {
+	valued: [
+		"--rcfile",
+		"--init-file",
+		"-O",
+		"+O",
+		"-o"
+	],
+	runs: /^(-[a-zA-Z]*c|--help|--version)$/,
+	stays: /^-[a-zA-Z]*s$/
+};
+const PYTHON = {
+	valued: ["-W", "-X"],
+	runs: /^(-[a-zA-Z]*[cmVh]|--version|--help.*)$/,
+	stays: /^-[a-zA-Z]*i[a-zA-Z]*$/
+};
+const PROMPTS = {
+	...Object.fromEntries([
+		"bash",
+		"sh",
+		"zsh",
+		"dash",
+		"ksh",
+		"fish",
+		"csh",
+		"tcsh"
+	].map((name) => [name, SHELL])),
+	node: {
+		valued: [
+			"-r",
+			"--require",
+			"--import",
+			"--loader",
+			"--experimental-loader",
+			"--env-file",
+			"-C",
+			"--conditions"
+		],
+		runs: /^(-e|-p|-pe|-c|-v|-h|--(eval|print|check|test|run|version|help|v8-options)\b.*)$/,
+		stays: /^(-i|--interactive)$/
+	},
+	ipython: PYTHON,
+	perl: { runs: /^-[a-zA-Z0-9]*[eEvVh]/ },
+	ruby: {
+		valued: ["-r", "-I"],
+		runs: /^(-[a-zA-Z]*[evhS].*|--version|--help)$/
+	},
+	irb: { runs: /^(-v|-h|--version|--help)$/ },
+	php: {
+		runs: /^(-[rvhimf]|--version|--help)$/,
+		stays: /^(-a|--interactive)$/
+	},
+	lua: {
+		runs: /^-[ev]/,
+		stays: /^-i$/
+	},
+	wsl: {
+		valued: [
+			"-d",
+			"--distribution",
+			"-u",
+			"--user",
+			"--cd"
+		],
+		runs: /^(-[elvt]|--(?!distribution$|user$|cd$|system$).*)$/
+	}
+};
+const EDITORS = /* @__PURE__ */ new Set([
+	"vi",
+	"vim",
+	"nvim",
+	"view",
+	"nano",
+	"pico",
+	"micro",
+	"emacs",
+	"ed",
+	"ex",
+	"hx",
+	"helix"
+]);
+const POWERSHELL_VALUED = /^-(ex\w*|ep|w\w*|v\w*|o\w*|i\w*|psc\w*|configurationn\w*|config|settings\w*|custom\w*)$/i;
+const POWERSHELL_RUNS = /^-(c(o(m\w*)?)?|f(i\w*)?|e(c|n\w*)?|h\w*|\?)$/i;
+function isOpenPowerShell(name, args) {
+	for (let i = 0; i < args.length; i++) {
+		const { text } = args[i];
+		if (/^-noe/i.test(text)) return true;
+		if (POWERSHELL_RUNS.test(text)) return args[i + 1]?.text === "-";
+		if (name === "pwsh" && /^-v(ersion)?$/i.test(text)) return false;
+		if (POWERSHELL_VALUED.test(text)) i++;
+		else if (!text.startsWith("-")) return false;
+	}
+	return true;
+}
+function isOpenPrompt({ valued = [], runs, stays }, args) {
+	const script = firstPlain(args, valued);
+	for (const { text } of script < 0 ? args : args.slice(0, script)) {
+		if (stays?.test(text)) return true;
+		if (runs.test(text)) return false;
+	}
+	return script < 0;
+}
+function isLeftOpen(name, args) {
+	if (EDITORS.has(name)) return !args.some(({ text }) => text === "--version" || text === "--help");
+	if (name === "cmd") return !args.some(({ text }) => /^\/{1,2}c/i.test(text));
+	if (name === "powershell" || name === "pwsh") return isOpenPowerShell(name, args);
+	if (name === "deno" || name === "bun") return args[0]?.text === "repl" || name === "deno" && !args.length;
+	const prompt = /^(python[\d.]*|py)$/.test(name) ? PYTHON : Object.hasOwn(PROMPTS, name) ? PROMPTS[name] : null;
+	return prompt !== null && isOpenPrompt(prompt, args);
+}
+/** Why a command is refused though it changes nothing itself, in words that go on from "since"; null for any other. */
+function opensToType({ name, args }, { isFed }) {
+	if (name === "apply_patch" || name === "applypatch") return "`apply_patch` changes files";
+	if (isFed || !isLeftOpen(name, args)) return null;
+	return `${named$4({
+		name,
+		args
+	})} opens something to type into, and what is typed there isn't checked; run the command itself`;
+}
+//#endregion
+//#region src/codex/hook-tool/reads-only.ts
+/** The refusal. `isLive`: its multiplayer session is going on, so the owner hears what it says it would change. */
+const refusal = (owner, why, isLive) => `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. ` + (isLive ? "Say what you would change instead. " : "") + `Trying something out in the system's temporary folder works, with a shell command.` + (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
+const thisComputer = () => ({
+	platform: process.platform,
+	home: os.homedir(),
+	temporary: [.../* @__PURE__ */ new Set([
+		os.tmpdir(),
+		process.env.TMPDIR,
+		process.env.TEMP,
+		process.env.TMP
+	])].filter((folder) => !!folder && isAbsolute(folder))
+});
+function readsOnly({ claudeDir, config, originOf, transcriptOf, machine = thisComputer(), log }) {
+	/** The owner whose work a session looks at, for each this process knew to be a colleague's. */
+	const known = /* @__PURE__ */ new Map();
+	const origins = /* @__PURE__ */ new Map();
+	/** What the session was made from. Asked again at the next call while that isn't all known. */
+	function copiedFrom({ session, thread, data }) {
+		let origin = origins.get(session);
+		if (!origin) {
+			const transcript = thread === session ? Promise.resolve(data.transcript_path) : transcriptOf(session);
+			origins.set(session, origin = transcript.then((file) => originOf(session, {
+				transcript: file,
+				saysFork: false
+			})));
+			origin.then((from) => from && !from.isAll && origins.delete(session)).catch(() => origins.delete(session));
+		}
+		return origin;
+	}
+	async function ownerOf(event) {
+		const { session } = event;
+		const record = createColleagueSessions({
+			file: colleagueSessionsPath(claudeDir),
+			onlyReads: true,
+			log
+		});
+		const owner = record.get(session)?.owner ?? (record.any() ? (await copiedFrom(event))?.sessions.map((from) => record.get(from)).find(Boolean)?.owner ?? null : null);
+		if (owner !== null) known.set(session, owner);
+		return owner;
+	}
+	async function why({ data }) {
+		if (data.tool_name === "apply_patch") return `the ${PATCH_TOOL} tool changes files`;
+		if (!(await config()).shellTools.includes(data.tool_name)) return null;
+		const command = data.tool_input?.command;
+		if (typeof command !== "string") return null;
+		const windows = machine.platform === "win32";
+		return whyRefused(command, data.cwd, {
+			home: machine.home,
+			temporary: machine.temporary,
+			windows,
+			powershell: windows && !hasHereDocument(command),
+			alsoRefused: opensToType
+		});
+	}
+	return async ({ shown }, event) => {
+		const failed = (what) => (err) => (log(`${what} failed: ${String(err?.stack ?? err)}`), void 0);
+		const owner = await ownerOf(event).catch(failed("the look-up of a colleague's session")) ?? known.get(event.session) ?? shown.colleagueOf;
+		if (owner === null) return null;
+		const reason = await why(event).catch(failed("the check of a colleague's command"));
+		if (reason === null) return null;
+		const isLive = [...shown.multiplayer.values()].flat().some(({ role, state }) => role === "colleague" && state !== "ended");
+		return refusal(owner, reason ?? "Isoplan's check of what it would change failed", isLive);
 	};
 }
 //#endregion
@@ -17667,7 +21343,7 @@ function failure$1(why) {
 	return { kind: "failed" };
 }
 /** waitForResult for whatever `find` reads in the log: a profile's connect too (profile-status.ts). */
-async function waitFor(read, find, died, { waitMs = WAIT_MS$1, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
+async function waitFor$1(read, find, died, { waitMs = WAIT_MS$1, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
 	for (const until = now() + waitMs; now() < until;) {
 		await new Promise((r) => setTimeout(r, everyMs));
 		const result = find(await read());
@@ -17696,15 +21372,15 @@ function resultSentence(result, host, words = CLAUDE_CODE_CONNECT_WORDS) {
 		case "died": return `Not connected to ${host}, because the window didn't open; ${again}.`;
 	}
 }
-const named$2 = (o) => {
+const named$3 = (o) => {
 	const host = new URL(o.server).host;
 	return o.label === host ? host : `${o.label} (${host})`;
 };
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 /** Whether this computer is connected, and to which offices; any it lists but isn't connected to after. */
 function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
-	const yes = offices.filter((o) => o.connected).map(named$2);
-	const no = offices.filter((o) => !o.connected).map(named$2);
+	const yes = offices.filter((o) => o.connected).map(named$3);
+	const no = offices.filter((o) => !o.connected).map(named$3);
 	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} ${words.connectButton}.`;
 	if (!offices.length) return notConnectedSentence(words);
 	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
@@ -18188,7 +21864,7 @@ async function mayHold(file, ours) {
 		return err.code !== "ENOENT";
 	}
 }
-const said$3 = (err) => String(err?.message ?? err);
+const said$4 = (err) => String(err?.message ?? err);
 /** Notes which Codex runs here, for whoever puts the parts in when none is open (src/connect). */
 async function recordCodex(claudeDir, setUp, codex) {
 	const { home, plugin } = setUp;
@@ -18258,7 +21934,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 				madeHooksFile: true
 			});
 		} catch (err) {
-			put.problems.push(`Isoplan couldn't add its hooks to ${hooksPath(home)} (${said$3(err)}), so it hears nothing of your Codex sessions. Put that file right, then close Codex and open it again.`);
+			put.problems.push(`Isoplan couldn't add its hooks to ${hooksPath(home)} (${said$4(err)}), so it hears nothing of your Codex sessions. Put that file right, then close Codex and open it again.`);
 		}
 	});
 	try {
@@ -18269,7 +21945,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 			if (await putFooter()) put.changes.push(`put Isoplan's footer in ${configPath(home)} again, which another program had written over`);
 		}
 	} catch (err) {
-		put.problems.push(`Isoplan couldn't turn on its footer in ${configPath(home)} (${said$3(err)}).`);
+		put.problems.push(`Isoplan couldn't turn on its footer in ${configPath(home)} (${said$4(err)}).`);
 	}
 	return put;
 }
@@ -18287,7 +21963,7 @@ async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
 			try {
 				if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text)) changes.push(`took Isoplan's ${what} out of ${file}`);
 			} catch (err) {
-				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said$3(err)}`);
+				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said$4(err)}`);
 			}
 			await fs$1.rm(backupOf(file), { force: true });
 			await clearLeftCopies(backupOf(file), 0);
@@ -18323,7 +21999,7 @@ async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
 async function takeOutOfEach(claudeDir, homes, options) {
 	const changes = [];
 	const problems = [];
-	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said$3(err)));
+	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said$4(err)));
 	if (problems.length) throw new Error(problems.join("; "));
 	return changes;
 }
@@ -18717,7 +22393,7 @@ async function connectFromCodex(parts, { link, thread, isForModel = false, signa
 		return fs$1.readFile(logFile, "utf8").catch(() => "");
 	};
 	const stopped = new Promise((resolve) => signal.aborted ? resolve(null) : signal.addEventListener("abort", () => resolve(null), { once: true }));
-	const ended = (find, died) => Promise.race([waitFor(read, find, died, { alive: () => isOpen && !signal.aborted }), stopped]);
+	const ended = (find, died) => Promise.race([waitFor$1(read, find, died, { alive: () => isOpen && !signal.aborted }), stopped]);
 	if (!parsed) return profileResultIn(words, await ended((log) => profileResultOf(log, run), "died"));
 	const result = await ended((log) => resultOf(log, run), { kind: "died" });
 	const said = resultSentence(result, parsed.host, words);
@@ -18848,13 +22524,13 @@ async function inCodex(parts, { codex, found, findCodex = recordRunningCodex }) 
 }
 //#endregion
 //#region src/codex/install/newer-plugin.ts
-const LOOK_MS$2 = 1e4;
+const LOOK_MS$3 = 1e4;
 /** Answers what looks, though no more often than every `LOOK_MS`. It never fails. */
 function createNewerPlugin({ plugin: { root, version }, found, now = Date.now }) {
 	let isOver = path.basename(root) !== version;
 	let lookedAt = -Infinity;
 	return async () => {
-		if (isOver || now() - lookedAt < LOOK_MS$2) return;
+		if (isOver || now() - lookedAt < LOOK_MS$3) return;
 		lookedAt = now();
 		const beside = await fs$1.readdir(path.dirname(root)).catch(() => []);
 		if (isOver || !beside.some((name) => /^\d+\.\d+\.\d+/.test(name) && compareVersions(version, name) < 0)) return;
@@ -18909,11 +22585,11 @@ async function startApp({ paths, setUp, spawn, open }) {
 //#endregion
 //#region src/usage/codex/values.ts
 const fields = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
-const text$1 = (value) => typeof value === "string" && value !== "" ? value : null;
+const text$2 = (value) => typeof value === "string" && value !== "" ? value : null;
 function entryOf(line) {
 	const { type, payload, ordinal, timestamp } = fields(line);
 	return {
-		type: text$1(type) ?? "",
+		type: text$2(type) ?? "",
 		payload: fields(payload),
 		ordinal: typeof ordinal === "number" ? ordinal : null,
 		day: dayOf$1(timestamp)
@@ -18929,22 +22605,22 @@ var UnknownShape = class extends Error {};
 //#endregion
 //#region src/usage/codex/session-head.ts
 function headOf({ type, payload }) {
-	const id = text$1(payload.id);
+	const id = text$2(payload.id);
 	const started = dayOf$1(payload.timestamp);
 	if (type !== "session_meta" || !id || !started) throw new UnknownShape("no session_meta");
 	const spawned = fields(fields(fields(payload.source).subagent).thread_spawn);
-	const root = text$1(payload.session_id);
-	const forkedFrom = text$1(payload.forked_from_id);
+	const root = text$2(payload.session_id);
+	const forkedFrom = text$2(payload.forked_from_id);
 	const continues = payload.history_base !== void 0 && payload.history_base !== null;
 	return {
 		id,
 		kind: kindOf(payload.source, payload.thread_source),
 		root: root === id ? null : root,
-		parent: text$1(payload.parent_thread_id) ?? text$1(spawned.parent_thread_id),
+		parent: text$2(payload.parent_thread_id) ?? text$2(spawned.parent_thread_id),
 		byScript: payload.source === "exec" || payload.originator === "codex_exec",
 		started,
-		cwd: text$1(payload.cwd),
-		remote: text$1(fields(payload.git).repository_url),
+		cwd: text$2(payload.cwd),
+		remote: text$2(fields(payload.git).repository_url),
 		continues,
 		forkedFrom,
 		mayCopy: !continues && forkedFrom !== null,
@@ -19095,6 +22771,14 @@ const MAX_ID = 100;
 /** The agent's messages have the ids their model's provider gave them, of any length. */
 const shortId = (id) => id.length <= MAX_ID ? id : `sha256-${createHash("sha256").update(id).digest("hex")}`;
 //#endregion
+//#region src/codex/interface/transcript-of.ts
+/** Null for one that isn't there, or is compressed or archived, as one that is open never is. */
+async function transcriptOf(codexHome, session) {
+	const root = path.join(codexHome, "sessions");
+	const name = (await fs$1.readdir(root, { recursive: true }).catch(() => [])).find((each) => each.endsWith(`-${session}.jsonl`));
+	return name === void 0 ? null : path.join(root, name);
+}
+//#endregion
 //#region src/codex/mcp/cut-answer.ts
 /** `text` in at most `maxBytes` of UTF-8, at a whole character, with a last line that says what is missing. */
 function cutAnswer(text, maxBytes) {
@@ -19206,14 +22890,14 @@ function listed({ name, title, description, inputSchema, isCodexsOwn, isReadOnly
 //#region src/codex/mcp/server.ts
 const PROTOCOL = "2025-06-18";
 const NOT_YOURS = "This is for Codex itself, not for you to call.";
-const text = (answer) => ({
+const text$1 = (answer) => ({
 	content: [{
 		type: "text",
 		text: answer.text
 	}],
 	...answer.failed && { isError: true }
 });
-const said$2 = (value) => typeof value === "string" && value ? value : null;
+const said$3 = (value) => typeof value === "string" && value ? value : null;
 function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSession, log }) {
 	const requests = createRequests(send);
 	const running = /* @__PURE__ */ new Map();
@@ -19232,15 +22916,15 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 		const tool = tools.find((t) => t.name === params.name);
 		if (!tool) throw new RpcFailure(INVALID_PARAMS, `Isoplan has no tool named ${String(params.name)}`);
 		const meta = isObject$1(params._meta) ? params._meta : {};
-		if (tool.isCodexsOwn && "callId" in meta) return text({
+		if (tool.isCodexsOwn && "callId" in meta) return text$1({
 			text: NOT_YOURS,
 			failed: true
 		});
-		const thread = said$2(meta.threadId);
+		const thread = said$3(meta.threadId);
 		const answer = await tool.run(isObject$1(params.arguments) ? params.arguments : {}, {
 			thread,
-			session: said$2(meta.sessionId) ?? thread,
-			callId: said$2(meta.callId),
+			session: said$3(meta.sessionId) ?? thread,
+			callId: said$3(meta.callId),
 			signal,
 			forms: createForms({
 				requests,
@@ -19254,7 +22938,7 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 				failed: true
 			};
 		});
-		return text(tool.isCodexsOwn ? answer : {
+		return text$1(tool.isCodexsOwn ? answer : {
 			...answer,
 			text: cutAnswer(answer.text, answerMaxBytes)
 		});
@@ -19273,7 +22957,7 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 			case "initialize":
 				client = codexClient(params);
 				return {
-					protocolVersion: said$2(params.protocolVersion) ?? PROTOCOL,
+					protocolVersion: said$3(params.protocolVersion) ?? PROTOCOL,
 					capabilities: {
 						tools: {},
 						resources: {}
@@ -19374,6 +23058,25 @@ function neverStop(log) {
 	console.log = console.info = console.debug = console.error;
 }
 //#endregion
+//#region src/codex/runner-link/ended-text.ts
+const STAYS_TEXT = "Your agent is still told not to change the code here: for changes of your own, open a new Codex session.";
+/** What is true for either side of it, without the colleague's window that Claude Code's own line speaks of. */
+const ended = ({ other, ended: why }) => endedLine({
+	role: "owner",
+	other,
+	ended: why
+});
+const endedText = (fact) => fact.role === "colleague" ? `${ended(fact)} ${STAYS_TEXT}` : ended(fact);
+//#endregion
+//#region src/codex/menus/multiplayer-news.ts
+const invitesText = ({ from, title, repo }) => `${theirs(from, Infinity)} invites you · ${theirs(title, Infinity)}: to join, open a new Codex session in ${theirs(repo, Infinity)} and type ${CODEX_WORDS.menuCommand} there`;
+function multiplayerNews({ thread, text }) {
+	const { shown } = thread;
+	const invitations = commandIn(text) || shown.colleagueOf !== null ? [] : waitingInvitations(thread).map(invitesText);
+	const ended = [...shown.multiplayer.values()].flat().filter((fact) => fact.role === "colleague" && fact.state === "ended" && fact.news && !endedHere(shown, fact.id));
+	return [...invitations, ...ended.map(endedText)];
+}
+//#endregion
 //#region src/codex/menus/own-footer.ts
 const OURS = new RegExp(`^[^#\\n]*\\bstatus_line_provider\\b\\s*(?:=\\s*\\{[^}\\n]*|\\]\\s*(?:\\n(?!\\s*\\[)[^\\n]*)*?\\n\\s*)\\bserver\\s*=\\s*["']${SERVER}["']`, "m");
 const isIsoplansFooter = (configToml) => OURS.test(configToml.replaceAll("\r\n", "\n"));
@@ -19387,16 +23090,20 @@ async function hasIsoplansFooter(codexHome) {
 }
 //#endregion
 //#region src/codex/menus/instead-of-footer.ts
-const said$1 = /* @__PURE__ */ new WeakMap();
-function unsaid(thread) {
+const said$2 = /* @__PURE__ */ new WeakMap();
+function unsaid({ thread, text }) {
 	const { shown } = thread;
 	const all = [
+		...multiplayerNews({
+			thread,
+			text
+		}),
 		needsUpdating(shown),
 		...[...pairingPieces(shown), ...heldUpPieces(thread)].map(({ text }) => text),
 		shown.hasNewerPlugin ? updatedText(CODEX_WORDS) : null
 	];
-	const before = said$1.get(thread) ?? /* @__PURE__ */ new Set();
-	said$1.set(thread, before);
+	const before = said$2.get(thread) ?? /* @__PURE__ */ new Set();
+	said$2.set(thread, before);
 	return all.filter((text) => text !== null && !before.has(text)).map((text) => (before.add(text), text));
 }
 /** Whether this person sees nothing that Isoplan's footer would say. */
@@ -19404,7 +23111,7 @@ const hasNoFooter = async ({ codexHome }, { thread, typedBy }) => thread.readAt 
 /** `step`, with those lines beside what became of the prompt. */
 const withFootersNews = (parts, step) => async (prompt) => {
 	const used = await step(prompt);
-	const news = !prompt.signal.aborted && await hasNoFooter(parts, prompt) ? unsaid(prompt.thread) : [];
+	const news = !prompt.signal.aborted && await hasNoFooter(parts, prompt) ? unsaid(prompt) : [];
 	if (!news.length) return used;
 	return {
 		...used ?? { to: "on" },
@@ -19660,7 +23367,7 @@ function openAsList(parts, prompt, menu, said, whereText) {
 	};
 	lists.set(prompt.thread, list);
 	redrawList(prompt.thread, menu);
-	return answer(parts, prompt, list, said, { whereText });
+	return answer$1(parts, prompt, list, said, { whereText });
 }
 /** What a prompt typed while a list is open does to it; null when none is, or it isn't for the list. */
 const listStep = (parts) => async (prompt) => {
@@ -19675,18 +23382,18 @@ const listStep = (parts) => async (prompt) => {
 	if (asked) unask(thread, list);
 	if (asked && isWord && !asked.hasRunOut) {
 		if (isCode(typed, asked.code)) return pick(parts, prompt, list, asked.item);
-		return answer(parts, prompt, list, [number === 0 ? NOT_CONFIRMED_TEXT : WRONG_CODE_TEXT]);
+		return answer$1(parts, prompt, list, [number === 0 ? NOT_CONFIRMED_TEXT : WRONG_CODE_TEXT]);
 	}
-	if (list.hasAsked && looksLikeCode(typed)) return answer(parts, prompt, list, [CODE_RAN_OUT_TEXT]);
+	if (list.hasAsked && looksLikeCode(typed)) return answer$1(parts, prompt, list, [CODE_RAN_OUT_TEXT]);
 	if (number !== null) {
 		const item = choiceOf(shown.screen, number);
 		if (item) return pickOrAsk(parts, prompt, list, item);
 		const config = await parts.config();
 		const last = shown.screen.items.length - 1;
 		const pages = isFooterOnScreen(thread, config) ? listPages(shown.screen, sizeIn(config)) : 1;
-		if (pages === 1 || number !== last + 1) return answer(parts, prompt, list, [noSuchChoiceText(pages === 1 ? last : last + 1)]);
+		if (pages === 1 || number !== last + 1) return answer$1(parts, prompt, list, [noSuchChoiceText(pages === 1 ? last : last + 1)]);
 		shown.page++;
-		return answer(parts, prompt, list, []);
+		return answer$1(parts, prompt, list, []);
 	}
 	const item = isWord && list.menu.line() ? list.menu.fill(typed) : void 0;
 	if (item) return pickOrAsk(parts, prompt, list, item);
@@ -19718,16 +23425,16 @@ async function pickOrAsk(parts, prompt, list, item) {
 		question: item.settingChange,
 		code
 	};
-	return answer(parts, prompt, list, [], { whereText: CONFIRM_IN_FOOTER_TEXT });
+	return answer$1(parts, prompt, list, [], { whereText: CONFIRM_IN_FOOTER_TEXT });
 }
 async function pick(parts, prompt, list, item) {
 	const used = await list.menu.pick(item, prompt);
 	if (used) return used;
 	const said = saidOn(list.menu.screen());
-	return answer(parts, prompt, list, list.menu.kept().filter((line) => line !== said));
+	return answer$1(parts, prompt, list, list.menu.kept().filter((line) => line !== said));
 }
 const saidOn = (screen) => screen?.said ? [screen.said.text, screen.said.link].filter(Boolean).join(" ") : null;
-async function answer(parts, prompt, list, said, { whereText } = {}) {
+async function answer$1(parts, prompt, list, said, { whereText } = {}) {
 	const { list: shown } = prompt.thread.shown;
 	const person = (lines) => ({
 		to: "person",
@@ -19925,52 +23632,52 @@ function createHandoverMenu(facts) {
 		}
 	};
 }
-const item$1 = (value, label, does) => ({
+const item$2 = (value, label, does) => ({
 	value,
 	label,
 	does,
 	settingChange: null
 });
 function itemsOf(f, view, w, canTake) {
-	const close = item$1("close", CLOSE_LABEL, { do: "close" });
-	const dismiss = f.rejected.length ? [item$1("dismiss", DISMISS_LABEL, { do: "dismiss" })] : [];
-	const multiplayer = f.multiplayer !== void 0 ? [item$1("multiplayer", f.multiplayer, { do: "multiplayer" })] : [];
+	const close = item$2("close", CLOSE_LABEL, { do: "close" });
+	const dismiss = f.rejected.length ? [item$2("dismiss", DISMISS_LABEL, { do: "dismiss" })] : [];
+	const multiplayer = f.multiplayer !== void 0 ? [item$2("multiplayer", f.multiplayer, { do: "multiplayer" })] : [];
 	if (!w) return [
 		...dismiss,
 		...multiplayer,
 		close
 	];
 	const { id } = w;
-	if (view === "reject") return [item$1("keep", KEEP_LABEL, {
+	if (view === "reject") return [item$2("keep", KEEP_LABEL, {
 		do: "view",
 		view: "actions"
-	}), item$1("confirm-reject", CONFIRM_REJECT_LABEL, id ? {
+	}), item$2("confirm-reject", CONFIRM_REJECT_LABEL, id ? {
 		do: "reject",
 		id
 	} : { do: "close" })];
-	if (view === "later") return [...f.remindChoices.map((choice, i) => item$1(`later-${i}`, choice.label, id ? {
+	if (view === "later") return [...f.remindChoices.map((choice, i) => item$2(`later-${i}`, choice.label, id ? {
 		do: "remind",
 		id,
 		choice
-	} : { do: "close" })), item$1("back", BACK_LABEL, {
+	} : { do: "close" })), item$2("back", BACK_LABEL, {
 		do: "view",
 		view: "actions"
 	})];
 	const summary = summaryLink(w, canTake);
 	return [
-		...canTake && !f.taking.has(w.code) ? [item$1("take", TAKE_LABEL, {
+		...canTake && !f.taking.has(w.code) ? [item$2("take", TAKE_LABEL, {
 			do: "take",
 			handover: w
 		})] : [],
-		...summary ? [item$1("open", OPEN_SUMMARY_LABEL, {
+		...summary ? [item$2("open", OPEN_SUMMARY_LABEL, {
 			do: "open",
 			url: summary
 		})] : [],
-		...w.rejectable && id && !f.rejecting.has(id) ? [item$1("reject", REJECT_LABEL, {
+		...w.rejectable && id && !f.rejecting.has(id) ? [item$2("reject", REJECT_LABEL, {
 			do: "view",
 			view: "reject"
 		})] : [],
-		...id && f.remindChoices.length ? [item$1("later", REMIND_LATER_LABEL, {
+		...id && f.remindChoices.length ? [item$2("later", REMIND_LATER_LABEL, {
 			do: "view",
 			view: "later"
 		})] : [],
@@ -19995,7 +23702,7 @@ function handoverScreen(shown, rejected) {
 		field: null,
 		items: several && !question ? [
 			...items.slice(0, -1),
-			item$1("next", NEXT_HANDOVER_LABEL, { do: "next" }),
+			item$2("next", NEXT_HANDOVER_LABEL, { do: "next" }),
 			...items.slice(-1)
 		] : items
 	};
@@ -20354,7 +24061,7 @@ async function exchange(call, server, first, wanted, before, project) {
 	}
 }
 /** The office's own words for refusing. */
-const said = (m) => `The office server says: ${m.message}`;
+const said$1 = (m) => `The office server says: ${m.message}`;
 /** An answer to a plain request, its status with the JSON it held; null when the office couldn't be reached. */
 async function postAs(server, at, token, body) {
 	const answer = await fetch(httpUrl(server, at), {
@@ -20399,119 +24106,6 @@ const AS_A_TOOL = {
 };
 /** The same words at the start of a sentence. */
 const starting = (words) => words[0].toUpperCase() + words.slice(1);
-//#endregion
-//#region src/runner/expert-state.ts
-/** Writes `value` as JSON whole: a reader never sees half of it. */
-async function writeJson(file, value) {
-	await fs$1.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.tmp`;
-	await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n");
-	for (let tries = 0;; tries++) try {
-		return await fs$1.rename(temp, file);
-	} catch (err) {
-		if (tries >= 5 || ![
-			"EPERM",
-			"EBUSY",
-			"EACCES"
-		].includes(err.code ?? "")) throw err;
-		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
-	}
-}
-//#endregion
-//#region src/multiplayer/session-record.ts
-function createSessionRecord({ file, about, isEntry, whose, onlyReads, log }) {
-	const sessions = /* @__PURE__ */ new Map();
-	let isRead = false;
-	let wasDamaged = false;
-	let logged = "";
-	let writing = Promise.resolve();
-	const couldnt = (what, err) => {
-		const text = `couldn't ${what} ${file}: ${err.message}. Until that works, which are ${whose} sessions isn't known, and on a computer with more than one office, what sessions say goes to none of them`;
-		if (text !== logged) log(text);
-		logged = text;
-		return false;
-	};
-	/** Whether the file has been read, now or before. Not awaited, so whoever asks for a session gets it from the file. */
-	function read() {
-		if (isRead) return true;
-		let text = null;
-		try {
-			text = fs.readFileSync(file, "utf8");
-		} catch (err) {
-			if (err.code !== "ENOENT") return couldnt("read", err);
-		}
-		const listed = text === null ? [] : listedIn(text);
-		if (!listed && !onlyReads) {
-			const aside = `${file}.damaged-${Date.now()}`;
-			try {
-				fs.renameSync(file, aside);
-			} catch (err) {
-				return couldnt("move aside the damaged", err);
-			}
-			log(`${file} is damaged, so it is kept as ${aside} and a new one is begun: which were ${whose} sessions before now isn't known any more. On a computer with more than one office, what sessions say goes to none of them until the Isoplan app starts again`);
-		}
-		wasDamaged = !listed;
-		for (const s of (listed ?? []).filter(isEntry)) sessions.set(s.session, s);
-		isRead = true;
-		return true;
-	}
-	return {
-		load: async () => void read(),
-		add(entry) {
-			const write = writing.then(async () => {
-				if (!read()) throw new Error(`${file} can't be read now`);
-				await writeJson(file, {
-					about,
-					version: 1,
-					sessions: [...new Map(sessions).set(entry.session, entry).values()]
-				});
-				sessions.set(entry.session, entry);
-			});
-			writing = write.catch(() => {});
-			return write;
-		},
-		get: (session) => (read(), sessions.get(session) ?? null),
-		any: () => read() && sessions.size > 0,
-		isWhole: () => read() && !wasDamaged
-	};
-}
-/** The sessions a record's text lists, or null when it is damaged. */
-function listedIn(text) {
-	try {
-		const listed = JSON.parse(text)?.sessions;
-		return Array.isArray(listed) ? listed : null;
-	} catch {
-		return null;
-	}
-}
-//#endregion
-//#region src/multiplayer/colleague-sessions.ts
-const colleagueSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-colleague-sessions.json");
-const isEntry$1 = (v) => {
-	const s = v;
-	return !!s && typeof s === "object" && typeof s.session === "string" && typeof s.server === "string" && typeof s.owner === "string";
-};
-/** `onlyReads`: in a script beside the runner, which keeps the record. */
-function createColleagueSessions({ file, onlyReads, log }) {
-	const record = createSessionRecord({
-		file,
-		about: "The sessions Isoplan opened here as a colleague's in a multiplayer session, and their copies. Written by Isoplan's runner.",
-		isEntry: isEntry$1,
-		whose: "the colleague's",
-		...onlyReads && { onlyReads },
-		log
-	});
-	return {
-		...record,
-		tell(session, hooks) {
-			const s = record.get(session);
-			if (s) hooks?.send({
-				type: "multiplayer-colleague-session",
-				owner: s.owner
-			});
-		}
-	};
-}
 //#endregion
 //#region src/multiplayer/office-of-session.ts
 /** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
@@ -21397,7 +24991,7 @@ async function takeHere(call, asked) {
 		name
 	});
 	try {
-		if (answer.type === "error") return stop(said(answer));
+		if (answer.type === "error") return stop(said$1(answer));
 		const { handoff } = answer;
 		const { failures, remote, dir } = await checkoutHere(run, cwd, handoff, handoffDir(claudeDir, handoff.id), timeoutMs, {
 			names,
@@ -21594,16 +25188,16 @@ const waitingNotes = async (askApp, session, thread) => (await answered(askApp, 
 //#endregion
 //#region src/codex/tools/session-call.ts
 /** The app has just started, or the session has: it is asked again this often, for this long. */
-const AGAIN_MS$2 = 500;
+const AGAIN_MS$3 = 500;
 const APP_TAKES_SESSION_MS$1 = 8e3;
-const NOT_REACHED = `Isoplan isn't answering on this computer, so nothing was sent or changed. Try again in a moment; if it stays so, ${CODEX_WORDS.installRunner}.`;
+const NOT_REACHED$1 = `Isoplan isn't answering on this computer, so nothing was sent or changed. Try again in a moment; if it stays so, ${CODEX_WORDS.installRunner}.`;
 const NO_SESSION$1 = "Codex didn't say which session this is, so nothing was done.";
 const NO_FOLDER = "Isoplan doesn't know yet which folder this session is in, so nothing was sent or changed. Try again in a moment.";
 async function callForSession(parts, { session, folder: knownFolder, signal }, takesMs = APP_TAKES_SESSION_MS$1) {
 	if (!officesOf(await parts.config()).length) return { not: notConnectedSentence(CODEX_WORDS) };
 	let about = await aboutSession(parts.askApp, session);
-	for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$2));
-	if (!about) return { not: NOT_REACHED };
+	for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3));
+	if (!about) return { not: NOT_REACHED$1 };
 	const folder = about.folder ?? knownFolder;
 	if (!folder) return { not: NO_FOLDER };
 	const { officesTake, officesUnpaired, editedFiles, hasTurns, mayBeACopy } = about;
@@ -21642,8 +25236,9 @@ const defaultsDir = async ({ plugin, claudeDir }) => await fs$1.access(path.join
 //#endregion
 //#region src/codex/take/after-esc.ts
 const OPENING = "prompts/taken-after-esc.md";
-function briefForLater({ plugin }, thread, brief) {
-	thread.owed.push(`${plugin.text(OPENING).trim()}\n\n${brief}`);
+/** `opening`: the prompt that says what happened, for a join (join/join-for-person.ts), which the person can stop in the same way. */
+function briefForLater({ plugin }, thread, brief, opening = OPENING) {
+	thread.owed.push(`${plugin.text(opening).trim()}\n\n${brief}`);
 	thread.isPrompted = true;
 }
 //#endregion
@@ -21806,6 +25401,23 @@ const takeCommand = (parts) => async (prompt, args) => {
 	});
 };
 //#endregion
+//#region src/codex/menus/also.ts
+const alsoMenu = (label, open) => ({
+	label,
+	settingChange: null,
+	open
+});
+/** `screen` with the others before its way out, which is last. */
+const withAlso = (screen, also) => ({
+	...screen,
+	items: [
+		...screen.items.slice(0, -1),
+		...also,
+		...screen.items.slice(-1)
+	]
+});
+const isAlso = (item, also) => also.includes(item);
+//#endregion
 //#region src/codex/menus/when-reminded.ts
 const DAY_MS = 864e5;
 const dayOf = (at) => new Date(at).toDateString();
@@ -21821,7 +25433,7 @@ function whenText(at, now = Date.now()) {
 }
 //#endregion
 //#region src/codex/menus/handover-actions.ts
-const LOOK_MS$1 = 50;
+const LOOK_MS$2 = 50;
 const waitMs = async ({ config }) => (await config()).codexMenuWaitSeconds * 1e3;
 const waitingOf = ({ shown }, id) => waitingHandovers(shown).find((handover) => handover.id === id);
 /** Why the app didn't do it, for the person; null when it is on it. */
@@ -21834,7 +25446,7 @@ async function ask(parts, thread, message, instead) {
 	return typeof said === "string" ? instead : said.answer.failed ? said.answer.text : null;
 }
 /** `Sam's handover · Fix the login`, as a take's line has it. */
-function named$1(thread, id) {
+function named$2(thread, id) {
 	const handover = waitingOf(thread, id);
 	const from = handover ? theirs(handover.from, Infinity) : "";
 	const whose = from ? `${from}'s handover` : "the handover";
@@ -21844,7 +25456,7 @@ function named$1(thread, id) {
 	};
 }
 async function rejectHandover(parts, thread, id) {
-	const { what, from } = named$1(thread, id);
+	const { what, from } = named$2(thread, id);
 	thread.shown.doing = REJECTING_TEXT;
 	try {
 		const why = await ask(parts, thread, {
@@ -21852,14 +25464,14 @@ async function rejectHandover(parts, thread, id) {
 			id
 		}, COULDNT_REJECT_TEXT);
 		if (why !== null) return why;
-		for (const end = Date.now() + await waitMs(parts); waitingOf(thread, id); await new Promise((r) => setTimeout(r, LOOK_MS$1))) if (Date.now() >= end) return rejectingStillText(what);
+		for (const end = Date.now() + await waitMs(parts); waitingOf(thread, id); await new Promise((r) => setTimeout(r, LOOK_MS$2))) if (Date.now() >= end) return rejectingStillText(what);
 		return rejectedText(what, from);
 	} finally {
 		thread.shown.doing = null;
 	}
 }
 async function remindLater(parts, thread, id, choice, now = Date.now()) {
-	const { what } = named$1(thread, id);
+	const { what } = named$2(thread, id);
 	const until = choice.until(now);
 	return await ask(parts, thread, {
 		type: "remind-later",
@@ -21902,13 +25514,13 @@ const FIRST = [
 	"reject"
 ];
 /** What leaves a screen of its: `keep` is the no of a question. */
-const WAYS_OUT = [
+const WAYS_OUT$1 = [
 	"close",
 	"back",
 	"keep"
 ];
 const inOrder = (items) => [...FIRST.flatMap((value) => items.filter((item) => item.value === value)), ...items.filter((item) => !FIRST.includes(item.value))];
-function handoverMenu(parts, thread, { at, settings, take } = {}) {
+function handoverMenu(parts, thread, { at, also = [], take } = {}) {
 	const { shown } = thread;
 	const asItCanBe = (handover) => waitsForPairing(shown, handover) ? {
 		...handover,
@@ -21924,10 +25536,6 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		rejecting: /* @__PURE__ */ new Set()
 	}));
 	const kept = [];
-	const toSettings = {
-		label: SETTINGS_TITLE,
-		settingChange: null
-	};
 	const draw = () => {
 		const now = model.shown();
 		if (!now) return null;
@@ -21937,16 +25545,12 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
 		const detail = isUnpaired ? [...pairFirstLines(shown.pairings.get(now.handover.server)?.url), ...screen.detail.slice(1)] : screen.detail;
 		const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover)) : screen.title;
-		return {
+		return withAlso({
 			...screen,
 			title,
 			detail,
-			items: settings ? [
-				...items.slice(0, -1),
-				toSettings,
-				...items.slice(-1)
-			] : items
-		};
+			items
+		}, also);
 	};
 	const redraw = () => redrawList(thread, menu);
 	const menu = {
@@ -21954,16 +25558,16 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		screen: draw,
 		line: () => null,
 		fill: () => void 0,
-		isWayOut: (item) => item !== toSettings && WAYS_OUT.includes(item.value),
+		isWayOut: (item) => !isAlso(item, also) && WAYS_OUT$1.includes(item.value),
 		back: () => menu.close(),
 		close() {
 			model.close();
 			redraw();
 		},
 		async pick(item, prompt) {
-			if (item === toSettings) {
+			if (isAlso(item, also)) {
 				menu.close();
-				return settings(prompt);
+				return item.open(prompt);
 			}
 			const action = model.pick(item);
 			redraw();
@@ -22006,11 +25610,11 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 }
 //#endregion
 //#region src/codex/menus/notices-came.ts
-const LOOK_MS = 50;
+const LOOK_MS$1 = 50;
 /** Whether they are known, once they are, or once they won't be within `ms`. */
 async function noticesCame({ shown }, ms, signal) {
 	const mayCome = () => shown.isConnected !== false && (shown.app === "connecting" || shown.app === "up" || shown.app === "down");
-	for (const end = Date.now() + ms; shown.waiting === null && mayCome() && !signal.aborted && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+	for (const end = Date.now() + ms; shown.waiting === null && mayCome() && !signal.aborted && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS$1));
 	return shown.waiting !== null;
 }
 //#endregion
@@ -22080,10 +25684,471 @@ const handoverChoiceStep = (parts) => async (prompt) => {
 	return showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
 };
 //#endregion
+//#region src/runner/prompts.ts
+async function loadPrompts(dir) {
+	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
+	return {
+		instructions: await read("instructions.md"),
+		question: await read("question.md"),
+		brief: await read("brief.md"),
+		spinOff: await read("spin-off.md")
+	};
+}
+/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
+function fill(template, values) {
+	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
+}
+//#endregion
+//#region src/multiplayer/colleague-start.ts
+/**
+* Someone's name or title as part of a line that starts Claude Code: on one line, with no double quote,
+* which a Windows terminal's launcher can't carry, and starting with a letter or a digit, so it is
+* never read as a flag or a command. Empty when nothing is left.
+*/
+const onALine = (text) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/"/g, "'").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+const PLAIN_BRANCH = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+#-]*$/u;
+/** Fetches `branch` from origin, changing nothing in `folder`, and counts what `folder` lacks of it. Null with no branch to check, or one whose name can't stand in a command. */
+async function howFarBehind(run, folder, branch, timeoutMs) {
+	if (branch === void 0 || !PLAIN_BRANCH.test(branch)) return null;
+	const git = (args) => run(args, {
+		cwd: folder,
+		timeoutMs
+	});
+	const remote = `refs/remotes/origin/${branch}`;
+	try {
+		if ((await git(["check-ref-format", `refs/heads/${branch}`])).code !== 0) return null;
+		if ((await git([
+			...await noHooks(),
+			"fetch",
+			"origin",
+			`+refs/heads/${branch}:${remote}`
+		])).code !== 0) return {
+			branch,
+			commits: null
+		};
+		const count = await git([
+			"rev-list",
+			"--count",
+			`HEAD..${remote}`
+		]);
+		return {
+			branch,
+			commits: /^\d+$/.test(count.stdout.trim()) && count.code === 0 ? Number(count.stdout.trim()) : null
+		};
+	} catch {
+		return {
+			branch,
+			commits: null
+		};
+	}
+}
+/** What the brief says of the code in the folder, as it was when `then`. */
+function codeText(owner, behind, then = "this session opened") {
+	const newest = `${owner}'s newest edits are never here: they are on ${owner}'s computer until they are pushed. When this code and the brief disagree, the brief is probably newer.`;
+	if (!behind) return `Isoplan couldn't check how old the code in this folder is, since it doesn't know which branch ${owner} works on, or can't use its name. Say so when it matters. ${newest}`;
+	const { branch, commits } = behind;
+	if (commits === null) return `${owner} works on the branch ${branch}. Isoplan couldn't check whether the code in this folder is up to date with it: the branch may not be pushed, or the remote didn't answer. Say so when it matters. ${newest}`;
+	if (commits === 0) return `${owner} works on the branch ${branch}. When ${then}, this folder had every commit pushed to it. ${newest}`;
+	return `${owner} works on the branch ${branch}. This folder is ${commits} ${commits === 1 ? "commit" : "commits"} behind it, as it was pushed when ${then}. Read the newer code with \`git show origin/${branch}:<file>\`, and see what changed with \`git diff HEAD...origin/${branch}\`. ${newest}`;
+}
+/** How long before `now` something was, in words. */
+function ago(ms) {
+	const minutes = Math.max(0, Math.floor(ms / 6e4));
+	const said = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+	if (minutes < 1) return "less than a minute";
+	if (minutes < 120) return said(minutes, "minute");
+	return minutes < 2880 ? said(Math.floor(minutes / 60), "hour") : said(Math.floor(minutes / 1440), "day");
+}
+/** The brief for the agent, from prompts/multiplayer-colleague.md, or Codex's own. `then`: what happened just now. */
+function colleagueBrief(template, m, behind, now, then) {
+	const owner = onALine(m.owner) || "The owner";
+	return fill(template, {
+		owner,
+		colleague: onALine(m.colleague) || "your person",
+		title: quote(m.title),
+		summary: quote(m.summary),
+		view: m.view ? quote(m.view) : `${owner} didn't say. Ask your person what they want to look at, once you have told them what the work is.`,
+		written: m.briefAt,
+		age: ago(now - Date.parse(m.briefAt)),
+		brief: quote(m.brief),
+		code: codeText(owner, behind, then)
+	}).trim();
+}
+//#endregion
+//#region src/codex/hook-tool/context-limit.ts
+const BYTES_IN_TOKEN = 4;
+const DEFAULT_TOKENS = 2500;
+/** For what a later version of Codex may count differently. */
+const MARGIN = .9;
+const maxBytes = (event) => (HOOK_ENTRIES[event].additionalContextLimit ?? DEFAULT_TOKENS) * BYTES_IN_TOKEN * MARGIN;
+/** With a tool's answer. */
+const TOOL_CONTEXT_MAX_BYTES = maxBytes("PostToolUse");
+/** With a prompt's. */
+const PROMPT_CONTEXT_MAX_BYTES = maxBytes("UserPromptSubmit");
+//#endregion
+//#region src/codex/join/ask-to-join.ts
+const AGAIN_MS$2 = 500;
+/** Longer than an app takes that is being replaced, or a computer that was asleep. */
+const APP_AWAY_MS = 6e5;
+const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
+async function askToJoin(parts, thread, folder, { server, id }) {
+	for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$2))) {
+		if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
+		const request = {
+			do: "answer-invitation",
+			server,
+			personKey: thread.settingsKey,
+			multiplayer: id,
+			answer: "accept",
+			here: true
+		};
+		const said = await parts.askApp({
+			type: "multiplayer",
+			session: thread.session,
+			cwd: folder,
+			request
+		}, "answer");
+		if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
+		if (said === "refused") away = Date.now();
+	}
+	return { why: APP_GONE_TEXT };
+}
+//#endregion
+//#region src/codex/join/folder-text.ts
+const UNKNOWN_TEXT = "Isoplan couldn't check which branch it is on, or whether it has changes that aren't committed: look before you rely on it.";
+async function folderText(run, folder, timeoutMs) {
+	const git = async (...args) => {
+		const { code, stdout } = await run(args, {
+			cwd: folder,
+			timeoutMs
+		});
+		return code === 0 ? stdout.trim() : null;
+	};
+	const commit = await git("rev-parse", "--short", "HEAD");
+	const branch = await git("branch", "--show-current");
+	const changes = await git("status", "--porcelain");
+	if (commit === null || changes === null) return UNKNOWN_TEXT;
+	return `It is ${branch && PLAIN_BRANCH.test(branch) ? `on the branch ${branch}, at the commit ${commit}` : branch ? `on a branch of its own, at the commit ${commit}` : `on no branch, at the commit ${commit}`}, and ${changes ? "has changes that aren't committed, which are your person's own" : "has no changes that aren't committed"}.`;
+}
+//#endregion
+//#region src/codex/join/joined-brief.ts
+const COLLEAGUE_PROMPT = "prompts/multiplayer-colleague-codex.md";
+/** `checksMs`: how long the owner's branch may take to be fetched, while the person waits. */
+async function joinedBrief({ template, run, checksMs }, start, folder, now = Date.now()) {
+	const behind = await howFarBehind(gitUntil(run, now + checksMs), folder, start.ownerBranch, checksMs);
+	return colleagueBrief(fill(template, { folder: await folderText(run, folder, checksMs) }), start, behind, now, "your person joined");
+}
+//#endregion
+//#region src/codex/join/join-for-person.ts
+const LATER_PROMPT = "prompts/joined-after-esc.md";
+const joiningText = (from) => `Joining ${from}…`;
+const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}. Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+const BEGIN_TEXT = "Type anything to begin.";
+const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
+const hadTurnsText = ({ from, repo }) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
+const all = /* @__PURE__ */ new WeakMap();
+/** Whether a join of this session's is on its way. */
+const isJoining = (thread) => all.has(thread);
+async function joinForPerson(parts, prompt, invitation) {
+	const { thread, folder } = prompt;
+	const from = theirs(invitation.from, Infinity);
+	thread.shown.doing = joiningText(from);
+	const about = await aboutSession(parts.askApp, thread.session);
+	const why = !about || thread.settingsKey === null ? NOT_READY_TEXT : !about.isNew ? hadTurnsText(invitation) : null;
+	if (why !== null || prompt.signal.aborted) {
+		thread.shown.doing = null;
+		return {
+			to: "person",
+			say: why ?? ""
+		};
+	}
+	const joining = {
+		from,
+		folder: about.folder ?? folder,
+		joined: askToJoin(parts, thread, about.folder ?? folder, invitation),
+		result: null,
+		prompt: null
+	};
+	all.set(thread, joining);
+	joining.joined.then((result) => {
+		joining.result = result;
+		if (!joining.prompt) return later(parts, prompt, joining, result);
+	});
+	return await waitFor(parts, prompt, joining);
+}
+/** What the person typed while a join is on its way: it goes on with the brief once there is one, and as it was when there is none after all. */
+async function typedWhileJoining(parts, prompt) {
+	const joining = all.get(prompt.thread);
+	if (!joining) return null;
+	const used = await waitFor(parts, prompt, joining);
+	return used.to === "person" && joining.result && "why" in joining.result ? {
+		to: "on",
+		say: used.say
+	} : used;
+}
+async function waitFor(parts, prompt, joining) {
+	joining.prompt = prompt;
+	const { codexJoinWaitSeconds } = await parts.config();
+	const result = await Promise.race([joining.joined, over(prompt.signal, codexJoinWaitSeconds * 1e3)]);
+	if (joining.prompt === prompt) joining.prompt = null;
+	if (result) return joined$1(parts, prompt, joining, result);
+	if (joining.result) later(parts, prompt, joining, joining.result);
+	return {
+		to: "person",
+		say: slowText(joining.from)
+	};
+}
+/** Null once `signal` is aborted, or after `ms`. */
+const over = (signal, ms) => new Promise((resolve) => {
+	const timer = setTimeout(() => resolve(null), ms).unref();
+	const stop = () => (clearTimeout(timer), resolve(null));
+	if (signal.aborted) return stop();
+	signal.addEventListener("abort", stop, { once: true });
+});
+/** It is known what came of it, with `prompt` still there. */
+async function joined$1(parts, prompt, joining, result) {
+	const { thread, signal } = prompt;
+	if ("why" in result) {
+		done(thread);
+		return {
+			to: "person",
+			say: result.why
+		};
+	}
+	const { brief, say } = await begun(parts, prompt, joining, result.start);
+	if (signal.aborted) {
+		briefForLater(parts, thread, brief, LATER_PROMPT);
+		thread.shown.said = `${say} ${BEGIN_TEXT}`;
+		return {
+			to: "person",
+			say
+		};
+	}
+	const { context, rest } = textsThatFit([{ text: brief }], PROMPT_CONTEXT_MAX_BYTES, {
+		goesOn: parts.plugin.text(GOES_ON_PROMPT).trim(),
+		rest: parts.plugin.text(THE_REST_PROMPT).trim()
+	});
+	if (rest !== null) thread.owed.unshift(rest);
+	return {
+		to: "model",
+		context,
+		say
+	};
+}
+/** The same with nobody there: the person pressed Esc, or was told that the office is slow. `prompt`: the one it was asked with. */
+async function later(parts, prompt, joining, result) {
+	const { thread } = prompt;
+	if ("why" in result) {
+		done(thread);
+		thread.shown.said = result.why;
+		return;
+	}
+	const { brief, say } = await begun(parts, prompt, joining, result.start);
+	briefForLater(parts, thread, brief, LATER_PROMPT);
+	thread.shown.said = `${say} ${BEGIN_TEXT}`;
+}
+/** The session is a colleague's from here on. */
+async function begun(parts, { thread, tellApp }, { folder }, start) {
+	const { shown } = thread;
+	try {
+		shown.colleagueOf = onALine(start.owner) || "someone";
+		thread.isPrompted = true;
+		await tellApp?.();
+		const { codexJoinWaitSeconds } = await parts.config();
+		return {
+			brief: await joinedBrief({
+				template: parts.plugin.text(COLLEAGUE_PROMPT),
+				run: createRunGit(),
+				checksMs: codexJoinWaitSeconds * 1e3
+			}, start, folder),
+			say: joinedText({
+				...start,
+				owner: shown.colleagueOf,
+				title: theirs(start.title, Infinity)
+			})
+		};
+	} finally {
+		done(thread);
+	}
+}
+function done(thread) {
+	all.delete(thread);
+	thread.shown.doing = null;
+}
+//#endregion
+//#region src/codex/menus/invitation-actions.ts
+const DECLINING_TEXT = "Declining…";
+const COULDNT_DECLINE_TEXT = "The invitation couldn't be declined: Isoplan on this computer can't be reached. Try again in a moment, or decline it on the floor.";
+const named$1 = ({ from, title }) => `${theirs(from, Infinity)}'s invitation · ${theirs(title, Infinity)}`;
+async function declineInvitation({ askApp, config }, thread, invitation) {
+	const { shown, settingsKey: personKey, session } = thread;
+	if (personKey === null) return NOT_READY_TEXT;
+	const { server, id, from } = invitation;
+	shown.doing = DECLINING_TEXT;
+	try {
+		const request = {
+			do: "answer-invitation",
+			server,
+			personKey,
+			multiplayer: id,
+			answer: "decline"
+		};
+		const said = await askApp({
+			type: "multiplayer",
+			session,
+			cwd: thread.folder ?? "",
+			request
+		}, "answer", AbortSignal.timeout((await config()).codexMenuWaitSeconds * 1e3));
+		if (typeof said === "string") return COULDNT_DECLINE_TEXT;
+		if (said.answer.failed) return said.answer.text;
+		hideInvitation(thread, id, Infinity);
+		return `Declined ${named$1(invitation)}. ${theirs(from, Infinity)} will be told.`;
+	} finally {
+		shown.doing = null;
+	}
+}
+/** In this session: each new one offers it until it is answered. */
+function remindOfInvitation(thread, invitation, choice, now = Date.now()) {
+	const until = choice.until(now);
+	hideInvitation(thread, invitation.id, until);
+	return remindText(named$1(invitation), `here ${whenText(until, now)}`);
+}
+//#endregion
+//#region src/codex/menus/invitation-menu.ts
+const NEXT_LABEL = "Next invitation";
+const LEFT_TEXT$2 = "The invitation still waits for you.";
+const PAGE_OPENED_TEXT = "The invitation's summary is open in your browser.";
+const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which won't change the code";
+const item$1 = (label, value) => ({
+	label,
+	settingChange: null,
+	value
+});
+const WAYS_OUT = [
+	"close",
+	"back",
+	"keep"
+];
+/** `at`: where it opens: at all its choices, or at what one of them asks. */
+function invitationMenu(parts, thread, { at = "actions", also = [] } = {}) {
+	const { shown } = thread;
+	const kept = [];
+	let view = at;
+	const all = () => [.../* @__PURE__ */ new Set([...joinableInvitations(thread), ...waitingInvitations(thread)])];
+	let id = all()[0]?.id;
+	const now = () => all().find((invitation) => invitation.id === id);
+	function draw() {
+		const invitation = now();
+		if (!view || !invitation) return null;
+		const from = theirs(invitation.from, Infinity);
+		const screen = (title, detail, items) => ({
+			title,
+			said: null,
+			detail,
+			link: null,
+			field: null,
+			items
+		});
+		if (view === "decline") return screen(declineQuestion(from), [], [item$1(KEEP_INVITATION_LABEL, "keep"), item$1(CONFIRM_DECLINE_LABEL, "confirm")]);
+		if (view === "later") return screen(remindOfInvitationQuestion(from), [], [...shown.remindChoices.map((choice) => item$1(choice.label, choice)), item$1(BACK_LABEL, "back")]);
+		const waiting = all();
+		const canJoin = joinableInvitations(thread).some((other) => other.id === invitation.id);
+		const title = `${from} invites you: ${theirs(invitation.title, Infinity)} · ${theirs(invitation.repo, Infinity)}${waiting.length > 1 ? ` · ${waiting.indexOf(invitation) + 1}/${waiting.length}` : ""}`;
+		const asks = invitation.view === void 0 ? [] : [`${from} asks: "${theirs(invitation.view, Infinity)}"`];
+		const where = canJoin ? JOIN_HERE_TEXT : `Open a new Codex session in ${theirs(invitation.repo, Infinity)} to join`;
+		return withAlso(screen(title, [
+			where,
+			theirs(invitation.summary, Infinity),
+			...asks,
+			...invitation.problem === void 0 ? [] : [theirs(invitation.problem, Infinity)]
+		], [
+			...canJoin ? [item$1(JOIN_LABEL, "join")] : [],
+			...shown.remindChoices.length ? [item$1(REMIND_LATER_LABEL, "later")] : [],
+			item$1(DECLINE_LABEL, "decline"),
+			...invitation.page ? [item$1(OPEN_SUMMARY_LABEL, "open")] : [],
+			...waiting.length > 1 ? [item$1(NEXT_LABEL, "next")] : [],
+			item$1(CLOSE_LABEL, "close")
+		]), also);
+	}
+	const to = (next) => {
+		view = next;
+		redrawList(thread, menu);
+	};
+	const menu = {
+		leftText: LEFT_TEXT$2,
+		screen: draw,
+		line: () => null,
+		fill: () => void 0,
+		isWayOut: (picked) => WAYS_OUT.includes(picked.value),
+		back: () => to(null),
+		close: () => to(null),
+		async pick(picked, prompt) {
+			if (isAlso(picked, also)) {
+				to(null);
+				return picked.open(prompt);
+			}
+			const invitation = now();
+			const { value } = picked;
+			if (!invitation) {
+				to(null);
+				return null;
+			}
+			if (typeof value === "object") {
+				to(null);
+				kept.push(remindOfInvitation(thread, invitation, value));
+				return null;
+			}
+			switch (value) {
+				case "join":
+					to(null);
+					return joinForPerson(parts, prompt, invitation);
+				case "later":
+				case "decline":
+					to(value);
+					break;
+				case "confirm":
+					to(null);
+					kept.push(await declineInvitation(parts, thread, invitation));
+					break;
+				case "open": {
+					const why = await openPage(invitation.page);
+					kept.push(why === null ? PAGE_OPENED_TEXT : summaryNotOpenedText(why));
+					break;
+				}
+				case "next": {
+					const waiting = all();
+					id = waiting[(waiting.indexOf(invitation) + 1) % waiting.length].id;
+					to("actions");
+					break;
+				}
+				case "back":
+				case "keep":
+					to("actions");
+					break;
+				case "close": to(null);
+			}
+			return null;
+		},
+		kept: () => kept.splice(0)
+	};
+	return menu;
+}
+//#endregion
+//#region src/codex/menus/invitation-choices.ts
+const invitationChoiceStep = (parts) => async (prompt) => {
+	const { thread } = prompt;
+	const number = numberIn(prompt.text);
+	const { remindLater, decline } = INVITATION_NUMBERS;
+	const at = number === remindLater && thread.shown.remindChoices.length ? "later" : number === decline ? "decline" : null;
+	if (!at || !offeredInvitation(thread) || await prompt.typedBy() === "program") return null;
+	return showMenu(parts, prompt, invitationMenu(parts, thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
+};
+//#endregion
 //#region src/codex/menus/open-list.ts
 const openListStep = (parts) => {
 	const steps = [
 		listStep(parts),
+		invitationChoiceStep(parts),
 		handoverChoiceStep(parts),
 		firstPromptStep(parts)
 	];
@@ -22095,6 +26160,256 @@ const openListStep = (parts) => {
 		return null;
 	};
 };
+//#endregion
+//#region src/codex/multiplayer/ask-office.ts
+const NOT_REACHED = "Isoplan on this computer can't be reached now, so nothing was sent. Try again in a minute.";
+/** The app may have done it: it stopped before it said so. */
+const NOT_ANSWERED = "Isoplan on this computer stopped before it answered, so it isn't known whether this was sent. Try again in a minute.";
+const CALLED_OFF = "This was stopped before Isoplan answered, so it isn't known whether it was sent.";
+async function askOffice(parts, { session, folder }, request, signal) {
+	const said = await parts.askApp({
+		type: "multiplayer",
+		session,
+		cwd: folder ?? "",
+		request
+	}, "answer", signal);
+	if (typeof said !== "string") return said.answer;
+	return {
+		text: said === "unreachable" ? NOT_REACHED : said === "refused" ? NOT_ANSWERED : CALLED_OFF,
+		failed: true
+	};
+}
+//#endregion
+//#region src/codex/multiplayer/words.ts
+const COMMAND$1 = CODEX_WORDS.multiplayerCommand;
+const END = `${COMMAND$1} end`;
+const HOW_TO_END_TEXT = `To end it: ${END}`;
+const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND$1} and their name or email, then what you want their view on, if anything. For example: ${COMMAND$1} Sam is the refund flow right`;
+const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
+const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";
+/** The command came from a program, most likely the session's own agent. */
+const ONLY_THE_PERSON_TEXT = "Only this session's person can invite someone or end a multiplayer session.";
+/** Codex didn't say who sent it, which is no reason to let an agent do it. */
+const WHO_TYPED_TEXT = "Isoplan can't tell in this session whether you typed that yourself, so nothing was done. You can do the same on the Isoplan floor.";
+const APP_AWAY_TEXT = "Isoplan on this computer can't be reached, so neither can your office. Try again in a moment.";
+const OFFICE_NOT_YET_TEXT = "This session isn't connected to your office yet. Try again in a few seconds.";
+const OFFICE_TOO_OLD_TEXT = "Your office needs updating before Codex can take part.";
+/** What the command is answered with in a colleague's session. */
+const colleaguesSessionText = (owner) => `This session looks at ${owner}'s work, so nobody can be invited into it. For work of your own, open a new Codex session.`;
+const alreadyWithText = (other) => `This session is multiplayer with ${other} already. To end that first: ${END}`;
+const thenInviteText = (s) => `${endsOnceReachedLine(s)} After that you can invite someone.`;
+/** Who it is with, where it is, and how to end it. */
+function howItStandsText(s) {
+	const { other } = s;
+	if (s.role === "colleague") return `This session looks at ${other}'s work in a multiplayer session. ${s.state === "live" ? readsLine(s) : "It is opening."} ${HOW_TO_END_TEXT}`;
+	switch (s.state) {
+		case "writing": return `You invited ${other}, and your agent is writing them a short brief. To take it back: ${END}`;
+		case "invited": return `You invited ${other}, who hasn't joined yet. To take it back: ${END}`;
+		case "starting": return `${other} accepted, and their session is opening. ${HOW_TO_END_TEXT}`;
+		default: return `This session is multiplayer with ${other}. ${readsLine(s)} ${HOW_TO_END_TEXT}`;
+	}
+}
+/** The person went on to another session in the same window, or forked theirs: it goes on without this one, until someone ends it. */
+function leftBehindText({ session, role, state, other }) {
+	const back = `To go back to it: codex resume ${session}`;
+	if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. To take it back there: ${END}. ${back}`;
+	return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${HOW_TO_END_TEXT}, there. ${back}`;
+}
+//#endregion
+//#region src/codex/multiplayer/end-one.ts
+const ENDING_TEXT = "Ending the multiplayer session…";
+const TAKING_BACK_TEXT = "Taking the invitation back…";
+async function endOne(parts, thread, fact) {
+	const { shown, settingsKey: personKey } = thread;
+	if (personKey === null) return NO_KEY_TEXT;
+	const before = endedHere(shown, fact.id);
+	const doing = unanswered(fact) ? TAKING_BACK_TEXT : ENDING_TEXT;
+	shown.doing = doing;
+	setEndedHere(shown, fact.id, "asked");
+	try {
+		const signal = AbortSignal.timeout((await parts.config()).codexMenuWaitSeconds * 1e3);
+		const told = await askOffice(parts, thread, {
+			do: "end",
+			key: randomUUID(),
+			personKey,
+			server: fact.server,
+			multiplayer: fact.id
+		}, signal);
+		setEndedHere(shown, fact.id, told.failed ? before === "held" ? before : null : told.held ? "held" : "ended");
+		const now = [...shown.multiplayer.values()].flat().find(({ id, state }) => id === fact.id && state !== "ended") ?? fact;
+		if (told.failed) return notEndedLine(now, told.text);
+		if (told.held) return endsOnceReachedLine(now);
+		return unanswered(now) ? endedHereLine(now) : endedText({
+			role: now.role,
+			other: now.other
+		});
+	} finally {
+		if (shown.doing === doing) shown.doing = null;
+	}
+}
+//#endregion
+//#region src/codex/menus/colleague-menu.ts
+const LEFT_TEXT$1 = "The multiplayer session goes on.";
+/** The live one this session is a colleague's part of, unless its person has ended it here. */
+const colleaguesLive = (shown) => {
+	for (const [server, facts] of shown.multiplayer) for (const fact of facts) if (fact.role === "colleague" && fact.state !== "ended" && endedHere(shown, fact.id) === null) return {
+		...fact,
+		server
+	};
+	return null;
+};
+function colleagueMenu(parts, thread, also) {
+	const { shown } = thread;
+	const end = {
+		label: END_LABEL,
+		settingChange: null
+	};
+	const close = {
+		label: CLOSE_LABEL,
+		settingChange: null
+	};
+	const keep = {
+		label: KEEP_SESSION_LABEL,
+		settingChange: null
+	};
+	const confirm = {
+		label: CONFIRM_END_LABEL,
+		settingChange: null
+	};
+	const kept = [];
+	let view = "actions";
+	function draw() {
+		const fact = colleaguesLive(shown);
+		if (!view || !fact) return null;
+		const other = theirs(fact.other, Infinity);
+		const screen = {
+			said: null,
+			link: null,
+			field: null
+		};
+		if (view === "end") return {
+			...screen,
+			title: endQuestion(other),
+			detail: [END_DETAIL],
+			items: [keep, confirm]
+		};
+		return withAlso({
+			...screen,
+			title: `Multiplayer with ${other}`,
+			detail: [readsLine({
+				...fact,
+				other
+			})],
+			items: [end, close]
+		}, also);
+	}
+	const to = (next) => {
+		view = next;
+		redrawList(thread, menu);
+	};
+	const menu = {
+		leftText: LEFT_TEXT$1,
+		screen: draw,
+		line: () => null,
+		fill: () => void 0,
+		isWayOut: (picked) => picked === close || picked === keep,
+		back: () => to(null),
+		close: () => to(null),
+		async pick(picked, prompt) {
+			if (isAlso(picked, also)) {
+				to(null);
+				return picked.open(prompt);
+			}
+			const fact = colleaguesLive(shown);
+			if (picked === end || picked === keep) to(picked === end ? "end" : "actions");
+			else to(null);
+			if (picked === confirm && fact) kept.push(await endOne(parts, thread, fact));
+			return null;
+		},
+		kept: () => kept.splice(0)
+	};
+	return menu;
+}
+//#endregion
+//#region src/codex/menus/owner-menu.ts
+const LEFT_TEXT = "Nothing has changed.";
+function detail(fact, isHeld) {
+	if (isHeld) return endsOnceReachedLine(fact);
+	switch (fact.state) {
+		case "writing": return `Your agent is writing a short brief for ${fact.other}, who is invited with it.`;
+		case "invited": return `${fact.other} is invited, and hasn't joined yet.`;
+		case "starting": return `${fact.other} accepted, and their session is opening.`;
+		default: return readsLine(fact);
+	}
+}
+function ownerMenu(parts, thread, also) {
+	const { shown } = thread;
+	const item = (label) => ({
+		label,
+		settingChange: null
+	});
+	const [end, takeBack, close, keep, confirm] = [
+		item(END_LABEL),
+		item(TAKE_BACK_LABEL),
+		item(CLOSE_LABEL),
+		item(KEEP_SESSION_LABEL),
+		item(CONFIRM_END_LABEL)
+	];
+	const kept = [];
+	let view = "actions";
+	function draw() {
+		const [one] = ownersOpen(shown);
+		if (!view || !one) return null;
+		const fact = {
+			...one,
+			other: theirs(one.other, Infinity)
+		};
+		const isHeld = endedHere(shown, fact.id) === "held";
+		const screen = {
+			said: null,
+			link: null,
+			field: null
+		};
+		if (view === "end" && !isHeld) return {
+			...screen,
+			title: endQuestion(fact.other),
+			detail: [END_DETAIL],
+			items: [keep, confirm]
+		};
+		return withAlso({
+			...screen,
+			title: `Multiplayer with ${fact.other}`,
+			detail: [detail(fact, isHeld)],
+			items: [...isHeld ? [] : [unanswered(fact) ? takeBack : end], close]
+		}, also);
+	}
+	const to = (next) => {
+		view = next;
+		redrawList(thread, menu);
+	};
+	const menu = {
+		leftText: LEFT_TEXT,
+		screen: draw,
+		line: () => null,
+		fill: () => void 0,
+		isWayOut: (picked) => picked === close || picked === keep,
+		back: () => to(null),
+		close: () => to(null),
+		async pick(picked, prompt) {
+			if (isAlso(picked, also)) {
+				to(null);
+				return picked.open(prompt);
+			}
+			const [fact] = ownersOpen(shown);
+			if (picked === end || picked === keep) to(picked === end ? "end" : "actions");
+			else to(null);
+			if ((picked === confirm || picked === takeBack) && fact) kept.push(await endOne(parts, thread, fact));
+			return null;
+		},
+		kept: () => kept.splice(0)
+	};
+	return menu;
+}
 //#endregion
 //#region src/repos/check-here.ts
 /** A sentence for each office; null when this computer is connected to none. */
@@ -22754,7 +27069,7 @@ async function within(ms, work) {
 //#region src/codex/menus/settings-menu.ts
 const isWayOut = ({ does }) => does.do === "back" || does.do === "close";
 /** The choices as Codex has them: a no that goes back is the way back, and what happens to a person is said where it is picked. */
-function choicesOf({ items }) {
+function choicesOf$1({ items }) {
 	return (items.filter(isWayOut).length > 1 ? items.slice(0, -1) : items).map((item) => {
 		const change = item.does.do === "go" && item.does.to.view === "confirm" ? item.does.to.change.op : null;
 		return change === "revoke" || change === "remove-person" ? {
@@ -22809,7 +27124,7 @@ function settingsMenu(parts, { thread, folder, redraw, rerun }) {
 				const screen = settings.screen();
 				return screen && {
 					...screen,
-					items: choicesOf(screen)
+					items: choicesOf$1(screen)
 				};
 			},
 			line: () => settings.hasField() ? lineOf(settings.screen()) : null,
@@ -22844,7 +27159,7 @@ async function whileOpening({ thread }, work, doing = OPENING_TEXT) {
 	}
 }
 /** What came of one that a program sent, most likely the session's own agent: the person reads that nothing was opened, and the agent what to do, with the next hook that carries text to it. */
-function onlyThePerson({ thread }) {
+function onlyThePerson$1({ thread }) {
 	const told = `Isoplan: ${CODEX_WORDS.settingsByThePersonAlone}`;
 	if (!thread.owed.includes(told)) thread.owed.push(told);
 	return {
@@ -22854,14 +27169,14 @@ function onlyThePerson({ thread }) {
 }
 /** Opens the settings menu, at the part `section` names. */
 const openSettings = (parts, section) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
+	if (await prompt.typedBy() === "program") return onlyThePerson$1(prompt);
 	const { menu, settings } = settingsMenuFor(parts, prompt, async () => null);
 	await whileOpening(prompt, () => settings.open(section === "people" ? "people" : "home"));
 	return showMenu(parts, prompt, menu, { inFooter: LIST_OPENED_TEXT });
 };
 /** Checks now which offices take this repo, and opens the menu at the repos; where none does, an admin is offered to add it. */
 const checkRepos = (parts) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
+	if (await prompt.typedBy() === "program") return onlyThePerson$1(prompt);
 	const check = () => checked$1(parts, prompt.folder);
 	const { menu, settings } = settingsMenuFor(parts, prompt, check);
 	const offer = await whileOpening(prompt, () => settings.offerBefore({
@@ -22893,17 +27208,44 @@ async function checked$1({ claudeDir, config, log }, folder) {
 }
 //#endregion
 //#region src/codex/menus/isoplan-menu.ts
+/** The first that is there opens, with those after it as choices. */
+const ABOUT_WORK = [
+	{
+		label: "",
+		isThere: ({ shown }) => colleaguesLive(shown) !== null,
+		menu: colleagueMenu
+	},
+	{
+		label: "",
+		isThere: ({ shown }) => ownersOpen(shown).length > 0,
+		menu: ownerMenu
+	},
+	{
+		label: "Multiplayer invitations",
+		isThere: (thread) => waitingInvitations(thread).length > 0,
+		menu: (parts, thread, also) => invitationMenu(parts, thread, { also })
+	},
+	{
+		label: "Handovers",
+		isThere: ({ shown }) => waitingHandovers(shown).length > 0 || shown.rejected.length > 0,
+		menu: (parts, thread, also) => handoverMenu(parts, thread, { also })
+	}
+];
 const openIsoplanMenu = (parts) => async (prompt, args) => {
 	const settings = openSettings(parts, "settings");
 	const { thread } = prompt;
-	if (!waitingHandovers(thread.shown).length && !thread.shown.rejected.length || await prompt.typedBy() === "program") return settings(prompt, args);
-	return showMenu(parts, prompt, handoverMenu(parts, thread, { settings: (typed) => settings(typed, "") }), { inFooter: HANDOVER_LIST_TEXT });
+	const there = ABOUT_WORK.filter(({ isThere }) => isThere(thread));
+	if (!there.length || await prompt.typedBy() === "program") return settings(prompt, args);
+	const show = (typed, [first, ...others]) => showMenu(parts, typed, first.menu(parts, thread, [...others.map((other, i) => alsoMenu(other.label, (next) => show(next, others.slice(i)))), alsoMenu(SETTINGS_TITLE, async (next) => settings(next, ""))]), { inFooter: HANDOVER_LIST_TEXT });
+	return show(prompt, there);
 };
 //#endregion
 //#region src/codex/menus/offer-repo.ts
+/** One that an office has to take the repo for; no office that has made this session multiplayer, or could, is without it. */
+const isForAColleague = ({ name, args }, { shown }) => name === "handover" || name === "multiplayer" && args !== "" && !/^end$/i.test(args) && !shown.multiplayer.size;
 const offerRepoStep = (parts) => async (prompt) => {
 	const command = commandIn(prompt.text);
-	if (command?.name !== "handover" || await prompt.typedBy() === "program") return null;
+	if (!command || !isForAColleague(command, prompt.thread) || await prompt.typedBy() === "program") return null;
 	let isAdded = false;
 	let isAnswered = false;
 	const { menu, settings } = settingsMenuFor(parts, prompt, async () => {
@@ -22911,7 +27253,7 @@ const offerRepoStep = (parts) => async (prompt) => {
 		return isAnswered ? TYPE_IT_AGAIN_TEXT : null;
 	});
 	const offer = await whileOpening(prompt, () => settings.offerBefore({
-		command: "isoplan:handover",
+		command: `isoplan:${command.name}`,
 		args: command.args
 	}), CHECKING_REPO_TEXT);
 	if (offer === null) return null;
@@ -23082,17 +27424,6 @@ const createAskApp = (find, silence) => async (message, answersWith, signal) => 
 	heard?.(answer ? "answered" : signal?.aborted ? "called-off" : "gone");
 	return answer ? { answer } : signal?.aborted ? "called-off" : "refused";
 };
-//#endregion
-//#region src/codex/hook-tool/context-limit.ts
-const BYTES_IN_TOKEN = 4;
-const DEFAULT_TOKENS = 2500;
-/** For what a later version of Codex may count differently. */
-const MARGIN = .9;
-const maxBytes = (event) => (HOOK_ENTRIES[event].additionalContextLimit ?? DEFAULT_TOKENS) * BYTES_IN_TOKEN * MARGIN;
-/** With a tool's answer. */
-const TOOL_CONTEXT_MAX_BYTES = maxBytes("PostToolUse");
-/** With a prompt's. */
-const PROMPT_CONTEXT_MAX_BYTES = maxBytes("UserPromptSubmit");
 //#endregion
 //#region src/codex/runner-link/fit-event.ts
 /** The most of an event's data sent whole, in characters: under a megabyte however they are written out. */
@@ -23446,9 +27777,151 @@ function durationLabel(minutes) {
 	return `${minutes} min`;
 }
 //#endregion
+//#region src/multiplayer/lines.ts
+const TYPES = /* @__PURE__ */ new Set([
+	"multiplayer-colleague-session",
+	"multiplayer-state",
+	"multiplayer-point",
+	"multiplayer-heard",
+	"multiplayer-tell",
+	"multiplayer-invitations",
+	"multiplayer-outcome-taken",
+	"multiplayer-left-behind"
+]);
+const isMultiplayerLine = (line) => TYPES.has(line.type);
+//#endregion
+//#region src/multiplayer/names.ts
+/** The most of a name that is shown. */
+const MAX_NAME_LENGTH = 80;
+/** Someone else's sentence on one line, with no control or format characters. */
+const onOneLine = (text) => text.replace(/\p{Cf}/gu, "").replace(/[\p{Cc}\s]+/gu, " ").trim();
+/** A person's name on one line, with no control or format characters. */
+const cleanName = (name) => [...onOneLine(name)].slice(0, MAX_NAME_LENGTH).join("").trim() || "Someone";
+//#endregion
+//#region src/hooks/multiplayer-names.ts
+/** The line with every name in it clean. Why one ended and why a session didn't open are sentences with a name in them. */
+function withCleanNames(line) {
+	switch (line.type) {
+		case "multiplayer-colleague-session": return {
+			...line,
+			owner: cleanName(line.owner)
+		};
+		case "multiplayer-state": {
+			const { suggestion } = line;
+			const sessions = line.sessions.map((s) => ({
+				...s,
+				other: cleanName(s.other),
+				...s.ended !== void 0 && { ended: onOneLine(s.ended) }
+			}));
+			return {
+				...line,
+				sessions,
+				...suggestion && { suggestion: {
+					...suggestion,
+					person: cleanName(suggestion.person)
+				} }
+			};
+		}
+		case "multiplayer-left-behind": return {
+			...line,
+			other: cleanName(line.other)
+		};
+		case "multiplayer-point": return {
+			...line,
+			point: {
+				...line.point,
+				from: cleanName(line.point.from)
+			}
+		};
+		case "multiplayer-invitations": return {
+			...line,
+			waiting: line.waiting.map((w) => ({
+				...w,
+				from: cleanName(w.from),
+				...w.problem !== void 0 && { problem: onOneLine(w.problem) }
+			}))
+		};
+		default: return line;
+	}
+}
+//#endregion
+//#region src/codex/multiplayer/owner-news.ts
+const known = /* @__PURE__ */ new WeakMap();
+function of(thread) {
+	let one = known.get(thread);
+	if (!one) known.set(thread, one = {
+		points: /* @__PURE__ */ new Map(),
+		suggested: /* @__PURE__ */ new Set()
+	});
+	return one;
+}
+const HOW_TO_END = `${HOW_TO_END_TEXT}.`;
+/** An office's state was taken in; `before`: what it last said, or undefined when it said nothing before. */
+function ownersStateCame(thread, { sessions, suggestion }, before) {
+	invitedStateCame(thread);
+	for (const fact of sessions.filter(({ role }) => role === "owner")) {
+		const was = before?.find(({ id }) => id === fact.id);
+		const stands = endedHere(thread.shown, fact.id);
+		if (fact.state === "ended" && fact.news && (stands === null || stands === "held")) {
+			setEndedHere(thread.shown, fact.id, "ended");
+			tellPerson(thread, endedText(fact));
+		}
+		if (fact.state === "live" && was?.state !== "live" && stands === null) tellPerson(thread, (before || was ? joinedLine : alreadyLine)(fact.other, HOW_TO_END));
+	}
+	const { suggested } = of(thread);
+	if (!suggestion || thread.shown.colleagueOf !== null || openHere(thread.shown).length || suggested.has(suggestion.person + suggestion.text)) return;
+	suggested.add(suggestion.person + suggestion.text);
+	tellPerson(thread, suggestionLine(suggestion, CODEX_WORDS.multiplayerCommand));
+}
+/** A colleague's message: in the conversation alone, where their agent is started for it in a moment. */
+function ownersPointCame(thread, point) {
+	const { points } = of(thread);
+	const isNew = !points.has(point.id);
+	points.set(point.id, point);
+	const role = [...thread.shown.multiplayer.values()].flat().find(({ id }) => id === point.multiplayer)?.role;
+	if (isNew && point.state === "sent" && role !== "colleague" && thread.shown.colleagueOf === null) thread.toSay.push(pointLine(point));
+}
+/** A message as the office last sent it; undefined when it sent none to this process. */
+const ownersPoint = (thread, id) => of(thread).points.get(id);
+//#endregion
+//#region src/codex/runner-link/multiplayer-lines.ts
+/** The office refused an end that waited here until it could be reached: it goes on. */
+function heldEndRefused(thread, { multiplayer, text }) {
+	if (multiplayer !== void 0) setEndedHere(thread.shown, multiplayer, null);
+	tellPerson(thread, text);
+}
+function takeMultiplayerLine(thread, came) {
+	const { shown } = thread;
+	const line = withCleanNames(came);
+	switch (line.type) {
+		case "multiplayer-invitations":
+			shown.invitations.set(line.server, line.joinsFromSession ? line.waiting.map((w) => ({
+				...w,
+				server: line.server
+			})) : []);
+			break;
+		case "multiplayer-colleague-session":
+			shown.colleagueOf = line.owner;
+			break;
+		case "multiplayer-state": {
+			const before = shown.multiplayer.get(line.server);
+			shown.multiplayer.set(line.server, line.sessions);
+			ownersStateCame(thread, line, before);
+			const ended = line.sessions.find((fact) => fact.role === "colleague" && fact.state === "ended" && fact.news);
+			if (ended && !endedHere(shown, ended.id)) shown.said = endedText(ended);
+			break;
+		}
+		case "multiplayer-point":
+			ownersPointCame(thread, line.point);
+			break;
+		case "multiplayer-left-behind": tellPerson(thread, leftBehindText(line));
+	}
+}
+//#endregion
 //#region src/codex/runner-link/lines.ts
 function takeLine(thread, line) {
 	const { shown } = thread;
+	if (isMultiplayerLine(line)) return takeMultiplayerLine(thread, line);
 	switch (line.type) {
 		case "status":
 			if (line.state !== "pairing") shown.pairings.delete(line.server);
@@ -23497,10 +27970,16 @@ function takeLine(thread, line) {
 			shown.app = "elsewhere";
 			if (line.reason === "newer") shown.hasNewerPlugin = true;
 			break;
+		case "held-ended":
+			if (line.what === "end of the multiplayer session") heldEndRefused(thread, line);
+			else if (line.what === "invitation") heldInvitationRefused(thread, line.key);
+			break;
 		case "runner":
 			shown.app = line.state === "up" ? "connecting" : line.held ?? "down";
 			shown.offices.clear();
 			shown.pairings.clear();
+			shown.invitations.clear();
+			if (line.state !== "up") heldInvitationLost(thread);
 			thread.mayAsk.clear();
 			thread.settingsKey = null;
 	}
@@ -23566,6 +28045,7 @@ function createLink(o) {
 					since,
 					messages: false,
 					rejections: true,
+					multiplayer: true,
 					root,
 					version,
 					env: sessionEnv(process.env)
@@ -23661,6 +28141,73 @@ function createFindApp(claudeDir, silence) {
 	};
 }
 //#endregion
+//#region src/codex/multiplayer/why-not.ts
+const officesThatCan = ({ shown }) => [...shown.multiplayer.keys()];
+const LOOK_MS = 100;
+/** Null once an office can and the session has its key, which may take until `ms` from now. */
+async function whyNot(thread, ms, signal) {
+	const { shown } = thread;
+	const can = () => officesThatCan(thread).length > 0 && thread.settingsKey !== null;
+	for (const until = Date.now() + ms; !can() && shown.isConnected !== false && Date.now() < until && !signal.aborted;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+	if (can()) return null;
+	if (shown.isConnected === false) return notConnectedSentence(CODEX_WORDS);
+	if (shown.app !== "up" && shown.app !== "connecting") return APP_AWAY_TEXT;
+	if (officesThatCan(thread).length) return NO_KEY_TEXT;
+	return [...shown.offices.values()].some(({ state }) => state === "connected") ? OFFICE_TOO_OLD_TEXT : OFFICE_NOT_YET_TEXT;
+}
+//#endregion
+//#region src/codex/multiplayer/command.ts
+/** An app that has just started has the session's offices back within this. */
+const OFFICE_BACK_MS = 3e3;
+const answer = (say) => ({
+	to: "person",
+	say
+});
+const multiplayerCommand = (parts) => async (prompt, args) => {
+	const { thread } = prompt;
+	const { shown } = thread;
+	const now = openHere(shown);
+	const stands = (s) => endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s);
+	const by = await prompt.typedBy();
+	if (by === "program") return onlyThePerson(thread);
+	const isEnd = /^end$/i.test(args);
+	const waits = heldInvitation(thread);
+	if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
+	if (isEnd && now.length) return answer(await endAll(parts, thread, now));
+	if (waits !== null) return answer(invitationWaitsLine(waits));
+	if (isEnd) return answer(NOTHING_TO_END_TEXT);
+	if (shown.colleagueOf !== null && (args || !now.length)) return answer(colleaguesSessionText(shown.colleagueOf));
+	if (!args) return answer(now.length ? now.map(stands).join("\n") : HOW_TO_TEXT);
+	const [first] = now;
+	if (first) return answer(endedHere(shown, first.id) === "held" ? thenInviteText(first) : alreadyWithText(first.other));
+	if (thread.isPrompted || shown.isConnected === false) {
+		const why = await whyNot(thread, OFFICE_BACK_MS, prompt.signal);
+		if (why !== null) return answer(why);
+	}
+	allowInvitation(thread, args);
+	return null;
+};
+/** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
+function onlyThePerson({ owed }) {
+	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
+	if (!owed.includes(told)) owed.push(told);
+	return answer(ONLY_THE_PERSON_TEXT);
+}
+async function endAll(parts, thread, sessions) {
+	const said = [];
+	for (const one of sessions) said.push(await endOne(parts, thread, one));
+	return said.join("\n");
+}
+//#endregion
+//#region src/codex/join/waiting-invitation.ts
+/** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
+const whileJoiningStep = (parts) => (prompt) => isJoining(prompt.thread) ? typedWhileJoining(parts, prompt) : null;
+const waitingInvitationStep = (parts) => async (prompt) => {
+	if (numberIn(prompt.text) !== INVITATION_NUMBERS.join || !offeredInvitation(prompt.thread) || await prompt.typedBy() === "program") return null;
+	const invitation = offeredInvitation(prompt.thread);
+	return invitation && joinForPerson(parts, prompt, invitation);
+};
+//#endregion
 //#region src/codex/take/waiting-handover.ts
 const waitingHandoverStep = (parts) => async (prompt) => {
 	if (numberIn(prompt.text) !== HANDOVER_NUMBERS.take || !offeredHandover(prompt.thread) || await prompt.typedBy() === "program") return null;
@@ -23717,10 +28264,14 @@ const COULDNT = "The earlier session couldn't be asked here. Carry on without th
 const AGAIN_MS = 250;
 const GRANT_MS = 5e3;
 /** The offices to ask in: none when the session may not ask. */
-async function officesToAsk({ claudeDir }, thread, session, signal) {
+async function officesToAsk({ claudeDir, log }, thread, session, signal) {
 	const granted = () => [...thread.mayAsk].flatMap(([server, may]) => may ? [server] : []);
 	if (granted().length) return granted();
-	const from = await takenOffice(claudeDir, session);
+	const from = await takenOffice(claudeDir, session) ?? createColleagueSessions({
+		file: colleagueSessionsPath(claudeDir),
+		onlyReads: true,
+		log
+	}).get(session)?.server ?? null;
 	if (from === null) return [];
 	if (thread.id !== session) return [from];
 	for (const until = Date.now() + GRANT_MS; !thread.mayAsk.size && Date.now() < until && !signal.aborted;) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
@@ -24317,21 +28868,6 @@ async function keepInviteLink(id, invite) {
 	return file;
 }
 //#endregion
-//#region src/runner/prompts.ts
-async function loadPrompts(dir) {
-	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
-	return {
-		instructions: await read("instructions.md"),
-		question: await read("question.md"),
-		brief: await read("brief.md"),
-		spinOff: await read("spin-off.md")
-	};
-}
-/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
-function fill(template, values) {
-	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
-}
-//#endregion
 //#region src/handoff/worked-in.ts
 const MAX_FOLDERS = 20;
 /** The top of `dir`'s checkout and its repo's common dir, both absolute; null outside a repo. */
@@ -24468,7 +29004,7 @@ async function handOver$1(call, asked) {
 		...task ? { task } : {}
 	}, (m) => m.type === "hand-over-ready" && m.handoff === id, "Nothing was pushed. ", home);
 	try {
-		if (ready.type === "error") stop(`Nothing was pushed. ${said(ready)}`);
+		if (ready.type === "error") stop(`Nothing was pushed. ${said$1(ready)}`);
 		const pushed = await pushHandoff(call.run, work, id, timeoutMs, {
 			scan: async (text) => scan(text, patterns),
 			pushAnyway,
@@ -24496,7 +29032,7 @@ async function handOver$1(call, asked) {
 		});
 		const answer = await link.next((m) => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
 		const pushedBranches = sent.map((r) => r.path === "." ? r.branch : `${r.branch} in ${r.path}`).join(", ");
-		if (answer.type === "error") return stop(`${said(answer)}\nPushed: ${pushedBranches}. ${starting(called.handOverAgain)} with the same id once that is fixed.`);
+		if (answer.type === "error") return stop(`${said$1(answer)}\nPushed: ${pushedBranches}. ${starting(called.handOverAgain)} with the same id once that is fixed.`);
 		await usageRecords(call.claudeDir, () => configOf(call)).handover("sent", id);
 		await asked.written.sent(id);
 		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
@@ -24582,11 +29118,11 @@ function splitTitle(text) {
 }
 //#endregion
 //#region src/handoff/written-handover.ts
-const TITLE = {
+const TITLE$1 = {
 	max: 40,
 	rather: "one to four plain words"
 };
-const SUMMARY = {
+const SUMMARY$1 = {
 	max: 300,
 	rather: "one or two short sentences"
 };
@@ -24595,8 +29131,8 @@ const checked = (text, name, { max, rather }, called) => {
 	return text;
 };
 /** `title` once it is short enough; `name` is how it is spoken of: "The title at the top of <file>". */
-const checkedTitle = (title, name, called) => checked(title, name, TITLE, called);
-const checkedSummary = (summary, name, called) => checked(summary, name, SUMMARY, called);
+const checkedTitle = (title, name, called) => checked(title, name, TITLE$1, called);
+const checkedSummary = (summary, name, called) => checked(summary, name, SUMMARY$1, called);
 /** The task once it is something, and short enough; `name` is how it is spoken of: "The task at <file>". */
 function checkedTask(written, name, called) {
 	const task = written.trim();
@@ -24767,6 +29303,440 @@ const handOver = (parts) => ({
 	}))
 });
 //#endregion
+//#region src/multiplayer/tool-arguments.ts
+const LIMITS = {
+	view: 500,
+	title: 40,
+	summary: 300,
+	brief: 8e3,
+	words: 1500,
+	choices: 4,
+	choiceLabel: 100,
+	choiceDescription: 500
+};
+const said = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
+function wrong(e, fields) {
+	const problems = Object.entries(fields).flatMap(([name, { most, required }]) => {
+		const v = said(e[name]);
+		if (v === void 0) return required ? [`\`${name}\` is missing.`] : [];
+		return v.length > most ? [`\`${name}\` is ${v.length} characters; at most ${most} go in.`] : [];
+	});
+	return problems.length ? `Nothing was sent. ${problems.join(" ")} Put that right and call it again.` : null;
+}
+const BRIEFED = {
+	title: {
+		most: LIMITS.title,
+		required: true
+	},
+	summary: {
+		most: LIMITS.summary,
+		required: true
+	},
+	brief: {
+		most: LIMITS.brief,
+		required: true
+	}
+};
+/** The title, the summary and the brief, which the two tools that write one take alike. */
+const briefIn = (e) => ({
+	title: said(e.title),
+	summary: said(e.summary),
+	brief: said(e.brief)
+});
+const OUTCOMES = [
+	"used",
+	"turned-down",
+	"owner-chooses",
+	"answered",
+	"asking-owner",
+	"owner-chose"
+];
+/** An outcome as it goes to the office, but for which office and which call. */
+function outcomeIn(e) {
+	const id = said(e.point) ?? "";
+	if (!/^mpp-[0-9a-f]+$/.test(id)) return { problem: "Give the message's id as `point`, as the Isoplan note has it: mpp- and letters." };
+	if (!OUTCOMES.includes(e.outcome)) return { problem: `Give one of these as \`outcome\`: ${OUTCOMES.join(", ")}.` };
+	const outcome = e.outcome;
+	const problem = wrong(e, {
+		words: {
+			most: LIMITS.words,
+			required: true
+		},
+		proof: { most: LIMITS.words },
+		choice: { most: LIMITS.choiceLabel },
+		owner_said: {
+			most: LIMITS.words,
+			required: outcome === "owner-chose"
+		}
+	});
+	if (problem) return { problem };
+	const choices = choicesOf(e.choices);
+	if (typeof choices === "string") return { problem: choices };
+	if (choices && outcome !== "used") return { problem: "Nothing was sent. `choices` go only with a blocker whose reason you proved, with the outcome used." };
+	const owner = outcome === "owner-chose";
+	if (!owner && (said(e.owner_said) || said(e.choice))) return { problem: "Nothing was sent. `owner_said` and `choice` go only with the outcome owner-chose, once your person has said here what they want." };
+	const proof = said(e.proof);
+	const choice = said(e.choice);
+	return { request: {
+		point: id,
+		outcome,
+		words: said(e.words),
+		...proof && { proof },
+		...choices && { choices },
+		...choice && { choice },
+		...owner && { ownerSaid: said(e.owner_said) }
+	} };
+}
+function choicesOf(v) {
+	if (v === void 0 || v === null || Array.isArray(v) && !v.length) return void 0;
+	const all = Array.isArray(v) ? v.map((c) => ({
+		label: said(c?.label),
+		description: said(c?.description)
+	})) : [];
+	const good = all.filter((c) => !!c.label && !!c.description && c.label.length <= LIMITS.choiceLabel && c.description.length <= LIMITS.choiceDescription);
+	if (good.length !== all.length || all.length < 2 || all.length > LIMITS.choices || new Set(good.map((c) => c.label)).size !== all.length) return `Nothing was sent. Give 2 to ${LIMITS.choices} \`choices\`, each with a label of its own of at most ${LIMITS.choiceLabel} characters and a description of at most ${LIMITS.choiceDescription}.`;
+	return good;
+}
+//#endregion
+//#region src/multiplayer/tool-schemas.ts
+const text = (description, maxLength) => ({
+	type: "string",
+	description,
+	maxLength
+});
+const TITLE = text("One to four plain words naming the work, with no jargon, such as \"Refund button\".", LIMITS.title);
+const SUMMARY = text("One or two plain sentences for them to read: what the work is and what a view is wanted on. No file paths, no jargon.", LIMITS.summary);
+const BRIEF = text("For their agent: what the work is for, what is decided and why, what is still open, the files and decisions that matter (by path and line, not pasted), and what the view is wanted on. Never a password or a key.", LIMITS.brief);
+const MULTIPLAYER_TOOLS = {
+	multiplayer_invite: {
+		description: "Invite the person your person named in /isoplan:multiplayer into this session (through Isoplan): they look at this work in a session of their own, and their agent sends you their view while you work. It works once for each time your person runs that command, and only for the person they named there. Call it only when that command asks you to.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				person: {
+					type: "string",
+					description: "The name or email your person typed first after the command, as they spelled it, and nothing after it: for `Sam's view on refunds`, Sam.",
+					maxLength: 200
+				},
+				title: TITLE,
+				summary: SUMMARY,
+				brief: BRIEF
+			},
+			required: [
+				"person",
+				"title",
+				"summary",
+				"brief"
+			]
+		}
+	},
+	multiplayer_write_brief: {
+		description: "Write the brief a colleague's agent starts from, for the multiplayer session your person is making of this one on the Isoplan floor. Call it once when an Isoplan note asks for it.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				title: TITLE,
+				summary: SUMMARY,
+				brief: BRIEF
+			},
+			required: [
+				"title",
+				"summary",
+				"brief"
+			]
+		}
+	},
+	multiplayer_give_outcome: {
+		description: [
+			"Say what became of a message a colleague sent you in a multiplayer session. Every message gets an outcome, and what each may have depends on its kind:",
+			"- \"Be aware of this\" (heads-up): used, with how you took it into account; or turned-down, with why.",
+			"- \"You can't do that\" (blocker): used, only with `proof`, the reason checked by your own reading or commands, and what you changed as `words`; add 2 to 4 `choices` when there are several ways to replace your approach, and your person chooses. turned-down, with what you checked and why it doesn't hold. owner-chooses, when the reason can't be checked.",
+			"- \"I'd do it differently\" (different-approach): only owner-chooses, with what you do now and why in a sentence or two. Change nothing until your person has chosen.",
+			"- A question: answered, with the answer; or asking-owner, when only your person can answer.",
+			"Once your person tells you here what they want on one that waits for them: owner-chose, with their exact words as `owner_said`, and as `choice` the label of the option they took, word for word: saying no to a change takes the one that carries on as now. Leave `choice` out only when they want something none of the options is. Isoplan checks that they said it in this session.",
+			"Write `words` for people: plain sentences, no jargon. Never a password or a key."
+		].join("\n"),
+		inputSchema: {
+			type: "object",
+			properties: {
+				point: {
+					type: "string",
+					description: "The message's id, from the Isoplan note: mpp- and letters."
+				},
+				outcome: {
+					type: "string",
+					enum: [
+						"used",
+						"turned-down",
+						"owner-chooses",
+						"answered",
+						"asking-owner",
+						"owner-chose"
+					]
+				},
+				words: text("How it was used, why it was turned down, what you do now, or the answer, in a few plain sentences for people.", LIMITS.words),
+				proof: text("With a blocker you used: what you read or ran that proved its reason.", LIMITS.words),
+				choices: {
+					type: "array",
+					minItems: 2,
+					maxItems: LIMITS.choices,
+					description: "Only with a blocker you used, when there are several ways to replace your approach: your person chooses.",
+					items: {
+						type: "object",
+						properties: {
+							label: text("A few plain words naming it, each its own.", LIMITS.choiceLabel),
+							description: text("A sentence on what it is.", LIMITS.choiceDescription)
+						},
+						required: ["label", "description"]
+					}
+				},
+				choice: text("Only with owner-chose: the label of the option your person took, word for word, as the Isoplan note or the tool's answer lists it. None only when they want something none of them is, which `words` says.", LIMITS.choiceLabel),
+				owner_said: text("Only with owner-chose: your person's own words, exactly as they wrote them or picked them here.", LIMITS.words)
+			},
+			required: [
+				"point",
+				"outcome",
+				"words"
+			]
+		}
+	},
+	multiplayer_send_point: {
+		description: [
+			"Send one message to the agent of the person whose work this session looks at. Send only what your person said, or what you put to them and they agreed to, in one to three plain sentences in their meaning, adding nothing they didn't say. Four kinds:",
+			"- heads-up: something to know and take into account.",
+			"- blocker: the current approach can't work or would break something, for a `reason` that can be checked in the code or by running it.",
+			"- different-approach: it would work, but your person would do it another way, with their `reason`. The other person chooses.",
+			"- question: something only the other person or their agent can answer.",
+			"Then tell your person what you sent. What became of it comes to you as a note. Never put a password or a key in one."
+		].join("\n"),
+		inputSchema: {
+			type: "object",
+			properties: {
+				kind: {
+					type: "string",
+					enum: [
+						"heads-up",
+						"blocker",
+						"different-approach",
+						"question"
+					]
+				},
+				text: text("The message, in one to three plain sentences.", LIMITS.words),
+				reason: text("Why. A blocker and a different approach need it.", LIMITS.words),
+				about: {
+					type: "string",
+					description: "Only when it answers a message of yours that was turned down: that message's id."
+				}
+			},
+			required: ["kind", "text"]
+		}
+	}
+};
+//#endregion
+//#region src/codex/tools/owners-tool.ts
+const LEADS_ALONE = "Only the session's own agent does this, not a subagent. Say in your answer what it should tell them, and why.";
+const refused = (text) => ({
+	text,
+	failed: true
+});
+async function inLeadsThread(parts, { thread, session }, work) {
+	if (!thread || !session) return refused(NO_SESSION$1);
+	return thread === session ? work(parts.threads.of(thread)) : refused(LEADS_ALONE);
+}
+//#endregion
+//#region src/codex/tools/multiplayer-give-outcome.ts
+const multiplayerGiveOutcome = (parts) => ({
+	name: "multiplayer_give_outcome",
+	...MULTIPLAYER_TOOLS.multiplayer_give_outcome,
+	run: (args, { callId, signal, ...of }) => inLeadsThread(parts, of, async (thread) => {
+		const point = ownersPoint(thread, said(args.point) ?? "");
+		const fact = ownersOpen(thread.shown).find(({ id, state }) => state === "live" && (!point || id === point.multiplayer));
+		if (!fact) return refused("That multiplayer session has ended, so its messages need no outcome now. Carry on.");
+		const given = outcomeIn(args);
+		if ("problem" in given) return refused(given.problem);
+		const told = await askOffice(parts, thread, {
+			do: "give-outcome",
+			server: fact.server,
+			key: callId ?? randomUUID(),
+			...given.request
+		}, signal);
+		if (told.failed) return refused(told.text);
+		const { outcome, choice, ownerSaid } = given.request;
+		if (outcome === "owner-chose") thread.toSay.push((point?.kind === "question" ? answeredLine : choseLine)(point?.from ?? fact.other, choice ?? ownerSaid, told.held));
+		return { text: told.text || (told.held ? `The office can't be reached now. ${fact.other} is told once it can. Carry on.` : `${fact.other} is told. Carry on.`) };
+	})
+});
+//#endregion
+//#region src/hooks/multiplayer-typed.ts
+const CLOSING = {
+	"\"": "\"",
+	"'": "'",
+	"“": "”",
+	"‘": "’"
+};
+const OPENING_MARKS = /^["'“”‘’@]+/;
+function closedAt(text) {
+	const closing = CLOSING[text.charAt(0)];
+	if (!closing) return -1;
+	for (let at = text.indexOf(closing, 1); at > 0; at = text.indexOf(closing, at + 1)) if (!/^[\p{L}\p{N}]/u.test(text.slice(at + 1))) return at;
+	return -1;
+}
+function unquoted(text) {
+	const closed = closedAt(text);
+	if (closed > 0 && closed === text.length - 1) return text.slice(1, -1).trim();
+	return closed < 0 ? text.replace(/^["'“”‘’]+/, "") : text;
+}
+const oneSpaced = (s) => s.trim().replace(/\s+/g, " ");
+/** A person's name or email without what a sentence puts around it: `@Sam`, `Sam's`, `Sam?`. */
+const nameIn = (person) => oneSpaced(person).replace(OPENING_MARKS, "").replace(/["'“”‘’,.:;!?…]+$/, "").replace(/['’]s$/i, "");
+const NAME_ENDS = /^["'“”‘’]*(?:[\s,:;–—…([{]|[.!?]+["'“”‘’]*(?:\s|$)|$)/;
+const AT_THE_NAME = /^["'“”‘’]*(?:[.!?]+["'“”‘’]*(?=\s|$))?/;
+const BETWEEN = /^(?:[\s,:;–—…]+|(?:-+|[.!?]+)(?=\s|$))+/;
+/**
+* Who the person named as they began, and what they typed after it, as what they want a view on; undefined when
+* `person` isn't how they began. People type a sentence: `Sam's view on refunds`, `ask Sam`, `Sam? is it right`.
+*/
+function namedFirst(typed, person) {
+	const name = nameIn(person);
+	if (!name) return void 0;
+	const all = unquoted(oneSpaced(typed)).replace(OPENING_MARKS, "");
+	for (const from of [all, all.replace(/^(?:with|to|ask|invite)\s+/i, "").replace(OPENING_MARKS, "")]) {
+		if (!from.toLowerCase().startsWith(name.toLowerCase())) continue;
+		const rest = from.slice(name.length).replace(/^['’]s(?!\w)/i, "");
+		if (!NAME_ENDS.test(rest)) continue;
+		const view = unquoted(rest.replace(AT_THE_NAME, "").replace(BETWEEN, "").trim());
+		return {
+			person: name,
+			...view && { view }
+		};
+	}
+}
+//#endregion
+//#region src/codex/tools/multiplayer-invite.ts
+const COMMAND = CODEX_WORDS.multiplayerCommand;
+const NOT_ASKED = `Only your person invites someone: they type ${COMMAND} and the name, once for each invitation. Nobody was invited.`;
+const { description, inputSchema } = MULTIPLAYER_TOOLS.multiplayer_invite;
+/** An office hears of a session with its first prompt, and says a moment later whether it can make it multiplayer. */
+const OFFICE_SAYS_MS$1 = 2e4;
+const multiplayerInvite = (parts) => ({
+	name: "multiplayer_invite",
+	description: description.replaceAll(CLAUDE_CODE_WORDS.multiplayerCommand, COMMAND),
+	inputSchema,
+	run: (args, { callId, signal, ...of }) => inLeadsThread(parts, of, async (thread) => {
+		const allowed = permission(thread);
+		if (!allowed) return refused(NOT_ASKED);
+		if (allowed.busy) return refused("That invitation is on its way already. Wait for its answer.");
+		const problem = wrong(args, {
+			person: {
+				most: 200,
+				required: true
+			},
+			...BRIEFED
+		});
+		if (problem) return refused(problem);
+		const { person, view } = namedFirst(allowed.typed, said(args.person)) ?? {};
+		if (!person) return refused("Nobody was invited: `person` must be the name or email your person typed first after the command, spelled as they did. Call it again with that.");
+		allowed.busy = true;
+		try {
+			const why = await whyNot(thread, OFFICE_SAYS_MS$1, signal);
+			if (why !== null) return refused(`Nobody was invited. ${why}`);
+			const key = callId ?? randomUUID();
+			const told = await askOffice(parts, thread, {
+				do: "invite",
+				servers: officesThatCan(thread),
+				key,
+				personKey: thread.settingsKey,
+				person,
+				...view && { view: view.slice(0, LIMITS.view).trim() },
+				...briefIn(args)
+			}, signal);
+			if (told.failed) return refused(told.text);
+			if (told.held) invitationHeld(thread, allowed, person, key);
+			else await invitationSent(thread, allowed, person);
+			return { text: told.text || "They are invited." };
+		} finally {
+			allowed.busy = false;
+		}
+	})
+});
+//#endregion
+//#region src/multiplayer/point-arguments.ts
+const KINDS = [
+	"heads-up",
+	"blocker",
+	"different-approach",
+	"question"
+];
+/** The message as it goes to the office, but for which office, which session and which call. */
+function pointIn(e) {
+	if (!KINDS.includes(e.kind)) return { problem: `Give one of these as \`kind\`: ${KINDS.join(", ")}.` };
+	const kind = e.kind;
+	const problem = wrong(e, {
+		text: {
+			most: LIMITS.words,
+			required: true
+		},
+		reason: {
+			most: LIMITS.words,
+			required: kind === "blocker" || kind === "different-approach"
+		}
+	});
+	if (problem) return { problem };
+	const [about, reason] = [said(e.about), said(e.reason)];
+	if (about !== void 0 && !/^mpp-[0-9a-f]+$/.test(about)) return { problem: "Nothing was sent. `about` is the id of a message of yours that was turned down: mpp- and letters. Leave it out for a new one." };
+	return { request: {
+		kind,
+		text: said(e.text),
+		...reason && { reason },
+		...about && { about }
+	} };
+}
+//#endregion
+//#region src/codex/tools/multiplayer-send-point.ts
+/** An office says how a session stands a moment after it was opened again. */
+const OFFICE_SAYS_MS = 2e4;
+const multiplayerSendPoint = (parts) => ({
+	name: "multiplayer_send_point",
+	...MULTIPLAYER_TOOLS.multiplayer_send_point,
+	run: (args, { callId, signal, ...of }) => inLeadsThread(parts, of, async (thread) => {
+		const { shown } = thread;
+		if (shown.colleagueOf !== null && !shown.multiplayer.size) await whyNot(thread, OFFICE_SAYS_MS, signal);
+		const fact = colleaguesLive(shown);
+		if (!fact) return refused(`The multiplayer session${shown.colleagueOf ? ` with ${shown.colleagueOf}` : ""} isn't running now, so nothing can be sent. Tell your person so.`);
+		if (!await isPersonsTurn(thread)) return refused("Ask your person first: this turn wasn't started by them. Put it to them in your answer, and send it only once they say yes.");
+		const point = pointIn(args);
+		if ("problem" in point) return refused(point.problem);
+		const told = await askOffice(parts, thread, {
+			do: "send-point",
+			server: fact.server,
+			key: callId ?? randomUUID(),
+			multiplayer: fact.id,
+			...point.request
+		}, signal);
+		return told.failed ? refused(told.text) : { text: told.text || `${fact.other}'s agent has it. Tell your person what you sent.` };
+	})
+});
+//#endregion
+//#region src/codex/tools/multiplayer-write-brief.ts
+const multiplayerWriteBrief = (parts) => ({
+	name: "multiplayer_write_brief",
+	...MULTIPLAYER_TOOLS.multiplayer_write_brief,
+	run: (args, { callId, signal, ...of }) => inLeadsThread(parts, of, async (thread) => {
+		const fact = ownersOpen(thread.shown).find(({ state }) => state === "writing");
+		if (!fact) return refused("No brief is asked for now: it was written, or your person took the invitation back. Carry on.");
+		const problem = wrong(args, BRIEFED);
+		if (problem) return refused(problem);
+		const told = await askOffice(parts, thread, {
+			do: "write-brief",
+			server: fact.server,
+			key: callId ?? randomUUID(),
+			multiplayer: fact.id,
+			...briefIn(args)
+		}, signal);
+		return told.failed ? refused(told.text) : { text: told.text || `${fact.other} is invited, with your brief. Carry on.` };
+	})
+});
+//#endregion
 //#region src/codex/tools/prepare-handover.ts
 const prepareHandover = (parts) => ({
 	name: "prepare_handover",
@@ -24848,6 +29818,10 @@ const MODEL_TOOLS = [
 	checkConflict,
 	conflictResolved,
 	askEarlierSession,
+	multiplayerInvite,
+	multiplayerWriteBrief,
+	multiplayerGiveOutcome,
+	multiplayerSendPoint,
 	connectOffice
 ];
 //#endregion
@@ -25176,7 +30150,9 @@ const draw = drawFooter({
 	}))
 });
 const promptSteps = [
+	whileJoiningStep(parts),
 	openListStep(parts),
+	waitingInvitationStep(parts),
 	waitingHandoverStep(parts),
 	offerRepoStep(parts),
 	commandsStep({
@@ -25185,7 +30161,8 @@ const promptSteps = [
 		people: openSettings(parts, "people"),
 		repos: checkRepos(parts),
 		take: takeCommand(parts),
-		connect: connectCommand(parts)
+		connect: connectCommand(parts),
+		multiplayer: multiplayerCommand(parts)
 	})
 ];
 const send = openStdio({
@@ -25207,6 +30184,13 @@ const server = createMcpServer({
 			seen: hookSeen,
 			typedIn: windows.typedIn,
 			originOf,
+			readsOnly: readsOnly({
+				claudeDir,
+				config,
+				originOf,
+				transcriptOf: (session) => transcriptOf(codexHome, session),
+				log
+			}),
 			tell: events.tell,
 			log
 		}),

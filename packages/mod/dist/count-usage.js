@@ -12564,6 +12564,7 @@ function shellFiles(command, cwd, { powershell = false, cmd = false, home = null
 				args,
 				program,
 				outputs,
+				isFed: piped || input !== void 0 || !!s.isRead,
 				environment,
 				windows: win,
 				runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place(w, d, win, home)),
@@ -13176,10 +13177,11 @@ function segments(toks) {
 		if (t.inner) cur.inner.push(...t.inner);
 		if (after === "write") cur.writes.push(t);
 		else if (after === "here-string") cur.given = t.text;
+		else if (after === "read") cur.isRead = true;
 		else if (after !== "skip") cur.words.push(t);
 		after = null;
 	} else if (t.op === "heredoc") cur.given = t.body ?? "";
-	else if (t.op === "write" || t.op === "skip" || t.op === "here-string") after = t.op;
+	else if (t.op === "write" || t.op === "read" || t.op === "skip" || t.op === "here-string") after = t.op;
 	else {
 		end();
 		if (t.op !== ";" || out.at(-1) !== "|") out.push(t.op);
@@ -13342,7 +13344,7 @@ function tokens(src, shell, everyRedirect) {
 				});
 				i = d.end;
 			} else {
-				op(src[i + 1] === "<" ? "here-string" : "skip");
+				op(src[i + 1] === "<" ? "here-string" : "read");
 				i += src[i + 1] === "<" ? 3 : 1;
 			}
 		} else if (ps && (ch === "{" || ch === "}")) {
