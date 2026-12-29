@@ -21,7 +21,7 @@ import { isFresh, type Thread, type Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
-import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
+import { AGENT_STOPPED_TEXT, endOfTurn, isAddedToTurn, turnSeen } from "./running-turn.js";
 import { withOrigin } from "./with-origin.js";
 
 export interface AgentEventToolOptions {
@@ -88,7 +88,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
       turnSeen(thread, { ...event, event: "Interrupt", data });
       await tellApp(thread, { ...event, event: "Interrupt", data });
     };
-    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed, tellApp: tellNow }, log);
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, isAddedToTurn: isAddedToTurn(thread, event), typedBy: typed, tellApp: tellNow }, log);
     hasGoneBack = used?.to === "person";
     if (used?.to === "person") {
       await footerCaughtUp(thread, call.signal);

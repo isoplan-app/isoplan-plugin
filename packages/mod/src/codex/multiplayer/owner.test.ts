@@ -6,6 +6,8 @@ import { expect, test } from "vitest";
 import { ownerPieces } from "../footer/owner-line.js";
 import { numberOf, picking, testSession, type SessionOptions, type TestSession } from "../menus/session-fixture.js";
 import { takeLine } from "../runner-link/lines.js";
+import type { PersonsPrompt } from "../prompt/step.js";
+import { multiplayerCommand } from "./command.js";
 import { allowInvitation, invitationHeld, permission } from "./invitation.js";
 
 const SERVER = "wss://acme.example/data-layer";
@@ -42,6 +44,16 @@ test("the command with a name goes on to the model, which may invite one person 
   expect(await (await session([fact({ otherAway: true })])).type("$isoplan:multiplayer")).toMatchObject({ say: expect.stringContaining("Adam's session is closed or offline now, so their agent isn't reading along.") });
   for (const [stands, says] of [["writing", "your agent is writing them a short brief"], ["invited", "hasn't joined yet"], ["starting", "Adam accepted"]] as const)
     expect(await (await session([fact({ state: stands })])).type("$isoplan:multiplayer")).toMatchObject({ say: expect.stringContaining(says) });
+});
+
+test("typed into a turn that runs, the command goes to the model with its skill's text, which Codex adds only as a turn begins", async () => {
+  const s = await session();
+  let isTold = false;
+  const text = (file: string) => (file.endsWith("multiplayer/SKILL.md") ? "---\nname: multiplayer\ndescription: x\n---\n\nMake this a multiplayer session.\n" : "");
+  const prompt = { text: "", thread: s.thread, folder: "", signal: new AbortController().signal, typedBy: async () => "person" as const, isAddedToTurn: true, tellApp: async () => void (isTold = true) };
+  const command = multiplayerCommand({ ...s.parts, plugin: { ...s.parts.plugin, text } });
+  expect(await command({ ...prompt } as unknown as PersonsPrompt, "Sam")).toEqual({ to: "model", context: expect.stringMatching(/^Isoplan: [^\n]+\n\nMake this a multiplayer session\.$/) });
+  expect([isTold, permission(s.thread)]).toEqual([true, { typed: "Sam", busy: false }]);
 });
 
 test("only what the person typed invites or ends: a program's is refused and its agent told, and so is one Codex says nothing of", async () => {
@@ -197,6 +209,14 @@ test("who went on to another session reads that it stayed with the earlier one, 
     "Your multiplayer session with Adam stayed with your earlier conversation, and goes on. To end it: $isoplan:multiplayer end, there. To go back to it: codex resume 0190-a",
     "Your invitation to Adam is still open, from your earlier conversation. To take it back there: $isoplan:multiplayer end. To go back to it: codex resume 0190-a",
   ]);
+});
+
+test("once its person has ended it, that the other person joined is told no more", async () => {
+  const s = await session([fact({ state: "invited" })], { approvals: "on-request", arrows: picking("End it", "Yes, end it") });
+  state(s, [fact()]);
+  expect([s.thread.shown.said, s.thread.toSay]).toEqual([expect.stringMatching(/^Adam joined/), [expect.stringMatching(/^Adam joined/)]]);
+  await s.type("$isoplan:menu");
+  expect([s.thread.shown.said, s.thread.toSay]).toEqual([null, []]);
 });
 
 test("the menu says how it stands and ends it once that is confirmed; an invitation is taken back at once", async () => {

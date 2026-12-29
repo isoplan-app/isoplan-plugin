@@ -10,6 +10,7 @@ import { endedText } from "../runner-link/ended-text.js";
 import type { Thread } from "../thread/thread.js";
 import { askOffice } from "./ask-office.js";
 import type { InOffice } from "./open-here.js";
+import { tellNoMoreOf } from "./tell-person.js";
 import { NO_KEY_TEXT } from "./words.js";
 
 const ENDING_TEXT = "Ending the multiplayer session…";
@@ -30,6 +31,7 @@ export async function endOne(parts: Pick<CodexParts, "askApp" | "config">, threa
     // They may have joined while the invitation was being taken back.
     const now = [...shown.multiplayer.values()].flat().find(({ id, state }) => id === fact.id && state !== "ended") ?? fact;
     if (told.failed) return notEndedLine(now, told.text);
+    tellNoMoreOf(thread, fact.id);
     if (told.held) return endsOnceReachedLine(now);
     return unanswered(now) ? endedHereLine(now) : endedText({ role: now.role, other: now.other });
   } finally {

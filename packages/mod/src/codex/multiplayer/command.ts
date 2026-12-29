@@ -4,12 +4,17 @@
 // it, it is answered here, with no turn: `end` alone ends one, since that can't be undone, and the bare
 // command says how it stands, or how to begin.
 //
+// Codex adds a skill's text to the prompt that begins a turn alone. Typed while the agent works, the command
+// joins the turn that runs, so its text is added here.
+//
 // Only what its person typed does any of it (ADR 0020). An agent can send its own session a prompt; and where
 // Codex doesn't say who did, nothing is done either.
 
+import { CODEX_WORDS } from "../../agent-words.js";
 import { endsOnceReachedLine, invitationWaitsLine } from "../../hooks/multiplayer-notes.js";
 import { endedHere } from "../ended-here.js";
 import type { CodexParts } from "../parts.js";
+import { MULTIPLAYER_SKILL } from "../plugin-files.js";
 import type { CommandDone } from "../prompt/commands.js";
 import type { Used } from "../prompt/step.js";
 import type { Thread } from "../thread/thread.js";
@@ -21,6 +26,8 @@ import { alreadyWithText, colleaguesSessionText, HOW_TO_TEXT, howItStandsText, N
 
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3000;
+
+const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
 
 const answer = (say: string): Used => ({ to: "person", say });
 
@@ -49,8 +56,13 @@ export const multiplayerCommand =
       if (why !== null) return answer(why);
     }
     allowInvitation(thread, args);
-    return null;
+    if (!prompt.isAddedToTurn) return null;
+    await prompt.tellApp?.();
+    return { to: "model", context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}` };
   };
+
+/** The skill's text without the lines that name it. */
+const skillsText = ({ plugin }: CodexParts): string => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
 
 /** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
 function onlyThePerson({ owed }: Thread): Used {

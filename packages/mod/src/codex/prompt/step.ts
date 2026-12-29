@@ -19,6 +19,8 @@ export interface PersonsPrompt {
   signal: AbortSignal;
   /** Menus worked with arrows, where Codex shows them. */
   forms: Forms;
+  /** It was typed while the agent works, so it joins the turn that runs: Codex adds no skill's text to it then. */
+  isAddedToTurn?: boolean;
   /** Who sent it (typed-by.ts): the agent can send its own session a prompt, as a program in its shell. */
   typedBy(): Promise<TypedBy>;
   /**
