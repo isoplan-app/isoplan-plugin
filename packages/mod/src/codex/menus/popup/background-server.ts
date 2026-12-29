@@ -6,8 +6,8 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { PROTOCOL_VERSION } from "@isoplan/protocol";
 import type { CodexRecord } from "../../../runner/codex-record.js";
+import { createCalls } from "../../interface/calls.js";
 import { openWebSocket } from "./websocket.js";
 
 /** An open session, as far as it is known there. */
@@ -51,38 +51,12 @@ const ANSWER_MS = 20_000;
 export async function openBackgroundServer({ command, home }: CodexRecord): Promise<BackgroundServer> {
   const [program, ...before] = command;
   const proxy = spawn(program!, [...before, "app-server", "proxy"], { env: { ...process.env, CODEX_HOME: home }, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
-  const waiting = new Map<number, (answer: { result?: unknown; error?: unknown }) => void>();
-  let isOpen = true;
-  const ended = () => {
-    isOpen = false;
-    for (const settle of waiting.values()) settle({ error: "the connection ended" });
-    waiting.clear();
-  };
+  let socket: { send(text: string): void } | null = null;
+  const { call, begin, heard, ended, isOpen } = createCalls((text) => socket?.send(text), ANSWER_MS);
   proxy.on("error", ended).on("close", ended);
   try {
-    const socket = await Promise.race([
-      openWebSocket(proxy.stdout, proxy.stdin, (text) => {
-        const message = JSON.parse(text) as { id?: number; method?: string; result?: unknown; error?: unknown };
-        // Requests of its own, such as an approval to give, are the window's to answer.
-        if (message.id !== undefined && !message.method) waiting.get(message.id)?.(message);
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("it didn't answer")), ANSWER_MS).unref()),
-    ]);
-    let id = 0;
-    const call = async <Result>(method: string, params: object, ms: number | null = ANSWER_MS): Promise<Result> => {
-      const asked = ++id;
-      const answer = await new Promise<{ result?: unknown; error?: unknown }>((resolve) => {
-        const timer = ms === null ? undefined : setTimeout(() => resolve({ error: "no answer in time" }), ms);
-        waiting.set(asked, (given) => (clearTimeout(timer), resolve(given)));
-        if (isOpen) socket.send(JSON.stringify({ id: asked, method, params }));
-        else resolve({ error: "the connection ended" });
-      });
-      waiting.delete(asked);
-      if (answer.error) throw new Error(`${method}: ${typeof answer.error === "string" ? answer.error : JSON.stringify(answer.error)}`);
-      return answer.result as Result;
-    };
-    await call("initialize", { clientInfo: { name: "isoplan", title: "Isoplan", version: String(PROTOCOL_VERSION) }, capabilities: { experimentalApi: true } });
-    socket.send(JSON.stringify({ method: "initialized" }));
+    socket = await Promise.race([openWebSocket(proxy.stdout, proxy.stdin, heard), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("it didn't answer")), ANSWER_MS).unref())]);
+    await begin();
     return {
       threads: async () => (await call<{ data: string[] }>("thread/loaded/list", {})).data,
       async session(threadId) {
@@ -96,7 +70,7 @@ export async function openBackgroundServer({ command, home }: CodexRecord): Prom
         return content.map(({ text = "" }) => text).join("");
       },
       prompt: async (threadId, text) => void (await call("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] })),
-      isOpen: () => isOpen,
+      isOpen,
       close: () => void proxy.kill(),
     };
   } catch (err) {

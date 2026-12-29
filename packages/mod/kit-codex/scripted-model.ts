@@ -16,6 +16,8 @@ import type { AddressInfo } from "node:net";
 export type Step = ({ js: string } | { say: string } | { call: { name: string; namespace?: string; arguments: string } }) & {
   /** Waited for before the model answers, for what must have happened first. */
   after?: () => Promise<unknown>;
+  /** What the model says in the same answer, before the call. */
+  words?: string;
 };
 
 /** A step that makes `patch` (the lines between Begin Patch and End Patch), as Codex's model does. */
@@ -72,7 +74,7 @@ export async function startModel(scripts: Record<string, Step[]> = {}): Promise<
     const since = input.slice(at + 1);
     // A later prompt; what Codex itself adds in the person's name is in a tag.
     if (since.some((item) => isAsked(item) && !textOf(item.content).startsWith("<"))) return undefined;
-    return scripts[name]?.[since.filter((item) => isOutput(item) || item.role === "assistant").length];
+    return scripts[name]?.[since.filter((item) => isOutput(item) || (item.role === "assistant" && item.phase !== "commentary")).length];
   };
 
   const server = http.createServer(async (request, response) => {
@@ -96,7 +98,8 @@ export async function startModel(scripts: Record<string, Step[]> = {}): Promise<
     const id = `r${n}`;
     const usage = { input_tokens: 1000, output_tokens: 20, total_tokens: 1020, input_tokens_details: null, output_tokens_details: null };
     response.writeHead(200, { "content-type": "text/event-stream" });
-    for (const event of [{ type: "response.created", response: { id } }, { type: "response.output_item.done", item }, { type: "response.completed", response: { id, usage } }]) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const before = step?.words ? [{ type: "response.output_item.done", item: { type: "message", id: `w${n}`, role: "assistant", phase: "commentary", content: [{ type: "output_text", text: step.words }] } }] : [];
+    for (const event of [{ type: "response.created", response: { id } }, ...before, { type: "response.output_item.done", item }, { type: "response.completed", response: { id, usage } }]) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     response.end();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
