@@ -66,6 +66,8 @@ export interface PipeHello {
   rejections?: true;
   /** The hooks module can take part in a multiplayer session (isoplan-app#530); absent from an earlier version's. */
   multiplayer?: true;
+  /** The hooks module's agent can agree with another on the lines both changed (isoplan-app#490); absent from an earlier version's. */
+  agreesOnConflicts?: true;
   /** The plugin's folder the hooks module runs from, and its version. */
   root: string;
   version: string;

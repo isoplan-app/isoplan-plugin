@@ -9,6 +9,8 @@
   "stalledMinutes": 5,
   "checkInSeconds": 60,
   "touchedWindowMinutes": 30,
+  "conflictCompareSeconds": 10,
+  "conflictLinesMax": 200,
   "touchedTools": ["Edit", "Write", "NotebookEdit"],
   "shellTools": ["Bash", "PowerShell"],
   "helperPrompts": ["Generate a short git branch name"],

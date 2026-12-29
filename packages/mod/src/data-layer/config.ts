@@ -26,6 +26,10 @@ export interface Config {
   /** How long an agent's check-in on another (a message sent, its output read) stays in the facts. */
   checkInSeconds: number;
   touchedWindowMinutes: number;
+  /** How long an agent's note about a file another agent changed too waits for the two sides' Isoplan apps to find out whether git could merge the two (src/conflicts), from when its own change is in the file. */
+  conflictCompareSeconds: number;
+  /** The most lines one side of such a conflict sends the other, encrypted; with more, the agent checks in git as before. */
+  conflictLinesMax: number;
   touchedTools: string[];
   shellTools: string[];
   helperPrompts: string[];

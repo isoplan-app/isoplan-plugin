@@ -19,3 +19,15 @@ export interface PipeConflict {
   cwd: string;
   request: ConflictRequest;
 }
+
+const isText = (v: unknown, most: number): v is string => typeof v === "string" && !!v && v.length <= most;
+/** What the agent gave the tool is read where it is carried out (tool-arguments.ts). */
+export function isConflictRequest(request: unknown): request is ConflictRequest {
+  const r = request as Partial<Record<"do" | "key" | "said" | "server" | "id" | "revision", unknown>> | null;
+  if (r?.do === "agree-on-conflict") return isText(r.key, 200) && !!r.said && typeof r.said === "object" && !Array.isArray(r.said);
+  return r?.do === "shown" && isText(r.server, 2000) && isText(r.id, 64) && (r.revision === undefined || Number.isInteger(r.revision));
+}
+export const isPipeConflict = (m: { type?: unknown; session?: unknown; cwd?: unknown; request?: unknown }): m is PipeConflict => m.type === "conflict" && typeof m.session === "string" && typeof m.cwd === "string" && isConflictRequest(m.request);
+
+/** What an agent is told when this computer's app can't be asked. */
+export const NOT_CONNECTED = "Isoplan isn't running on this computer, or this session isn't connected to it, so nothing was sent. Try it once more in a minute; if that fails too, tell your person what there is to agree on, and go on with your work.";

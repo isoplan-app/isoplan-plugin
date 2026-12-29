@@ -49,6 +49,7 @@
 // What a session asks about a multiplayer session (its script, isoplan-app#530) is answered by a runner
 // given `multiplayer`, in the registered session's folder, and told whether it came with that same key:
 // inviting someone, ending it and answering an invitation are the person's, never the agent's.
+// What its agent says about a conflict with another (its script, isoplan-app#490), by one given `conflicts`.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
@@ -58,6 +59,7 @@ import net, { type Socket } from "node:net";
 import { SOURCES, type Source } from "@isoplan/protocol/session-id";
 import { agentWords, CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { expertText } from "../ask/expert-text.js";
+import { isPipeConflict, NOT_CONNECTED, type PipeConflict } from "../conflicts/request.js";
 import type { PipeMultiplayer } from "../multiplayer/request.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
@@ -81,6 +83,8 @@ export interface Hooked {
   rejections: boolean;
   /** It can take part in a multiplayer session (isoplan-app#530). */
   multiplayer: boolean;
+  /** Its agent can agree with another on the lines both changed (isoplan-app#490). */
+  agreesOnConflicts?: boolean;
   root: string;
   version: string;
   /** The variables of the session's own environment it passed on (pipe.ts SESSION_ENV). */
@@ -128,6 +132,8 @@ export interface PipeServerOptions {
   agentSession?(session: string): Promise<AboutAgentSession>;
   /** Carries out what a session whose hooks module is registered asks about a multiplayer session (isoplan-app#530), `keyed` when it came with that hooks module's key: what the agent or the band is told. */
   multiplayer?(request: PipeMultiplayer, keyed: boolean): Promise<Told>;
+  /** Carries out what the agent of a session whose hooks module is registered says about a conflict with another (isoplan-app#490): what it is told. */
+  conflicts?(request: PipeConflict): Promise<Told>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -315,6 +321,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       experts: hello.experts === true,
       rejections: hello.rejections === true,
       multiplayer: hello.multiplayer === true,
+      agreesOnConflicts: hello.agreesOnConflicts === true,
       root: hello.root,
       version: hello.version,
       env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
@@ -440,6 +447,15 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
+  // Never logged with what it holds, which is two agents' words on their people's work.
+  const conflict = async (socket: Socket, m: PipeConflict, run: NonNullable<PipeServerOptions["conflicts"]>) => {
+    const hooked = registered.get(m.session);
+    const told: Told = hooked ? await run({ ...m, cwd: hooked.cwd }).catch((err: unknown) => (o.log(`${m.session}'s word on a conflict failed: ${String((err as Error)?.message ?? err)}`), { text: NOT_CONNECTED, failed: true as const })) : { text: NOT_CONNECTED, failed: true };
+    if (m.request.do !== "shown") o.log(`${m.session} says something about a conflict${told.failed ? ": not sent" : ""}`);
+    writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
+    socket.end();
+  };
+
   // Only with that key.
   const settingsChange = async (socket: Socket, request: PipeSettingsChange, run: NonNullable<PipeServerOptions["settingsChange"]>) => {
     const keyed = isKeyOf(request.session, request.key);
@@ -502,6 +518,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.agentNotes && isAgentNotes(m)) return void agentNotes(socket, m, o.agentNotes);
       if (o.agentSession && isAgentSession(m)) return void agentSession(socket, m, o.agentSession);
       if (o.multiplayer && isMultiplayer(value as object)) return void multiplayer(socket, value as PipeMultiplayer, o.multiplayer);
+      if (o.conflicts && isPipeConflict(value as object)) return void conflict(socket, value as PipeConflict, o.conflicts);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

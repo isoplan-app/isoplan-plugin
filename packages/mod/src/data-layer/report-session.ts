@@ -42,6 +42,10 @@
 // session is sent what it says (`wordsOnlyFor`). A session that Claude Code copied from another names
 // it, and is looked up before anything of it is sent (`copied`): a copy of a colleague's is one.
 //
+// A session whose agent can agree with another's on the lines both changed (isoplan-app#490) says
+// `agreesOnConflicts`, once a repo of its has what that takes. Where its edits are on this computer goes to
+// its part in that (src/conflicts/in-sessions.ts), with each pass, and to no office.
+//
 // Each pass's areas (protocol 0.15.0), the folders its agents read and searched, go to the runner as
 // each office that takes the repo may be told of them (`areas`), with what the session said in each,
 // which stays on the machine: the runner suggests an expert from them (src/runner/expert-creation-suggestions.ts). Whether
@@ -118,6 +122,8 @@ import { createRootCommits } from "./root-commit.js";
 import { accountOf, claudePaths, projectOf } from "./identity.js";
 import { nodeIo } from "./io.js";
 import { createLink, type Link, type ServerAsk, type ServerMultiplayerMessage } from "./link.js";
+import type { ConflictsTaken } from "../conflicts/messages.js";
+import type { ConflictsOfSession } from "../conflicts/in-sessions.js";
 import type { SendMultiplayer, SessionMultiplayer } from "../multiplayer/in-sessions.js";
 import { lateTake, prepareQuestions, relayOwnerAnswer } from "./owner-answers.js";
 import { relayOwnerMessage } from "./owner-messages.js";
@@ -253,6 +259,8 @@ export interface ReportSessionOptions {
   asksExperts?: boolean;
   /** With a hooks module that can take part in a multiplayer session (isoplan-app#530): the session's part in them, which the offices' messages about them go to and each pass's conversation. */
   multiplayer?: SessionMultiplayer;
+  /** For a session whose agent can agree with another's on the lines of a file both changed (isoplan-app#490): its part in that, which the offices' messages about it go to and each pass's edits. */
+  conflicts?: ConflictsOfSession;
   /** Whether Claude Code lists the plugin as uninstalled or disabled for the session; by default, for the hooks module's copy (or this one's). */
   isOff?: () => Promise<boolean>;
   /** For a session of a coding agent other than Claude Code, connected through its Isoplan MCP server (hook-fed-source.ts). `isOff` is then the caller's to say, as the default asks Claude Code. */
@@ -612,6 +620,12 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && message.type !== "multiplayer-joined" && multiplayer.took({ server, label }, message, sendMultiplayer)),
         onClose: c.guard(() => multiplayer.closed(server, sendMultiplayer)),
       }),
+      ...(o.conflicts && {
+        conflicts: {
+          connected: c.guard(() => o.conflicts!.connected(server, (message) => link.sendLive(message))),
+          took: c.guard((message: ConflictsTaken) => o.conflicts!.took(server, message)),
+        },
+      }),
       answered: c.guard((id: string) => answered(id), false),
       // The owner released a withheld report on this office's floor: it goes to this office alone, now, not on the next pass.
       // The owner answered a question, or sent the session a message, from the floor: it goes to the
@@ -947,7 +961,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     const given: string | null | undefined = named ?? (read.facts.session.titleFrom === "branch" ? title?.title : null);
     const titled = given ? { ...read.facts, session: { ...read.facts.session, title: given } } : read.facts;
     const sized: Facts = contextWindow ? { ...titled, session: { ...titled.session, contextWindow } } : titled;
-    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }), ...(o.multiplayer && { multiplayer: true as const }) } } : sized;
+    // A colleague's session in a multiplayer session changes nothing, so it has no conflict with anyone.
+    const agreesOnConflicts = !!o.conflicts && !colleague && !!read.edited && (await o.conflicts.pass({ edited: read.edited, agents: sized.agents, folder: cwd }));
+    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }), ...(o.multiplayer && { multiplayer: true as const }), ...(agreesOnConflicts && { agreesOnConflicts: true as const }) } } : sized;
     if (facts.session.title) o.titled?.(facts.session.title);
 
     checkouts = read.checkouts ?? {};
