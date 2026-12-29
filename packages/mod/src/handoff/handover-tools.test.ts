@@ -8,7 +8,8 @@ import { MAX_HANDOFF_SUMMARY_LENGTH, MAX_HANDOFF_TITLE_LENGTH, MAX_TASK_LENGTH }
 import { afterEach, expect, test } from "vitest";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { candidatesOf, machineHomeIo } from "../data-layer/home.js";
-import { ownerSessionsPath } from "../multiplayer/owner-sessions.js";
+import { colleagueSessionsPath, createColleagueSessions } from "../multiplayer/colleague-sessions.js";
+import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { codingAgentCall } from "./coding-agent-call.js";
 import { git, remoteAndClone } from "./fixture.js";
 import type { HandoverCall } from "./handover-call.js";
@@ -196,16 +197,35 @@ test("a computer that isn't connected, isn't paired, has an old list, or a repo 
   expect(await said(both)).toBe("More than one office takes this repo: Shop, Lab. Ask which one to hand over in, then call this again with the one they pick as office.");
 }, 60000);
 
-// The record is of Claude Code's sessions alone. While it can't be read, one of those isn't handed over, since it may be in it.
-test("a damaged record of the sessions a colleague joined doesn't keep a Codex session from being handed over, on a computer with two offices", async () => {
+test("a Codex session a colleague joined is handed over in their office alone, a colleague's own not at all, and none while the record of them is damaged, on a computer with two offices", async () => {
   const s = await codexSession();
   const root = tempRoot();
-  const env = connectedComputer(root, [{ label: "Shop", server: s.office.server, repos: [s.project] }, { label: "Lab", server: "ws://127.0.0.1:9/lab", repos: [s.project] }]);
-  const record = ownerSessionsPath(path.join(root, "claude"));
-  fs.mkdirSync(path.dirname(record), { recursive: true });
-  fs.writeFileSync(record, "{ damaged");
-  const told = await handOverTool(await s.callWith({ env }), { id: "h1", to: "Sam", ...WRITTEN, office: "Shop" });
-  expect(told.text).toMatch(/^Handed over to Sam/);
+  const lab = "ws://127.0.0.1:9/lab";
+  const env = connectedComputer(root, [{ label: "Shop", server: s.office.server, repos: [s.project] }, { label: "Lab", server: lab, repos: [s.project] }]);
+  const claudeDir = path.join(root, "claude");
+  const log = () => {};
+  const inOffice = async (office: string) => (await handOverTool(await s.callWith({ env }), { id: "h1", to: "Sam", ...WRITTEN, office })).text;
+
+  createOwnerSessions({ file: ownerSessionsPath(claudeDir), log }).live(THREAD, [lab]);
+  await expect.poll(() => fs.existsSync(ownerSessionsPath(claudeDir))).toBe(true);
+  expect(await inOffice("Shop")).toBe('A colleague joined this session in the office Lab, so what was said in it goes to no other: it can\'t be handed over in Shop. It can be in Lab: call this again with "Lab" as office.');
+
+  await createColleagueSessions({ file: colleagueSessionsPath(claudeDir), log }).add({ session: THREAD, server: lab, owner: "Kim", at: "2026-12-29T10:00:00.000Z" });
+  expect(await inOffice("Shop")).toBe("This session holds Kim's conversation, so it can't be handed over.");
+
+  fs.writeFileSync(colleagueSessionsPath(claudeDir), "{ damaged");
+  fs.writeFileSync(ownerSessionsPath(claudeDir), "{ damaged");
+  expect(await inOffice("Shop")).toContain("can't tell now whether a colleague joined this session in another office");
+  // Nothing of it reached the office, and nothing was pushed for it.
+  expect([s.office.heard, git(s.remote, "branch", "--list", "isoplan/*")]).toEqual([[], ""]);
+}, 60000);
+
+test("a fork that may hold a colleague's conversation isn't handed over, and the agent is told what can be done", async () => {
+  const s = await codexSession();
+  const told = await handOverTool(await s.callWith({ mayBeACopy: true }), { id: "h1", to: "Sam", ...WRITTEN });
+  expect(told).toMatchObject({ failed: true, text: expect.stringMatching(/copy of another one[^]*isn't handed over\. Try again in a minute\.[^]*hand the work over from the session it was copied from/) });
+  expect((await prepareHandoverTool(await s.callWith({ mayBeACopy: true }), { to: "Sam" })).failed).toBe(true);
+  expect(s.office.heard).toEqual([]);
 }, 60000);
 
 /** A handover from someone else's clone, pushed to the remote, and the office it waits in. */

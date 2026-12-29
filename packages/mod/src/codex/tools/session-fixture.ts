@@ -23,7 +23,7 @@ export const THREAD = "019b4f3a-6c21-7d40-9a5e-3f2b1c0d9e8f";
 
 export interface AppAnswers {
   /** What the app knows of the session; null while it hasn't it. */
-  about: { folder: string | null; editedFiles: string[]; hasTurns: boolean } | null;
+  about: { folder: string | null; editedFiles: string[]; hasTurns: boolean; mayBeACopy?: true } | null;
   notes: string | null;
   /** The answers to all that is answered in words: an ask, a reject, a remind-later. */
   text: (message: ToApp) => { text: string; failed?: true };

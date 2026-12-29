@@ -13,6 +13,8 @@ export interface HowItIsCalled {
   missingId: string;
   /** What to do with the office the person picked, after "Ask which one to hand over in, then". */
   withTheOffice: string;
+  /** How it is called again to hand over in this office. */
+  inOffice(label: string): string;
   /** How the office a prepare chose goes to the hand-over, when more than one takes the repo. */
   passOffice(label: string): string;
   /** The argument that pushes held commits all the same, and what it takes. */
@@ -27,6 +29,7 @@ export const AS_A_SCRIPT: HowItIsCalled = {
   handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
   missingId: "Missing --id: run prepare first.",
   withTheOffice: 'run this again with --office "<label>"',
+  inOffice: (label) => `use --office "${label}"`,
   passOffice: (label) => `pass --office "${label}" to hand-over`,
   pushAnyway: "--push-anyway",
   pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
@@ -38,6 +41,7 @@ export const AS_A_TOOL: HowItIsCalled = {
   handOverAgainWithId: (id) => `call hand_over again with the id ${id}`,
   missingId: "Give the handoff id that prepare_handover answered with as id: call it first.",
   withTheOffice: "call this again with the one they pick as office",
+  inOffice: (label) => `call this again with "${label}" as office`,
   passOffice: (label) => `give hand_over "${label}" as office`,
   pushAnyway: "push_anyway",
   pushAnywayTakes: "push_anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand_over gave it.",

@@ -28,16 +28,10 @@ test.each(["codex:t1", "claude-code:t1"])("%s is answered for while it is report
   expect(await reported(session, lead(1), { isIsoplans: (id) => id === "t1" })).toBe(false);
 });
 
-test("a Claude Code session in a multiplayer session is answered for to that one's office alone, however long ago it was active", async () => {
-  expect(await reported("claude-code:t1", lead(1), { mayAsk: (id) => (id === "t1" ? "no" : "while recent") })).toBe(false);
-  expect(await reported("claude-code:t1", lead(100), { mayAsk: () => "any time" })).toBe(true);
-  expect(await reported("claude-code:t1", lead(100, "/w/other"), { mayAsk: () => "any time" })).toBe(false);
-});
-
-// With more than one office and a damaged record of the sessions in one, it is "no" for every session it doesn't know.
-test("a Codex session, which is never in a multiplayer session, is answered for whatever the record of those says", async () => {
-  expect(await reported("codex:t1", lead(1), { mayAsk: () => "no" })).toBe(true);
-  expect(await reported("codex:t1", lead(100), { mayAsk: () => "any time" })).toBe(false);
+test.each(["claude-code:t1", "codex:t1"])("%s, in a multiplayer session, is answered for to that one's office alone, however long ago it was active", async (session) => {
+  expect(await reported(session, lead(1), { mayAsk: (id) => (id === "t1" ? "no" : "while recent") })).toBe(false);
+  expect(await reported(session, lead(100), { mayAsk: () => "any time" })).toBe(true);
+  expect(await reported(session, lead(100, "/w/other"), { mayAsk: () => "any time" })).toBe(false);
 });
 
 test("a Codex session that handed work over stays askable past its window until its handover's time is up", async () => {

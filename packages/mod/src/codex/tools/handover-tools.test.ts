@@ -40,6 +40,14 @@ test("a hand-over the person stops with Esc never goes out: the office isn't tol
   expect(git(s.remote, "branch", "--list", "isoplan/handoff/h1")).toBe("");
 }, 60000);
 
+test("a fork that may be of a colleague's session, as the app knows it, isn't handed over", async () => {
+  const s = await codexSession();
+  fs.writeFileSync(path.join(s.clone, "app.js"), "console.log(2);\n");
+  s.app.about = { ...s.app.about!, mayBeACopy: true };
+  expect(await handOver(s.parts).run({ id: "h1", to: "Sam", ...WRITTEN }, s.call())).toMatchObject({ failed: true, text: expect.stringContaining("copy of another one") });
+  expect(s.heard()).toEqual([]);
+}, 60000);
+
 test("the model takes a handover with its code; a take stopped after the office gave it reaches the agent with its next hook", async () => {
   const s = await codexSession();
   const told = await takeHandover(s.parts).run({ code: "ABCD-EFGH" }, s.call());

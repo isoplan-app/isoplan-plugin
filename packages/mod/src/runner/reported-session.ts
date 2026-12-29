@@ -20,7 +20,7 @@ export interface ReportedSessionOptions {
   heldOff(id: string): boolean;
   /** One of Isoplan's own sessions, an expert's or an employee's trunk, which isn't reported at all. */
   isIsoplans(id: string): boolean;
-  /** Whether the office may have what a Claude Code session says, once it is or was in a multiplayer session, and however long ago it was active (multiplayer/office-of-session.ts). */
+  /** Whether the office may have what a session says, once it is or was in a multiplayer session, and however long ago it was active (multiplayer/office-of-session.ts). */
   mayAsk(id: string): "no" | "any time" | "while recent";
   /** Until when the session is askable for a handover made from it, or null for none (session-sharing.ts). */
   askableUntil(id: string, askableDays: number): number | null;
@@ -34,9 +34,8 @@ export interface ReportedSessionOptions {
 export async function isReportedSession(session: string, lead: Pick<Lead, "cwd" | "lastActive">, o: ReportedSessionOptions): Promise<boolean> {
   const named = namedSession(session);
   if (!named || o.heldOff(named.id) || o.isIsoplans(named.id)) return false;
-  const { source, id } = named;
-  // Only Claude Code's sessions take part in a multiplayer session: a damaged record of those says nothing about another agent's.
-  const mayAsk = source === "claude-code" ? o.mayAsk(id) : "while recent";
+  const { id } = named;
+  const mayAsk = o.mayAsk(id);
   if (mayAsk === "no") return false;
   const config = await o.config();
   const now = (o.now ?? Date.now)();

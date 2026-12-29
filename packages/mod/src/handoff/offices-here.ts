@@ -8,7 +8,7 @@ import { approvedPath, cachedRepos } from "../data-layer/approved.js";
 import { officeNamed, officesOf, type Office } from "../data-layer/config.js";
 import { commandHome, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
-import { whyNotHandedOver } from "../multiplayer/handover-office.js";
+import { MAY_BE_A_COPY, whyNotHandedOver } from "../multiplayer/handover-office.js";
 import type { Takes } from "./git.js";
 import { configOf, type HandoverCall } from "./handover-call.js";
 import { handOverOffice } from "./offices.js";
@@ -58,8 +58,7 @@ export async function officeHere(call: HandoverCall, name: string | null): Promi
   if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
   const without = await notTaken(call, chosen.office);
   if (without) stop(without);
-  // Only Claude Code's sessions take part in a multiplayer session, so no colleague's words are in another agent's.
-  const kept = call.source === "claude-code" ? await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir) : null;
+  const kept = call.mayBeACopy ? MAY_BE_A_COPY : await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir, call.called.inOffice);
   if (kept) stop(kept);
   return chosen;
 }

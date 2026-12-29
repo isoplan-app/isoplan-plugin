@@ -46,8 +46,8 @@ export async function callForSession(parts: SessionCallParts, { session, folder:
   if (!about) return { not: NOT_REACHED };
   const folder = about.folder ?? knownFolder;
   if (!folder) return { not: NO_FOLDER };
-  const { officesTake, officesUnpaired, editedFiles, hasTurns } = about;
-  return { call: await codingAgentCall({ source: "codex", session, folder, editedFiles, modDir: await defaultsDir(parts), officeTakes: async (server) => officesTake[server] ?? null, isUnpaired: (server) => !!officesUnpaired?.includes(server) }), hasTurns };
+  const { officesTake, officesUnpaired, editedFiles, hasTurns, mayBeACopy } = about;
+  return { call: await codingAgentCall({ source: "codex", session, folder, editedFiles, modDir: await defaultsDir(parts), officeTakes: async (server) => officesTake[server] ?? null, isUnpaired: (server) => !!officesUnpaired?.includes(server), mayBeACopy }), hasTurns };
 }
 
 /** A model's tool that works in its session: `work` with the session's call, or why there is none. A subagent's works in its lead's. */
