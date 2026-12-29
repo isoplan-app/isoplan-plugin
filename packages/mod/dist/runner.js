@@ -18851,7 +18851,7 @@ const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
 //#endregion
 //#region src/data-layer/owner-messages.ts
 const TAKEN_WAIT_MS$1 = 1e4;
-const POLL_MS$3 = 100;
+const POLL_MS$4 = 100;
 /** What the floor is told for each refusal. */
 const REFUSED$1 = {
 	"not-owner": "Only the session's owner can send it messages.",
@@ -18893,8 +18893,8 @@ async function relayOwnerMessage(request, { detached, takes, owner, session, fil
 }
 /** The hooks module's word on an owner-message line, from the file it names, once it is there; null when none came within `waitMs`. */
 async function takenFrom$1(file, take, sleep = wait$1, waitMs = TAKEN_WAIT_MS$1) {
-	for (let waited = 0; waited < waitMs; waited += POLL_MS$3) {
-		await sleep(POLL_MS$3);
+	for (let waited = 0; waited < waitMs; waited += POLL_MS$4) {
+		await sleep(POLL_MS$4);
 		const taken = parse$3(await take(file));
 		if (taken) return taken;
 	}
@@ -19226,11 +19226,13 @@ function createSourcesOfficesTake({ log }) {
 	const said = /* @__PURE__ */ new Map();
 	const away = /* @__PURE__ */ new Set();
 	const stopped = /* @__PURE__ */ new Set();
+	const unpaired = /* @__PURE__ */ new Set();
 	const logged = /* @__PURE__ */ new Map();
 	return {
 		heard(server, message) {
 			away.delete(server);
 			stopped.delete(server);
+			unpaired.delete(server);
 			if (message.type !== "session-sharing" && said.has(server)) return;
 			const sources = message.type === "session-sharing" && message.sources || ["claude-code"];
 			said.set(server, new Set(sources));
@@ -19240,13 +19242,19 @@ function createSourcesOfficesTake({ log }) {
 		},
 		closed(server) {
 			said.delete(server);
-			if (!stopped.has(server)) away.add(server);
+			if (!stopped.has(server) && !unpaired.has(server)) away.add(server);
 		},
 		stopped(server) {
 			stopped.add(server);
 			away.delete(server);
 		},
+		unpaired(server) {
+			unpaired.add(server);
+			away.delete(server);
+		},
+		connecting: (server) => void unpaired.delete(server),
 		isAway: (server) => away.has(server),
+		isUnpaired: (server) => unpaired.has(server),
 		takes: (server, source) => source === "claude-code" || (said.get(server)?.has(source) ?? null)
 	};
 }
@@ -25141,6 +25149,7 @@ function answerOffices(o) {
 			}
 		},
 		live: (i) => (message) => states[i].link?.sendLive?.(message) ?? false,
+		look: () => wake(),
 		ended: run().finally(() => {
 			for (const [i, s] of states.entries()) {
 				s.link?.close();
@@ -28292,7 +28301,7 @@ function createRootCommits(run, log) {
 //#endregion
 //#region src/data-layer/owner-answers.ts
 const TAKEN_WAIT_MS = 1e4;
-const POLL_MS$2 = 100;
+const POLL_MS$3 = 100;
 const LATE_MS = 6e4;
 /** What a withheld question says in place of its text. */
 const WITHHELD_QUESTION = "Held for its owner to check: the secret check found what may be a secret in this question, so it is answered in the terminal.";
@@ -28384,8 +28393,8 @@ async function relayOwnerAnswer(request, { detached, session, facts, file, emit,
 			text: lateText(question, answers, annotations, !!request.chat)
 		}
 	} : line);
-	for (let waited = 0; waited < waitMs; waited += POLL_MS$2) {
-		await sleep(POLL_MS$2);
+	for (let waited = 0; waited < waitMs; waited += POLL_MS$3) {
+		await sleep(POLL_MS$3);
 		const taken = await takenFrom(take, file, request.question);
 		if (taken === null) continue;
 		if (taken.taken) return {
@@ -28417,8 +28426,8 @@ async function relayOwnerAnswer(request, { detached, session, facts, file, emit,
 * (true), that it didn't (false), or nothing at all (null).
 */
 async function lateTake(question, file, take, { sleep = wait, ms = LATE_MS } = {}) {
-	for (let waited = 0; waited < ms; waited += POLL_MS$2) {
-		await sleep(POLL_MS$2);
+	for (let waited = 0; waited < ms; waited += POLL_MS$3) {
+		await sleep(POLL_MS$3);
 		const taken = await takenFrom(take, file, question);
 		if (taken !== null) return taken.taken;
 	}
@@ -28497,14 +28506,26 @@ async function introduceOnce(file, now = Date.now()) {
 }
 //#endregion
 //#region src/data-layer/source-session-gate.ts
-function createSourceSessionGate(gate, { takes, isAway, connected }) {
+function createSourceSessionGate(gate, { takes, isAway, connected, pairAgain }) {
 	let isOpen = false;
 	return {
 		async home(candidates) {
+			const unpaired = await pairAgain();
 			const answer = await gate.home(candidates);
 			if (!answer.home) {
 				isOpen = false;
-				return answer;
+				return unpaired === "pairing" && answer.dormancy === "no-list" ? {
+					...answer,
+					dormancy: "pairing"
+				} : answer;
+			}
+			if (unpaired) {
+				isOpen = false;
+				gate.drop();
+				return {
+					home: null,
+					dormancy: unpaired
+				};
 			}
 			const said = takes();
 			isOpen = said === true || said === null && connected();
@@ -28520,6 +28541,27 @@ function createSourceSessionGate(gate, { takes, isAway, connected }) {
 		drop: () => gate.drop(),
 		notWanted: () => gate.notWanted(),
 		mayConnect: async () => await gate.mayConnect() && takes() === true
+	};
+}
+//#endregion
+//#region src/data-layer/pair-again.ts
+const POLL_MS$2 = 5e3;
+/** Whether this computer has to be paired with the office first, or that office can't be reached to do it; null for neither. */
+function createPairAgain({ approved, isUnpaired, onPaired, now = Date.now }) {
+	let last = null;
+	let nextAt = -Infinity;
+	return async () => {
+		if (!isUnpaired()) {
+			last = null;
+			nextAt = -Infinity;
+			return null;
+		}
+		if (now() >= nextAt) {
+			last = await approved.ask();
+			nextAt = now() + POLL_MS$2;
+			if (last === "listed" || last === "too-old") onPaired();
+		}
+		return last === "pairing" ? "pairing" : last === "unreachable" ? "office-away" : null;
 	};
 }
 //#endregion
@@ -29027,11 +29069,20 @@ async function reporting(o, c) {
 			approved: run.approved,
 			open
 		});
-		if (o.source) run.gate = createSourceSessionGate(run.gate, {
-			takes: () => o.source.officeTakes(server),
-			isAway: () => o.source.isOfficeAway(server),
-			connected: () => run.connected
-		});
+		if (o.source) {
+			const { source } = o;
+			const pairAgain = createPairAgain({
+				approved: run.approved,
+				isUnpaired: () => source.isOfficeUnpaired(server),
+				onPaired: () => source.onPaired(server)
+			});
+			run.gate = createSourceSessionGate(run.gate, {
+				takes: () => source.officeTakes(server),
+				isAway: () => source.isOfficeAway(server),
+				connected: () => run.connected,
+				pairAgain
+			});
+		}
 		return run;
 	}));
 	const links = () => runs.flatMap((run) => run.gate.current() ?? []);
@@ -29084,7 +29135,8 @@ async function reporting(o, c) {
 				server,
 				label,
 				state,
-				...workspace && dormancy && { workspace: true }
+				...workspace && dormancy && { workspace: true },
+				...o.source && state === "pairing" && run.approved.version() !== null && { ended: true }
 			});
 			const what = workspace ? "none of the repos in this folder is" : `${projects[0]?.id ?? cwd} isn't`;
 			if (dormancy === "not-approved") emit({
@@ -29196,7 +29248,7 @@ async function reporting(o, c) {
 		for (const run of runs) apply(run);
 		gatedOn = lists();
 		let taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-		pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away");
+		pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away" || !!o.source && r.dormant === "pairing");
 		dormant = taking.length ? null : pending ? "no-list" : runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved";
 		if (!taking.length) {
 			if (!hooked && dormant === "not-approved") {
@@ -30993,35 +31045,51 @@ function watchHookFedSessions(o) {
 }
 //#endregion
 //#region src/runner/offices-before-first-prompt.ts
-/** How an office that takes the session's repo stands on the runner's link to it. */
-function onLink(server, { source, takes, isAway }) {
-	const said = takes(server, source);
-	return said === false ? "source-not-taken" : said === null && isAway(server) ? "disconnected" : "waiting";
-}
-/** What each office says, and whether every one's list could be had. */
-async function officesBeforeFirstPrompt({ cwd, config, approved, io, ...link }) {
-	const offices = officesOf(config).filter((o) => !o.plainRefused);
-	const lines = (await Promise.all(offices.map(async (office) => {
-		const { server, label } = office;
-		const list = approved(office);
-		await list?.refresh();
-		const repos = list?.repos();
-		if (!repos) return list?.problem() === "pairing" ? [{
-			type: "status",
-			server,
-			label,
-			state: "pairing"
-		}] : [];
-		return [{
-			type: "status",
-			server,
-			label,
-			state: await approvedHome(cwd, io, repos) ? onLink(server, link) : "not-approved"
-		}];
-	}))).flat();
-	return {
-		lines,
-		isAll: lines.filter(({ state }) => state !== "pairing").length === offices.length
+/** Looks at every office, and says what each is to the session now. */
+function createOfficesBeforeFirstPrompt({ source, cwd, approved, takes, isAway, isUnpaired, onPaired, io }) {
+	const all = /* @__PURE__ */ new Map();
+	const onLink = (server) => {
+		const said = takes(server, source);
+		return said === false ? "source-not-taken" : said === null && isAway(server) ? "disconnected" : "waiting";
+	};
+	return async (config) => {
+		const offices = officesOf(config).filter((o) => !o.plainRefused);
+		const each = await Promise.all(offices.map(async (office) => {
+			const { server } = office;
+			const list = approved(office, config);
+			if (!list) return null;
+			let seen = all.get(server);
+			if (!seen) all.set(server, seen = {
+				pairAgain: createPairAgain({
+					approved: list,
+					isUnpaired: () => isUnpaired(server),
+					onPaired: () => onPaired(server)
+				}),
+				takesRepo: false
+			});
+			const unpaired = await seen.pairAgain();
+			await list.refresh();
+			const repos = list.repos();
+			if (!repos) return unpaired === "pairing" || list.problem() === "pairing" ? "pairing" : null;
+			const version = list.version();
+			if (seen.version !== version) {
+				seen.takesRepo = !!await approvedHome(cwd, io(config), repos);
+				seen.version = version;
+			}
+			if (!seen.takesRepo) return "not-approved";
+			return unpaired === "pairing" ? "pairing" : unpaired === "office-away" ? "disconnected" : onLink(server);
+		}));
+		const ended = (office) => approved(office, config)?.version() != null && { ended: true };
+		return offices.flatMap((office, i) => {
+			const state = each[i];
+			return state ? [{
+				type: "status",
+				server: office.server,
+				label: office.label,
+				state,
+				...state === "pairing" && ended(office)
+			}] : [];
+		});
 	};
 }
 //#endregion
@@ -31113,6 +31181,8 @@ function createAgentSessionsHere(o) {
 						read: sessions.read,
 						officeTakes: (server) => o.officeTakes(server, source),
 						isOfficeAway: o.isOfficeAway,
+						isOfficeUnpaired: o.isOfficeUnpaired,
+						onPaired: o.onPaired,
 						isOnScreen: () => sessions.footerAt(sessionId) !== null
 					},
 					isOff: async () => false,
@@ -31144,30 +31214,20 @@ function createAgentSessionsHere(o) {
 		if (!shared) return;
 		const said = /* @__PURE__ */ new Map();
 		const send = (line) => void to.send(line);
-		const link = {
+		const look = createOfficesBeforeFirstPrompt({
 			source,
+			cwd: to.cwd,
+			approved: (office, now) => shared(office, now)?.approved ?? null,
 			takes: o.officeTakes,
-			isAway: o.isOfficeAway
-		};
-		let lines = [];
-		let isAll = false;
+			isAway: o.isOfficeAway,
+			isUnpaired: o.isOfficeUnpaired,
+			onPaired: o.onPaired,
+			io: ({ workspaceRepos }) => machineHomeIo(workspaceRepos, cachedRemoteNames(o.claudeDir))
+		});
 		try {
 			for (;;) {
 				const now = await config();
-				if (isAll) lines = lines.map((line) => line.state === "not-approved" ? line : {
-					...line,
-					state: onLink(line.server, link)
-				});
-				else {
-					const io = machineHomeIo(now.workspaceRepos, cachedRemoteNames(o.claudeDir));
-					({lines, isAll} = await officesBeforeFirstPrompt({
-						...link,
-						cwd: to.cwd,
-						config: now,
-						approved: (office) => shared(office, now)?.approved ?? null,
-						io
-					}));
-				}
+				const lines = await look(now);
 				if (connection(session) !== to || statuses.has(session)) return;
 				for (const line of lines.filter(({ server, state }) => said.get(server) !== state)) {
 					said.set(line.server, line.state);
@@ -47980,8 +48040,11 @@ async function worker() {
 			label
 		}))
 	});
+	const sourcesOfficesTake = createSourcesOfficesTake({ log });
 	const emitFor = ({ server, label }) => (line) => {
 		if (line.type === "log") log(line.text);
+		else if (line.type === "status" && line.state === "pairing") sourcesOfficesTake.unpaired(server);
+		else if (line.type === "status" && line.state === "connecting") sourcesOfficesTake.connecting(server);
 		else if (line.type === "error") log(`the office server at ${server} says: ${line.message} (${line.code})`);
 		else if (line.type === "pair") {
 			log(`to answer for this machine's sessions through ${line.server}, pair it: click ${line.url} on this computer and approve it in the office (it works until ${line.expires})`);
@@ -48031,7 +48094,6 @@ async function worker() {
 		hooked: (session) => pipe?.hooked(session) ?? null,
 		log
 	});
-	const sourcesOfficesTake = createSourcesOfficesTake({ log });
 	const titles = /* @__PURE__ */ new Map();
 	const codexSessions = createAgentSessions("codex", {
 		...io,
@@ -48041,6 +48103,7 @@ async function worker() {
 	}, config);
 	await codexSessions.load().catch((err) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
 	let codexConnection = (_session) => null;
+	let lookAtLinks = () => {};
 	const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
 	const codex = createAgentSessionsHere({
 		source: "codex",
@@ -48051,6 +48114,8 @@ async function worker() {
 		hooked: (session) => codexConnection(session),
 		officeTakes: sourcesOfficesTake.takes,
 		isOfficeAway: sourcesOfficesTake.isAway,
+		isOfficeUnpaired: sourcesOfficesTake.isUnpaired,
+		onPaired: () => lookAtLinks(),
 		queue: async (session, line) => {
 			const why = await queueInCodex(session, line);
 			if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
@@ -49215,7 +49280,7 @@ async function worker() {
 				},
 				onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
 				onNotWanted: () => (status.stopped(office.server, "not-wanted"), sourcesOfficesTake.stopped(office.server), said.notWanted()),
-				onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.stopped(office.server), said.unpaired()),
+				onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.unpaired(office.server), said.unpaired()),
 				hello: () => ({
 					type: "runner",
 					v: 1,
@@ -49253,6 +49318,7 @@ async function worker() {
 	});
 	send = links.sender;
 	live = links.live;
+	lookAtLinks = links.look;
 	const ended = await links.ended;
 	profile.stop();
 	profileOffer.stop();

@@ -31,6 +31,8 @@ export interface StatusLine {
   unchecked?: true;
   /** With `not-approved`: the session's folder is a workspace, none of whose repos the office takes. */
   workspace?: true;
+  /** With `pairing`: the office ended the pairing this computer had. Never said of a Claude Code session. */
+  ended?: true;
   /** With `disconnected`: when the next try is. */
   retryInMs?: number;
 }

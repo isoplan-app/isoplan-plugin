@@ -16726,8 +16726,13 @@ function hooksPiece(thread) {
 		default: return null;
 	}
 }
+/** An office that ended this computer's pairing, with the link that pairs it again. */
+const pairAgainText = (line) => `${line.label ?? line.server}: this computer's pairing has ended. Pair it again: ${line.url}`;
 /** The offices that wait for this computer to be paired, each with the link that does it. */
-const pairingPieces = (shown) => [...shown.offices.values()].filter((line) => line.state === "pairing" && shown.pairings.has(line.server)).map((line) => must(officeText(line, shown.pairings.get(line.server))));
+const pairingPieces = ({ offices, pairings }) => [...offices.values()].flatMap((line) => {
+	const pair = line.state === "pairing" && pairings.get(line.server);
+	return pair ? [must(line.ended ? pairAgainText(pair) : officeText(line, pair))] : [];
+});
 const IS_WELL = /* @__PURE__ */ new Set([
 	"waiting",
 	"connecting",

@@ -33,6 +33,8 @@ export interface KitOptions extends CodexHomeOptions {
   codexFolder?: string;
   /** False: the computer is connected to no office. */
   office?: OfficeOptions | false;
+  /** The computer is connected to a second office too, called Office 2 (`kit.secondOffice`). */
+  secondOffice?: OfficeOptions;
   /** False: the office is there, and the computer isn't connected to it yet. */
   isConnected?: boolean;
   /** False: Isoplan's app doesn't run until the test starts it (`kit.app.start()`). */
@@ -45,6 +47,8 @@ export interface CodexKit {
   computer: Computer;
   model: ScriptedModel;
   office: Office;
+  /** The one asked for with `secondOffice`. */
+  secondOffice?: Office;
   app: IsoplanApp;
   /** Opens Codex in the repo, and waits until it takes a prompt; hooks the person hasn't trusted are left for them to be asked about. */
   open(o?: { args?: string[]; cols?: number; rows?: number }): Promise<Screen>;
@@ -59,6 +63,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
   const computer = makeComputer(o);
   const model = await startModel(scripts);
   const office = await startOffice(o.office || {});
+  const secondOffice = o.secondOffice && (await startOffice(o.secondOffice));
   const screens: Screen[] = [];
   const letGo = o.installs ? () => stopInstalledApp(computer) : holdRunnersPlace(computer);
   let app: IsoplanApp | null = null;
@@ -80,6 +85,7 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
     await letGo();
     const left = await stillRunning(started, 10_000);
     await office.close();
+    await secondOffice?.close();
     await model.close();
     await fs.promises.rm(computer.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     if (left.length) throw new Error(`still running after Codex was closed:\n${left.map((p) => `${p.pid} ${p.command}`).join("\n")}`);
@@ -91,13 +97,14 @@ export async function codexKit(o: KitOptions = {}, scripts: Record<string, Step[
   if (o.background) prepareBackgroundServer(computer);
   app = isoplanApp(computer, plugin);
   const isConnected = o.office !== false && o.isConnected !== false;
-  if (isConnected) connectComputer(computer, [office]);
+  if (isConnected) connectComputer(computer, [office, ...(secondOffice ? [secondOffice] : [])]);
   if (isConnected && o.app !== false && !o.installs) await app.start();
 
   return {
     computer,
     model,
     office,
+    ...(secondOffice && { secondOffice }),
     app,
     async open({ args = [], cols, rows } = {}) {
       const screen = openScreen(computer, [...(o.background ? [] : ["--no-daemon"]), ...args], { ...(cols && { cols }), ...(rows && { rows }) });

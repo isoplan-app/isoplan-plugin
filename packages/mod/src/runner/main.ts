@@ -340,8 +340,13 @@ async function worker(): Promise<number> {
   const pairLinks = createPairLinks();
   // Each office's link and the links to pair the machine, for the desktop app's menu (status.ts).
   const status = createStatus({ file: statusPath(claudeDir), offices: answering.map(({ server, label }) => ({ server, label })) });
+  // Which coding agents' sessions each office takes (isoplan-app#489): nothing of another agent's than Claude Code goes to one that doesn't.
+  const sourcesOfficesTake = createSourcesOfficesTake({ log });
   const emitFor = ({ server, label }: Office): Parameters<typeof createLink>[0]["emit"] => (line) => {
     if (line.type === "log") log(line.text);
+    // The runner's own link: what a session's says goes to that session.
+    else if (line.type === "status" && line.state === "pairing") sourcesOfficesTake.unpaired(server);
+    else if (line.type === "status" && line.state === "connecting") sourcesOfficesTake.connecting(server);
     else if (line.type === "error") log(`the office server at ${server} says: ${line.message} (${line.code})`);
     else if (line.type === "pair") {
       log(`to answer for this machine's sessions through ${line.server}, pair it: click ${line.url} on this computer and approve it in the office (it works until ${line.expires})`);
@@ -399,8 +404,6 @@ async function worker(): Promise<number> {
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
   const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
-  // Which coding agents' sessions each office takes (isoplan-app#489): nothing of another agent's than Claude Code goes to one that doesn't.
-  const sourcesOfficesTake = createSourcesOfficesTake({ log });
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
   const titles = new Map<string, string>();
@@ -408,6 +411,7 @@ async function worker(): Promise<number> {
   const codexSessions = createAgentSessions("codex", { ...io, claudeDir, windows: process.platform === "win32", log }, config);
   await codexSessions.load().catch((err: Error) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
   let codexConnection = (_session: string): Hooked | null => null;
+  let lookAtLinks = () => {};
   const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
   const codex = createAgentSessionsHere({
     source: "codex",
@@ -418,6 +422,8 @@ async function worker(): Promise<number> {
     hooked: (session) => codexConnection(session),
     officeTakes: sourcesOfficesTake.takes,
     isOfficeAway: sourcesOfficesTake.isAway,
+    isOfficeUnpaired: sourcesOfficesTake.isUnpaired,
+    onPaired: () => lookAtLinks(),
     queue: async (session, line) => {
       const why = await queueInCodex(session, line);
       if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
@@ -1445,7 +1451,7 @@ async function worker(): Promise<number> {
         onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), sourcesOfficesTake.stopped(office.server), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
-        onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.stopped(office.server), said.unpaired()),
+        onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.unpaired(office.server), said.unpaired()),
         hello: () => ({
           type: "runner",
           v: PROTOCOL_VERSION,
@@ -1489,6 +1495,7 @@ async function worker(): Promise<number> {
   });
   send = links.sender;
   live = links.live;
+  lookAtLinks = links.look;
   const ended = await links.ended;
   profile.stop();
   profileOffer.stop();

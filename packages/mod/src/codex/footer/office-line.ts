@@ -6,7 +6,7 @@ import { CODEX_WORDS } from "../../agent-words.js";
 import { STARTING_TEXT } from "../../band/handover-rows.js";
 import { introduceText, officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
 import { notConnectedStatus } from "../../connect/not-connected.js";
-import type { StatusLine } from "../../lines.js";
+import type { PairLine, StatusLine } from "../../lines.js";
 import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
@@ -63,8 +63,15 @@ function hooksPiece(thread: Thread): Piece | null {
   }
 }
 
+/** An office that ended this computer's pairing, with the link that pairs it again. */
+const pairAgainText = (line: PairLine) => `${line.label ?? line.server}: this computer's pairing has ended. Pair it again: ${line.url}`;
+
 /** The offices that wait for this computer to be paired, each with the link that does it. */
-export const pairingPieces = (shown: Shown): Piece[] => [...shown.offices.values()].filter((line) => line.state === "pairing" && shown.pairings.has(line.server)).map((line) => must(officeText(line, shown.pairings.get(line.server))!));
+export const pairingPieces = ({ offices, pairings }: Shown): Piece[] =>
+  [...offices.values()].flatMap((line) => {
+    const pair = line.state === "pairing" && pairings.get(line.server);
+    return pair ? [must(line.ended ? pairAgainText(pair) : officeText(line, pair)!)] : [];
+  });
 
 // All is well: said only where there is nothing else to say.
 const IS_WELL = new Set<StatusLine["state"]>(["waiting", "connecting", "connected"]);

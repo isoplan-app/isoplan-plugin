@@ -7,7 +7,7 @@ import { createSourceSessionGate } from "./source-session-gate.js";
 const APP: Project = { id: "github.com/team/app", name: "app" } as Project;
 
 function gated() {
-  const state = { takesRepo: true, takes: null as boolean | null, isAway: false, connected: false, opened: 0, link: null as Link | null };
+  const state = { takesRepo: true, takes: null as boolean | null, isAway: false, connected: false, pairAgain: null as "pairing" | "office-away" | null, opened: 0, link: null as Link | null };
   const inner: SessionGate = {
     home: async () => (state.takesRepo ? { home: APP, dormancy: null } : { home: null, dormancy: "not-approved" }),
     link: () => (state.link ??= (state.opened++, {} as Link)),
@@ -16,7 +16,7 @@ function gated() {
     notWanted: () => {},
     mayConnect: async () => state.takesRepo,
   };
-  return { state, gate: createSourceSessionGate(inner, { takes: () => state.takes, isAway: () => state.isAway, connected: () => state.connected }) };
+  return { state, gate: createSourceSessionGate(inner, { takes: () => state.takes, isAway: () => state.isAway, connected: () => state.connected, pairAgain: async () => state.pairAgain }) };
 }
 
 test("no link opens until the office has said yes, and what it says is asked again before each connect", async () => {
@@ -55,4 +55,22 @@ test("a link that is connected stays while the runner's own link is away; one th
   state.connected = false;
   await gate.home([APP]);
   expect([gate.current(), gate.link()]).toEqual([null, null]);
+});
+
+test("an office that ended this computer's pairing says so at once, whatever its link still looks like, but not of a repo it doesn't take", async () => {
+  const { state, gate } = gated();
+  state.takes = true;
+  await gate.home([APP]);
+  gate.link();
+  state.takes = null;
+  state.connected = true;
+  state.pairAgain = "pairing";
+  expect(await gate.home([APP])).toEqual({ home: null, dormancy: "pairing" });
+  expect([gate.current(), gate.link(), await gate.mayConnect()]).toEqual([null, null, false]);
+  state.pairAgain = "office-away";
+  expect((await gate.home([APP])).dormancy).toBe("office-away");
+  state.takesRepo = false;
+  expect((await gate.home([APP])).dormancy).toBe("not-approved");
+  state.pairAgain = "pairing";
+  expect((await gate.home([APP])).dormancy).toBe("not-approved");
 });

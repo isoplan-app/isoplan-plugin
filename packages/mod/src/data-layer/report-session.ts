@@ -127,6 +127,7 @@ import { openReportHold, releasedPath, type ReportHold } from "./reports.js";
 import { cleanTitle, nextTitle, prepareTitle, TITLE_SYSTEM, type TitleCache } from "./titles.js";
 import type { HookFedSource } from "./hook-fed-source.js";
 import { createSourceSessionGate } from "./source-session-gate.js";
+import { createPairAgain } from "./pair-again.js";
 import { prepareWorkflows } from "./workflows.js";
 
 // A session's log starts over once it is this big.
@@ -714,7 +715,11 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       // Another office than the one a colleague's session was started from is told nothing of it, as for a repo it doesn't take.
       const elsewhere = colleague !== undefined && colleague.server !== server;
       run.gate = builder || elsewhere ? createEmployeeBuilderSessionGate({ ours: !elsewhere && server === builder?.server, open }) : createSessionGate({ approved: run.approved, open });
-      if (o.source) run.gate = createSourceSessionGate(run.gate, { takes: () => o.source!.officeTakes(server), isAway: () => o.source!.isOfficeAway(server), connected: () => run.connected });
+      if (o.source) {
+        const { source } = o;
+        const pairAgain = createPairAgain({ approved: run.approved, isUnpaired: () => source.isOfficeUnpaired(server), onPaired: () => source.onPaired(server) });
+        run.gate = createSourceSessionGate(run.gate, { takes: () => source.officeTakes(server), isAway: () => source.isOfficeAway(server), connected: () => run.connected, pairAgain });
+      }
       return run;
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
@@ -756,9 +761,10 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     run.result = null;
     const { server, label } = run.office;
     if (dormancy !== run.dormant || !run.known) {
-      // An office shows only once it takes the repo, or waits to be paired; outside it, nothing.
+      // An office shows only once it takes the repo, or waits to be paired; outside it, nothing. It gives
+      // its list only to a computer that is paired with it, so one that has a copy was.
       const state = !dormancy || dormancy === "source-not-said" ? "waiting" : dormancy === "office-away" ? "disconnected" : dormancy;
-      run.emit({ type: "status", server, label, state, ...(workspace && dormancy && { workspace: true as const }) });
+      run.emit({ type: "status", server, label, state, ...(workspace && dormancy && { workspace: true as const }), ...(o.source && state === "pairing" && run.approved.version() !== null && { ended: true as const }) });
       const what = workspace ? "none of the repos in this folder is" : `${projects[0]?.id ?? cwd} isn't`;
       if (dormancy === "not-approved") emit({ type: "log", text: `${what} one the office at ${server} takes, so nothing of this session is sent to it` });
       if (dormancy === "source-not-taken") emit({ type: "log", text: `the office at ${server} is from before ${o.source?.source} sessions, so nothing of this one is sent to it until it is updated` });
@@ -841,7 +847,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
     let taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-    pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away");
+    // Of another agent's session, a pass is also what asks for the link to pair, and sees that it was used (pair-again.ts).
+    pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away" || (!!o.source && r.dormant === "pairing"));
     dormant = taking.length ? null : pending ? "no-list" : (runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved");
     if (!taking.length) {
       // Without a hooks module it holds off, as for not-wanted, until the runner finds a list takes one of

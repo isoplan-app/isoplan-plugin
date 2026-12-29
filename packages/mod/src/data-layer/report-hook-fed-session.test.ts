@@ -42,7 +42,7 @@ async function codexSession(url: string, takes: () => boolean | null, { isOnScre
   const lines: DataLayerLine[] = [];
   let stop = () => {};
   const closed = new Promise<void>((resolve) => (stop = resolve));
-  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, isOff: async () => false, source: { source: "codex", read: sessions.read, officeTakes: takes, isOfficeAway, isOnScreen } });
+  const ended = reportSession({ sessionId: "s1", cwd: repo, by: "hooks", appDir: modDir, emit: (l) => void lines.push(l), closed, isOff: async () => false, source: { source: "codex", read: sessions.read, officeTakes: takes, isOfficeAway, isOfficeUnpaired: () => false, onPaired: () => {}, isOnScreen } });
   closing.push(async () => (stop(), await ended));
   const states = () => lines.flatMap((l) => (l.type === "status" ? [l.state] : [])).filter((state, i, all) => state !== all[i - 1]);
   return { claudeDir, repo, sessions, s, lines, states, logged: () => lines.flatMap((l) => (l.type === "log" ? [l.text] : [])).join("\n") };

@@ -1,5 +1,6 @@
 // A stand-in office that takes github.com/team/app and Codex sessions, as the runner sees one: it greets
-// the runner and each session as the office server does, and keeps all it is sent.
+// the runner and each session as the office server does, and keeps all it is sent. It can end this
+// computer's pairing, and pair it again from the link it then gives, as the office server does.
 
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,9 +18,21 @@ export interface OfficeOptions {
   replies?: Record<string, (message: Message) => Message | undefined>;
 }
 
+/** The page of the link that pairs this computer, the first one and those after it. */
+export const pairPage = (nth: number) => `https://acme.example/pair/k${nth}`;
+
 export interface Office {
   /** The address the runner reports to. */
   url: string;
+  /**
+   * Ends this computer's pairing, as when an admin or its person revokes it, or they leave the office: whatever it
+   * holds open is told and closed, and nothing of it is taken until it is paired again. A link that pairs it lasts `linkLastsMs`.
+   */
+  endPairing(o?: { linkLastsMs?: number }): void;
+  /** The person opens the newest link that pairs this computer, and says yes. */
+  openPairLink(): Promise<void>;
+  /** How many links to pair this computer it has given. */
+  pairLinks(): number;
   sent: Message[];
   /** Every agent the office heard of, with its newest facts, by its id. */
   agents(): Map<string, Record<string, unknown>>;
@@ -37,19 +50,43 @@ export interface Office {
 export async function startOffice({ sources = ["claude-code", "codex"], answer, replies }: OfficeOptions = {}): Promise<Office> {
   const sent: Message[] = [];
   const sessions = new Set<WebSocket>();
+  const all = new Set<WebSocket>();
   let computer: WebSocket | null = null;
   const untold: Message[] = [];
+  let hasEnded = false;
+  let linkLasts = 600_000;
+  const callbacks: string[] = [];
+  const pairingEnded = { code: "pairing-ended", message: "This computer's pairing has ended: pair it again." };
+  /** What it answers about the pairing, else undefined. */
+  const aboutPairing = (asked: string, body: string): { status?: number; body: unknown } | undefined => {
+    if (asked.endsWith("/pair")) {
+      callbacks.push((JSON.parse(body) as { callback: string }).callback);
+      return { body: { url: pairPage(callbacks.length), expires: new Date(Date.now() + linkLasts).toISOString() } };
+    }
+    if (asked.endsWith("/pair/token")) {
+      hasEnded = false;
+      return { body: { credential: "cred-2" } };
+    }
+    if (hasEnded) return { status: 401, body: { ...pairingEnded, error: pairingEnded.message } };
+    return asked.endsWith("/token") ? { body: { token: "token-2", expires: new Date(Date.now() + 3_600_000).toISOString(), email: "sam@team.example" } } : undefined;
+  };
+  const refuse = (socket: WebSocket) => {
+    socket.send(JSON.stringify({ type: "error", v, ...pairingEnded }));
+    socket.close();
+  };
   const server = http.createServer(async (request, response) => {
     let body = "";
     for await (const piece of request) body += String(piece);
-    const given = answer?.({ method: request.method!, path: request.url!, body }) ?? { body: { version: "v1", repos: ["github.com/team/app"] } };
+    const given = answer?.({ method: request.method!, path: request.url!, body }) ?? aboutPairing(request.url!, body) ?? { body: { version: "v1", repos: ["github.com/team/app"] } };
     response.writeHead(given.status ?? 200, { "content-type": "application/json" }).end(JSON.stringify(given.body));
   });
   const sockets = new WebSocketServer({ server });
   sockets.on("connection", (socket) => {
-    socket.on("close", () => sessions.delete(socket));
+    all.add(socket);
+    socket.on("close", () => (all.delete(socket), sessions.delete(socket)));
     socket.on("message", (data) => {
       const message = JSON.parse(String(data)) as Message;
+      if (hasEnded) return refuse(socket);
       sent.push(message);
       if (message.type === "runner") {
         computer = socket;
@@ -69,6 +106,16 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
   return {
     url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/data-layer`,
     sent,
+    endPairing({ linkLastsMs = linkLasts } = {}) {
+      hasEnded = true;
+      linkLasts = linkLastsMs;
+      for (const socket of all) refuse(socket);
+    },
+    async openPairLink() {
+      const { status } = await fetch(`${callbacks.at(-1)}?code=c1`);
+      if (status !== 200) throw new Error(`the link answered ${status}`);
+    },
+    pairLinks: () => callbacks.length,
     agents() {
       const agents = new Map<string, Record<string, unknown>>();
       for (const message of sent)

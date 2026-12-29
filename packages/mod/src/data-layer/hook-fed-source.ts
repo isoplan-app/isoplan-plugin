@@ -14,6 +14,10 @@ export interface HookFedSource {
   officeTakes(server: string): boolean | null;
   /** The office that hasn't said can't be reached (runner/sources-offices-take.ts). */
   isOfficeAway(server: string): boolean;
+  /** The runner's link to it is closed until this computer is paired with it (runner/sources-offices-take.ts). */
+  isOfficeUnpaired(server: string): boolean;
+  /** This computer is paired with it again, so that link may open. */
+  onPaired(server: string): void;
   /** Whether the person can read what Isoplan shows in the session. */
   isOnScreen(): boolean;
 }

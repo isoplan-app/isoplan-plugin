@@ -41,6 +41,8 @@ async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions>
     hooked: (session) => pipe?.hooked(session) ?? null,
     officeTakes: () => true,
     isOfficeAway: () => false,
+    isOfficeUnpaired: () => false,
+    onPaired: () => {},
     queue: async (_session, line) => (queued.push(line), true),
     replyRead: async (reply) => void read.push(reply),
     shared: undefined,
@@ -240,7 +242,7 @@ test("before its first prompt a session on a computer that isn't paired is given
   const pairLinks = createPairLinks();
   let isPaired = false;
   let isAway = false;
-  const approved = { refresh: async () => {}, repos: () => (isPaired ? new Set(["github.com/team/app"]) : null), problem: () => (isPaired ? null : "pairing") };
+  const approved = { refresh: async () => {}, repos: () => (isPaired ? new Set(["github.com/team/app"]) : null), version: () => (isPaired ? "v1" : null), problem: () => (isPaired ? null : "pairing") };
   const r = await runner(claudeDir, {
     config: async () => ({ ...defaults, servers: [{ label: "Acme", server: o.url }], runnerRetrySeconds: 0.05 }),
     shared: (() => ({ approved })) as never,

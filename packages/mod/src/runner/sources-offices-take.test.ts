@@ -86,3 +86,22 @@ test("a message after an office's session-sharing changes nothing, and a later s
   sources.heard("a", FROM_BEFORE_SOURCES);
   expect(sources.takes("a", "codex")).toBe(false);
 });
+
+test("an office whose pairing with this computer ended isn't one out of reach, until the link that opens once it is paired again drops", () => {
+  const sources = createSourcesOfficesTake({ log: () => {} });
+  const now = () => [sources.takes("a", "codex"), sources.isAway("a"), sources.isUnpaired("a")];
+  sources.heard("a", NEW);
+  sources.unpaired("a");
+  sources.closed("a");
+  expect(now()).toEqual([null, false, true]);
+  sources.connecting("a");
+  expect(now()).toEqual([null, false, false]);
+  sources.closed("a");
+  expect(now()).toEqual([null, true, false]);
+  // One that was never paired is out of reach until its link knows better.
+  sources.unpaired("a");
+  expect(now()).toEqual([null, false, true]);
+  sources.connecting("a");
+  sources.heard("a", NEW);
+  expect(now()).toEqual([true, false, false]);
+});
