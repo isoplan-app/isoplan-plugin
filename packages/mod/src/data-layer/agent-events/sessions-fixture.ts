@@ -98,6 +98,8 @@ export function by(session: string, cwd: string, { thread = session, start = Dat
       }),
     stop: (said: string | null = "Done.", active = false) => event("Stop", { stop_hook_active: active, last_assistant_message: said }),
     interrupt: () => event("Interrupt", {}),
+    /** Isoplan used up a prompt typed into the turn, which ended it. */
+    usedUp: () => event("Interrupt", { usedUp: true }),
     event,
   };
 }

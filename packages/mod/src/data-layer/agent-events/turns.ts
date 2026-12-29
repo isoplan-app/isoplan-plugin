@@ -4,13 +4,14 @@
 //   tool's; and a subagent given more work has a new turn with no prompt to show for it. So a model
 //   call or a tool call of a turn that isn't open opens it.
 // - Events come one by one over connections of their own, and may come twice or late. One of a turn that
-//   has ended, no newer than its end, says nothing. Nothing of a turn the person stopped opens it again.
+//   has ended, no newer than its end, says nothing. Nothing of a turn the person stopped, or that ended as
+//   Isoplan used a prompt typed into it, opens it again.
 // - A turn ends too when a model call fails for good, and no hook tells that end. That the call failed is
 //   told, but it is told of one that is made again as well. So the turn is over once nothing has followed
 //   for longer than the agent waits before it tries again, or sooner when its footer says so.
 
 import type { Config } from "../config.js";
-import type { AgentState, SessionState, TurnState } from "./session-state.js";
+import type { AgentState, EndedBy, SessionState, TurnState } from "./session-state.js";
 
 const MAX_ENDED = 20;
 
@@ -21,7 +22,7 @@ export function turnGoesOn(turn: TurnState, id: string, at: number): boolean {
     return false;
   }
   const ended = turn.ended.find((e) => e.id === id);
-  if (ended && (ended.by === "interrupt" || at <= ended.at)) return false;
+  if (ended && (ended.by !== "stop" || at <= ended.at)) return false;
   // One older than what is known to have happened since.
   if (at < (turn.open ? turn.openedAt : turn.closedAt)) return false;
   turn.id = id;
@@ -48,7 +49,7 @@ export const isAtWork = (state: SessionState, now: number, config: Pick<Config, 
   Object.values(state.agents).some((agent) => agent.turn.open && now - agent.lastAt <= config.idleMinutes * 60000 && !endedInFailure(agent, now, config, agent.id === state.id ? state.ready : null));
 
 /** The turn `id` ended. Returns false when it had ended already, or a newer turn is open. */
-export function turnEnds(turn: TurnState, id: string, at: number, by: "stop" | "interrupt"): boolean {
+export function turnEnds(turn: TurnState, id: string, at: number, by: EndedBy): boolean {
   const before = turn.ended.find((e) => e.id === id);
   if (before && at <= before.at) return false;
   if (before) Object.assign(before, { at, by });

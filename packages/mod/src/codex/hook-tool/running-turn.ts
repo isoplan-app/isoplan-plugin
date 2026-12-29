@@ -1,6 +1,7 @@
 // A prompt typed while the agent works joins its running turn, at its next tool call. When Isoplan uses
 // such a prompt up, Codex ends that turn there and then, without a word and without a hook: so the
-// person is told that their agent stopped, and Isoplan's app that the turn is over.
+// person is told that their agent stopped, and Isoplan's app that the turn is over, and how: the person
+// didn't stop it themselves, so what waits for their agent may start it, as after any other turn.
 
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import type { Thread } from "../thread/thread.js";
@@ -23,5 +24,5 @@ export function endOfTurn(thread: Thread, event: Extract<AgentEvent, { event: "U
   const { prompt, ...data } = event.data;
   if (running.get(thread) !== data.turn_id) return null;
   running.delete(thread);
-  return { ...event, event: "Interrupt", data };
+  return { ...event, event: "Interrupt", data: { ...data, usedUp: true } };
 }

@@ -8,7 +8,7 @@ import type { Touch } from "../placed-files.js";
 import { cutReport } from "../reports.js";
 import type { AgentEvent } from "./event.js";
 import { inFolder } from "./folders.js";
-import { firstTime, newAgent, type AgentState, type SessionState } from "./session-state.js";
+import { firstTime, newAgent, type AgentState, type EndedBy, type SessionState } from "./session-state.js";
 import { spawnAnswered, spawnCalled, stoppedBy, threadOfTranscript } from "./subagents.js";
 import { rememberPrompt, startSeen } from "./title.js";
 import { addTokens } from "./tokens.js";
@@ -82,7 +82,7 @@ export function takeEvent(state: SessionState, event: AgentEvent, config: TakeCo
       else ended(agent, event.data, at, "stop");
       break;
     case "Interrupt":
-      ended(agent, event.data, at, "interrupt");
+      ended(agent, event.data, at, event.data.usedUp ? "isoplan" : "interrupt");
       break;
     case "PostCompact":
       agent.compacted = true;
@@ -106,7 +106,7 @@ function working(agent: AgentState, turn: string, at: number): void {
   if (turnGoesOn(agent.turn, turn, at)) agent.lastCall = null;
 }
 
-function ended(agent: AgentState, data: { turn_id: string; last_assistant_message?: string | null }, at: number, by: "stop" | "interrupt"): void {
+function ended(agent: AgentState, data: { turn_id: string; last_assistant_message?: string | null }, at: number, by: EndedBy): void {
   if (!turnEnds(agent.turn, data.turn_id, at, by)) return;
   agent.lastCall = null;
   const said = data.last_assistant_message;

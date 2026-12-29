@@ -18,7 +18,8 @@
 // would start a turn that nobody sees, or wait in the agent and start one the next time the session is
 // opened. Only a footer read since the note came, and since the turn ended, shows that it is, so an idle
 // session is looked at as its footer is read; one whose footer isn't Isoplan's is asked whether its window
-// is open (agent-sessions.ts). After the person stops a turn it waits for them.
+// is open (agent-sessions.ts). After the person stops a turn it waits for them; not after one that ended
+// as they opened a menu of Isoplan's, or did anything else of Isoplan's, while the agent worked.
 // A turn whose end was never told, since its last model call failed or its Stop was lost, is over once the
 // lead shows as idle, unless the footer says that it goes on.
 // An agent that was held and ended without looking hasn't had the note: it is started for it then, once,
@@ -118,7 +119,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, replyRe
     const isAsked = waitingFor(session, session).filter((n) => n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id));
     if (!state || !isAsked.length || queueing.has(session)) return null;
     const { turn } = leadOf(state);
-    const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop";
+    const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop" || turn.closedBy === "isoplan";
     return isOver ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
   }
 

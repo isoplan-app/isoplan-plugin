@@ -82,7 +82,10 @@ export interface AgentEventData {
   SubagentStart: WithPermissions & { agent_id: string; agent_type: string };
   SubagentStop: TurnEnd & { agent_id: string; agent_type: string; agent_transcript_path: string | null };
   Stop: TurnEnd;
-  Interrupt: WithPermissions;
+  Interrupt: WithPermissions & {
+    /** Never Codex's: Isoplan used up a prompt typed into the turn, and that ended it (codex/hook-tool/running-turn.ts). */
+    usedUp?: true;
+  };
   PostCompact: InTurn & { trigger: string };
 }
 

@@ -10,6 +10,9 @@ import type { PromptStart } from "./prompt-names.js";
 /** The version of the saved form: one saved as another version isn't read. */
 export const STATE_VERSION = 1;
 
+/** How a turn ended: the agent finished, the person stopped it, or Isoplan used up a prompt typed into it, such as one that opens a menu, which ends it too. */
+export type EndedBy = "stop" | "interrupt" | "isoplan";
+
 /** An agent's turn (turns.ts). */
 export interface TurnState {
   id: string | null;
@@ -18,12 +21,11 @@ export interface TurnState {
   openedAt: number;
   /** When the last one closed; 0 before any has. */
   closedAt: number;
-  /** What closed it: the agent finished, or the person stopped it. */
-  closedBy: "stop" | "interrupt" | null;
+  closedBy: EndedBy | null;
   /** When a model call of the open turn failed that nothing has followed since; null otherwise. */
   failedAt: number | null;
   /** The turns that ended lately, oldest first, so a late or repeated event of one doesn't open it again. */
-  ended: { id: string; at: number; by: "stop" | "interrupt" }[];
+  ended: { id: string; at: number; by: EndedBy }[];
 }
 
 export interface Tally {

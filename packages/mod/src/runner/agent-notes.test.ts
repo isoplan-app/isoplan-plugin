@@ -319,3 +319,22 @@ test("a turn whose end was never told is over once its lead shows as idle, and a
     expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
   }
 });
+
+test("a turn that ended as Isoplan used a prompt typed in it is over like any other: a note starts the agent, unless the person stops it themselves", async () => {
+  const { notes, said, shows, queued, lead } = await editing();
+  // They opened a menu while the agent worked, and closed it.
+  await said(lead.usedUp());
+  await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  // What a tool that still ran says of that turn doesn't open it again.
+  expect(await said(lead.model({ input: 1, output: 1 }))).toEqual(NOTHING);
+  await shows();
+  expect(queued).toEqual([LINE]);
+  expect(await said(lead.prompt(LINE))).toEqual({ context: NOTE });
+
+  const esc = await editing();
+  await esc.said(esc.lead.usedUp());
+  await esc.said(esc.lead.interrupt());
+  await esc.notes.add("s1", "s1", { line: LINE, text: NOTE });
+  await esc.shows();
+  expect(esc.queued).toEqual([]);
+});

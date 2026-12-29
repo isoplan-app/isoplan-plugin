@@ -97,7 +97,8 @@ test("a prompt used up while the agent works ends its turn, as Codex does then: 
   const { told, run } = hooks([({ text }) => (text === "1" ? { to: "person", say: "Settings" } : null)]);
   await run("lead", prompt("Fix the login"));
   expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: expect.stringMatching(/^Settings\nYour agent stopped/) });
-  expect(told.at(-1)).toMatchObject({ event: "Interrupt", data: { turn_id: "u1" } });
+  // Told apart from an Esc, after which the agent is left alone.
+  expect(told.at(-1)).toMatchObject({ event: "Interrupt", data: { turn_id: "u1", usedUp: true } });
   expect(told.at(-1)!.data).not.toHaveProperty("prompt");
   // Typed with the first, before either was taken.
   expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Settings" });
