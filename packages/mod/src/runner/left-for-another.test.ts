@@ -15,6 +15,7 @@ function windows(first: Record<string, string>) {
     isLeft,
     show: (window: string, session: string | null) => void (session ? shows.set(window, session) : shows.delete(window)),
     prompt: (session: string, source = "startup") => left.began(session, source),
+    tookPlaceOf: (session: string) => left.tookPlaceOf(session, TIMES),
     undecidedFor: () => left.undecidedFor(TIMES),
     pass(seconds: number) {
       for (let i = 0; i < seconds; i++) {
@@ -33,6 +34,7 @@ test.each(["startup", "clear", "resume"])("the session whose place another took 
   expect(w.isLeft()).toEqual([]);
   w.prompt("s3", source);
   expect([w.isLeft(), w.undecidedFor()]).toEqual([["s1"], 0]);
+  expect(["s1", "s2", "s3"].map(w.tookPlaceOf)).toEqual([null, null, "s1"]);
   // Its person goes back to it.
   w.show("a", "s1");
   w.pass(1);

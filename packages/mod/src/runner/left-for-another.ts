@@ -24,6 +24,8 @@ export interface LeftForAnother {
   began(session: string, source: string): void;
   /** Whether the session was left for another one, and isn't shown now. */
   isLeft(session: string, times: Times): boolean;
+  /** The session that this one took the place of, the last time it did; null when none is known. */
+  tookPlaceOf(session: string, times: Times): string | null;
   /** How long, in ms, until that is known of every session that began; 0 once it is. */
   undecidedFor(times: Times): number;
 }
@@ -39,6 +41,8 @@ export function createLeftForAnother({ now = Date.now }: { now?: () => number } 
   const sessions = new Map<string, Shown>();
   /** Those that began, whose footer was read before. */
   const begun = new Set<string>();
+  /** The one that was left for each. */
+  const placeOf = new Map<string, string>();
 
   function look({ footerSilentSeconds, sameWindowSeconds }: Times): void {
     for (const session of begun) {
@@ -46,9 +50,11 @@ export function createLeftForAnother({ now = Date.now }: { now?: () => number } 
       // By then any other that is still on a screen has been read again.
       if (now() - since < footerSilentSeconds * 1000) continue;
       begun.delete(session);
-      const before = [...sessions].filter(([id, s]) => id !== session && s.readAt <= since && s.readAt >= since - sameWindowSeconds * 1000).map(([, s]) => s);
-      const last = before.sort((a, b) => b.readAt - a.readAt)[0];
-      if (last) last.isLeft = true;
+      const before = [...sessions].filter(([id, s]) => id !== session && s.readAt <= since && s.readAt >= since - sameWindowSeconds * 1000);
+      const [last] = before.sort(([, a], [, b]) => b.readAt - a.readAt);
+      if (!last) continue;
+      last[1].isLeft = true;
+      placeOf.set(session, last[0]);
     }
   }
 
@@ -61,12 +67,16 @@ export function createLeftForAnother({ now = Date.now }: { now?: () => number } 
       Object.assign(shown, { readAt: at, isLeft: false });
     },
     began(session, source) {
-      for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS && id !== session && !begun.has(id)) sessions.delete(id);
+      for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS && id !== session && !begun.has(id)) (sessions.delete(id), placeOf.delete(id));
       if (TAKES_ITS_PLACE.has(source) && sessions.has(session)) begun.add(session);
     },
     isLeft(session, times) {
       look(times);
       return sessions.get(session)?.isLeft ?? false;
+    },
+    tookPlaceOf(session, times) {
+      look(times);
+      return placeOf.get(session) ?? null;
     },
     undecidedFor(times) {
       look(times);
