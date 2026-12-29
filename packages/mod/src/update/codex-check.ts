@@ -121,7 +121,9 @@ const startsHere = async () => (await codexProcesses())?.filter(({ subcommand })
 export async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = startsHere, env = process.env, now = Date.now }: CodexCheck): Promise<Checked | typeof CODEX_IS_STARTING> {
   const skipped: Checked = { ran: false, said: [] };
   const record = codexUpdateRecordPath(claudeDir);
-  if (!(await isDue({ record, gapMs, now }))) return skipped;
+  // A computer that went off as the record was written can leave one that says nothing, and no check could be made any more.
+  const damaged = async () => (await fs.rm(record, { force: true }), true);
+  if (!(await isDue({ record, gapMs, now }).catch(damaged))) return skipped;
   const all = await toCheck(claudeDir);
   if (!all.length) return skipped;
   if ((await codexStarts())?.some((at) => now() - at < ownCheckMs)) return CODEX_IS_STARTING;

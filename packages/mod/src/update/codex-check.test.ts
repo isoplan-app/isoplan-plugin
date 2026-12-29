@@ -171,6 +171,15 @@ test("a Codex that isn't known here, or isn't there any more, is said once in ea
   expect(await c.said()).toEqual([expect.stringMatching(/isn't known here where Codex is/)]);
 });
 
+test.each(["", "\0\0\0\0", "null", '{"checkedAt":17'])("a record that was being written as the computer went off (%j) keeps no check from being made", async (text) => {
+  const c = await computer();
+  await c.home("home");
+  fs.mkdirSync(path.dirname(codexUpdateRecordPath(c.claudeDir)), { recursive: true });
+  fs.writeFileSync(codexUpdateRecordPath(c.claudeDir), text);
+  expect(await c.check()).toMatchObject({ ran: true });
+  expect(await c.check()).toEqual({ ran: false, said: [] });
+});
+
 test("one check in each gap, and never two at a time, nor one while a Codex that has just started looks itself", async () => {
   const c = await computer();
   await c.home("home");

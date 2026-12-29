@@ -48084,11 +48084,12 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 		said: []
 	};
 	const record = codexUpdateRecordPath(claudeDir);
+	const damaged = async () => (await fs$1.rm(record, { force: true }), true);
 	if (!await isDue({
 		record,
 		gapMs,
 		now
-	})) return skipped;
+	}).catch(damaged)) return skipped;
 	const all = await toCheck(claudeDir);
 	if (!all.length) return skipped;
 	if ((await codexStarts())?.some((at) => now() - at < ownCheckMs)) return CODEX_IS_STARTING;
