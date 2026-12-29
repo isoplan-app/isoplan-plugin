@@ -2,7 +2,7 @@
 // from the office, which tells an app that restarted all of each. What the office said last is what holds.
 
 import { conflictHasEnded, type ConflictLines, type ConflictOtherSide, type ConflictOutcomeMessage, type ConflictProposal, type ConflictState } from "@isoplan/protocol";
-import { pathKey } from "../data-layer/git.js";
+import { namesFile } from "./names-file.js";
 import type { About } from "./telling.js";
 
 /** The lines a side proposes, as this side opened them. `by`: the session that did. */
@@ -56,12 +56,6 @@ export interface OpenConflicts {
 
 /** Whether the agent can say something about it: the two are known to conflict, and it isn't over. */
 export const isTheAgents = ({ state }: OpenConflict) => state === "touches" || (state !== "comparing" && !conflictHasEnded(state));
-
-/** Whether `named`, a path as an agent writes one, is the file at `path`: the whole path, or its end. */
-export function namesFile(path: string, named: string): boolean {
-  const [whole, end] = [pathKey(path), pathKey(named).replace(/^(\.\/)+/, "")];
-  return whole === end || (!!end && whole.toLowerCase().endsWith(`/${end.toLowerCase()}`));
-}
 
 export function createOpenConflicts(): OpenConflicts {
   const conflicts = new Map<string, OpenConflict>();

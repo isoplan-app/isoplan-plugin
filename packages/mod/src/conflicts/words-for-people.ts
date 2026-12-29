@@ -4,7 +4,7 @@
 import type { ConflictNoticeLine } from "./lines.js";
 
 /** One line, with nothing in it a terminal would act on. */
-const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+export const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
 
 /** `text`: the line, after "Isoplan · ". `summary`: what the lines do now, or what there is to decide; none where nothing is decided yet. */
 export function wordsForPeople({ how, with: who, own, title: about, severity, summary: said }: ConflictNoticeLine): { text: string; summary?: string } {

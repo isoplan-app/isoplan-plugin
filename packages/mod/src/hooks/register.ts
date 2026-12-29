@@ -219,7 +219,9 @@ import { isTurn } from "../fresh-session.js";
 import { NOT_CONNECTED_STATUS } from "../connect/not-connected.js";
 import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./builder-tools-register.js";
 import { conflictNoteText } from "./conflict-notice.js";
-import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, readConflictPrompt } from "./conflict-register.js";
+import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, isConflictTool, readConflictPrompt } from "./conflict-register.js";
+import { agreeRow, agreeToolCall, conflictLine, conflictNoteShown, conflictsAppGone, conflictsForgotten, officesNoteCame, type ConflictAbout, type ConflictNotes } from "./conflict-agree.js";
+import { isConflictsLine } from "../conflicts/lines.js";
 import { CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { createHandoverMenu, type HandoverMenuItem } from "../band/handover-menu.js";
 import { earlierCopyText, introduceText, officeText, OTHER_WINDOW_TEXT, pairText, runnerDownText, updatedText } from "../band/status-text.js";
@@ -286,6 +288,7 @@ let started = false;
 // One about a multiplayer session says what it is about (isoplan-app#530); `noWake` starts no turn, and
 // waits for the next tool result or prompt; once the person stopped a turn, only one of what they did
 // themselves on the floor (`fromItsPerson`) starts one (multiplayer-turns.ts).
+// One about a conflict with another agent says which (isoplan-app#490, conflict-agree.ts).
 type Note = {
   text: string;
   at: number;
@@ -295,6 +298,7 @@ type Note = {
   escalation?: { id: string; server?: string };
   gate?: { id: string; server?: string };
   multiplayer?: NoteAbout;
+  conflict?: ConflictAbout;
   turnEnd?: true;
   noWake?: true;
   fromItsPerson?: true;
@@ -592,6 +596,8 @@ export function register(on: On): void {
     if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
     const builderTool = builderToolCall($, e);
     if (builderTool) return builderTool;
+    const agreeTool = agreeToolCall($, e, isConflictTool);
+    if (agreeTool) return agreeTool;
     const conflictTool = conflictToolCall(e);
     if (conflictTool) return conflictTool;
     const multiplayerTool = multiplayerToolCall($, e, agentNotes($));
@@ -638,7 +644,7 @@ export function register(on: On): void {
   // The band above the prompt (isoplan-app#469); a drawing that fails leaves the band to the rest.
   on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
   // conflict_resolved's row, drawn as the conflict notice (conflict-register.ts); any other row, and one that fails, is the engine's.
-  on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
+  on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, (own) => agreeRow($, own, next), theme)).catch(($, e, next) => next(e));
 }
 
 // Runs the question's call, so the terminal shows it, and answers it with the floor's answers if
@@ -881,6 +887,7 @@ async function run($: Host): Promise<void> {
     const cwd = await $.session.cwd();
     if (session !== running) {
       if (running !== null) multiplayerForgotten($);
+      conflictsForgotten();
       // A new id (a /clear) is a brand-new session again, whose notices its pipe's end asks for afresh.
       fresh = null;
       freshAsked = false;
@@ -930,6 +937,7 @@ async function run($: Host): Promise<void> {
     openEmployeeCreationSuggestions.clear();
     running = session;
     lead = leadId("claude-code", session);
+    conflictsAppGone(conflictNotes($));
     let switched = false;
     const switching = new Promise<null>((resolve) => {
       stop = () => {
@@ -1008,6 +1016,7 @@ function handle($: Host, text: string): void {
   }
   linkLine(line);
   if (isMultiplayerLine(line)) return multiplayerLine($, line, agentNotes($), () => redraw($));
+  if (isConflictsLine(line)) return conflictLine($, line, conflictNotes($));
   switch (line.type) {
     case "status":
       // A link to pair is shown only while the office waits for it.
@@ -1031,6 +1040,7 @@ function handle($: Host, text: string): void {
       openExpertSetUpOffers.clear();
       openEmployeeCreationSuggestions.clear();
       builderToolsForgotten();
+      conflictsAppGone(conflictNotes($));
       show($, line.state === "down" ? runnerDownText(CLAUDE_CODE_WORDS, line.held) : statusText());
       runnerHeld = line.state === "down" && !!line.held;
       redraw($);
@@ -1717,6 +1727,7 @@ function ackLine($: Host, flag: "--ack-escalation" | "--ack-gate", id: string, s
 // A note went in, on a tool result or as a turn: a report, a question, a message, an escalation or a gate's end in it is acked.
 function noteShown($: Host, note: Note): void {
   if (note.multiplayer) multiplayerNoteShown($, note.multiplayer);
+  if (note.conflict) conflictNoteShown($, note.conflict);
   if (note.escalation) {
     escalations.set(note.escalation.id, "shown");
     ackLine($, "--ack-escalation", note.escalation.id, note.escalation.server, "an escalation");
@@ -2054,10 +2065,32 @@ async function runAsk($: Host, tool: string, args: string[], text: string, faile
 // The office's text, cut to NOTE_MAX, then prompts/conflict.md whole, which can call for conflict_resolved.
 function addNote($: Host, line: ConflictMessage): void {
   addConflictTool($);
+  if (line.between) officesNoteCame(line.between.id, conflictNotes($));
   const waiting = notes.get(line.agent) ?? [];
-  waiting.push({ text: conflictNoteText(line.text, conflictInstructions(), NOTE_MAX), at: arrivals++ });
+  waiting.push({ text: conflictNoteText(line.text, conflictInstructions(), NOTE_MAX), at: arrivals++, ...(line.between && { conflict: { id: line.between.id } }) });
   notes.set(line.agent, waiting);
   void wake($);
+}
+
+// Every agent's notes, for what the runner says of a conflict with another agent (isoplan-app#490).
+function conflictNotes($: Host): ConflictNotes {
+  return {
+    add: ({ agent, ...note }) => {
+      // What it is told can name conflict_resolved, once the runner knows nothing of the conflict any more.
+      addConflictTool($);
+      notes.set(agent, [...(notes.get(agent) ?? []), { ...note, at: arrivals++ }]);
+      if (!note.noWake) void wake($);
+    },
+    addOffices: (note) => addNote($, note),
+    drop: (id) => {
+      for (const [agent, all] of notes) {
+        const kept = all.filter((n) => n.conflict?.id !== id);
+        if (kept.length === all.length) continue;
+        if (kept.length) notes.set(agent, kept);
+        else notes.delete(agent);
+      }
+    },
+  };
 }
 
 // The end of a question the agent asked, sent after it carried on: kept for a later tool result,
@@ -2074,8 +2107,8 @@ function addReply($: Host, line: FromOffice<AskedMessage>): void {
 // goes in as a turn of its own; it is out of `replies` or `notes` meanwhile, so no tool result shows
 // it too. Gone in, an end is shown and acked; either is put back where it was otherwise.
 async function wake($: Host): Promise<void> {
-  // After a reload or a resume no turn event has come, so a message of a multiplayer session (isoplan-app#530) asks Claude Code whether one runs.
-  if (mainTurn === null && hearsTurns && lead && notes.get(lead)?.some((n) => n.multiplayer && startsTurn(n)) && (await noTurnRuns($)) && mainTurn === null) mainTurn = "ended";
+  // After a reload or a resume no turn event has come, so a message of a multiplayer session (isoplan-app#530) or of a conflict asks Claude Code whether one runs.
+  if (mainTurn === null && hearsTurns && lead && notes.get(lead)?.some((n) => (n.multiplayer || n.conflict?.line) && startsTurn(n)) && (await noTurnRuns($)) && mainTurn === null) mainTurn = "ended";
   if (waking || mainTurn !== "ended" || !lead) return;
   waking = true;
   const forLead = lead;
@@ -2112,7 +2145,7 @@ async function wake($: Host): Promise<void> {
 }
 
 // Whether a note may start a turn now.
-const startsTurn = (n: Note) => !n.noWake && !(n.multiplayer && !n.fromItsPerson && agentStopped());
+const startsTurn = (n: Note) => !n.noWake && !((n.multiplayer || n.conflict?.line) && !n.fromItsPerson && agentStopped());
 
 // Whether no turn of the main loop runs, as Claude Code says it (endTurn); false when it can't say.
 async function noTurnRuns($: Host): Promise<boolean> {
@@ -2143,7 +2176,7 @@ function agentNotes($: Host): AgentNotes {
     takeQuiet: () => {
       const forLead = lead;
       // One of its person's own still here once they stopped a turn was refused as a turn of its own.
-      const quiet = ((forLead && notes.get(forLead)) || []).filter((n) => n.multiplayer && (n.noWake || agentStopped()));
+      const quiet = ((forLead && notes.get(forLead)) || []).filter((n) => (n.multiplayer || n.conflict?.line) && (n.noWake || agentStopped()));
       if (forLead && quiet.length) notes.set(forLead, notes.get(forLead)!.filter((n) => !quiet.includes(n)));
       return {
         texts: quiet.map((n) => n.text),

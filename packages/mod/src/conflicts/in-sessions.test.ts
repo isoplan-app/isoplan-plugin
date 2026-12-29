@@ -2,9 +2,12 @@
 // they are, in a stand-in office.
 
 import fs from "node:fs";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { cloneAt, FILE, git } from "./fixture.js";
 import { appHere, KEY, kimAndSam, merges, sessionIn, until, type Session } from "./two-sessions.js";
+
+// Each one runs git some dozens of times.
+vi.setConfig({ testTimeout: 30_000 });
 
 const proposal = { outcome: "propose", file: "src/cart.ts", title: "Cart total", severity: "medium", summary: "The discount comes off before the rounding.", why: "Yours rounds; I kept that, and the discount." };
 const note = (s: Session) => s.lines.some((l) => l.type === "conflict-note");
@@ -469,4 +472,18 @@ test("a hooks module that starts over is told what wasn't shown yet", async () =
   kim.of = kim.app.forSession(kim.session, (line) => void kim.lines.push(line));
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(note(kim)).toBe(false);
+});
+
+test("a hooks module that starts over before the last one's report has ended goes on being told", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  const before = kim.of;
+  const lines: string[] = [];
+  const now = kim.app.forSession(kim.session, (line) => void lines.push(line.type));
+  now.connected(office.server, office.sendOf(kim));
+  before.ended();
+  kim.of = now;
+  await sam.edited("line 5\n", "sam's 5\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => lines.includes("conflict-note"), "the conflict's note");
 });

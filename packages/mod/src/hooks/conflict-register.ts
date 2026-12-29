@@ -54,7 +54,8 @@ export function conflictToolCall(e: ToolCallInput): ToolCallResult | null {
 
 // The row of an earlier session's call too, before this one registered the tool.
 const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${CONFLICT_TOOL}$`);
-const isConflictTool = (name: string | undefined) => name !== undefined && (name === toolName || EARLIER_TOOL.test(name));
+/** Whether a call, by its tool's full name, is of conflict_resolved. */
+export const isConflictTool = (name: string | undefined) => name !== undefined && (name === toolName || EARLIER_TOOL.test(name));
 
 /** The tool's row in the transcript, drawn as the notice in the blue for `theme`. */
 export async function conflictRow($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>, theme: unknown): Promise<RenderNode> {

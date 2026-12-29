@@ -1,7 +1,8 @@
 // Which conflict an agent means by the file it names, and one thing at a time about each.
 
 import { expect, test } from "vitest";
-import { createOpenConflicts, namesFile, type OpenConflict } from "./open-conflicts.js";
+import { namesFile } from "./names-file.js";
+import { createOpenConflicts, type OpenConflict } from "./open-conflicts.js";
 
 const one = (o: Partial<OpenConflict> = {}): OpenConflict => ({ server: "https://a.example", id: "cf-1", agent: "claude-code:kim:lead", path: "C:/work/shop/src/cart.ts", file: "src/cart.ts", with: { session: "claude-code:sam", person: "Sam" }, state: "touches", round: 0, revision: 0, noMoreRounds: false, places: null, proposed: null, unanswered: false, comparing: null, ...o });
 

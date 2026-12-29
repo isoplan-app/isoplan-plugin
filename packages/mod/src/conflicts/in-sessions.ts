@@ -58,7 +58,7 @@ const LOOK_AGAIN_MS = 5 * 60 * 1000;
 const NOT_ASKED: Told = { text: "Nothing was sent: Isoplan doesn't report this session. Go on with your work.", failed: true };
 
 export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessions {
-  const sessions = new Map<string, SessionConflicts & { offices: Map<string, Office> }>();
+  const sessions = new Map<string, SessionConflicts & { offices: Map<string, Office>; tell?: unknown }>();
   /** The sessions that said they take part: they go on saying so. */
   const taking = new Set<string>();
   /** The folders whose repo has none, by when that was found. */
@@ -76,7 +76,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     const known = sessions.get(session);
     if (known) return known;
     const telling = createTelling({ whoHears: (agent) => here.edited.whoHears(session, agent), forLead: here.notes.forLead });
-    const mine = { session, open: createOpenConflicts(), telling, offices: new Map<string, Office>() };
+    const mine: SessionConflicts & { offices: Map<string, Office>; tell?: unknown } = { session, open: createOpenConflicts(), telling, offices: new Map<string, Office>() };
     sessions.set(session, mine);
     return mine;
   };
@@ -99,6 +99,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     forSession(session, tell) {
       const mine = sessionOf(session);
       mine.telling.to(tell);
+      mine.tell = tell;
       return {
         async pass(pass) {
           here.edited.pass(session, pass);
@@ -121,6 +122,9 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
         },
         took: (server, message) => took(session, officeOf(mine, server), message),
         ended() {
+          // Another has it already: a hooks module that started over is reported afresh while this report still ends.
+          if (mine.tell !== tell) return;
+          mine.tell = undefined;
           mine.telling.to(null);
           for (const office of mine.offices.values()) office.gone();
           here.edited.closed(session);
