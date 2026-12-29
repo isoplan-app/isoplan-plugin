@@ -48140,16 +48140,19 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 //#region src/update/codex-updates.ts
 const LOOK_MS$1 = 6e4;
 function keepCodexPluginUpdated({ claudeDir, config, log, check = checkCodexPlugin }) {
+	const startedAt = performance.now();
 	let isFirst = true;
 	let broken = "";
 	const look = async () => {
 		const { updateCheckHours, codexOwnUpdateCheckSeconds } = await config();
 		if (!updateCheckHours) return;
+		const ownCheckMs = codexOwnUpdateCheckSeconds * 1e3;
+		if (isFirst && performance.now() - startedAt < ownCheckMs) return;
 		const everyMs = updateCheckHours * 36e5;
 		const checked = await check({
 			claudeDir,
 			gapMs: isFirst ? Math.min(START_GAP_MS, everyMs) : everyMs,
-			ownCheckMs: codexOwnUpdateCheckSeconds * 1e3
+			ownCheckMs
 		});
 		broken = "";
 		if (checked === "codex-is-starting") return;

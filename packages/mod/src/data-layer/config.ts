@@ -89,7 +89,7 @@ export interface Config {
   codexFooterColumns: number;
   /** How long Codex may take to say whether the person let Isoplan's hooks run, and how soon it is asked again when it couldn't. */
   codexHooksCheckSeconds: number;
-  /** How long after a Codex has started no check is made for a newer version of its plugin (update/codex-check.ts): it looks itself then, and gives each of the few git commands that takes 30 s. */
+  /** How long after a Codex, or the app itself, has started no check is made for a newer version of its plugin (src/update/codex-updates.ts): Codex looks itself then, and gives each of the few git commands that takes 30 s. */
   codexOwnUpdateCheckSeconds: number;
   /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
   codexToolAnswerMaxBytes: number;

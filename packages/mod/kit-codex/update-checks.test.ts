@@ -10,7 +10,6 @@ import { expect, onTestFinished, test } from "vitest";
 import { recordCodexFiles } from "../src/codex/install/files-record.js";
 import { footerIn } from "../src/codex/install/footer-text.js";
 import { hooksPath } from "../src/codex/install/own-parts.js";
-import { codexUpdateRecordPath } from "../src/update/codex-update-files.js";
 import { addAnotherPlugin } from "./another-plugin.js";
 import { isoplanApp } from "./isoplan-app.js";
 import { codexKit, sleep, type CodexKit } from "./kit.js";
@@ -175,17 +174,18 @@ test("removed by the person while a check fetches, it stays removed: Isoplan goe
   expect(next.text(true)).not.toMatch(/Hook failed|Status line unavailable/);
 });
 
-test("while a Codex that has just started may be looking itself no check is made, and one is once it has had the time", { timeout: 300_000 }, async () => {
+test("while a Codex that has just started may be looking itself no check is made, and one is once it has had the time", { timeout: 400_000 }, async () => {
   const kit = await codexKit({ fromGit: { answersInMs: 0 }, app: false });
   await hasBeenOpened(kit.computer);
+  checkOften(kit);
+  await kit.app.start();
+  await expect.poll(() => checks(kit).length, NEXT_LOOK).toBe(1);
   checkOften(kit, 3600);
   const codex = await kit.open();
-  await kit.app.start();
-  // The app looks as it starts, and again a minute later.
+  // The app looks once a minute, and by then a check is due.
   await sleep(75_000);
-  expect(checks(kit)).toEqual([]);
-  expect(fs.existsSync(codexUpdateRecordPath(kit.computer.claudeDir))).toBe(false);
+  expect(checks(kit)).toHaveLength(1);
   checkOften(kit);
-  await expect.poll(() => checks(kit), NEXT_LOOK).toEqual([expect.stringMatching(/Marketplace `isoplan` is already up to date\./)]);
+  await expect.poll(() => checks(kit)[1], NEXT_LOOK).toMatch(/Marketplace `isoplan` is already up to date\./);
   expect(codex.text(true)).not.toMatch(WARNING);
 });
