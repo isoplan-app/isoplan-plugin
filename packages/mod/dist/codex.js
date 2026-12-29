@@ -18462,7 +18462,7 @@ const OPENED_BEFORE = `This session was open before Isoplan's hooks could run in
 function pairAgainSentence(label, url, isForModel) {
 	const ended = `This computer's pairing with ${label} has ended.`;
 	if (isForModel) return `${ended} Isoplan shows your person a link to pair it again, under the prompt or with their next one.`;
-	return url ? `${ended} Open this link and approve it in the browser to pair it again: ${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
+	return url ? `${ended} Open this link and approve it in the browser to pair it again:\n${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
 }
 /** Connects this computer, or says how it is connected: a sentence or two for the person. */
 async function connectFromCodex(parts, { link, thread, isForModel = false, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }) {
@@ -18496,14 +18496,13 @@ async function connectFromCodex(parts, { link, thread, isForModel = false, signa
 		};
 		const ended = offices.filter(hasEnded).map(({ label, server }) => pairAgainSentence(label, thread.shown.pairings.get(server)?.url, isForModel));
 		const others = offices.filter((o) => !hasEnded(o));
-		if (!others.some((o) => o.connected)) return ended.join(" ") || statusSentence(others, words);
+		if (!others.some((o) => o.connected)) return ended.join("\n") || statusSentence(others, words);
 		const problems = await putHooksIn();
-		return [
+		return [[
 			statusSentence(others, words),
-			...ended,
 			await leftToDo(),
 			...problems
-		].filter(Boolean).join(" ");
+		].filter(Boolean).join(" "), ...ended].join("\n");
 	}
 	const profile = isProfile ? parseProfileLink(link) : null;
 	if (typeof profile === "string") return notAProfileLink(profile);

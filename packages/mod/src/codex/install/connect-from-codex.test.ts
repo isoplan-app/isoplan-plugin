@@ -149,7 +149,7 @@ test("with an office that ended the pairing, with no link it says so and how to 
   shown.offices.set(server, { type: "status", server, label: "Team", state: "pairing", ended: true });
   expect(await status()).toBe("This computer's pairing with Team has ended. Isoplan shows a link to pair it again, under the prompt or with your next one.");
   shown.pairings.set(server, { type: "pair", server, label: "Team", url: "https://office.team.com/pair/k1", expires: "2027-01-01T00:00:00.000Z" });
-  expect(await status()).toBe("This computer's pairing with Team has ended. Open this link and approve it in the browser to pair it again: https://office.team.com/pair/k1");
+  expect(await status()).toBe("This computer's pairing with Team has ended. Open this link and approve it in the browser to pair it again:\nhttps://office.team.com/pair/k1");
   const { text } = await connectOffice(c.parts).run({}, { thread: "t1", signal: new AbortController().signal } as never);
   expect(text).toBe("This computer's pairing with Team has ended. Isoplan shows your person a link to pair it again, under the prompt or with their next one.");
   // Another office goes on.
@@ -157,7 +157,7 @@ test("with an office that ended the pairing, with no link it says so and how to 
   c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server }, { label: "Other", server: other }] }));
   c.write(path.join(c.isoplan, "pairing.json"), JSON.stringify({ accounts: {}, offices: { [other]: { any: { server: other, credential: "cred" } } } }));
   shown.hooks = "approved";
-  expect(await status()).toMatch(/^This computer is connected to Isoplan at Other \(other\.team\.com\)\. This computer's pairing with Team has ended\. Open this link[^]*k1$/);
+  expect(await status()).toMatch(/^This computer is connected to Isoplan at Other \(other\.team\.com\)\.\nThis computer's pairing with Team has ended\. Open this link[^]*k1$/);
 });
 
 test("with no office connected, with no link it says both ways to one", async () => {

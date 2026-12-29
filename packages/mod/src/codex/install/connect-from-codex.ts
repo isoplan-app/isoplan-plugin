@@ -64,7 +64,8 @@ export interface ConnectFromCodex {
 function pairAgainSentence(label: string, url: string | undefined, isForModel: boolean): string {
   const ended = `This computer's pairing with ${label} has ended.`;
   if (isForModel) return `${ended} Isoplan shows your person a link to pair it again, under the prompt or with their next one.`;
-  return url ? `${ended} Open this link and approve it in the browser to pair it again: ${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
+  // On a line of its own, as Codex breaks an address in two where a line ends.
+  return url ? `${ended} Open this link and approve it in the browser to pair it again:\n${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
 }
 
 /** Connects this computer, or says how it is connected: a sentence or two for the person. */
@@ -99,9 +100,9 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, isForM
     const others = offices.filter((o) => !hasEnded(o));
     const isConnected = others.some((o) => o.connected);
     // Not connected "yet" is said only where it never was.
-    if (!isConnected) return ended.join(" ") || statusSentence(others, words);
+    if (!isConnected) return ended.join("\n") || statusSentence(others, words);
     const problems = await putHooksIn();
-    return [statusSentence(others, words), ...ended, await leftToDo(), ...problems].filter(Boolean).join(" ");
+    return [[statusSentence(others, words), await leftToDo(), ...problems].filter(Boolean).join(" "), ...ended].join("\n");
   }
   const profile = isProfile ? parseProfileLink(link) : null;
   if (typeof profile === "string") return notAProfileLink(profile);
