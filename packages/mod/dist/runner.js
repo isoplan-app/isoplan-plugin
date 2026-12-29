@@ -27950,6 +27950,39 @@ const writeLine = (socket, value) => {
 	if (!socket.destroyed && socket.writable) socket.write(JSON.stringify(value) + "\n");
 };
 //#endregion
+//#region src/update/one-check.ts
+const readRecord = (file) => fs$1.readFile(file, "utf8").then((text) => JSON.parse(text), () => ({}));
+const isWithin = (gapMs, record, now) => typeof record.checkedAt === "number" && now - record.checkedAt < gapMs;
+/** Makes `check`, unless another is running or one started within the gap. It gets the record, with what writes it again. */
+async function oneCheck({ lock, record: file, gapMs, staleMs, now = Date.now, isAlive = alive }, check) {
+	if (!await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: staleMs })) return {
+		ran: false,
+		said: []
+	};
+	try {
+		const record = await readRecord(file);
+		if (isWithin(gapMs, record, now())) return {
+			ran: false,
+			said: []
+		};
+		const write = () => fs$1.writeFile(file, JSON.stringify(record) + "\n");
+		record.checkedAt = now();
+		await write();
+		return {
+			ran: true,
+			said: await check(record, write)
+		};
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+//#endregion
+//#region src/update/said.ts
+/** Why it failed; null when it didn't. */
+const failureOf = (r) => r.error ?? (r.code === null ? "didn't finish" : r.code !== 0 ? `failed with exit code ${r.code}` : null);
+/** The lines it printed that say something, without the terminal's colour codes. */
+const linesOf$1 = (output) => output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+//#endregion
 //#region src/update/update.ts
 const updateRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "update.json");
 const updateLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "update.lock");
@@ -28110,23 +28143,16 @@ function updateRuns(list, id, cwd) {
 	return [...runs.values()];
 }
 /** One check (see above), unless another is running or one started within `gapMs`. */
-async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, env = commandEnv(process.env), gapMs, run = (argv, at, e) => runHidden(argv, at, { env: e }), now = Date.now, isAlive = alive }) {
-	const lock = updateLockPath(claudeDir);
-	if (!await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: 3e6 })) return {
-		ran: false,
-		said: []
-	};
-	try {
-		const recordFile = updateRecordPath(claudeDir);
-		const record = await fs$1.readFile(recordFile, "utf8").then((text) => JSON.parse(text), () => ({}));
-		if (typeof record.checkedAt === "number" && now() - record.checkedAt < gapMs) return {
-			ran: false,
-			said: []
-		};
+async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, env = commandEnv(process.env), gapMs, run = (argv, at, e) => runHidden(argv, at, { env: e }), now = Date.now, isAlive }) {
+	return oneCheck({
+		lock: updateLockPath(claudeDir),
+		record: updateRecordPath(claudeDir),
+		gapMs,
+		staleMs: 10 * COMMAND_TIMEOUT_MS,
+		now,
+		isAlive
+	}, async (record, write) => {
 		const marketplace = id.slice(id.lastIndexOf("@") + 1);
-		const write = () => fs$1.writeFile(recordFile, JSON.stringify(record) + "\n");
-		record.checkedAt = now();
-		await write();
 		const said = [];
 		const turnedOn = await turnOnAutoUpdate(settings, marketplace).catch((err) => `couldn't turn on Claude Code's auto-update for ${marketplace}: ${err.message}`);
 		if (turnedOn) said.push(turnedOn);
@@ -28141,8 +28167,8 @@ async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, e
 		}
 		const say = async (args, at) => {
 			const r = await run([...claude, ...args], at, env);
-			const failed = r.error ?? (r.code === null ? "didn't finish" : r.code !== 0 ? `failed with exit code ${r.code}` : null);
-			said.push(`claude ${args.join(" ")}: ${[failed, lastLine(r.output)].filter(Boolean).join(": ")}`);
+			const failed = failureOf(r);
+			said.push(`claude ${args.join(" ")}: ${[failed, linesOf$1(r.output).at(-1)].filter(Boolean).join(": ")}`);
 			return !failed;
 		};
 		if (!await say([
@@ -28150,21 +28176,12 @@ async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, e
 			"marketplace",
 			"update",
 			marketplace
-		], cwd)) return {
-			ran: true,
-			said
-		};
+		], cwd)) return said;
 		for (const step of updateRuns(await installs(plugins), id, cwd)) if (await fs$1.stat(step.cwd).then((s) => s.isDirectory(), () => false)) await say(step.args, step.cwd);
 		else said.push(`claude ${step.args.join(" ")}: skipped, its project folder ${step.cwd} isn't there`);
-		return {
-			ran: true,
-			said
-		};
-	} finally {
-		await releaseLock(lock, process.pid).catch(() => {});
-	}
+		return said;
+	});
 }
-const lastLine = (output) => output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
 const isObject$5 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
 //#region src/multiplayer/without-words.ts
