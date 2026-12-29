@@ -16,6 +16,8 @@ export const TYPE_EMAIL: Pick<LineToType, "title" | "howTo"> = { title: "Their e
 export const TYPE_REPO: Pick<LineToType, "title" | "howTo"> = { title: "Git remote URL, or host/owner/repo", howTo: "Type its git URL or host/owner/repo in the prompt, then Enter. You confirm before it's added." };
 export const emailTypedText = (email: string) => `Email: ${email}`;
 export const repoTypedText = (repo: string) => `Repo: ${repo}`;
+/** Side by side in a person's screen, where the two are easily taken for one another. */
+export const PERSON_LABELS = { revoke: "Revoke · can't sign in until they use a new invite link", "remove-person": "Remove · taken off the office's list of people" };
 
 /** The handover menu's title, before its `X/Y`. */
 export const handoverTitle = ({ from, title, repo }: Pick<WaitingHandover, "from" | "title" | "repo">) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;

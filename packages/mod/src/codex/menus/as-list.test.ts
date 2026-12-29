@@ -119,6 +119,8 @@ test("0 is the way out of every screen, a number of no choice says so, and anyth
   await said(session, "$isoplan:people");
   await pick(session, "Sam");
   await pick(session, "Revoke");
+  // The question's no is its way back, and the only one.
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Yes, revoke", "No, keep them"]);
   for (const above of ["Sam · sam@team.com", "People", "Acme", "Settings"]) {
     await said(session, "0");
     expect(title()).toBe(above);
@@ -158,6 +160,13 @@ test("a list too long for the footer has a number that shows its next page, and 
   expect(await said(whole, "14")).toContain("type a number from 0 to 13.");
 });
 
+test("what Revoke and Remove do to a person is said where they are picked", async () => {
+  const session = await testSession();
+  await said(session, "$isoplan:people");
+  await pick(session, "Sam");
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Revoke · can't sign in until they use a new invite link", "Remove · taken off the office's list of people", "Back"]);
+});
+
 test("an email and a repo are typed as one line, each confirmed with a code before it is sent", async () => {
   const session = await testSession();
   await said(session, "$isoplan:people");
@@ -183,6 +192,7 @@ test("an email and a repo are typed as one line, each confirmed with a code befo
   await pick(session, "Acme");
   expect(await pick(session, "Type a repo")).toContain("Type its git URL or host/owner/repo in the prompt, then Enter. You confirm before it's added.");
   await said(session, "github.com/team/api");
+  expect(session.thread.shown.list!.screen.items.map(({ label }) => label)).toEqual(["Add", "Cancel"]);
   await pick(session, "Add");
   await said(session, code(session));
   expect(session.changes).toEqual([

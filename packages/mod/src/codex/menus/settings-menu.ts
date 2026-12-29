@@ -2,8 +2,8 @@
 // what it needs done outside itself done here, in this process, as Codex has no scripts of its own to run
 // for it. Nothing it reads leaves this computer, and a change goes to Isoplan's app (change-setting.ts).
 //
-// Codex has neither a field in a menu nor a key for back, so what a line is for and what leads out
-// of a screen are said here in words of its own (text.ts).
+// Codex has neither a field in a menu nor a key for back, so what a line is for, what leads out of a
+// screen, and what tells two choices apart are said here in words of its own (text.ts).
 
 import os from "node:os";
 import { CODEX_WORDS } from "../../agent-words.js";
@@ -19,7 +19,7 @@ import type { Thread } from "../thread/thread.js";
 import { changeSetting } from "./change-setting.js";
 import type { LineToType, OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
-import { emailTypedText, repoTypedText, SETTINGS_LEFT_TEXT, TYPE_EMAIL, TYPE_REPO } from "./text.js";
+import { emailTypedText, PERSON_LABELS, repoTypedText, SETTINGS_LEFT_TEXT, TYPE_EMAIL, TYPE_REPO } from "./text.js";
 import { within } from "./within.js";
 
 export interface CodexSettingsMenu {
@@ -40,6 +40,15 @@ export interface SettingsMenuOptions {
 }
 
 const isWayOut = ({ does }: SettingsMenuItem) => does.do === "back" || does.do === "close";
+
+/** The choices as Codex has them: a no that goes back is the way back, and what happens to a person is said where it is picked. */
+function choicesOf({ items }: SettingsScreen): SettingsMenuItem[] {
+  const once = items.filter(isWayOut).length > 1 ? items.slice(0, -1) : items;
+  return once.map((item) => {
+    const change = item.does.do === "go" && item.does.to.view === "confirm" ? item.does.to.change.op : null;
+    return change === "revoke" || change === "remove-person" ? { ...item, label: PERSON_LABELS[change] } : item;
+  });
+}
 
 /** What the screen's field is for. */
 function lineOf(screen: SettingsScreen | null): LineToType {
@@ -74,7 +83,10 @@ export function settingsMenu(parts: CodexParts, { thread, folder, redraw, rerun 
     settings,
     menu: {
       leftText: SETTINGS_LEFT_TEXT,
-      screen: settings.screen,
+      screen() {
+        const screen = settings.screen();
+        return screen && { ...screen, items: choicesOf(screen) };
+      },
       line: () => (settings.hasField() ? lineOf(settings.screen()) : null),
       fill: (text) => (settings.fill(text), settings.screen()?.items[0]),
       isWayOut: (item) => isWayOut(item as SettingsMenuItem),

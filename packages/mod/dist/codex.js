@@ -18876,6 +18876,11 @@ const TYPE_REPO = {
 };
 const emailTypedText = (email) => `Email: ${email}`;
 const repoTypedText = (repo) => `Repo: ${repo}`;
+/** Side by side in a person's screen, where the two are easily taken for one another. */
+const PERSON_LABELS = {
+	revoke: "Revoke · can't sign in until they use a new invite link",
+	"remove-person": "Remove · taken off the office's list of people"
+};
 /** The handover menu's title, before its `X/Y`. */
 const handoverTitle = ({ from, title, repo }) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
 /** Under a numbered list. */
@@ -22008,6 +22013,16 @@ async function within(ms, work) {
 //#endregion
 //#region src/codex/menus/settings-menu.ts
 const isWayOut = ({ does }) => does.do === "back" || does.do === "close";
+/** The choices as Codex has them: a no that goes back is the way back, and what happens to a person is said where it is picked. */
+function choicesOf({ items }) {
+	return (items.filter(isWayOut).length > 1 ? items.slice(0, -1) : items).map((item) => {
+		const change = item.does.do === "go" && item.does.to.view === "confirm" ? item.does.to.change.op : null;
+		return change === "revoke" || change === "remove-person" ? {
+			...item,
+			label: PERSON_LABELS[change]
+		} : item;
+	});
+}
 /** What the screen's field is for. */
 function lineOf(screen) {
 	const typed = screen?.field?.typed || null;
@@ -22050,7 +22065,13 @@ function settingsMenu(parts, { thread, folder, redraw, rerun }) {
 		settings,
 		menu: {
 			leftText: SETTINGS_LEFT_TEXT,
-			screen: settings.screen,
+			screen() {
+				const screen = settings.screen();
+				return screen && {
+					...screen,
+					items: choicesOf(screen)
+				};
+			},
 			line: () => settings.hasField() ? lineOf(settings.screen()) : null,
 			fill: (text) => (settings.fill(text), settings.screen()?.items[0]),
 			isWayOut: (item) => isWayOut(item),
