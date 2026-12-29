@@ -809,6 +809,16 @@ const ISOPLAN_BLUE = {
 /** The blue for a theme's name (Claude Code's `light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
 const isoplanBlue = (theme) => typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark;
 //#endregion
+//#region src/band/profile-offer-text.ts
+/** What it says, with how many sessions this computer has counted. */
+const profileOfferText = (sessions) => `${sessions.toLocaleString("en-US")} ${sessions === 1 ? "session" : "sessions"} with your coding agents so far. See them add up on a profile.`;
+/** Its first choice: the person's profile page, in the browser. The floor's menu says the same. */
+const PROFILE_LABEL = "Your profile";
+/** On the terminal, under its two choices once they are open. */
+const profileKeys = "↑/↓ choose · Enter select · Esc close";
+/** In the transcript, when the browser didn't open. */
+const profileNotOpenedText = (why, url) => `Isoplan: your profile page couldn't be opened in your browser (${why}). It is at ${url}`;
+//#endregion
 //#region src/band/remind-later.ts
 /** config.json's choices, at most MAX_CHOICES of them: each of `minutes` from the press, then tomorrow at `tomorrowHour`, local time. */
 function remindLaterChoices(minutes, tomorrowHour) {
@@ -2512,7 +2522,7 @@ function offerTitle(look, view) {
 //#region src/settings/menu/menu.ts
 /** The most characters the field takes. */
 const FIELD_MAX = 254;
-const message$1 = (err) => String(err && err.message || err);
+const message$2 = (err) => String(err && err.message || err);
 /** The menu over `state`, which outlives it: a caller whose ports are good for one event makes it anew for each. */
 function createSettingsMenu(ports, words, state = newSettingsMenuState()) {
 	const screen = () => settingsScreen(state, words);
@@ -2558,7 +2568,7 @@ function createSettingsMenu(ports, words, state = newSettingsMenuState()) {
 		state.busy = true;
 		say({ text: SAVING_TEXT });
 		const done = await ports.change(server, what).catch((err) => ({
-			text: changeFailedText(message$1(err)),
+			text: changeFailedText(message$2(err)),
 			failed: true
 		}));
 		state.busy = false;
@@ -2584,7 +2594,7 @@ function createSettingsMenu(ports, words, state = newSettingsMenuState()) {
 		if (!state.typed.trim()) return say({ text: NO_REPO_TEXT });
 		state.busy = true;
 		say({ text: CHECKING_TEXT });
-		const read = await ports.typedRepo(state.typed).catch((err) => ({ error: repoFailedText(message$1(err)) }));
+		const read = await ports.typedRepo(state.typed).catch((err) => ({ error: repoFailedText(message$2(err)) }));
 		state.busy = false;
 		if (!read.project) return say({ text: read.error ?? "The repo couldn't be read: try again." });
 		state.said = null;
@@ -2603,7 +2613,7 @@ function createSettingsMenu(ports, words, state = newSettingsMenuState()) {
 		});
 	}
 	async function openPage(url) {
-		const why = await ports.openPage(url).catch(message$1);
+		const why = await ports.openPage(url).catch(message$2);
 		say(why === null ? { text: OPENED_TEXT } : {
 			text: notOpenedText(why),
 			link: url
@@ -6760,6 +6770,152 @@ function multiplayerForgotten($) {
 	bandForgotten();
 }
 //#endregion
+//#region src/hooks/profile-offer.ts
+const SHOWN_MS = 1e3;
+let offer = null;
+let isDrawn = false;
+let isShown = false;
+let settling = null;
+let cursor = null;
+let zeroAt$1 = null;
+let zeroArmed$1 = null;
+const redrawProfileOffer = ($) => {
+	try {
+		$.ui.invalidate("ui.render");
+	} catch {}
+};
+const message$1 = (err) => String(err?.message ?? err);
+function profileOfferCame($, line) {
+	offer = line;
+	redrawProfileOffer($);
+}
+/** It ended elsewhere (another session, the floor, a profile connected), or the session's id changed. */
+function profileOfferGone($) {
+	if (!offer) return;
+	forgetProfileOffer();
+	redrawProfileOffer($);
+}
+function forgetProfileOffer() {
+	offer = null;
+	isDrawn = isShown = false;
+	settling?.cancel();
+	zeroArmed$1?.cancel();
+	settling = zeroArmed$1 = null;
+	cursor = zeroAt$1 = null;
+}
+/** A turn started or ended: the band is drawn again, without it or with it. */
+function profileOfferTurn($) {
+	if (offer) redrawProfileOffer($);
+}
+/** What the band draws of it, `canShow` while nothing else needs the band; null for nothing. */
+function profileOfferDrawn($, canShow) {
+	isDrawn = canShow && offer !== null;
+	if (!isDrawn) {
+		settling?.cancel();
+		settling = null;
+		cursor = null;
+		return null;
+	}
+	if (!isShown && !settling) settling = $.clock.after(SHOWN_MS, () => {
+		settling = null;
+		if (!isDrawn || isShown) return;
+		isShown = true;
+		tellOfProfileOffer($, "shown");
+	});
+	return {
+		text: profileOfferText(offer.sessions),
+		hint: zeroArmed$1 ? ARMED_HINT : OPTIONS_HINT,
+		keys: profileKeys,
+		items: [{
+			label: PROFILE_LABEL,
+			pick: () => pickProfileOffer($, true)
+		}, {
+			label: NOT_NOW_LABEL,
+			pick: () => pickProfileOffer($, false)
+		}],
+		cursor
+	};
+}
+/** An edit of the prompt box while it is drawn: the box as the hook leaves it, or null to let the edit go on. */
+async function profileOfferEdit($, e) {
+	if (!isDrawn) return null;
+	if (cursor !== null) {
+		if (e.inputText) cursor = null, redrawProfileOffer($);
+		return null;
+	}
+	if (e.text === "" && e.inputText === "00") return openProfileOfferMenu($);
+	const now = await $.clock.now();
+	if (e.text === "" && e.inputText === "0") {
+		zeroAt$1 = now;
+		zeroArmed$1?.cancel();
+		zeroArmed$1 = $.clock.after(DOUBLE_TAP_MS, () => {
+			zeroArmed$1 = null;
+			zeroAt$1 = null;
+			redrawProfileOffer($);
+		});
+		redrawProfileOffer($);
+	} else if (e.text === "0" && e.inputText === "0" && e.start === 1 && e.end === 1 && zeroAt$1 !== null && now - zeroAt$1 <= 2e3) return openProfileOfferMenu($);
+	return null;
+}
+function openProfileOfferMenu($) {
+	zeroArmed$1?.cancel();
+	zeroArmed$1 = null;
+	zeroAt$1 = null;
+	cursor = 0;
+	redrawProfileOffer($);
+	return {
+		text: "",
+		cursor: 0
+	};
+}
+/** A key at the prompt: whether its open menu took it. */
+function profileOfferKey($, key) {
+	if (!isDrawn || cursor === null) return false;
+	if (key === "up" || key === "down") cursor = 1 - cursor;
+	else if (key === "return") pickProfileOffer($, cursor === 0);
+	else if (key === "escape") cursor = null;
+	else return false;
+	redrawProfileOffer($);
+	return true;
+}
+function pickProfileOffer($, wantsIt) {
+	if (!offer) return;
+	const { url } = offer;
+	forgetProfileOffer();
+	redrawProfileOffer($);
+	tellOfProfileOffer($, "ended");
+	if (wantsIt) openProfilePage($, url);
+}
+const profileOfferScript = ($, name) => $.plugin.root.replace(/\\/g, "/") + `/dist/${name}.js`;
+async function tellOfProfileOffer($, what) {
+	try {
+		const r = await $.process.run([
+			"node",
+			profileOfferScript($, "profile-offer"),
+			what,
+			"--session",
+			await $.session.id()
+		], { timeoutMs: 3e4 });
+		if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `exit code ${r.exitCode}`);
+	} catch (err) {
+		$.ui.log(`isoplan: couldn't record that the profile's offer was ${what}: ${message$1(err)}`, { to: "debug" });
+	}
+}
+async function openProfilePage($, url) {
+	let why;
+	try {
+		const r = await $.process.run([
+			"node",
+			profileOfferScript($, "open-url"),
+			url
+		], { timeoutMs: 3e4 });
+		why = r.exitCode === 0 ? null : r.stdout.trim() || `exit code ${r.exitCode}`;
+	} catch (err) {
+		why = message$1(err);
+	}
+	if (why !== null) $.ui.log(profileNotOpenedText(why, url));
+}
+//#endregion
 //#region src/hooks/terminal-links.ts
 const PROGRAMS = /* @__PURE__ */ new Set([
 	"iTerm.app",
@@ -6914,6 +7070,7 @@ function register(on) {
 			if (e.agentId === void 0) {
 				mainTurn = "running";
 				turnStarted(e.text);
+				profileOfferTurn($);
 				hadTurn($);
 			}
 			return next(e);
@@ -6923,6 +7080,7 @@ function register(on) {
 			if (e.agentId === void 0) {
 				mainTurn = "ended";
 				multiplayerTurnEnded($, e, agentNotes($));
+				profileOfferTurn($);
 				wake($);
 			}
 			return result;
@@ -6936,6 +7094,8 @@ function register(on) {
 		on("prompt.edit", async ($, e, next) => {
 			const kept = settingsEdit($, e);
 			if (kept) return kept;
+			const offered = await profileOfferEdit($, e);
+			if (offered) return offered;
 			if (handoverMenu.shown() && e.inputText) {
 				closeMenu($);
 				return next(e);
@@ -6957,7 +7117,7 @@ function register(on) {
 			};
 			return next(e);
 		});
-		on("ui.key", ($, e, next) => e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : multiplayerMenuOpen() ? multiplayerKey($, e.key, bandHost($)) : menuKey($, e.key)) ? {} : next(e));
+		on("ui.key", ($, e, next) => e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : multiplayerMenuOpen() ? multiplayerKey($, e.key, bandHost($)) : handoverMenu.shown() ? menuKey($, e.key) : profileOfferKey($, e.key)) ? {} : next(e));
 	} catch {}
 	try {
 		on("command.run", { command: "isoplan:settings" }, ($) => {
@@ -7369,6 +7529,7 @@ async function run($) {
 			zeroAt = null;
 			handoverMenu.forget();
 			settingsForgotten();
+			profileOfferGone($);
 			introducing = false;
 			for (const wait of remindedLater.values()) wait.cancel();
 			remindedLater.clear();
@@ -7517,6 +7678,12 @@ function handle($, text) {
 			break;
 		case "title-ask":
 			writeTitle($, line);
+			break;
+		case "profile-offer":
+			profileOfferCame($, line);
+			break;
+		case "profile-offer-ended":
+			profileOfferGone($);
 			break;
 		case "settings-key":
 			settingsKeyCame(line.key);
@@ -7771,7 +7938,8 @@ function band($, e, next) {
 	if (settingsOpen()) multiplayerMenuGone();
 	const settings = settingsDrawn($) ?? multiplayerDrawn($, bandHost($));
 	const multiplayer = multiplayerRows($, bandHost($));
-	if (e.props.hasSurvey || !rows.length && !settings && !multiplayer.length) return next(e);
+	const offer = profileOfferDrawn($, !e.props.hasSurvey && !rows.length && !settings && !multiplayer.length && mainTurn !== "running" && !e.props.isWorking);
+	if (e.props.hasSurvey || !rows.length && !settings && !multiplayer.length && !offer) return next(e);
 	const { Box, Text, Button, Link } = $.ui.resolve(e);
 	const clicks = e.surface !== "terminal" || e.viewport?.isFullscreen === true;
 	const between = () => Text({ children: [" · "] });
@@ -7852,6 +8020,28 @@ function band($, e, next) {
 			...choiceRows(settings.items, settings.cursor),
 			...keys
 		]);
+	}
+	if (offer) {
+		const terminal = e.surface === "terminal";
+		const said = oneLine("profile-offer", offer.text, void 0);
+		if (offer.cursor !== null) return fit([
+			said,
+			...choiceRows(offer.items, offer.cursor),
+			...terminal ? [Text({
+				dimColor: true,
+				children: [offer.keys]
+			})] : []
+		]);
+		const hint = terminal ? [Text({
+			dimColor: true,
+			children: [offer.hint]
+		})] : [];
+		const buttons = clicks ? offer.items.map((item, i) => Button({
+			key: `profile-offer-${i}`,
+			label: item.label,
+			onPress: () => item.pick()
+		})) : [];
+		return fit([said, line("profile-offer-choices", [...hint, ...buttons].flatMap((node, i) => i ? [between(), node] : [node]))]);
 	}
 	const open = handoverMenu.shown();
 	if (open) {

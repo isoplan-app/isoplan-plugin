@@ -114,7 +114,7 @@ test("uninstall: takes out the hooks and everything the plugin wrote, and keeps 
   const s = setup({ model: "opus", hooks: { Stop: [other] } });
   await s.install();
   const dir = path.join(s.claudeDir, "isoplan");
-  for (const file of ["live/s1.json", "logs/runner.log", "titles/s1.json", "released/s1.json", "pairing.json", "pairing.lock", "pairing.write.lock", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "waits/s1/q1.json", "answers/s1/q1.json", "windows/s1.json", "handoffs/h1/taken.json", "handoffs/out/h2/brief.md", "handoffs/sessions/s1.json", "offices/0123456789ab/approved.json", "offices/0123456789ab/pairing.lock", "offices/0123456789ab/released/s1.json", "approved.json", "runner/ledger.json", "runner/environment.json", "pipe/runner-0123456789abcdef.sock", "starts/s1/task.md", "messages/s1/m1.json", "heard/s1/h1.json", "remote-names.json", "config.json", "runner.json", "secret-patterns.json"]) {
+  for (const file of ["live/s1.json", "logs/runner.log", "titles/s1.json", "released/s1.json", "pairing.json", "pairing.lock", "pairing.write.lock", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "waits/s1/q1.json", "answers/s1/q1.json", "windows/s1.json", "handoffs/h1/taken.json", "handoffs/out/h2/brief.md", "handoffs/sessions/s1.json", "offices/0123456789ab/approved.json", "offices/0123456789ab/pairing.lock", "offices/0123456789ab/released/s1.json", "approved.json", "runner/ledger.json", "runner/environment.json", "pipe/runner-0123456789abcdef.sock", "starts/s1/task.md", "messages/s1/m1.json", "heard/s1/h1.json", "remote-names.json", "config.json", "runner.json", "secret-patterns.json", "profile/account.json", "profile/computer.json", "profile/totals.json", "profile/history.json"]) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), "{}");
   }
@@ -124,7 +124,9 @@ test("uninstall: takes out the hooks and everything the plugin wrote, and keeps 
   expect(isDone).toBe(true);
   expect(changes).toContain(`removed the wake hook from ${s.paths.settings} on UserPromptSubmit`);
   expect(s.read()).toEqual({ model: "opus", hooks: { Stop: [other] } });
-  expect(fs.readdirSync(dir).sort()).toEqual(["config.json", "runner.json", "secret-patterns.json"]);
+  expect(fs.readdirSync(dir).sort()).toEqual(["config.json", "profile", "runner.json", "secret-patterns.json"]);
+  // The key goes; the counts and the computer's id stay, so a plugin installed again counts no day twice.
+  expect(fs.readdirSync(path.join(dir, "profile")).sort()).toEqual(["computer.json", "history.json", "totals.json"]);
   expect((await uninstall(s.paths)).changes).toEqual([]);
 
   // With nothing of the person's in it, the folder goes too; a claude binary set by hand stays.

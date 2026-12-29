@@ -24,13 +24,17 @@ import { nodeIo } from "../data-layer/io.js";
 import { sessionLog } from "../data-layer/report-session.js";
 import { appComputer, spawnHidden, startMachine, systemPlaces } from "../install/machine-start.js";
 import { managedDir, newestDataLayer, pluginDirsOf, pluginsDir, type Place } from "../install/state.js";
+import { profileDir } from "../profile/folder.js";
+import { accountsOrigin } from "../profile/origin.js";
 import { startRunner } from "../runner/start.js";
+import { checkForUpdatesWithoutOffice } from "../update/check-without-office.js";
 import { alive } from "../wake/lock.js";
 import { readWakeRecord } from "../wake/wake.js";
 import { relay } from "./client.js";
 import { askNotices } from "./notices.js";
 import { waitForOffice } from "./office-wait.js";
 import { readPipeInfo, sessionEnv } from "./pipe.js";
+import { watchProfileOffer } from "./profile-offer.js";
 
 // How often it checks that its parent is still there.
 const PARENT_CHECK_MS = 5000;
@@ -77,7 +81,13 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
   const retryMs = async () => (await config()).runnerRetrySeconds * 1000;
+  // The offer to make a profile, with an office or with none, and the update check a session with no office wouldn't get.
+  // While Claude Code is opted out, what is counted here is another agent's, whose Isoplan goes on.
+  const offerSettings = async () => ({ ...(await config()), ...((await isOptedOut()) && { countUsage: false }) });
+  watchProfileOffer({ folder: profileDir(claudeDir), session, settings: offerSettings, url: async () => `${await accountsOrigin(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))}/profile`, out });
+  const stopChecking = outdated || officesOf(await config()).length > 0 ? () => {} : checkForUpdatesWithoutOffice({ place, self, cwd, hours: async () => (await config()).updateCheckHours, log: (text) => out({ type: "log", text }) });
   if (!(await waitForOffice({ hasOffice: async () => officesOf(await config()).length > 0, out, goOn, retryMs }))) return 0;
+  stopChecking();
   // The empty notices said while waiting aren't the runner's: its answer still goes on.
   noticed = false;
   void config()

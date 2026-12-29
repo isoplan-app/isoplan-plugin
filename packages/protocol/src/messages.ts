@@ -2446,6 +2446,23 @@ export const HandoverRejectionSeenMessageSchema = z.object({
   id: HandoffId,
 });
 
+/**
+ * This computer's person can be offered an Isoplan profile (isoplan-app#531, ADR 0013), a page on
+ * their own Isoplan account, for their floor alone to offer. Only to a server whose `session-sharing`
+ * says `profileOffers`: sent once it has, after each hello, while the offer stands, and as it opens; it holds until `profile-offer-ended`, or until this runner's link has
+ * closed. It says nothing of how much they use their agents: no number, no day, no repo (ADR 0004).
+ */
+export const ProfileOfferedMessageSchema = z.object({
+  type: z.literal("profile-offered"),
+  v: Version,
+});
+
+/** The offer on this link has ended, for good on this computer; only where `profile-offered` was sent. Not how: that is the person's own business. */
+export const ProfileOfferEndedMessageSchema = z.object({
+  type: z.literal("profile-offer-ended"),
+  v: Version,
+});
+
 export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   HelloMessageSchema,
   RunnerHelloMessageSchema,
@@ -2464,6 +2481,8 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   SessionSharingChoiceMessageSchema,
   HandoverRejectMessageSchema,
   HandoverRejectionSeenMessageSchema,
+  ProfileOfferedMessageSchema,
+  ProfileOfferEndedMessageSchema,
   AskExpertMessageSchema,
   ExpertCreationSuggestionMessageSchema,
   RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -2842,6 +2861,10 @@ export const HandoversMessageSchema = z.object({
  * or takes included, goes only to a server that lists that source on the runner's connection that is
  * up now: a server put back to an earlier version lists none on the next one. Strings, not
  * SourceSchema, so a source newer than the runner doesn't cost it the message.
+ *
+ * `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+ * runner sends them only to a server that said so on its link, since one from before them writes what
+ * it drops, with the computer's name, to its log.
  */
 export const SessionSharingMessageSchema = z.object({
   type: z.literal("session-sharing"),
@@ -2851,6 +2874,7 @@ export const SessionSharingMessageSchema = z.object({
   requiredRepos: z.array(z.string().min(1).max(500)).max(5000).optional(),
   set: z.boolean().optional(),
   sources: z.array(z.string().min(1).max(50)).max(20).optional(),
+  profileOffers: z.literal(true).optional(),
 });
 
 
@@ -3917,6 +3941,16 @@ export const EmployeeBuilderAnswerMessageSchema = z
     fitsInOneMessage(message, context);
   });
 
+/**
+ * The person answered the profile's offer on their floor (isoplan-app#531), with either choice, so
+ * it ends on this computer too. Sent to each of their runners that sent `profile-offered` on its
+ * link; the runner answers `profile-offer-ended`.
+ */
+export const EndProfileOfferMessageSchema = z.object({
+  type: z.literal("end-profile-offer"),
+  v: Version,
+});
+
 export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   RepairMessageSchema,
   WelcomeMessageSchema,
@@ -3978,6 +4012,7 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   MultiplayerHeardMessageSchema,
   MultiplayerAnswerMessageSchema,
   MultiplayerInvitationsMessageSchema,
+  EndProfileOfferMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;
@@ -4071,6 +4106,9 @@ export type ExpertRecordMessage = z.infer<typeof ExpertRecordMessageSchema>;
 export type ExpertDefinitionResultMessage = z.infer<typeof ExpertDefinitionResultMessageSchema>;
 export type ExpertDeletedMessage = z.infer<typeof ExpertDeletedMessageSchema>;
 export type SetUpExpertInstanceMessage = z.infer<typeof SetUpExpertInstanceMessageSchema>;
+export type ProfileOfferedMessage = z.infer<typeof ProfileOfferedMessageSchema>;
+export type ProfileOfferEndedMessage = z.infer<typeof ProfileOfferEndedMessageSchema>;
+export type EndProfileOfferMessage = z.infer<typeof EndProfileOfferMessageSchema>;
 export type ExpertSetUpOfferEndedMessage = z.infer<typeof ExpertSetUpOfferEndedMessageSchema>;
 export type ExpertQuestionsAskedOnYourOtherComputersMessage = z.infer<typeof ExpertQuestionsAskedOnYourOtherComputersMessageSchema>;
 export type FileWhatWasLearnedRestsOn = z.infer<typeof FileWhatWasLearnedRestsOnSchema>;

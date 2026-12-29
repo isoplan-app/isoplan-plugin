@@ -13,7 +13,7 @@ import net from "node:net";
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
 	const asked = (await readJson$2(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$2.has(new URL(asked).hostname)) {
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$3.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
 	}
@@ -92,7 +92,7 @@ function atMostLongestWait(key, value) {
 	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
 	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
 }
-const LOOPBACK$2 = /* @__PURE__ */ new Set([
+const LOOPBACK$3 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -100,7 +100,7 @@ const LOOPBACK$2 = /* @__PURE__ */ new Set([
 function isWebSocketUrl(value) {
 	if (!URL.canParse(value)) return false;
 	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$2.has(url.hostname);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$3.has(url.hostname);
 }
 async function readJson$2(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
@@ -466,7 +466,7 @@ function slugify(input) {
 	return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 const captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {};
-function isObject$2(data) {
+function isObject$3(data) {
 	return typeof data === "object" && data !== null && !Array.isArray(data);
 }
 const allowsEval = /* @__PURE__*/ cached(() => {
@@ -480,12 +480,12 @@ const allowsEval = /* @__PURE__*/ cached(() => {
 	}
 });
 function isPlainObject(o) {
-	if (isObject$2(o) === false) return false;
+	if (isObject$3(o) === false) return false;
 	const ctor = o.constructor;
 	if (ctor === void 0) return true;
 	if (typeof ctor !== "function") return true;
 	const prot = ctor.prototype;
-	if (isObject$2(prot) === false) return false;
+	if (isObject$3(prot) === false) return false;
 	if (Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf") === false) return false;
 	return true;
 }
@@ -1214,12 +1214,12 @@ const _safeParse = (_Err) => (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) throw new $ZodAsyncError();
-	return result.issues.length ? failure$1(_Err, result.issues, ctx) : {
+	return result.issues.length ? failure$2(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
 };
-function failure$1(Err, issues, ctx) {
+function failure$2(Err, issues, ctx) {
 	let error;
 	return {
 		success: false,
@@ -1248,7 +1248,7 @@ const _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) result = await result;
-	return result.issues.length ? failure$1(_Err, result.issues, ctx) : {
+	return result.issues.length ? failure$2(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
@@ -2432,7 +2432,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		}
 		return propValues;
 	});
-	const isObject = isObject$2;
+	const isObject = isObject$3;
 	const catchall = def.catchall;
 	let value;
 	const memo = globalConfig.memoizer;
@@ -2570,7 +2570,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 		return doc.compile();
 	};
 	let fastpass;
-	const isObject = isObject$2;
+	const isObject = isObject$3;
 	const jit = !globalConfig.jitless;
 	const fastEnabled = jit && allowsEval.value;
 	const catchall = def.catchall;
@@ -2689,7 +2689,7 @@ const $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnio
 	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
-		if (!isObject$2(input)) {
+		if (!isObject$3(input)) {
 			payload.issues.push({
 				code: "invalid_type",
 				expected: "object",
@@ -9964,6 +9964,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object$1({
+		type: literal("profile-offered"),
+		v: Version
+	}),
+	object$1({
+		type: literal("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -10331,6 +10339,10 @@ const HandoversMessageSchema = object$1({
 * or takes included, goes only to a server that lists that source on the runner's connection that is
 * up now: a server put back to an earlier version lists none on the next one. Strings, not
 * SourceSchema, so a source newer than the runner doesn't cost it the message.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object$1({
 	type: literal("session-sharing"),
@@ -10339,7 +10351,8 @@ const SessionSharingMessageSchema = object$1({
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
 	set: boolean().optional(),
-	sources: array(string().min(1).max(50)).max(20).optional()
+	sources: array(string().min(1).max(50)).max(20).optional(),
+	profileOffers: literal(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11667,7 +11680,11 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object$1({
+		type: literal("end-profile-offer"),
+		v: Version
+	})
 ]);
 /** Validates a message a data layer received from an office server. */
 function parseOfficeServerMessage(value) {
@@ -11857,7 +11874,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs$1.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY$2].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$3].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs$1.readFile(aside, "utf8").catch(() => null);
@@ -11874,7 +11891,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY$2 = [
+const BUSY$3 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -11898,7 +11915,7 @@ async function removeStale(file, seen) {
 		const now = await readText(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs$1.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY$2.includes(err.code ?? "")) throw err;
+		if (!BUSY$3.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs$1.rm(take, { force: true });
 	}
@@ -12195,7 +12212,7 @@ async function readSettings(file) {
 /** Writes `text` unless the file holds it already; true when it wrote. */
 async function writeIfChanged(file, text) {
 	if (await fs$1.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
+	await writeWhole$1(file, text);
 	return true;
 }
 const targetOf = (file) => fs$1.realpath(file).catch(() => file);
@@ -12203,7 +12220,7 @@ const targetOf = (file) => fs$1.realpath(file).catch(() => file);
 * Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
 * so the link stays and the file it points at is replaced; the file's mode is kept.
 */
-async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+async function writeWhole$1(file, text, { mode: ofNew, before } = {}) {
 	const target = await targetOf(file);
 	const mode = (await fs$1.stat(target).catch(() => null))?.mode ?? ofNew;
 	await fs$1.mkdir(path.dirname(target), { recursive: true });
@@ -12336,9 +12353,9 @@ const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
 async function installs(plugins) {
 	const record = await readJson$1(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
-	if (record?.version !== 2 || !isObject$1(list) || !Object.values(list).every(Array.isArray)) return null;
+	if (record?.version !== 2 || !isObject$2(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
-		const e = isObject$1(entry) ? entry : {};
+		const e = isObject$2(entry) ? entry : {};
 		const text = (key) => typeof e[key] === "string" ? e[key] : null;
 		return {
 			id,
@@ -12353,7 +12370,7 @@ async function installs(plugins) {
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
 	const value = (await readJson$1(file))?.enabledPlugins;
-	return isObject$1(value) && typeof value[id] === "boolean" ? value[id] : null;
+	return isObject$2(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
 * What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
@@ -12410,11 +12427,11 @@ async function gitRoot(dir) {
 		if (path.dirname(at) === at) return null;
 	}
 }
-const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isObject$2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 async function readJson$1(file) {
 	try {
 		const value = JSON.parse((await fs$1.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-		return isObject$1(value) ? value : null;
+		return isObject$2(value) ? value : null;
 	} catch {
 		return null;
 	}
@@ -12614,7 +12631,7 @@ async function isOffInCodex(home, plugin) {
 //#endregion
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
-const isThere$1 = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+const isThere$2 = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
 /** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
 async function isOnOtherDrive(own, folder) {
 	const [a, b] = await Promise.all([own, folder].map((at) => fs$1.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
@@ -12623,7 +12640,7 @@ async function isOnOtherDrive(own, folder) {
 /** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
 async function isBehindDeadLink(folder) {
 	for (let at = path.resolve(folder);; at = path.dirname(at)) {
-		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere$1(at) === false;
+		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere$2(at) === false;
 		if (path.dirname(at) === at) return false;
 	}
 }
@@ -12653,8 +12670,8 @@ async function waitForUninstall(claudeDir, waitMs) {
 //#endregion
 //#region src/install/install-lock.ts
 const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
-const FRESH_MS$1 = 6e4;
-const BUSY$1 = [
+const FRESH_MS$2 = 6e4;
+const BUSY$2 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -12677,11 +12694,11 @@ async function holding(lock, change, waitMs) {
 	let busySince = null;
 	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
 		try {
-			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS$1 })) break;
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS$2 })) break;
 			busySince = null;
 		} catch (err) {
 			busySince ??= Date.now();
-			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+			if (!BUSY$2.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
 		}
 		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
 	}
@@ -12757,9 +12774,9 @@ async function writeEntry$1(claudeDir, agent, setUp) {
 }
 /** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
-	if (await isThere$1(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (await isThere$2(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	if (isUninstalled) return "uninstalled";
-	const hasHome = await isThere$1(home);
+	const hasHome = await isThere$2(home);
 	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
 	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
 	if (otherDrive) return "enabled";
@@ -13617,6 +13634,7 @@ const RUNNER_FILES = [
 	"runner.json",
 	"secret-patterns.json",
 	"personal-data-patterns.json",
+	"usage-model-names.json",
 	"prompts/instructions.md",
 	"prompts/instructions-codex.md",
 	"prompts/question.md",
@@ -13665,6 +13683,7 @@ const RUNNER_FILES = [
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",
 	"dist/connect.js",
+	"dist/count-usage.js",
 	"dist/runner.js"
 ];
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
@@ -14878,7 +14897,7 @@ function httpUrl(server, sub) {
 	url.search = "";
 	return url.toString();
 }
-const LOOPBACK$1 = /* @__PURE__ */ new Set([
+const LOOPBACK$2 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -14886,7 +14905,7 @@ const LOOPBACK$1 = /* @__PURE__ */ new Set([
 /** Whether `server` is plain ws:// to another machine, where a credential would cross the network unencrypted. */
 const isPlainRemote = (server) => {
 	const url = new URL(server);
-	return url.protocol === "ws:" && !LOOPBACK$1.has(url.hostname);
+	return url.protocol === "ws:" && !LOOPBACK$2.has(url.hostname);
 };
 async function readPairing(file) {
 	try {
@@ -14908,7 +14927,7 @@ async function writePairing(file, value) {
 		throw err;
 	}
 }
-const queues = /* @__PURE__ */ new Map();
+const queues$1 = /* @__PURE__ */ new Map();
 /** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
 async function locked(file, writeLock, pid, isAlive, change) {
 	const run = async () => {
@@ -14925,8 +14944,8 @@ async function locked(file, writeLock, pid, isAlive, change) {
 			await releaseLock(writeLock, pid).catch(() => {});
 		}
 	};
-	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
-	queues.set(file, next.catch(() => {}));
+	const next = (queues$1.get(file) ?? Promise.resolve()).then(run, run);
+	queues$1.set(file, next.catch(() => {}));
 	return next;
 }
 /**
@@ -15691,12 +15710,12 @@ var RpcFailure = class extends Error {
 		this.code = code;
 	}
 };
-const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 const isId = (id) => typeof id === "string" || typeof id === "number";
 /** What a line from Codex is; null for one that is none of these. */
 function incoming(message) {
-	if (!isObject(message)) return null;
-	const params = isObject(message.params) ? message.params : {};
+	if (!isObject$1(message)) return null;
+	const params = isObject$1(message.params) ? message.params : {};
 	if (typeof message.method === "string") return isId(message.id) ? {
 		kind: "request",
 		id: message.id,
@@ -15708,7 +15727,7 @@ function incoming(message) {
 		params
 	};
 	if (!isId(message.id)) return null;
-	const error = isObject(message.error) ? {
+	const error = isObject$1(message.error) ? {
 		code: Number(message.error.code),
 		message: String(message.error.message ?? "")
 	} : void 0;
@@ -15729,7 +15748,7 @@ const STATES$1 = /* @__PURE__ */ new Set([
 	"waiting",
 	"thinking"
 ]);
-const object = (value) => isObject(value) ? value : {};
+const object = (value) => isObject$1(value) ? value : {};
 const text$1 = (value) => typeof value === "string" && value ? value : null;
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 /** The snapshot in a read's `_meta`; null when there is none, or it names no thread. */
@@ -15756,7 +15775,7 @@ function readSnapshot(meta) {
 		} : null,
 		contextWindow: number(context.context_window_size),
 		contextUsedPercent: number(context.used_percentage),
-		isUsed: isObject(usage.total),
+		isUsed: isObject$1(usage.total),
 		approvals: text$1(object(thread.approval).policy),
 		reviewer: text$1(object(thread.approval).reviewer),
 		items: Array.isArray(items) ? items.filter((item) => typeof item === "string") : [],
@@ -16794,7 +16813,7 @@ const TYPES = /* @__PURE__ */ new Set([
 	"spacer"
 ]);
 const COLOR = /^(?:primary|surface|accent|red|green|yellow|blue|magenta|cyan|white|black|status-(?:model|path|branch|state|usage|limit|metadata|mode|thread|progress)|#[0-9a-f]{6})$/i;
-const isCount = (n) => n === void 0 || Number.isSafeInteger(n) && n >= 0;
+const isCount$1 = (n) => n === void 0 || Number.isSafeInteger(n) && n >= 0;
 /** Why Codex wouldn't take `tree`; null when it would. */
 function whyNotSendable(tree) {
 	if (tree === null) return null;
@@ -16812,7 +16831,7 @@ function whyNotSendable(tree) {
 		const props = "props" in element && element.props ? element.props : {};
 		for (const name of ["color", "background"]) if (props[name] !== void 0 && !COLOR.test(String(props[name]))) return `the colour ${String(props[name])}`;
 		if ((element.type === "row" || element.type === "col") && props.gap === void 0) return "a row or column without a gap";
-		if (!isCount(props.gap) || !isCount(props.rowGap)) return "a gap that isn't a whole number";
+		if (!isCount$1(props.gap) || !isCount$1(props.rowGap)) return "a gap that isn't a whole number";
 		if (props.maxLines !== void 0 && !(Number.isSafeInteger(props.maxLines) && props.maxLines > 0)) return "maxLines that isn't a whole number above 0";
 		if (element.type === "link" && !/^https?:\/\/[^\s\p{Cc}]+$/u.test(String(props.href))) return "a link that isn't a web address";
 		if (!Array.isArray(element.children)) return "no children";
@@ -16890,12 +16909,12 @@ function footerResource({ threads, draw, seen, log, now = Date.now }) {
 }
 //#endregion
 //#region src/codex/footer/git-folder.ts
-const FRESH_MS = 5e3;
+const FRESH_MS$1 = 5e3;
 function createFolderInGit(git, now = Date.now) {
 	const found = /* @__PURE__ */ new Map();
 	return (folder) => {
 		const last = found.get(folder);
-		if (!last || now() - last.at > FRESH_MS) {
+		if (!last || now() - last.at > FRESH_MS$1) {
 			const looking = {
 				at: now(),
 				is: last?.is ?? null
@@ -17101,9 +17120,9 @@ function ask$2([program, ...args], codexHome, folder, timeoutMs) {
 			const { id, result, error } = parsed(line);
 			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
 			if (id !== LIST) return;
-			const [entry] = isObject(result) && Array.isArray(result.data) ? result.data : [];
-			if (!isObject(entry) || !Array.isArray(entry.hooks)) return reject(/* @__PURE__ */ new Error("it answered something else"));
-			resolve(entry.hooks.filter(isObject));
+			const [entry] = isObject$1(result) && Array.isArray(result.data) ? result.data : [];
+			if (!isObject$1(entry) || !Array.isArray(entry.hooks)) return reject(/* @__PURE__ */ new Error("it answered something else"));
+			resolve(entry.hooks.filter(isObject$1));
 		});
 	});
 	const say = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
@@ -17130,7 +17149,7 @@ function ask$2([program, ...args], codexHome, folder, timeoutMs) {
 function parsed(line) {
 	try {
 		const message = JSON.parse(line);
-		return isObject(message) ? message : {};
+		return isObject$1(message) ? message : {};
 	} catch {
 		return {};
 	}
@@ -17362,7 +17381,7 @@ function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now
 }
 //#endregion
 //#region src/connect/link.ts
-const LOOPBACK = /* @__PURE__ */ new Set([
+const LOOPBACK$1 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"localhost",
 	"[::1]"
@@ -17395,7 +17414,7 @@ function parseLink(text) {
 	if (!URL.canParse(office)) return "the link's office isn't an address";
 	const at = new URL(office);
 	if (at.username || at.password || at.pathname !== "/" || at.search || at.hash || ![at.origin, `${at.origin}/`].includes(office)) return "the link's office should be an address with no path";
-	if (at.protocol !== "https:" && !(at.protocol === "http:" && LOOPBACK.has(at.hostname))) return `the office ${at.host} isn't https, so nothing is sent to it (plain http only to this computer)`;
+	if (at.protocol !== "https:" && !(at.protocol === "http:" && LOOPBACK$1.has(at.hostname))) return `the office ${at.host} isn't https, so nothing is sent to it (plain http only to this computer)`;
 	if (!/^[\w-]{43}$/.test(code)) return "the link's code isn't one an office makes";
 	if (!name || name.length > MAX_NAME) return `the office's name should be 1 to ${MAX_NAME} characters of plain text`;
 	if (at.hostname === "localhost") at.hostname = "127.0.0.1";
@@ -17426,9 +17445,28 @@ async function officesHere(claudeDir, claudeJson, config) {
 	}));
 }
 //#endregion
+//#region src/connect/profile-link.ts
+/** Whether `text` is meant for a profile, well made or not, so it is answered as one and never as an office's. */
+function isProfileLink(text) {
+	if (!URL.canParse(text)) return false;
+	const url = new URL(text);
+	return url.protocol === "isoplan:" && url.host === "profile";
+}
+/** The link's code, or why it isn't one a profile page makes. */
+function parseProfileLink(text) {
+	if (!URL.canParse(text)) return "this isn't a link Isoplan can read";
+	const url = new URL(text);
+	if (!isProfileLink(text) || !["", "/"].includes(url.pathname) || url.port || url.username || url.password || /#/.test(text)) return "this isn't a link from an Isoplan profile page";
+	const keys = [...url.searchParams.keys()];
+	if (keys.length !== 1 || keys[0] !== "code") return "the link should hold a code and nothing else";
+	const code = url.searchParams.get("code");
+	if (!/^[\w-]{43}$/.test(code)) return "the link's code isn't one a profile page makes";
+	return { code };
+}
+//#endregion
 //#region src/connect/status.ts
 /** How long `--wait` reads connect.log for an answer: the dialog's five minutes (dialog.ts) and a little. */
-const WAIT_MS = 31e4;
+const WAIT_MS$1 = 31e4;
 /** The tag main.ts puts on each line the connect it started for `--wait` writes, after the time. */
 const runTag = (run) => `[run ${run}]`;
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
@@ -17449,12 +17487,12 @@ function resultOf(log, run) {
 		if (text.startsWith("paired by ") || text.startsWith("paired with ")) return { kind: "unfinished" };
 		if (text.startsWith("refused a connect link:")) return { kind: "busy" };
 		if (text.startsWith("couldn't connect:")) return { kind: "failed" };
-		if (text.startsWith("not connected: ")) return failure(text.slice(15));
+		if (text.startsWith("not connected: ")) return failure$1(text.slice(15));
 	}
 	return null;
 }
 /** connect.ts's reason, as one of the fixed results. */
-function failure(why) {
+function failure$1(why) {
 	if (why.startsWith("the office said:")) return { kind: why.includes("expired or been used") ? "gone" : "refused" };
 	if (why.startsWith("the office answered")) return { kind: "refused" };
 	if (why.startsWith("the office couldn't be reached")) return { kind: "unreachable" };
@@ -17462,16 +17500,13 @@ function failure(why) {
 	if (why.includes("config.json")) return { kind: "settings" };
 	return { kind: "failed" };
 }
-/**
-* Reads connect.log (`read`) each second until resultOf has an answer for `run`, for up to `waitMs`;
-* null when none came. Once the connect it started has gone (`alive`) with nothing said, "died".
-*/
-async function waitForResult(read, run, { waitMs = WAIT_MS, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
+/** waitForResult for whatever `find` reads in the log: a profile's connect too (profile-status.ts). */
+async function waitFor(read, find, died, { waitMs = WAIT_MS$1, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
 	for (const until = now() + waitMs; now() < until;) {
 		await new Promise((r) => setTimeout(r, everyMs));
-		const result = resultOf(await read(), run);
+		const result = find(await read());
 		if (result) return result;
-		if (!alive()) return resultOf(await read(), run) ?? { kind: "died" };
+		if (!alive()) return find(await read()) ?? died;
 	}
 	return null;
 }
@@ -17511,17 +17546,63 @@ function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
 }
 //#endregion
+//#region src/connect/profile-status.ts
+/** How the connect tagged `run` ended, or null while none of its lines says. */
+function profileResultOf(log, run) {
+	const tag = ` ${runTag(run)} `;
+	for (const line of log.split("\n")) {
+		const at = line.indexOf(tag);
+		if (at < 0) continue;
+		const text = line.slice(at + tag.length).trimEnd();
+		if (text === "profile connected") return "connected";
+		if (text.startsWith("profile connected, but")) return "unsaved";
+		if (text === "profile not connected: cancelled") return "cancelled";
+		if (text.startsWith("refused a profile link:")) return "busy";
+		if (text.startsWith("profile not connected: ")) return failure(text);
+		if (text.startsWith("couldn't connect:")) return "failed";
+	}
+	return null;
+}
+/** connect-profile.ts's reason, as one of the fixed results. */
+function failure(why) {
+	if (why.includes("has expired or was used")) return "gone";
+	if (why.includes("couldn't be reached")) return "unreachable";
+	if (why.includes("couldn't be shown")) return "no-window";
+	if (why.includes("too old")) return "outdated";
+	return "failed";
+}
+const AGAIN = "press Connect this computer on your Isoplan profile page";
+/** The sentence for a link no profile page makes: `why` is parseProfileLink's. */
+const notAProfileLink = (why) => `Not connected, because ${why}; ${AGAIN} to try again.`;
+/** The same, naming the coding agents on this computer. */
+function profileResultIn(words, result) {
+	const not = (why) => `This computer wasn't connected to an Isoplan profile, because ${why}; ${AGAIN} to try again.`;
+	switch (result) {
+		case null: return "The window on this computer asking to connect it to your Isoplan profile hasn't been answered yet: answer it, then look at your profile page.";
+		case "connected": return `This computer is connected to your Isoplan profile. Its totals show on your profile page within a few minutes, or once you have opened a new ${words.anyAgent} window if Isoplan was only just installed.`;
+		case "unsaved": return `Your Isoplan account accepted this computer, but that couldn't be saved here, so nothing will be sent; ${AGAIN} to try again.`;
+		case "cancelled": return not("the window was cancelled or ran out of time");
+		case "gone": return not("the link has expired or was already used");
+		case "busy": return "This computer wasn't connected to an Isoplan profile, because another window asking to connect is already open on it; answer that one first.";
+		case "unreachable": return not("Isoplan accounts couldn't be reached");
+		case "no-window": return not("the window asking you to connect couldn't be shown on this computer");
+		case "outdated": return `This computer wasn't connected to an Isoplan profile, because its Isoplan plugin is too old; update the plugin, open a new ${words.anyAgent} window, then ${AGAIN}.`;
+		case "failed": return not("something went wrong");
+		case "died": return not("the window didn't open");
+	}
+}
+//#endregion
 //#region src/codex/mcp/codex-client.ts
 /** The first Codex with everything Isoplan needs: hooks that call an MCP server, and a footer from one. */
 const OLDEST_CODEX = "0.178.0";
 function codexClient(params) {
-	const capabilities = isObject(params.capabilities) ? params.capabilities : {};
-	const extensions = isObject(capabilities.extensions) ? capabilities.extensions : {};
-	const version = isObject(params.clientInfo) ? params.clientInfo.version : null;
+	const capabilities = isObject$1(params.capabilities) ? params.capabilities : {};
+	const extensions = isObject$1(capabilities.extensions) ? capabilities.extensions : {};
+	const version = isObject$1(params.clientInfo) ? params.clientInfo.version : null;
 	return {
 		version: typeof version === "string" && /^\d+\.\d+\.\d+/.test(version) ? version : null,
 		isSessions: Object.hasOwn(extensions, "codex/connection-lease"),
-		showsForms: isObject(capabilities.elicitation)
+		showsForms: isObject$1(capabilities.elicitation)
 	};
 }
 /** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
@@ -17577,7 +17658,7 @@ async function readQuietFile(file, until) {
 }
 //#endregion
 //#region src/install/change-file.ts
-const BUSY = [
+const BUSY$1 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -17603,14 +17684,14 @@ async function changeFile(file, change, backup) {
 		};
 		await notALinkToNothing(file);
 		if (now !== null) await notReadOnly(file);
-		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs$1.stat(file)).mode });
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole$1(backup.file, was, { mode: (await fs$1.stat(file)).mode });
 		if (now === null) {
 			await isStill();
 			await fs$1.rm(file, { force: true });
-		} else await writeWhole(file, now, { before: isStill });
+		} else await writeWhole$1(file, now, { before: isStill });
 		return true;
 	} catch (err) {
-		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		if (!(err instanceof ChangedMeanwhile || BUSY$1.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
 		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
@@ -17914,7 +17995,7 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 		hasHooks: false,
 		isNew: false
 	};
-	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere$1(home) === true && await setUpState(setUp) === "enabled";
+	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere$2(home) === true && await setUpState(setUp) === "enabled";
 	if (!await mayBe()) return put;
 	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
 		text,
@@ -18000,6 +18081,235 @@ async function hasGit({ platform = process.platform, PATH = process.env.PATH ?? 
 }
 const NO_GIT = "Isoplan needs git, and Codex can't find it on this computer: install it from https://git-scm.com/downloads, then close Codex and open it again.";
 //#endregion
+//#region src/band/profile-offer-text.ts
+/** What it says, with how many sessions this computer has counted. */
+const profileOfferText = (sessions) => `${sessions.toLocaleString("en-US")} ${sessions === 1 ? "session" : "sessions"} with your coding agents so far. See them add up on a profile.`;
+//#endregion
+//#region src/profile/folder.ts
+const profileDir = (claudeDir) => path.join(claudeDir, "isoplan", "profile");
+const profileFiles = (folder) => ({
+	/** The key for the person's Isoplan account, for its user only (account-file.ts). */
+	account: path.join(folder, "account.json"),
+	/** This computer's id, made for this and nothing else (computer-file.ts). */
+	computer: path.join(folder, "computer.json"),
+	totals: path.join(folder, "totals.json"),
+	history: path.join(folder, "history.json"),
+	totalsSetAside: path.join(folder, "totals.damaged.json"),
+	historySetAside: path.join(folder, "history.damaged.json"),
+	handovers: path.join(folder, "handovers.json"),
+	/** The sessions its person drove from the floor (driven-sessions.ts). */
+	drivenSessions: path.join(folder, "driven-sessions.json"),
+	/** How the offer to make a profile stands (offer.ts). */
+	offer: path.join(folder, "offer.json"),
+	/** What accounts has accepted (sent-file.ts). */
+	sent: path.join(folder, "sent.json"),
+	/** There while counting is stopped, because the person deleted their profile (counting.ts). */
+	stopped: path.join(folder, "stopped.json")
+});
+//#endregion
+//#region src/usage/day.ts
+/** The day it is here at `at`. */
+function localDay(at) {
+	const d = new Date(at);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+/** `days` days before `day` (after it, when negative). */
+function daysBefore(day, days) {
+	const [y, m, d] = day.split("-").map(Number);
+	return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10);
+}
+const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+//#endregion
+//#region src/profile/whole-file.ts
+/** A write lock is free once this old (its holder has gone), and waited for at most this long. */
+const FRESH_MS = 1e4;
+const WAIT_MS = 15e3;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const codeOf = (err) => err?.code ?? "";
+/** On Windows a reader that has the file open makes a change to it fail for a moment. */
+async function patiently(change) {
+	for (let tries = 0;; tries++) try {
+		return await change();
+	} catch (err) {
+		if (tries >= 5 || !BUSY.includes(codeOf(err))) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The file's object, or null when there is none or it isn't one. Rejects when it is there and can't be read. */
+async function readWhole$1(file) {
+	let text;
+	try {
+		text = await patiently(() => fs$1.readFile(file, "utf8"));
+	} catch (err) {
+		if (codeOf(err) === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const value = JSON.parse(text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** Written for its user only: on Windows the mode does nothing, and the file takes its folder's permissions. */
+async function writeWhole(file, value) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+		await patiently(() => fs$1.rename(temp, file));
+	} catch (err) {
+		await fs$1.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const removeFile = (file) => patiently(() => fs$1.rm(file, { force: true }));
+/** Whether the file is there. A file that can't be looked at counts as there, so nothing is thrown away on a guess. */
+const isThere$1 = (file) => fs$1.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
+const queues = /* @__PURE__ */ new Map();
+/** Whether a new file can be made beside `file`. */
+async function canWriteBeside(file) {
+	const probe = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await patiently(() => fs$1.writeFile(probe, "", { flag: "wx" }));
+		await removeFile(probe);
+		return true;
+	} catch {
+		return false;
+	}
+}
+/** Runs `change` while no other process or caller is changing `file`. Rejects within a second where nothing can be written. */
+function changing$1(file, change) {
+	const lock = `${file}.lock`;
+	const run = async () => {
+		const until = Date.now() + WAIT_MS;
+		let isWritable = false;
+		const refused = async (err) => {
+			if (!BUSY.includes(codeOf(err)) || !(isWritable ||= await canWriteBeside(file))) throw err;
+			return false;
+		};
+		while (!await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS }).catch(refused)) {
+			if (Date.now() > until) throw new Error(`couldn't take ${path.basename(lock)} in ${WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			return await change();
+		} finally {
+			await releaseLock(lock, process.pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+//#endregion
+//#region src/usage/types.ts
+const AGENTS = ["claude-code", "codex"];
+//#endregion
+//#region src/usage/files.ts
+const totalsPath = (folder) => path.join(folder, "totals.json");
+/** The totals kept in `folder`, or null when there are none, or they are damaged: the next count writes them again. */
+const readTotals = (folder, log) => readWhole(totalsPath(folder), isTotals, log);
+async function readWhole(file, is, log) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	let value = null;
+	try {
+		value = JSON.parse(text);
+	} catch {}
+	if (is(value)) return value;
+	log(`${path.basename(file)} is damaged, so it is set aside`);
+	await fs$1.rename(file, file.replace(/\.json$/, ".damaged.json"));
+	return null;
+}
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const areAgents = (v) => Array.isArray(v) && v.every((a) => AGENTS.includes(a));
+const isAgentDay = (v) => isObject(v) && [
+	v.started,
+	v.active,
+	v.subagents
+].every(isCount) && isObject(v.tokens) && Object.values(v.tokens).every((t) => isObject(t) && [
+	t.written,
+	t.newRead,
+	t.reRead
+].every(isCount));
+const isTotals = (v) => isObject(v) && v.v === 1 && typeof v.countedAt === "string" && isObject(v.completeFrom) && Object.values(v.completeFrom).every(isDay) && areAgents(v.unreadable) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isObject(d) && isObject(d.agents) && Object.values(d.agents).every(isAgentDay) && [
+	d.skills,
+	d.unplaced,
+	d.conflicts
+].every(isCount));
+//#endregion
+//#region src/profile/origin.ts
+const LOOPBACK = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+/** Whether `value` is an address and nothing more: https, or plain http to this computer alone. */
+function isAccountsOrigin(value) {
+	if (typeof value !== "string" || !URL.canParse(value)) return false;
+	const url = new URL(value);
+	return [url.origin, `${url.origin}/`].includes(value) && (url.protocol === "https:" || url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+//#endregion
+//#region src/profile/counting.ts
+/** Whether counting is stopped: whatever counts asks this before each pass, and before it writes. */
+async function countingStopped(folder) {
+	const files = profileFiles(folder);
+	return await isThere$1(files.stopped) && !await isThere$1(files.account);
+}
+//#endregion
+//#region src/profile/offer.ts
+async function readOffer(folder) {
+	const o = await readWhole$1(profileFiles(folder).offer);
+	return o?.v === 1 && typeof o.since === "string" ? {
+		v: 1,
+		since: o.since,
+		...typeof o.shownIn === "string" && { shownIn: o.shownIn },
+		...o.ended === true && { ended: true }
+	} : null;
+}
+const activeDays = (totals, since) => Object.entries(totals.days).filter(([day, d]) => day >= since && Object.values(d.agents).some((a) => a.active > 0)).length;
+/** Which session drew the offer, if one has, while nothing has ended it; null once something has. */
+async function offerStands(folder) {
+	const offer = await readOffer(folder);
+	if (!offer || offer.ended || await isThere$1(profileFiles(folder).account) || await countingStopped(folder)) return null;
+	return {
+		since: offer.since,
+		shownIn: offer.shownIn ?? null
+	};
+}
+/** The offer while it is open; null before its day, and once it has ended. */
+async function openOffer(folder, days) {
+	const offer = await offerStands(folder);
+	if (!offer) return null;
+	const totals = await readTotals(folder, () => {});
+	if (!totals || activeDays(totals, offer.since) < days) return null;
+	return {
+		sessions: Object.values(totals.days).reduce((n, d) => n + Object.values(d.agents).reduce((m, a) => m + a.started, 0), 0),
+		shownIn: offer.shownIn
+	};
+}
+//#endregion
+//#region src/codex/install/profile-offer.ts
+/** What to say of it, "" when there is no offer. */
+async function profileOffer({ claudeDir, config }) {
+	const { countUsage, profileOfferDays, accounts } = await config();
+	if (!countUsage || !isAccountsOrigin(accounts)) return "";
+	const offer = await openOffer(profileDir(claudeDir), profileOfferDays).catch(() => null);
+	return offer ? `${profileOfferText(offer.sessions)} It is at ${new URL(accounts).origin}/profile.` : "";
+}
+//#endregion
 //#region src/codex/install/connect-from-codex.ts
 const STARTS_MS = 3e4;
 const GUIDE = `The steps are at ${CODEX_WORDS.connectGuideUrl}.`;
@@ -18009,7 +18319,8 @@ const OPENED_BEFORE = `This session was open before Isoplan's hooks could run in
 async function connectFromCodex(parts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }) {
 	const { claudeDir, codexHome, plugin, config } = parts;
 	if (thread.shown.codexTooOld) return `Isoplan needs Codex ${OLDEST_CODEX} or newer, and this is ${thread.shown.codexTooOld}: update Codex, then open it again.`;
-	if (!await isGitHere()) return NO_GIT;
+	const isProfile = link !== null && isProfileLink(link);
+	if (!isProfile && !await isGitHere()) return NO_GIT;
 	const words = connectWords(await agentsToName({
 		claudeDir,
 		plugins: pluginsDir(claudeDir, process.env),
@@ -18026,7 +18337,11 @@ async function connectFromCodex(parts, { link, thread, signal, start = startOuts
 	if (!link) {
 		const offices = await officesHere(claudeDir, claudePaths(process.env, os.homedir()).json, await config());
 		const said = statusSentence(offices, words);
-		if (!offices.length) return `${said} ${GUIDE}`;
+		if (!offices.length) return [
+			said,
+			GUIDE,
+			await profileOffer(parts)
+		].filter(Boolean).join(" ");
 		if (!offices.some((o) => o.connected)) return said;
 		const problems = await putHooksIn();
 		return [
@@ -18035,7 +18350,9 @@ async function connectFromCodex(parts, { link, thread, signal, start = startOuts
 			...problems
 		].filter(Boolean).join(" ");
 	}
-	const parsed = parseLink(link);
+	const profile = isProfile ? parseProfileLink(link) : null;
+	if (typeof profile === "string") return notAProfileLink(profile);
+	const parsed = profile ? null : parseLink(link);
 	if (typeof parsed === "string") return `Not connected, because ${parsed}; press ${words.connectButton} on the Isoplan page to try again.`;
 	const script = connectScriptPath(claudeDir);
 	if (!await fs$1.stat(script).catch(() => null)) return "Isoplan isn't set up on this computer yet: close Codex, open it again, then try once more.";
@@ -18055,7 +18372,9 @@ async function connectFromCodex(parts, { link, thread, signal, start = startOuts
 		return fs$1.readFile(logFile, "utf8").catch(() => "");
 	};
 	const stopped = new Promise((resolve) => signal.aborted ? resolve(null) : signal.addEventListener("abort", () => resolve(null), { once: true }));
-	const result = await Promise.race([waitForResult(read, run, { alive: () => isOpen && !signal.aborted }), stopped]);
+	const ended = (find, died) => Promise.race([waitFor(read, find, died, { alive: () => isOpen && !signal.aborted }), stopped]);
+	if (!parsed) return profileResultIn(words, await ended((log) => profileResultOf(log, run), "died"));
+	const result = await ended((log) => resultOf(log, run), { kind: "died" });
 	const said = resultSentence(result, parsed.host, words);
 	return result?.kind === "connected" ? [said, ...await putHooksIn()].join(" ") : said;
 }
@@ -18222,9 +18541,9 @@ function createForms({ requests, canShow, signal, now = Date.now }) {
 			}
 		}, also ? AbortSignal.any([signal, also]) : signal);
 		if (answered === "called-off") return { did: "closed" };
-		const result = "result" in answered && isObject(answered.result) ? answered.result : null;
+		const result = "result" in answered && isObject$1(answered.result) ? answered.result : null;
 		if (result?.action === "accept") {
-			const pick = isObject(result.content) ? result.content.pick : null;
+			const pick = isObject$1(result.content) ? result.content.pick : null;
 			return typeof pick === "string" && ("choices" in asks ? asks.choices.some((c) => c.value === pick) : pick.trim() !== "") ? {
 				did: "picked",
 				value: pick
@@ -18318,13 +18637,13 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 	async function callTool(params, signal) {
 		const tool = tools.find((t) => t.name === params.name);
 		if (!tool) throw new RpcFailure(INVALID_PARAMS, `Isoplan has no tool named ${String(params.name)}`);
-		const meta = isObject(params._meta) ? params._meta : {};
+		const meta = isObject$1(params._meta) ? params._meta : {};
 		if (tool.isCodexsOwn && "callId" in meta) return text({
 			text: NOT_YOURS,
 			failed: true
 		});
 		const thread = said$2(meta.threadId);
-		const answer = await tool.run(isObject(params.arguments) ? params.arguments : {}, {
+		const answer = await tool.run(isObject$1(params.arguments) ? params.arguments : {}, {
 			thread,
 			session: said$2(meta.sessionId) ?? thread,
 			callId: said$2(meta.callId),
@@ -18352,7 +18671,7 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 		return { contents: [{
 			uri: resource.uri,
 			mimeType: resource.mimeType,
-			text: resource.read(isObject(params._meta) ? params._meta : {})
+			text: resource.read(isObject$1(params._meta) ? params._meta : {})
 		}] };
 	}
 	function answerTo({ method, params }, signal) {
@@ -19095,6 +19414,84 @@ const settingsOf = (call) => loadSettings(io$1, path.join(call.modDir, "runner.j
 const configOf = (call) => loadConfig(io$1, path.join(call.modDir, "config.json"), path.join(isoplanDir(call), "config.json"));
 /** The secret patterns nothing that matches leaves this computer past (runner/scan.ts). */
 const patternsOf = (call) => loadPatterns(path.join(call.modDir, "secret-patterns.json"), path.join(isoplanDir(call), "secret-patterns.json"), () => {});
+//#endregion
+//#region src/profile/driven-sessions.ts
+/** A count marks the sessions it finds here for good, so an older one has been counted, or its transcript is gone. */
+const KEPT_DAYS = 90;
+/** Session id (without `claude-code:`) to the day it was started. */
+async function readDrivenSessions(folder) {
+	const file = await readWhole$1(profileFiles(folder).drivenSessions);
+	const sessions = file?.v === 1 && file.sessions && typeof file.sessions === "object" ? file.sessions : {};
+	return Object.fromEntries(Object.entries(sessions).filter((e) => typeof e[1] === "string" && isDay(e[1])));
+}
+/** Records a session as its person starts it. Never rejects: a count must not get in a session's way. */
+async function recordDrivenSession(folder, session, now = /* @__PURE__ */ new Date()) {
+	const file = profileFiles(folder).drivenSessions;
+	await changing$1(file, async () => {
+		if (await countingStopped(folder)) return;
+		const oldest = daysBefore(localDay(now), KEPT_DAYS);
+		const kept = Object.entries(await readDrivenSessions(folder)).filter(([, day]) => day >= oldest);
+		await writeWhole(file, {
+			v: 1,
+			sessions: {
+				...Object.fromEntries(kept),
+				[session.replace(/^claude-code:/, "")]: localDay(now)
+			}
+		});
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/handovers.ts
+const days = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string" && isDay(e[1]))) : {};
+async function readHandovers(folder) {
+	const h = await readWhole$1(profileFiles(folder).handovers);
+	return h?.v === 1 && typeof h.since === "string" && isDay(h.since) ? {
+		v: 1,
+		since: h.since,
+		sent: days(h.sent),
+		taken: days(h.taken)
+	} : null;
+}
+async function change(folder, now, edit) {
+	const file = profileFiles(folder).handovers;
+	await changing$1(file, async () => {
+		if (await countingStopped(folder)) return;
+		const kept = await readHandovers(folder);
+		const next = kept ?? {
+			v: 1,
+			since: localDay(now),
+			sent: {},
+			taken: {}
+		};
+		if (edit(next) || !kept) await writeWhole(file, next);
+	});
+}
+/**
+* Records that this computer sent or took a handover, once however often it is told of the same one.
+* Never rejects: a count must not get in the way of a handover.
+*/
+async function recordHandover(folder, how, id, now = /* @__PURE__ */ new Date()) {
+	await change(folder, now, (h) => {
+		if (Object.hasOwn(h[how], id)) return false;
+		h[how] = {
+			...h[how],
+			[id]: localDay(now)
+		};
+		return true;
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/records.ts
+function usageRecords(claudeDir, settings) {
+	const folder = profileDir(claudeDir);
+	const whenCounting = async (record) => {
+		if ((await settings().catch(() => null))?.countUsage) await record();
+	};
+	return {
+		handover: (how, id) => whenCounting(() => recordHandover(folder, how, id)),
+		driven: (session) => whenCounting(() => recordDrivenSession(folder, session))
+	};
+}
 //#endregion
 //#region src/handoff/in-use.ts
 /** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
@@ -20346,6 +20743,7 @@ async function takeHere(call, asked) {
 		const own = failures.find((f) => !f.repo);
 		if (own) stop(`The checkout of ${handoffBranch(handoff.id)} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
 		await recordTakenOffice(claudeDir, call.session ?? "", office.server).catch(() => {});
+		await usageRecords(claudeDir, () => configOf(call)).handover("taken", handoff.id);
 		const setup = remote ? await setupCommand(run, {
 			dir,
 			remote
@@ -21937,7 +22335,7 @@ function fitEvent(event) {
 	if (JSON.stringify(event.data).length <= FITS) return event;
 	const { tool_input: input, ...rest } = event.data;
 	const data = shortened(rest);
-	if (isObject(input)) {
+	if (isObject$1(input)) {
 		const command = input.command;
 		data.tool_input = typeof command === "string" && FILE_LINE.test(command) ? { command: start(filesOfPatch(command)) } : shortened(input);
 	} else if (input !== void 0) data.tool_input = shortened(input);
@@ -23022,12 +23420,12 @@ const conflictResolved = (parts) => ({
 //#region src/codex/tools/connect-office.ts
 const connectOffice = (parts) => ({
 	name: "connect_office",
-	description: "Connect this computer to an Isoplan office: only when your person gave you its isoplan://connect link. A window opens on their computer for them to confirm, and this waits up to five minutes for that. Without a link it says which offices this computer is connected to, and what Isoplan still needs before it works here.",
+	description: "Connect this computer to an Isoplan office, or to your person's own Isoplan profile: only when your person gave you its isoplan://connect or isoplan://profile link. A window opens on their computer for them to confirm, and this waits up to five minutes for that. Without a link it says which offices this computer is connected to, and what Isoplan still needs before it works here.",
 	inputSchema: {
 		type: "object",
 		properties: { link: {
 			type: "string",
-			description: "The isoplan://connect link, exactly as your person gave it."
+			description: "The isoplan:// link, exactly as your person gave it."
 		} }
 	},
 	run: async ({ link }, { thread, signal }) => ({ text: await connectFromCodex(parts, {
@@ -23286,6 +23684,7 @@ async function handOver$1(call, asked) {
 		const answer = await link.next((m) => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
 		const pushedBranches = sent.map((r) => r.path === "." ? r.branch : `${r.branch} in ${r.path}`).join(", ");
 		if (answer.type === "error") return stop(`${said(answer)}\nPushed: ${pushedBranches}. ${starting(called.handOverAgain)} with the same id once that is fixed.`);
+		await usageRecords(call.claudeDir, () => configOf(call)).handover("sent", id);
 		await asked.written.sent(id);
 		const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => r.branch === branch ? r.path : `${r.path} (as ${r.branch})`).join(", ")}` : "";
 		const { notice, invite } = answer;

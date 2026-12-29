@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import fs, { createWriteStream, statSync } from "node:fs";
 import fs$1 from "node:fs/promises";
@@ -34,12 +34,41 @@ async function findClaude(env, platform, home, exists = isFile) {
 	}
 	return null;
 }
+/**
+* The machine's node: this process's own runtime, except under Bun (the desktop app runs the
+* runner's worker on its Bun), where it is the first node on PATH, the environment install recorded.
+* Bun's own when PATH has none.
+*/
+function machineNode(env = process.env, platform = process.platform, runtime = {
+	execPath: process.execPath,
+	bun: process.versions.bun
+}, exists = isFileSync) {
+	if (!runtime.bun) return runtime.execPath;
+	const windows = platform === "win32";
+	const pathVar = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+	for (const dir of pathVar.split(windows ? ";" : ":").filter(Boolean)) {
+		const node = (windows ? path.win32.join : path.posix.join)(dir, windows ? "node.exe" : "node");
+		if (exists(node)) return node;
+	}
+	return runtime.execPath;
+}
+const isFileSync = (p) => statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
+/** What runs it: the binary itself, or node and the cli.js. */
+const claudeCommand = (binary, node) => binary.endsWith(".js") ? [node ?? machineNode(), binary] : [binary];
+/** The recorded binary when it is still there, else a fresh lookup. */
+async function claudeBinary(claudeDir, env, platform, home) {
+	try {
+		const recorded = JSON.parse(await fs$1.readFile(claudeBinaryPath(claudeDir), "utf8")).path;
+		if (typeof recorded === "string" && await isFile(recorded)) return recorded;
+	} catch {}
+	return findClaude(env, platform, home);
+}
 //#endregion
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
 	const asked = (await readJson$1(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK.has(new URL(asked).hostname)) {
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
 	}
@@ -113,7 +142,7 @@ function atMostLongestWait(key, value) {
 	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
 	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
 }
-const LOOPBACK = /* @__PURE__ */ new Set([
+const LOOPBACK$1 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -121,7 +150,7 @@ const LOOPBACK = /* @__PURE__ */ new Set([
 function isWebSocketUrl(value) {
 	if (!URL.canParse(value)) return false;
 	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK.has(url.hostname);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
 }
 async function readJson$1(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
@@ -278,7 +307,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs$1.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$2].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs$1.readFile(aside, "utf8").catch(() => null);
@@ -295,7 +324,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY$1 = [
+const BUSY$2 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -319,7 +348,7 @@ async function removeStale(file, seen) {
 		const now = await readText(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs$1.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY$1.includes(err.code ?? "")) throw err;
+		if (!BUSY$2.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs$1.rm(take, { force: true });
 	}
@@ -707,6 +736,11 @@ async function realCacheParts(plugins, file) {
 		parts: cacheParts(cache, await fs$1.realpath(file).catch(() => file))
 	};
 }
+/** The id, `<plugin>@<marketplace>`, of the marketplace install `file` is part of; null for a file outside the plugin cache. */
+function pluginIdOf(plugins, file) {
+	const parts = cacheParts(path.join(plugins, "cache"), file);
+	return parts ? `${parts[1]}@${parts[0]}` : null;
+}
 const appliesTo = (install, project) => !project || !(install.scope === "project" || install.scope === "local") || !install.projectPath || normalPath(install.projectPath) === normalPath(project);
 const KEY_FILES = [
 	["dist", "data-layer.js"],
@@ -787,9 +821,9 @@ const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
 async function installs(plugins) {
 	const record = await readJson(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
-	if (record?.version !== 2 || !isObject$1(list) || !Object.values(list).every(Array.isArray)) return null;
+	if (record?.version !== 2 || !isObject$3(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
-		const e = isObject$1(entry) ? entry : {};
+		const e = isObject$3(entry) ? entry : {};
 		const text = (key) => typeof e[key] === "string" ? e[key] : null;
 		return {
 			id,
@@ -804,7 +838,7 @@ async function installs(plugins) {
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
 	const value = (await readJson(file))?.enabledPlugins;
-	return isObject$1(value) && typeof value[id] === "boolean" ? value[id] : null;
+	return isObject$3(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
 * What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
@@ -861,11 +895,11 @@ async function gitRoot(dir) {
 		if (path.dirname(at) === at) return null;
 	}
 }
-const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isObject$3 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 async function readJson(file) {
 	try {
 		const value = JSON.parse((await fs$1.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-		return isObject$1(value) ? value : null;
+		return isObject$3(value) ? value : null;
 	} catch {
 		return null;
 	}
@@ -1125,7 +1159,7 @@ async function isOffInCodex(home, plugin) {
 //#endregion
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
-const isThere = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+const isThere$1 = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
 /** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
 async function isOnOtherDrive(own, folder) {
 	const [a, b] = await Promise.all([own, folder].map((at) => fs$1.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
@@ -1134,7 +1168,7 @@ async function isOnOtherDrive(own, folder) {
 /** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
 async function isBehindDeadLink(folder) {
 	for (let at = path.resolve(folder);; at = path.dirname(at)) {
-		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere$1(at) === false;
 		if (path.dirname(at) === at) return false;
 	}
 }
@@ -1165,7 +1199,7 @@ async function waitForUninstall(claudeDir, waitMs) {
 //#region src/install/install-lock.ts
 const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
 const FRESH_MS = 6e4;
-const BUSY = [
+const BUSY$1 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -1192,7 +1226,7 @@ async function holding(lock, change, waitMs) {
 			busySince = null;
 		} catch (err) {
 			busySince ??= Date.now();
-			if (!BUSY.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
 		}
 		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
 	}
@@ -1251,9 +1285,9 @@ async function writeEntry(claudeDir, agent, setUp) {
 }
 /** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
-	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (await isThere$1(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	if (isUninstalled) return "uninstalled";
-	const hasHome = await isThere(home);
+	const hasHome = await isThere$1(home);
 	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
 	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
 	if (otherDrive) return "enabled";
@@ -2128,6 +2162,7 @@ const RUNNER_FILES = [
 	"runner.json",
 	"secret-patterns.json",
 	"personal-data-patterns.json",
+	"usage-model-names.json",
 	"prompts/instructions.md",
 	"prompts/instructions-codex.md",
 	"prompts/question.md",
@@ -2176,6 +2211,7 @@ const RUNNER_FILES = [
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",
 	"dist/connect.js",
+	"dist/count-usage.js",
 	"dist/runner.js"
 ];
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
@@ -2585,7 +2621,7 @@ function slugify(input) {
 	return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 const captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {};
-function isObject(data) {
+function isObject$2(data) {
 	return typeof data === "object" && data !== null && !Array.isArray(data);
 }
 const allowsEval = /* @__PURE__*/ cached(() => {
@@ -2599,12 +2635,12 @@ const allowsEval = /* @__PURE__*/ cached(() => {
 	}
 });
 function isPlainObject(o) {
-	if (isObject(o) === false) return false;
+	if (isObject$2(o) === false) return false;
 	const ctor = o.constructor;
 	if (ctor === void 0) return true;
 	if (typeof ctor !== "function") return true;
 	const prot = ctor.prototype;
-	if (isObject(prot) === false) return false;
+	if (isObject$2(prot) === false) return false;
 	if (Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf") === false) return false;
 	return true;
 }
@@ -4498,7 +4534,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		}
 		return propValues;
 	});
-	const isObject$2 = isObject;
+	const isObject = isObject$2;
 	const catchall = def.catchall;
 	let value;
 	const memo = globalConfig.memoizer;
@@ -4506,7 +4542,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject$2(input)) {
+		if (!isObject(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -4636,7 +4672,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 		return doc.compile();
 	};
 	let fastpass;
-	const isObject$3 = isObject;
+	const isObject = isObject$2;
 	const jit = !globalConfig.jitless;
 	const fastEnabled = jit && allowsEval.value;
 	const catchall = def.catchall;
@@ -4644,7 +4680,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject$3(input)) {
+		if (!isObject(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -4755,7 +4791,7 @@ const $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnio
 	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
-		if (!isObject(input)) {
+		if (!isObject$2(input)) {
 			payload.issues.push({
 				code: "invalid_type",
 				expected: "object",
@@ -12016,6 +12052,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object({
+		type: literal("profile-offered"),
+		v: Version
+	}),
+	object({
+		type: literal("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -12383,6 +12427,10 @@ const HandoversMessageSchema = object({
 * or takes included, goes only to a server that lists that source on the runner's connection that is
 * up now: a server put back to an earlier version lists none on the next one. Strings, not
 * SourceSchema, so a source newer than the runner doesn't cost it the message.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -12391,7 +12439,8 @@ const SessionSharingMessageSchema = object({
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
 	set: boolean().optional(),
-	sources: array(string().min(1).max(50)).max(20).optional()
+	sources: array(string().min(1).max(50)).max(20).optional(),
+	profileOffers: literal(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -13719,7 +13768,11 @@ discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object({
+		type: literal("end-profile-offer"),
+		v: Version
+	})
 ]);
 new Set(JOB_BUILT_IN_TOOLS);
 new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
@@ -13862,6 +13915,303 @@ function join(base, rel) {
 new TextEncoder();
 new TextEncoder();
 JSON.stringify({ disableAllHooks: true });
+/**
+* The variables Claude Code sets for the processes it starts, which tie them to that session: its
+* marker and entrypoint, the session's ids, its messaging socket and token, its own path and pid,
+* the session's plugin folders and effort, and its IDE port. And Isoplan's own marker of a driven
+* session's processes, which only the driven session it names is given.
+*/
+const FORK_ENV_DROPPED = [
+	"CLAUDECODE",
+	"CLAUDE_CODE_ENTRYPOINT",
+	"CLAUDE_CODE_SESSION_ID",
+	"CLAUDE_CODE_CHILD_SESSION",
+	"CLAUDE_CODE_SESSION_ATTENDED",
+	"CLAUDE_CODE_MESSAGING_SOCKET",
+	"CLAUDE_CODE_MESSAGING_TOKEN",
+	"CLAUDE_CODE_EXECPATH",
+	"CLAUDE_CODE_PLUGIN_DIRS",
+	"CLAUDE_CODE_SSE_PORT",
+	"CLAUDE_PID",
+	"CLAUDE_EFFORT",
+	"ISOPLAN_SESSION"
+];
+/** The fork's environment: this one's, less FORK_ENV_DROPPED. */
+function forkEnv(env) {
+	const out = {};
+	for (const [key, value] of Object.entries(env)) if (value !== void 0 && !FORK_ENV_DROPPED.includes(key)) out[key] = value;
+	return out;
+}
+/** Ends a process and everything it started: on Windows `kill` reaches only the process itself. */
+function killTree(child, platform = process.platform) {
+	if (child.exitCode !== null || child.signalCode !== null || child.pid === void 0) return;
+	killPid(child.pid, platform, () => child.kill("SIGKILL"));
+}
+/**
+* Ends the process `pid` and everything it started, as killTree does, for a process this runner
+* didn't start itself (one an earlier run left, from the process registry). Off Windows the process
+* leads its own group (spawned detached); `fallback` runs when it doesn't, and by default kills the
+* process alone.
+*/
+function killPid(pid, platform = process.platform, fallback = () => process.kill(pid, "SIGKILL")) {
+	if (platform === "win32") spawnSync("taskkill", [
+		"/pid",
+		String(pid),
+		"/T",
+		"/F"
+	], {
+		windowsHide: true,
+		stdio: "ignore"
+	});
+	else try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		try {
+			fallback();
+		} catch {}
+	}
+}
+//#endregion
+//#region src/handoff/git.ts
+const REPO_VARIABLES = [
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_NAMESPACE"
+];
+/**
+* The environment git runs with: no terminal prompt and no credential manager window; ssh in batch
+* mode, unless the person chose their own ssh (GIT_SSH_COMMAND, GIT_SSH, or core.sshCommand in the
+* repo's config, `sshCommandSet`); and none of the inherited variables that would point it at
+* another repo.
+*/
+function noPromptEnv(env, sshCommandSet = false) {
+	const out = {};
+	for (const [key, value] of Object.entries(env)) if (value !== void 0 && !REPO_VARIABLES.includes(key.toUpperCase())) out[key] = value;
+	out.GIT_TERMINAL_PROMPT = "0";
+	out.GCM_INTERACTIVE = "never";
+	if (!out.GIT_SSH_COMMAND && !out.GIT_SSH && !sshCommandSet) out.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+	return out;
+}
+//#endregion
+//#region src/update/update.ts
+const updateRecordPath = (claudeDir) => path.join(claudeDir, "isoplan", "update.json");
+const updateLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "update.lock");
+/** A check at session start is skipped when one started this recently. */
+const START_GAP_MS = 6e5;
+/** The most each `claude plugin` command may take. */
+const COMMAND_TIMEOUT_MS = 3e5;
+const EXIT_GRACE_MS = 1e3;
+/** The variables that turn updates off, and the one that turns plugin updates back on. */
+const OFF_VARIABLES = [
+	"DISABLE_UPDATES",
+	"DISABLE_AUTOUPDATER",
+	"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+];
+const isSet = (value) => !!value && !/^(0|false|no|off)$/i.test(value.trim());
+/** The variable that turns updates off here; null when none does, or FORCE_AUTOUPDATE_PLUGINS turns them back on. */
+function updatesOffBy(env) {
+	if (isSet(env["FORCE_AUTOUPDATE_PLUGINS"])) return null;
+	return OFF_VARIABLES.find((name) => isSet(env[name])) ?? null;
+}
+/**
+* The environment the commands run with: this one's without the session's own variables (as the
+* runner's fork, claude.ts), and nothing that can prompt (as a handoff's git, handoff/git.ts). The
+* askpass, where the person set none (GIT_ASKPASS, SSH_ASKPASS, core.askPass), is node (machineNode), which takes
+* git's prompt for a script it can't find and fails, so git gives up at once instead of asking.
+*/
+function commandEnv(env, git = {
+	sshCommand: false,
+	askPass: false
+}, node = machineNode()) {
+	const out = noPromptEnv(forkEnv(env), git.sshCommand);
+	if (!git.askPass && !out.GIT_ASKPASS && !out.SSH_ASKPASS) Object.assign(out, {
+		GIT_ASKPASS: node,
+		SSH_ASKPASS: node,
+		SSH_ASKPASS_REQUIRE: "never"
+	});
+	return out;
+}
+/** What git's config sets for core.sshCommand and core.askPass, as `cwd` sees it; nothing set when git can't say. */
+async function gitChoices(cwd, env = process.env) {
+	const set = async (key) => {
+		const r = await runHidden([
+			"git",
+			"config",
+			"--get",
+			key
+		], cwd, {
+			env: noPromptEnv(forkEnv(env), true),
+			timeoutMs: 15e3
+		});
+		return r.code === 0 && r.output.trim() !== "";
+	};
+	return {
+		sshCommand: await set("core.sshCommand"),
+		askPass: await set("core.askPass")
+	};
+}
+/**
+* Runs a command by argv, with no shell and no window, and keeps the end of what it printed. It is
+* done when the command exits: what it printed by then, and within EXIT_GRACE_MS, is kept, and its
+* pipes are let go even if a process it left behind holds them. Past `timeoutMs` it is stopped with
+* everything it started (on Windows taskkill /T; elsewhere its process group, which it leads).
+*/
+function runHidden(argv, cwd, { env = commandEnv(process.env), timeoutMs = COMMAND_TIMEOUT_MS } = {}) {
+	return new Promise((resolve) => {
+		let output = "";
+		let timedOut = false;
+		const keep = (piece) => output = (output + piece).slice(-8e3);
+		const child = spawn(argv[0], argv.slice(1), {
+			cwd,
+			env,
+			stdio: [
+				"pipe",
+				"pipe",
+				"pipe"
+			],
+			windowsHide: true,
+			detached: process.platform !== "win32"
+		});
+		child.stdin.end();
+		child.stdout.setEncoding("utf8").on("data", keep);
+		child.stderr.setEncoding("utf8").on("data", keep);
+		const timer = setTimeout(() => {
+			timedOut = true;
+			killTree(child);
+		}, timeoutMs);
+		let ended = null;
+		const done = () => {
+			child.stdout.destroy();
+			child.stderr.destroy();
+			resolve({
+				...ended,
+				output
+			});
+		};
+		child.on("error", (err) => {
+			clearTimeout(timer);
+			resolve({
+				code: null,
+				output,
+				error: `couldn't start ${argv[0]}: ${err.message}`
+			});
+		});
+		child.on("exit", (code) => {
+			clearTimeout(timer);
+			ended = timedOut ? {
+				code: null,
+				output,
+				error: `didn't finish within ${Math.round(timeoutMs / 1e3)} s, so it was stopped`
+			} : {
+				code,
+				output
+			};
+			const grace = setTimeout(done, EXIT_GRACE_MS);
+			child.on("close", () => (clearTimeout(grace), done()));
+		});
+	});
+}
+/** Turns on Claude Code's auto-update for `marketplace` in `settings` (see above); what it changed, or null. */
+async function turnOnAutoUpdate(settings, marketplace) {
+	const current = await readSettings(settings);
+	const known = current.extraKnownMarketplaces;
+	const entry = isObject$1(known) ? known[marketplace] : void 0;
+	if (!isObject$1(entry) || !isObject$1(entry.source) || "autoUpdate" in entry) return null;
+	entry.autoUpdate = true;
+	await writeSettings(settings, current);
+	return `turned on Claude Code's auto-update for the ${marketplace} marketplace in ${settings}`;
+}
+/**
+* The `claude plugin update` runs for the plugin `id`: one per install recorded (scope and project
+* folder), each with its scope; one with no scope, in `cwd`, when the record can't be read.
+*/
+function updateRuns(list, id, cwd) {
+	const mine = (list ?? []).filter((i) => i.id === id);
+	if (!list || !mine.length) return [{
+		args: [
+			"plugin",
+			"update",
+			id
+		],
+		cwd
+	}];
+	const runs = /* @__PURE__ */ new Map();
+	for (const install of mine) {
+		const inProject = (install.scope === "project" || install.scope === "local") && install.projectPath;
+		const at = inProject ? install.projectPath : cwd;
+		const key = `${install.scope}|${inProject ? install.projectPath : ""}`;
+		if (!runs.has(key)) runs.set(key, {
+			args: [
+				"plugin",
+				"update",
+				id,
+				...install.scope ? ["--scope", install.scope] : []
+			],
+			cwd: at
+		});
+	}
+	return [...runs.values()];
+}
+/** One check (see above), unless another is running or one started within `gapMs`. */
+async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, env = commandEnv(process.env), gapMs, run = (argv, at, e) => runHidden(argv, at, { env: e }), now = Date.now, isAlive = alive }) {
+	const lock = updateLockPath(claudeDir);
+	if (!await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: 3e6 })) return {
+		ran: false,
+		said: []
+	};
+	try {
+		const recordFile = updateRecordPath(claudeDir);
+		const record = await fs$1.readFile(recordFile, "utf8").then((text) => JSON.parse(text), () => ({}));
+		if (typeof record.checkedAt === "number" && now() - record.checkedAt < gapMs) return {
+			ran: false,
+			said: []
+		};
+		const marketplace = id.slice(id.lastIndexOf("@") + 1);
+		const write = () => fs$1.writeFile(recordFile, JSON.stringify(record) + "\n");
+		record.checkedAt = now();
+		await write();
+		const said = [];
+		const turnedOn = await turnOnAutoUpdate(settings, marketplace).catch((err) => `couldn't turn on Claude Code's auto-update for ${marketplace}: ${err.message}`);
+		if (turnedOn) said.push(turnedOn);
+		if (turnedOn?.startsWith("turned on")) {
+			const entry = (await readSettings(settings)).extraKnownMarketplaces[marketplace];
+			record.autoUpdateOn = {
+				marketplace,
+				entry: JSON.stringify(entry),
+				at: now()
+			};
+			await write();
+		}
+		const say = async (args, at) => {
+			const r = await run([...claude, ...args], at, env);
+			const failed = r.error ?? (r.code === null ? "didn't finish" : r.code !== 0 ? `failed with exit code ${r.code}` : null);
+			said.push(`claude ${args.join(" ")}: ${[failed, lastLine(r.output)].filter(Boolean).join(": ")}`);
+			return !failed;
+		};
+		if (!await say([
+			"plugin",
+			"marketplace",
+			"update",
+			marketplace
+		], cwd)) return {
+			ran: true,
+			said
+		};
+		for (const step of updateRuns(await installs(plugins), id, cwd)) if (await fs$1.stat(step.cwd).then((s) => s.isDirectory(), () => false)) await say(step.args, step.cwd);
+		else said.push(`claude ${step.args.join(" ")}: skipped, its project folder ${step.cwd} isn't there`);
+		return {
+			ran: true,
+			said
+		};
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+const lastLine = (output) => output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
+const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
 //#region src/data-layer/claude-paths.ts
 /**
@@ -13948,6 +14298,89 @@ async function writeLog(file, text) {
 	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	if (size > LOG_CAP_BYTES) await fs$1.writeFile(file, text);
 	else await fs$1.appendFile(file, text);
+}
+//#endregion
+//#region src/profile/folder.ts
+const profileDir = (claudeDir) => path.join(claudeDir, "isoplan", "profile");
+const profileFiles = (folder) => ({
+	/** The key for the person's Isoplan account, for its user only (account-file.ts). */
+	account: path.join(folder, "account.json"),
+	/** This computer's id, made for this and nothing else (computer-file.ts). */
+	computer: path.join(folder, "computer.json"),
+	totals: path.join(folder, "totals.json"),
+	history: path.join(folder, "history.json"),
+	totalsSetAside: path.join(folder, "totals.damaged.json"),
+	historySetAside: path.join(folder, "history.damaged.json"),
+	handovers: path.join(folder, "handovers.json"),
+	/** The sessions its person drove from the floor (driven-sessions.ts). */
+	drivenSessions: path.join(folder, "driven-sessions.json"),
+	/** How the offer to make a profile stands (offer.ts). */
+	offer: path.join(folder, "offer.json"),
+	/** What accounts has accepted (sent-file.ts). */
+	sent: path.join(folder, "sent.json"),
+	/** There while counting is stopped, because the person deleted their profile (counting.ts). */
+	stopped: path.join(folder, "stopped.json")
+});
+//#endregion
+//#region src/profile/origin.ts
+const ACCOUNTS = "https://accounts.isoplan.app";
+const LOOPBACK = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+/** Whether `value` is an address and nothing more: https, or plain http to this computer alone. */
+function isAccountsOrigin(value) {
+	if (typeof value !== "string" || !URL.canParse(value)) return false;
+	const url = new URL(value);
+	return [url.origin, `${url.origin}/`].includes(value) && (url.protocol === "https:" || url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+/** The accounts address to use. A person's own that isn't one leaves the plugin's, as any other setting. */
+async function accountsOrigin(io, defaultsPath, userPath) {
+	const mine = await loadSettings(io, defaultsPath, userPath);
+	const plugins = await loadSettings(io, defaultsPath, defaultsPath);
+	return new URL([mine.accounts, plugins.accounts].find(isAccountsOrigin) ?? ACCOUNTS).origin;
+}
+//#endregion
+//#region src/update/check-without-office.ts
+/** Checks now and every `hours`, until the function returned is called. */
+function checkForUpdatesWithoutOffice({ place, self, cwd, hours, log }) {
+	let stopped = false;
+	let timer;
+	const { claudeDir, plugins } = place;
+	const id = pluginIdOf(plugins, self);
+	const check = async (gapMs) => {
+		if (!id || !await hours()) return;
+		const off = updatesOffBy(process.env);
+		if (off) return log(`not checking for a newer version of the plugin: ${off} is set (FORCE_AUTOUPDATE_PLUGINS=1 turns plugin updates back on)`);
+		if (await pluginState(place, self).catch(() => "enabled") !== "enabled") return log("not checking for a newer version of the plugin: it is disabled for this machine");
+		const binary = await claudeBinary(claudeDir, process.env, process.platform, os.homedir());
+		if (!binary) return log("couldn't find the claude binary, so the plugin can't update itself");
+		if (stopped) return;
+		const checked = await checkForUpdate({
+			claudeDir,
+			settings: path.join(claudeDir, "settings.json"),
+			plugins,
+			id,
+			cwd,
+			claude: claudeCommand(binary),
+			env: commandEnv(process.env, await gitChoices(cwd)),
+			gapMs
+		});
+		for (const text of checked.said) log(`update check: ${text}`);
+	};
+	const next = async (gapMs) => {
+		await check(gapMs).catch((err) => log(`couldn't check for a newer version of the plugin: ${String(err?.message ?? err)}`));
+		const every = await hours().catch(() => 0) * 36e5;
+		if (stopped || !every) return;
+		timer = setTimeout(() => void next(every), every);
+		timer.unref();
+	};
+	next(START_GAP_MS);
+	return () => {
+		stopped = true;
+		clearTimeout(timer);
+	};
 }
 //#endregion
 //#region src/pipe/client.ts
@@ -14077,6 +14510,162 @@ async function waitForOffice(o) {
 	return false;
 }
 //#endregion
+//#region src/usage/day.ts
+const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+//#endregion
+//#region src/profile/whole-file.ts
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const codeOf = (err) => err?.code ?? "";
+/** On Windows a reader that has the file open makes a change to it fail for a moment. */
+async function patiently(change) {
+	for (let tries = 0;; tries++) try {
+		return await change();
+	} catch (err) {
+		if (tries >= 5 || !BUSY.includes(codeOf(err))) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The file's object, or null when there is none or it isn't one. Rejects when it is there and can't be read. */
+async function readWhole$1(file) {
+	let text;
+	try {
+		text = await patiently(() => fs$1.readFile(file, "utf8"));
+	} catch (err) {
+		if (codeOf(err) === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const value = JSON.parse(text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** Whether the file is there. A file that can't be looked at counts as there, so nothing is thrown away on a guess. */
+const isThere = (file) => fs$1.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
+//#endregion
+//#region src/usage/types.ts
+const AGENTS = ["claude-code", "codex"];
+//#endregion
+//#region src/usage/files.ts
+const totalsPath = (folder) => path.join(folder, "totals.json");
+/** The totals kept in `folder`, or null when there are none, or they are damaged: the next count writes them again. */
+const readTotals = (folder, log) => readWhole(totalsPath(folder), isTotals, log);
+async function readWhole(file, is, log) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	let value = null;
+	try {
+		value = JSON.parse(text);
+	} catch {}
+	if (is(value)) return value;
+	log(`${path.basename(file)} is damaged, so it is set aside`);
+	await fs$1.rename(file, file.replace(/\.json$/, ".damaged.json"));
+	return null;
+}
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const areAgents = (v) => Array.isArray(v) && v.every((a) => AGENTS.includes(a));
+const isAgentDay = (v) => isObject(v) && [
+	v.started,
+	v.active,
+	v.subagents
+].every(isCount) && isObject(v.tokens) && Object.values(v.tokens).every((t) => isObject(t) && [
+	t.written,
+	t.newRead,
+	t.reRead
+].every(isCount));
+const isTotals = (v) => isObject(v) && v.v === 1 && typeof v.countedAt === "string" && isObject(v.completeFrom) && Object.values(v.completeFrom).every(isDay) && areAgents(v.unreadable) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isObject(d) && isObject(d.agents) && Object.values(d.agents).every(isAgentDay) && [
+	d.skills,
+	d.unplaced,
+	d.conflicts
+].every(isCount));
+//#endregion
+//#region src/profile/counting.ts
+/** Whether counting is stopped: whatever counts asks this before each pass, and before it writes. */
+async function countingStopped(folder) {
+	const files = profileFiles(folder);
+	return await isThere(files.stopped) && !await isThere(files.account);
+}
+//#endregion
+//#region src/profile/offer.ts
+async function readOffer(folder) {
+	const o = await readWhole$1(profileFiles(folder).offer);
+	return o?.v === 1 && typeof o.since === "string" ? {
+		v: 1,
+		since: o.since,
+		...typeof o.shownIn === "string" && { shownIn: o.shownIn },
+		...o.ended === true && { ended: true }
+	} : null;
+}
+const activeDays = (totals, since) => Object.entries(totals.days).filter(([day, d]) => day >= since && Object.values(d.agents).some((a) => a.active > 0)).length;
+/** Which session drew the offer, if one has, while nothing has ended it; null once something has. */
+async function offerStands(folder) {
+	const offer = await readOffer(folder);
+	if (!offer || offer.ended || await isThere(profileFiles(folder).account) || await countingStopped(folder)) return null;
+	return {
+		since: offer.since,
+		shownIn: offer.shownIn ?? null
+	};
+}
+/** The offer while it is open; null before its day, and once it has ended. */
+async function openOffer(folder, days) {
+	const offer = await offerStands(folder);
+	if (!offer) return null;
+	const totals = await readTotals(folder, () => {});
+	if (!totals || activeDays(totals, offer.since) < days) return null;
+	return {
+		sessions: Object.values(totals.days).reduce((n, d) => n + Object.values(d.agents).reduce((m, a) => m + a.started, 0), 0),
+		shownIn: offer.shownIn
+	};
+}
+//#endregion
+//#region src/pipe/profile-offer.ts
+/** How often it looks before there is an offer, and once this session has it. */
+const LOOK_MS = 6e4;
+const OFFERED_LOOK_MS = 5e3;
+/** Watches for as long as the process lives; its timers never keep it up. The function returned stops it. */
+function watchProfileOffer({ folder, session, settings, url, out, lookMs = LOOK_MS, offeredLookMs = OFFERED_LOOK_MS }) {
+	let isOffered = false;
+	let stopped = false;
+	const mine = (offer) => offer !== null && (offer.shownIn === null || offer.shownIn === session);
+	const look = async () => {
+		if (isOffered) {
+			if (mine(await offerStands(folder))) return;
+			isOffered = false;
+			return out({ type: "profile-offer-ended" });
+		}
+		const { countUsage, profileOfferDays } = await settings();
+		const offer = countUsage ? await openOffer(folder, profileOfferDays) : null;
+		if (!offer || !mine(offer) || stopped) return;
+		out({
+			type: "profile-offer",
+			sessions: offer.sessions,
+			url: await url()
+		});
+		isOffered = true;
+	};
+	let timer;
+	const again = (ms) => {
+		timer = setTimeout(() => void look().catch(() => {}).finally(() => stopped || again(isOffered ? offeredLookMs : lookMs)), ms);
+		timer.unref();
+	};
+	again(0);
+	return () => {
+		stopped = true;
+		clearTimeout(timer);
+	};
+}
+//#endregion
 //#region src/pipe/main.ts
 const PARENT_CHECK_MS = 5e3;
 const value$1 = (argv, flag) => {
@@ -14110,7 +14699,8 @@ async function pipeMain(argv, appDir) {
 		pluginDirs: pluginDirsOf(process.env)
 	};
 	const self = path.join(here, "data-layer.js");
-	const started = await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self ? Promise.resolve(null) : startMachine({
+	const outdated = await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self;
+	const started = outdated ? Promise.resolve(null) : startMachine({
 		place,
 		here,
 		spawn: spawnHidden,
@@ -14126,12 +14716,34 @@ async function pipeMain(argv, appDir) {
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
 	const retryMs = async () => (await config()).runnerRetrySeconds * 1e3;
+	const offerSettings = async () => ({
+		...await config(),
+		...await isOptedOut() && { countUsage: false }
+	});
+	watchProfileOffer({
+		folder: profileDir(claudeDir),
+		session,
+		settings: offerSettings,
+		url: async () => `${await accountsOrigin(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"))}/profile`,
+		out
+	});
+	const stopChecking = outdated || officesOf(await config()).length > 0 ? () => {} : checkForUpdatesWithoutOffice({
+		place,
+		self,
+		cwd,
+		hours: async () => (await config()).updateCheckHours,
+		log: (text) => out({
+			type: "log",
+			text
+		})
+	});
 	if (!await waitForOffice({
 		hasOffice: async () => officesOf(await config()).length > 0,
 		out,
 		goOn,
 		retryMs
 	})) return 0;
+	stopChecking();
 	noticed = false;
 	config().then((c) => (out({
 		type: "remind-later-choices",

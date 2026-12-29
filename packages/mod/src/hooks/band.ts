@@ -31,6 +31,7 @@ import { officeNotPairedText, settingsOpenedText } from "../settings/menu/text.j
 export * from "../band/handover-menu-text.js";
 export * from "../band/handover-rows.js";
 export * from "../band/isoplan-blue.js";
+export * from "../band/profile-offer-text.js";
 export * from "../band/remind-later.js";
 export * from "../settings/menu/text.js";
 

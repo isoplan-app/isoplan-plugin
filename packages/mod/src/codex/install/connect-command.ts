@@ -1,4 +1,4 @@
-// `$isoplan:connect [link]`: connects this computer to an office, or says which ones it is connected to,
+// `$isoplan:connect [link]`: connects this computer to an office or a profile, or says which offices it is connected to,
 // with no turn of the model's. It works once Isoplan's hooks run; before that the skill's text has the
 // model call connect_office, which does the same.
 

@@ -1,5 +1,6 @@
-// Connecting this computer to an office from a Codex session: `$isoplan:connect` (connect-command.ts), and
-// the model's connect_office tool, the only way before the hooks are in place. It does what
+// Connecting this computer to an office, or to its person's own Isoplan profile (isoplan-app#531), from a
+// Codex session: `$isoplan:connect` (connect-command.ts), and the model's connect_office tool, the only way
+// before the hooks are in place, which a profile alone never needs. It does what
 // /isoplan:connect does in Claude Code (src/connect/main.ts): the same program is started with the link,
 // the person confirms in the window it opens on their computer, and how that ended is read from its log.
 //
@@ -19,7 +20,9 @@ import { CODEX_WORDS } from "../../agent-words.js";
 import { connectLockPath } from "../../connect/connect.js";
 import { parseLink } from "../../connect/link.js";
 import { officesHere } from "../../connect/offices-here.js";
-import { resultSentence, statusSentence, waitForResult } from "../../connect/status.js";
+import { isProfileLink, parseProfileLink } from "../../connect/profile-link.js";
+import { notAProfileLink, profileResultIn, profileResultOf } from "../../connect/profile-status.js";
+import { resultOf, resultSentence, statusSentence, waitFor } from "../../connect/status.js";
 import { connectWords } from "../../connect/words.js";
 import { claudePaths } from "../../data-layer/claude-paths.js";
 import { agentsToName, codexSetUp } from "../../install/agents-set-up.js";
@@ -33,6 +36,7 @@ import type { Thread } from "../thread/thread.js";
 import { hooksInCodex } from "./as-connected.js";
 import { hasGit, NO_GIT } from "./git-here.js";
 import { putOwnPartsIn } from "./own-parts.js";
+import { profileOffer } from "./profile-offer.js";
 
 // How long the program has to start and take its lock before it is taken to have failed.
 const STARTS_MS = 30000;
@@ -42,7 +46,7 @@ const HOOK_IS_OFF = "One of Isoplan's hooks is turned off in Codex, so Isoplan d
 const OPENED_BEFORE = `This session was open before Isoplan's hooks could run in it: ${CODEX_WORDS.reload}.`;
 
 export interface ConnectFromCodex {
-  /** The isoplan://connect link, null to say which offices this computer is connected to. */
+  /** The isoplan://connect or isoplan://profile link, null to say which offices this computer is connected to. */
   link: string | null;
   /** The session it is asked in. */
   thread: Thread;
@@ -58,7 +62,9 @@ export interface ConnectFromCodex {
 export async function connectFromCodex(parts: CodexParts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }: ConnectFromCodex): Promise<string> {
   const { claudeDir, codexHome, plugin, config } = parts;
   if (thread.shown.codexTooOld) return `Isoplan needs Codex ${OLDEST_CODEX} or newer, and this is ${thread.shown.codexTooOld}: update Codex, then open it again.`;
-  if (!(await isGitHere())) return NO_GIT;
+  const isProfile = link !== null && isProfileLink(link);
+  // A profile's sessions are counted without git.
+  if (!isProfile && !(await isGitHere())) return NO_GIT;
 
   const place = { claudeDir, plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
   // This session's hooks say best whether the person let them run: only then has it had one.
@@ -76,12 +82,14 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, signal
   if (!link) {
     const offices = await officesHere(claudeDir, claudePaths(process.env, os.homedir()).json, await config());
     const said = statusSentence(offices, words);
-    if (!offices.length) return `${said} ${GUIDE}`;
+    if (!offices.length) return [said, GUIDE, await profileOffer(parts)].filter(Boolean).join(" ");
     if (!offices.some((o) => o.connected)) return said;
     const problems = await putHooksIn();
     return [said, await leftToDo(), ...problems].filter(Boolean).join(" ");
   }
-  const parsed = parseLink(link);
+  const profile = isProfile ? parseProfileLink(link) : null;
+  if (typeof profile === "string") return notAProfileLink(profile);
+  const parsed = profile ? null : parseLink(link);
   if (typeof parsed === "string") return `Not connected, because ${parsed}; press ${words.connectButton} on the Isoplan page to try again.`;
   const script = connectScriptPath(claudeDir);
   if (!(await fs.stat(script).catch(() => null))) return "Isoplan isn't set up on this computer yet: close Codex, open it again, then try once more.";
@@ -98,7 +106,9 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, signal
     return fs.readFile(logFile, "utf8").catch(() => "");
   };
   const stopped = new Promise<null>((resolve) => (signal.aborted ? resolve(null) : signal.addEventListener("abort", () => resolve(null), { once: true })));
-  const result = await Promise.race([waitForResult(read, run, { alive: () => isOpen && !signal.aborted }), stopped]);
+  const ended = <R>(find: (log: string) => R | null, died: R) => Promise.race([waitFor(read, find, died, { alive: () => isOpen && !signal.aborted }), stopped]);
+  if (!parsed) return profileResultIn(words, await ended((log) => profileResultOf(log, run), "died"));
+  const result = await ended((log) => resultOf(log, run), { kind: "died" });
   const said = resultSentence(result, parsed.host, words);
   return result?.kind === "connected" ? [said, ...(await putHooksIn())].join(" ") : said;
 }

@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION, type Handoff, type HandoffMessage } from "@isoplan/pr
 import type { Office } from "../data-layer/config.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { lockFreshMs } from "../data-layer/report-session.js";
+import { usageRecords } from "../profile/records.js";
 import { scan } from "../runner/scan.js";
 import { TAKE_CODE } from "./accepted-input.js";
 import { handoffBranch } from "./git.js";
@@ -80,6 +81,7 @@ export async function takeHere(call: HandoverCall, asked: TakeAsked): Promise<Ta
     if (own) stop(`The checkout of ${handoffBranch(handoff.id)} failed, so this folder and the repos in it are as they were, and the handover wasn't taken: it waits for you again, under a new take code. Fix this, then take it again:\n${own.output}`);
     // This session asks the room in the office it took the handoff from.
     await recordTakenOffice(claudeDir, call.session ?? "", office.server).catch(() => {});
+    await usageRecords(claudeDir, () => configOf(call)).handover("taken", handoff.id);
     // No setup runs on this path; the agent is told when the repo has one, in case it matters here.
     const setup = remote ? await setupCommand(run, { dir, remote }, process.platform, timeoutMs) : null;
     return { handoff, office, dir, shared, failures: failures.map((f) => ({ repo: f.repo!, output: f.output })), setup };

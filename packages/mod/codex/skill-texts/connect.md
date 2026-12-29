@@ -1,4 +1,4 @@
-Connect this computer to an Isoplan office with the link from its floor, or check which offices it is connected to
+{{description}}
 ---
 Connect this computer to Isoplan, with the link I gave after `$isoplan:connect`, if any.
 

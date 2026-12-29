@@ -7,7 +7,7 @@ import path from "node:path";
 import type { Computer } from "./made-up-computer.js";
 
 const mod = path.dirname(import.meta.dirname);
-const PARTS = [".claude-plugin", ".codex-plugin", "codex", "commands", "hooks", "dist", "prompts", "config.json", "runner.json", "secret-patterns.json", "personal-data-patterns.json"];
+const PARTS = [".claude-plugin", ".codex-plugin", "codex", "commands", "hooks", "dist", "prompts", "config.json", "runner.json", "secret-patterns.json", "personal-data-patterns.json", "usage-model-names.json"];
 
 /** The folder to add to Codex as a marketplace, and the plugin's in it. */
 export function stagePlugin({ root, env }: Computer): { marketplace: string; plugin: string } {

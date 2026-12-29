@@ -1675,7 +1675,8 @@ const KEYS = /* @__PURE__ */ new Set([
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_CODE_SKIP_BEDROCK_AUTH",
 	"CLAUDE_CODE_SKIP_VERTEX_AUTH",
-	"CLOUD_ML_REGION"
+	"CLOUD_ML_REGION",
+	"CODEX_HOME"
 ]);
 const PREFIXES = [
 	"ANTHROPIC_",
@@ -2792,6 +2793,7 @@ const RUNNER_FILES = [
 	"runner.json",
 	"secret-patterns.json",
 	"personal-data-patterns.json",
+	"usage-model-names.json",
 	"prompts/instructions.md",
 	"prompts/instructions-codex.md",
 	"prompts/question.md",
@@ -2840,6 +2842,7 @@ const RUNNER_FILES = [
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",
 	"dist/connect.js",
+	"dist/count-usage.js",
 	"dist/runner.js"
 ];
 /** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
@@ -3075,7 +3078,8 @@ const WRITTEN = [
 	"introduced.json",
 	"introduced-codex.json",
 	"agent-sessions",
-	"codex.json"
+	"codex.json",
+	"profile/account.json"
 ];
 const SESSION_TRACES = [
 	"live",

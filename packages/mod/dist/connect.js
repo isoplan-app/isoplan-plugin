@@ -65,7 +65,7 @@ async function readSettings(file) {
 /** Writes `text` unless the file holds it already; true when it wrote. */
 async function writeIfChanged(file, text) {
 	if (await fs.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
+	await writeWhole$1(file, text);
 	return true;
 }
 const targetOf = (file) => fs.realpath(file).catch(() => file);
@@ -73,7 +73,7 @@ const targetOf = (file) => fs.realpath(file).catch(() => file);
 * Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
 * so the link stays and the file it points at is replaced; the file's mode is kept.
 */
-async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+async function writeWhole$1(file, text, { mode: ofNew, before } = {}) {
 	const target = await targetOf(file);
 	const mode = (await fs.stat(target).catch(() => null))?.mode ?? ofNew;
 	await fs.mkdir(path.dirname(target), { recursive: true });
@@ -599,7 +599,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY$2].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$3].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs.readFile(aside, "utf8").catch(() => null);
@@ -616,7 +616,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY$2 = [
+const BUSY$3 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -640,7 +640,7 @@ async function removeStale(file, seen) {
 		const now = await readText(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY$2.includes(err.code ?? "")) throw err;
+		if (!BUSY$3.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs.rm(take, { force: true });
 	}
@@ -669,8 +669,8 @@ const INSTALL_WAIT_MS = 15e3;
 //#endregion
 //#region src/install/install-lock.ts
 const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
-const FRESH_MS = 6e4;
-const BUSY$1 = [
+const FRESH_MS$1 = 6e4;
+const BUSY$2 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -693,11 +693,11 @@ async function holding(lock, change, waitMs) {
 	let busySince = null;
 	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
 		try {
-			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS$1 })) break;
 			busySince = null;
 		} catch (err) {
 			busySince ??= Date.now();
-			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+			if (!BUSY$2.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
 		}
 		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
 	}
@@ -1060,7 +1060,7 @@ async function readQuietFile(file, until) {
 }
 //#endregion
 //#region src/install/change-file.ts
-const BUSY = [
+const BUSY$1 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -1086,14 +1086,14 @@ async function changeFile(file, change, backup) {
 		};
 		await notALinkToNothing(file);
 		if (now !== null) await notReadOnly(file);
-		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs.stat(file)).mode });
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole$1(backup.file, was, { mode: (await fs.stat(file)).mode });
 		if (now === null) {
 			await isStill();
 			await fs.rm(file, { force: true });
-		} else await writeWhole(file, now, { before: isStill });
+		} else await writeWhole$1(file, now, { before: isStill });
 		return true;
 	} catch (err) {
-		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		if (!(err instanceof ChangedMeanwhile || BUSY$1.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
 		await new Promise((r) => setTimeout(r, 50 * tries));
 	}
 }
@@ -1627,7 +1627,7 @@ const isCodexReady = async (claudeDir) => await hooksInCodex(claudeDir) === "app
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
 	const asked = (await readJson(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$2.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
 	}
@@ -1701,7 +1701,7 @@ function atMostLongestWait(key, value) {
 	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
 	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
 }
-const LOOPBACK$1 = /* @__PURE__ */ new Set([
+const LOOPBACK$2 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -1709,7 +1709,7 @@ const LOOPBACK$1 = /* @__PURE__ */ new Set([
 function isWebSocketUrl(value) {
 	if (!URL.canParse(value)) return false;
 	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$2.has(url.hostname);
 }
 async function readJson(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
@@ -2537,12 +2537,12 @@ const _safeParse = (_Err) => (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) throw new $ZodAsyncError();
-	return result.issues.length ? failure$1(_Err, result.issues, ctx) : {
+	return result.issues.length ? failure$2(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
 };
-function failure$1(Err, issues, ctx) {
+function failure$2(Err, issues, ctx) {
 	let error;
 	return {
 		success: false,
@@ -2571,7 +2571,7 @@ const _safeParseAsync = (_Err) => async (schema, value, _ctx) => {
 		issues: []
 	}, ctx);
 	if (result instanceof Promise) result = await result;
-	return result.issues.length ? failure$1(_Err, result.issues, ctx) : {
+	return result.issues.length ? failure$2(_Err, result.issues, ctx) : {
 		success: true,
 		data: result.value
 	};
@@ -11273,6 +11273,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object({
+		type: literal("profile-offered"),
+		v: Version
+	}),
+	object({
+		type: literal("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -11640,6 +11648,10 @@ const HandoversMessageSchema = object({
 * or takes included, goes only to a server that lists that source on the runner's connection that is
 * up now: a server put back to an earlier version lists none on the next one. Strings, not
 * SourceSchema, so a source newer than the runner doesn't cost it the message.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object({
 	type: literal("session-sharing"),
@@ -11648,7 +11660,8 @@ const SessionSharingMessageSchema = object({
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
 	set: boolean().optional(),
-	sources: array(string().min(1).max(50)).max(20).optional()
+	sources: array(string().min(1).max(50)).max(20).optional(),
+	profileOffers: literal(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -12976,7 +12989,11 @@ discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object({
+		type: literal("end-profile-offer"),
+		v: Version
+	})
 ]);
 new Set(JOB_BUILT_IN_TOOLS);
 new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
@@ -13149,265 +13166,163 @@ function runCommand([cmd, ...args], { cwd }) {
 	});
 }
 //#endregion
-//#region src/runner/environment.ts
-const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
-/** The recorded environment, or null when there is none, or it doesn't parse, so the starter's is used. */
-async function recordedEnv(claudeDir) {
-	try {
-		const { env } = JSON.parse(await fs.readFile(runnerEnvPath(claudeDir), "utf8"));
-		if (!env || typeof env !== "object" || Array.isArray(env)) return null;
-		return Object.fromEntries(Object.entries(env).filter((e) => typeof e[1] === "string"));
-	} catch {
-		return null;
-	}
+//#region src/data-layer/pairing.ts
+/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
+const WRITE_FRESH_MS = 1e4;
+const WRITE_WAIT_MS = 1e4;
+const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
+/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
+function entryUnder(all, server, key) {
+	const first = all.accounts[key];
+	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
 }
-//#endregion
-//#region src/runner/start.ts
-/** The runner's lock: `{ pid, code }` of the supervisor that holds it. */
-const runnerLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "lock.json");
-/** What names a runner.js's code: its size and write time. Null when it is gone. */
-async function runnerCode(file) {
-	const st = await fs.stat(file).catch(() => null);
-	return st && st.isFile() ? `${st.size}-${Math.round(st.mtimeMs)}` : null;
-}
-/** The live runner's lock: a hold-off that hasn't ended, or a live pid that keeps it fresh. */
-async function liveRunner(claudeDir, now, isAlive) {
-	const lock = await readLock(runnerLockPath(claudeDir));
-	if (!lock) return null;
-	if (lock.until !== null && lock.until > now) return {
-		...lock,
-		isHoldOff: true
-	};
-	if (lock.pid !== null && isAlive(lock.pid) && now - lock.mtimeMs < 9e4) return {
-		...lock,
-		isHoldOff: false
-	};
-	return null;
-}
-const desktopAppPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "desktop-app.json");
-/** The desktop app install recorded, if it is in use (not switched off) and its program is still there. */
-async function recordedApp(claudeDir) {
-	try {
-		const app = JSON.parse(await fs.readFile(desktopAppPath(claudeDir), "utf8"));
-		if (typeof app.version !== "string" || typeof app.dir !== "string" || typeof app.launch !== "string" || app.off === true) return null;
-		return (await fs.stat(app.launch).catch(() => null))?.isFile() ? {
-			version: app.version,
-			dir: app.dir,
-			launch: app.launch
-		} : null;
-	} catch {
-		return null;
-	}
-}
-const appOpenPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "desktop-app-open.json");
-/** The lock's holder is the desktop app. */
-const isAppLock = (extra) => extra.engine === "app";
 /**
-* How the desktop app is started for `claudeDir` with no window and no focus. Electrobun's launcher
-* doesn't pass its arguments on to the app (seen on Windows), so a config folder other than
-* ~/.claude goes in CLAUDE_CONFIG_DIR, as Claude Code reads it; ~/.claude takes it out. On macOS
-* through `open -g`, so it starts as an app of its own and stays in the background; `--env` only
-* when the folder isn't ~/.claude.
+* The key the machine's pairing with `server` is kept under, looked up for the Claude login
+* `account`: the login's own while its entry holds a credential, else that of another login's entry
+* that does (with several, the one renewed most recently), else the login's own, where a new
+* pairing goes.
 */
-function appCommand(app, claudeDir, platform, env, home) {
-	const isDefault = path.resolve(claudeDir) === path.resolve(home, ".claude");
-	const { CLAUDE_CONFIG_DIR: _, ...rest } = env;
-	const appEnv = isDefault ? rest : {
-		...rest,
-		CLAUDE_CONFIG_DIR: claudeDir
-	};
-	if (platform === "darwin") return {
-		file: "/usr/bin/open",
-		args: [
-			"-g",
-			...isDefault ? [] : ["--env", `CLAUDE_CONFIG_DIR=${claudeDir}`],
-			app.dir
-		],
-		env: appEnv
+function pairingKey(all, server, account) {
+	if (entryUnder(all, server, account)?.credential) return account;
+	let best;
+	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
+		const entry = entryUnder(all, server, key);
+		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
+			key,
+			renewed: entry.tokenExpires ?? 0
+		};
+	}
+	return best?.key ?? account;
+}
+/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
+function pairingEntry(all, server, account) {
+	return entryUnder(all, server, pairingKey(all, server, account));
+}
+/**
+* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
+* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
+* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
+* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
+* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
+*/
+function withPairingEntry(all, server, account, entry, legacy) {
+	const key = pairingKey(all, server, account);
+	if (legacy && !all.offices?.[server]?.[key]) return {
+		...all,
+		accounts: {
+			...all.accounts,
+			[key]: entry
+		}
 	};
 	return {
-		file: app.launch,
-		args: [],
-		env: appEnv
-	};
-}
-/** Starts the desktop app (appCommand), and doesn't wait for it. */
-function openApp(app, claudeDir) {
-	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
-	spawn(file, args, {
-		cwd: claudeDir,
-		env,
-		detached: true,
-		stdio: "ignore",
-		windowsHide: true
-	}).on("error", () => {}).unref();
-}
-/**
-* Starts the recorded runner unless a live one runs the recorded code. One on older code is
-* replaced. A hold-off keeps it from starting, except a crash loop's hold-off on older code: a new
-* version may have fixed what crashed. With the desktop app recorded it opens the app instead,
-* once no node runner runs, and a live app is running; an app that is failing (see above) is
-* passed over for node.
-*/
-async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => process.kill(pid), now = Date.now, open = openApp }) {
-	let runner;
-	try {
-		runner = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8")).runner;
-	} catch {
-		return "not-installed";
-	}
-	if (typeof runner !== "string") return "not-installed";
-	const code = await runnerCode(runner);
-	if (!code) return "not-installed";
-	const lockFile = runnerLockPath(claudeDir);
-	const live = await liveRunner(claudeDir, now(), isAlive);
-	if (live && !live.isHoldOff && isAppLock(live.extra)) return "running";
-	const recorded = await recordedApp(claudeDir);
-	const settings = recorded && await loadSettings(nodeIo(), path.join(path.dirname(path.dirname(runner)), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"));
-	const app = recorded && settings && !await appFailing(claudeDir, recorded, live, code, now(), settings) ? recorded : null;
-	if (live?.isHoldOff) {
-		if (live.extra.reason !== "gave-up" || live.extra.code === code && !(recorded && !app && isAppLock(live.extra))) return "held-off";
-		if ((await readLock(lockFile))?.until === live.until) await fs.rm(lockFile, { force: true });
-	} else if (live) {
-		if (live.extra.code === code && !app) return "running";
-		await stopRunner(claudeDir, {
-			isAlive,
-			kill,
-			now,
-			expect: {
-				pid: live.pid,
-				code: live.extra.code
+		...all,
+		offices: {
+			...all.offices,
+			[server]: {
+				...all.offices?.[server],
+				[key]: entry
 			}
-		});
-	}
-	if (app) {
-		const opened = await readAppOpen(claudeDir);
-		if (opened?.version === app.version && opened.openedAt !== void 0 && !opened.failed && now() - opened.openedAt < settings.appStartSeconds * 1e3) return "started";
-		await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
-			version: app.version,
-			openedAt: now()
-		}) + "\n");
-		open(app, claudeDir);
-		return "started";
-	}
-	const env = await recordedEnv(claudeDir);
-	spawn([
-		runner,
-		"--claude-dir",
-		claudeDir,
-		...env ? [] : ["--inherited-env"]
-	], claudeDir, env ?? void 0);
-	return "started";
-}
-async function readAppOpen(claudeDir) {
-	try {
-		return JSON.parse(await fs.readFile(appOpenPath(claudeDir), "utf8"));
-	} catch {
-		return null;
-	}
-}
-/**
-* Whether the recorded app is failing: marked so earlier, and not yet for long enough; or found
-* failing now, when it is marked and runner.log says why.
-*/
-async function appFailing(claudeDir, app, live, code, now, settings) {
-	const opened = await readAppOpen(claudeDir);
-	if (opened?.version === app.version && opened.failed && (opened.until ?? 0) > now) return true;
-	let why = null;
-	if (live?.isHoldOff && isAppLock(live.extra) && live.extra.reason === "gave-up" && live.extra.code === code) why = "its runner kept crashing on the app's Bun";
-	else if (!live?.isHoldOff && opened?.version === app.version && !opened.failed && opened.openedAt !== void 0 && now - opened.openedAt >= settings.appStartSeconds * 1e3) why = `it didn't start being the runner within ${settings.appStartSeconds} seconds of being opened (was it blocked, or did it crash?)`;
-	if (!why) return false;
-	const until = now + settings.appRetryHours * 36e5;
-	await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
-		version: app.version,
-		failed: why,
-		until
-	}) + "\n");
-	await logLine(claudeDir, `the desktop app ${app.version} isn't used until ${new Date(until).toISOString()}, or until another version is installed: ${why}. The runner runs on node meanwhile.`, now);
-	return true;
-}
-async function logLine(claudeDir, text, now) {
-	const file = path.join(claudeDir, "isoplan", "logs", "runner.log");
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.appendFile(file, `${new Date(now).toISOString()} ${text}\n`);
-}
-/**
-* Ends the running runner, for uninstall and updates: its worker and forks follow once its
-* supervisor has gone. True when one was running. A stale lock's pid is never killed. With
-* `expect`, only the runner judged outdated is: if the lock names another pid or code by now
-* (another starter replaced it already), it is left.
-*/
-async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.kill(pid), now = Date.now, expect } = {}) {
-	const live = await liveRunner(claudeDir, now(), isAlive);
-	if (!live || live.isHoldOff || live.pid === null) return false;
-	if (expect && (live.pid !== expect.pid || live.extra.code !== expect.code)) return false;
-	try {
-		kill(live.pid);
-	} catch {}
-	await releaseLock(runnerLockPath(claudeDir), live.pid);
-	return true;
-}
-//#endregion
-//#region src/runner/start-outside-caller.ts
-const DETACHED_PROCESS = 8;
-const WMI_MS = 2e4;
-const WMI_START = `$want = $input | ConvertFrom-Json
-$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = [string[]]$want.env }
-$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $want.command; CurrentDirectory = $want.cwd; ProcessStartupInformation = $startup }
-"started $($made.ReturnValue)"`;
-/** One argument of a Windows command line, quoted as Windows programs read it (CommandLineToArgvW): backslashes before a quote are doubled. */
-const windowsArgument = (arg) => arg && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
-const asciiJson = (value) => JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-/** Has Windows start `file args`; false when it wouldn't, or didn't say in time. */
-function startThroughWindows(file, args, cwd, env, powershell, waitMs) {
-	const want = {
-		command: [file, ...args].map(windowsArgument).join(" "),
-		cwd,
-		env: Object.entries(env).flatMap(([name, value]) => value === void 0 || name.startsWith("=") ? [] : [`${name}=${value}`])
+		}
 	};
-	return new Promise((resolve) => {
-		let said = "";
-		const shell = spawn(powershell, [
-			"-NoProfile",
-			"-NonInteractive",
-			"-Command",
-			WMI_START
-		], {
-			windowsHide: true,
-			stdio: [
-				"pipe",
-				"pipe",
-				"ignore"
-			],
-			timeout: waitMs
-		});
-		shell.on("error", () => resolve(false)).on("close", () => resolve(said.trim() === "started 0"));
-		shell.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
-		shell.stdin.on("error", () => {}).end(asciiJson(want) + "\n");
+}
+const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
+const postJson = async (url, body) => {
+	const response = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(15e3)
+	});
+	const value = await response.json().catch(() => ({}));
+	return {
+		status: response.status,
+		body: value && typeof value === "object" ? value : {}
+	};
+};
+/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
+function httpUrl(server, sub) {
+	const url = new URL(server);
+	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+	url.pathname = url.pathname.replace(/\/$/, "") + sub;
+	url.search = "";
+	return url.toString();
+}
+async function readPairing(file) {
+	try {
+		const value = JSON.parse(await fs.readFile(file, "utf8"));
+		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
+	} catch {
+		return { accounts: {} };
+	}
+}
+/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
+async function writePairing(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+	try {
+		await fs.rename(temp, file);
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const queues$1 = /* @__PURE__ */ new Map();
+/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
+async function locked(file, writeLock, pid, isAlive, change) {
+	const run = async () => {
+		const until = Date.now() + WRITE_WAIT_MS;
+		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
+			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			const { write, result } = change(await readPairing(file));
+			if (write) await writePairing(file, write);
+			return result;
+		} finally {
+			await releaseLock(writeLock, pid).catch(() => {});
+		}
+	};
+	const next = (queues$1.get(file) ?? Promise.resolve()).then(run, run);
+	queues$1.set(file, next.catch(() => {}));
+	return next;
+}
+/** The machine's own id, made the first time it pairs and kept in pairing.json. */
+function machineIdOf(file, writeLock, pid = process.pid, isAlive = alive) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		if (all.machine) return {
+			write: null,
+			result: all.machine
+		};
+		const made = randomBytes(16).toString("base64url");
+		return {
+			write: {
+				...all,
+				machine: made
+			},
+			result: made
+		};
 	});
 }
-const startAsChild = (file, args, cwd, env) => spawn(file, args, {
-	cwd,
-	env,
-	detached: true,
-	stdio: "ignore",
-	windowsHide: true
-}).on("error", () => {}).unref();
-/** Starts `file args` in `cwd`, hidden, where the caller's end doesn't end it; settles once it has been started. */
-async function startProgramOutsideCaller(file, args, cwd, env, { platform = process.platform, powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), waitMs = WMI_MS } = {}) {
-	if (platform === "win32" && await startThroughWindows(file, args, cwd, env, powershell, waitMs)) return "outside";
-	startAsChild(file, args, cwd, env);
-	return "child";
-}
 /**
-* Starts `node <args>` in `cwd` with `env` (else this process's) where the caller's end doesn't end
-* it: `StartOptions.spawn` for what runs inside Codex. A caller that is about to exit waits for it.
+* Keeps `credential`, got some other way than this file's callback (src/connect), as the machine's
+* for `server`, under the key pairingKey finds: it replaces the entry's credential, and the token
+* and any link waiting go with the old one, since the server ended that pairing when it made this
+* one.
 */
-const startOutsideCaller = (args, cwd, env, options) => startProgramOutsideCaller(process.execPath, args, cwd, env ?? process.env, options);
-/** Opens the desktop app the same way (`StartOptions.open`), since it is the runner where it is installed. */
-function openAppOutsideCaller(app, claudeDir, options) {
-	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
-	return startProgramOutsideCaller(file, args, claudeDir, env, options);
+function keepCredential({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, credential) {
+	return locked(file, writeLock, pid, isAlive, (all) => {
+		const { token: _, tokenExpires: __, waiting: ___, email: ____, ...rest } = pairingEntry(all, server, account) ?? { server };
+		return {
+			write: withPairingEntry(all, server, account, {
+				...rest,
+				credential
+			}, legacy),
+			result: void 0
+		};
+	});
 }
 const WORDS = {
 	"claude-code": {
@@ -13656,6 +13571,205 @@ async function unregisterLoginItem(h) {
 	return [];
 }
 //#endregion
+//#region src/runner/environment.ts
+const runnerEnvPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "environment.json");
+/** The recorded environment, or null when there is none, or it doesn't parse, so the starter's is used. */
+async function recordedEnv(claudeDir) {
+	try {
+		const { env } = JSON.parse(await fs.readFile(runnerEnvPath(claudeDir), "utf8"));
+		if (!env || typeof env !== "object" || Array.isArray(env)) return null;
+		return Object.fromEntries(Object.entries(env).filter((e) => typeof e[1] === "string"));
+	} catch {
+		return null;
+	}
+}
+//#endregion
+//#region src/runner/start.ts
+/** The runner's lock: `{ pid, code }` of the supervisor that holds it. */
+const runnerLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "lock.json");
+/** What names a runner.js's code: its size and write time. Null when it is gone. */
+async function runnerCode(file) {
+	const st = await fs.stat(file).catch(() => null);
+	return st && st.isFile() ? `${st.size}-${Math.round(st.mtimeMs)}` : null;
+}
+/** The live runner's lock: a hold-off that hasn't ended, or a live pid that keeps it fresh. */
+async function liveRunner(claudeDir, now, isAlive) {
+	const lock = await readLock(runnerLockPath(claudeDir));
+	if (!lock) return null;
+	if (lock.until !== null && lock.until > now) return {
+		...lock,
+		isHoldOff: true
+	};
+	if (lock.pid !== null && isAlive(lock.pid) && now - lock.mtimeMs < 9e4) return {
+		...lock,
+		isHoldOff: false
+	};
+	return null;
+}
+const desktopAppPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "desktop-app.json");
+/** The desktop app install recorded, if it is in use (not switched off) and its program is still there. */
+async function recordedApp(claudeDir) {
+	try {
+		const app = JSON.parse(await fs.readFile(desktopAppPath(claudeDir), "utf8"));
+		if (typeof app.version !== "string" || typeof app.dir !== "string" || typeof app.launch !== "string" || app.off === true) return null;
+		return (await fs.stat(app.launch).catch(() => null))?.isFile() ? {
+			version: app.version,
+			dir: app.dir,
+			launch: app.launch
+		} : null;
+	} catch {
+		return null;
+	}
+}
+const appOpenPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "desktop-app-open.json");
+/** The lock's holder is the desktop app. */
+const isAppLock = (extra) => extra.engine === "app";
+/**
+* How the desktop app is started for `claudeDir` with no window and no focus. Electrobun's launcher
+* doesn't pass its arguments on to the app (seen on Windows), so a config folder other than
+* ~/.claude goes in CLAUDE_CONFIG_DIR, as Claude Code reads it; ~/.claude takes it out. On macOS
+* through `open -g`, so it starts as an app of its own and stays in the background; `--env` only
+* when the folder isn't ~/.claude.
+*/
+function appCommand(app, claudeDir, platform, env, home) {
+	const isDefault = path.resolve(claudeDir) === path.resolve(home, ".claude");
+	const { CLAUDE_CONFIG_DIR: _, ...rest } = env;
+	const appEnv = isDefault ? rest : {
+		...rest,
+		CLAUDE_CONFIG_DIR: claudeDir
+	};
+	if (platform === "darwin") return {
+		file: "/usr/bin/open",
+		args: [
+			"-g",
+			...isDefault ? [] : ["--env", `CLAUDE_CONFIG_DIR=${claudeDir}`],
+			app.dir
+		],
+		env: appEnv
+	};
+	return {
+		file: app.launch,
+		args: [],
+		env: appEnv
+	};
+}
+/** Starts the desktop app (appCommand), and doesn't wait for it. */
+function openApp(app, claudeDir) {
+	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
+	spawn(file, args, {
+		cwd: claudeDir,
+		env,
+		detached: true,
+		stdio: "ignore",
+		windowsHide: true
+	}).on("error", () => {}).unref();
+}
+/**
+* Starts the recorded runner unless a live one runs the recorded code. One on older code is
+* replaced. A hold-off keeps it from starting, except a crash loop's hold-off on older code: a new
+* version may have fixed what crashed. With the desktop app recorded it opens the app instead,
+* once no node runner runs, and a live app is running; an app that is failing (see above) is
+* passed over for node.
+*/
+async function startRunner({ claudeDir, spawn, isAlive = alive, kill = (pid) => process.kill(pid), now = Date.now, open = openApp }) {
+	let runner;
+	try {
+		runner = JSON.parse(await fs.readFile(wakeRecordPath(claudeDir), "utf8")).runner;
+	} catch {
+		return "not-installed";
+	}
+	if (typeof runner !== "string") return "not-installed";
+	const code = await runnerCode(runner);
+	if (!code) return "not-installed";
+	const lockFile = runnerLockPath(claudeDir);
+	const live = await liveRunner(claudeDir, now(), isAlive);
+	if (live && !live.isHoldOff && isAppLock(live.extra)) return "running";
+	const recorded = await recordedApp(claudeDir);
+	const settings = recorded && await loadSettings(nodeIo(), path.join(path.dirname(path.dirname(runner)), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"));
+	const app = recorded && settings && !await appFailing(claudeDir, recorded, live, code, now(), settings) ? recorded : null;
+	if (live?.isHoldOff) {
+		if (live.extra.reason !== "gave-up" || live.extra.code === code && !(recorded && !app && isAppLock(live.extra))) return "held-off";
+		if ((await readLock(lockFile))?.until === live.until) await fs.rm(lockFile, { force: true });
+	} else if (live) {
+		if (live.extra.code === code && !app) return "running";
+		await stopRunner(claudeDir, {
+			isAlive,
+			kill,
+			now,
+			expect: {
+				pid: live.pid,
+				code: live.extra.code
+			}
+		});
+	}
+	if (app) {
+		const opened = await readAppOpen(claudeDir);
+		if (opened?.version === app.version && opened.openedAt !== void 0 && !opened.failed && now() - opened.openedAt < settings.appStartSeconds * 1e3) return "started";
+		await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
+			version: app.version,
+			openedAt: now()
+		}) + "\n");
+		open(app, claudeDir);
+		return "started";
+	}
+	const env = await recordedEnv(claudeDir);
+	spawn([
+		runner,
+		"--claude-dir",
+		claudeDir,
+		...env ? [] : ["--inherited-env"]
+	], claudeDir, env ?? void 0);
+	return "started";
+}
+async function readAppOpen(claudeDir) {
+	try {
+		return JSON.parse(await fs.readFile(appOpenPath(claudeDir), "utf8"));
+	} catch {
+		return null;
+	}
+}
+/**
+* Whether the recorded app is failing: marked so earlier, and not yet for long enough; or found
+* failing now, when it is marked and runner.log says why.
+*/
+async function appFailing(claudeDir, app, live, code, now, settings) {
+	const opened = await readAppOpen(claudeDir);
+	if (opened?.version === app.version && opened.failed && (opened.until ?? 0) > now) return true;
+	let why = null;
+	if (live?.isHoldOff && isAppLock(live.extra) && live.extra.reason === "gave-up" && live.extra.code === code) why = "its runner kept crashing on the app's Bun";
+	else if (!live?.isHoldOff && opened?.version === app.version && !opened.failed && opened.openedAt !== void 0 && now - opened.openedAt >= settings.appStartSeconds * 1e3) why = `it didn't start being the runner within ${settings.appStartSeconds} seconds of being opened (was it blocked, or did it crash?)`;
+	if (!why) return false;
+	const until = now + settings.appRetryHours * 36e5;
+	await fs.writeFile(appOpenPath(claudeDir), JSON.stringify({
+		version: app.version,
+		failed: why,
+		until
+	}) + "\n");
+	await logLine(claudeDir, `the desktop app ${app.version} isn't used until ${new Date(until).toISOString()}, or until another version is installed: ${why}. The runner runs on node meanwhile.`, now);
+	return true;
+}
+async function logLine(claudeDir, text, now) {
+	const file = path.join(claudeDir, "isoplan", "logs", "runner.log");
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs.appendFile(file, `${new Date(now).toISOString()} ${text}\n`);
+}
+/**
+* Ends the running runner, for uninstall and updates: its worker and forks follow once its
+* supervisor has gone. True when one was running. A stale lock's pid is never killed. With
+* `expect`, only the runner judged outdated is: if the lock names another pid or code by now
+* (another starter replaced it already), it is left.
+*/
+async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.kill(pid), now = Date.now, expect } = {}) {
+	const live = await liveRunner(claudeDir, now(), isAlive);
+	if (!live || live.isHoldOff || live.pid === null) return false;
+	if (expect && (live.pid !== expect.pid || live.extra.code !== expect.code)) return false;
+	try {
+		kill(live.pid);
+	} catch {}
+	await releaseLock(runnerLockPath(claudeDir), live.pid);
+	return true;
+}
+//#endregion
 //#region src/install/runner-copy.ts
 /** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
 const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
@@ -13731,195 +13845,8 @@ async function processCommand(pid, platform = process.platform) {
 	}
 }
 //#endregion
-//#region src/wake/outside.ts
-async function startFromOutside({ paths, spawn, login, open, isAlive }) {
-	const { claudeDir } = paths;
-	const states = Object.values(await agentStates(paths).catch(() => ({})));
-	if (states.includes("uninstalled")) {
-		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
-		if (!states.some(isHeld)) return "uninstalling";
-	}
-	if (states.length && !states.includes("enabled")) {
-		for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);
-		return "disabled";
-	}
-	if (login && !await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"))) {
-		await unregisterLoginItem({
-			...login,
-			claudeDir,
-			script: wakeScriptPath(claudeDir)
-		}).catch(() => []);
-		return "off";
-	}
-	return startRunner({
-		claudeDir,
-		spawn,
-		open,
-		...isAlive && { isAlive }
-	});
-}
-//#endregion
-//#region src/data-layer/pairing.ts
-/** pairing.write.lock: free once this old, and waited for at most WRITE_WAIT_MS. */
-const WRITE_FRESH_MS = 1e4;
-const WRITE_WAIT_MS = 1e4;
-const pairingPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.json");
-/** The entry kept under `key` for `server`, or undefined: the one under `offices`, else the one under `accounts` when it is that server's. */
-function entryUnder(all, server, key) {
-	const first = all.accounts[key];
-	return all.offices?.[server]?.[key] ?? (first?.server === server ? first : void 0);
-}
-/**
-* The key the machine's pairing with `server` is kept under, looked up for the Claude login
-* `account`: the login's own while its entry holds a credential, else that of another login's entry
-* that does (with several, the one renewed most recently), else the login's own, where a new
-* pairing goes.
-*/
-function pairingKey(all, server, account) {
-	if (entryUnder(all, server, account)?.credential) return account;
-	let best;
-	for (const key of /* @__PURE__ */ new Set([...Object.keys(all.offices?.[server] ?? {}), ...Object.keys(all.accounts)])) {
-		const entry = entryUnder(all, server, key);
-		if (entry?.credential && (!best || (entry.tokenExpires ?? 0) > best.renewed)) best = {
-			key,
-			renewed: entry.tokenExpires ?? 0
-		};
-	}
-	return best?.key ?? account;
-}
-/** The machine's entry for `server`, looked up for the Claude login `account` (pairingKey), or undefined. */
-function pairingEntry(all, server, account) {
-	return entryUnder(all, server, pairingKey(all, server, account));
-}
-/**
-* `all` with the machine's entry for `server` set, under the key pairingKey finds for `account`, so
-* another login's entry is renewed where it is, never copied or moved: under `accounts` only for the
-* server a version before #105 reports to (`legacy`, config.json's `server`), and only while
-* `offices` holds none for it, so pairingEntry reads it back; any other server's always under
-* `offices`, so a version before #105, which writes `accounts` for its own server, never wipes it.
-*/
-function withPairingEntry(all, server, account, entry, legacy) {
-	const key = pairingKey(all, server, account);
-	if (legacy && !all.offices?.[server]?.[key]) return {
-		...all,
-		accounts: {
-			...all.accounts,
-			[key]: entry
-		}
-	};
-	return {
-		...all,
-		offices: {
-			...all.offices,
-			[server]: {
-				...all.offices?.[server],
-				[key]: entry
-			}
-		}
-	};
-}
-const pairingWriteLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "pairing.write.lock");
-const postJson = async (url, body) => {
-	const response = await fetch(url, {
-		method: "POST",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-		redirect: "error",
-		signal: AbortSignal.timeout(15e3)
-	});
-	const value = await response.json().catch(() => ({}));
-	return {
-		status: response.status,
-		body: value && typeof value === "object" ? value : {}
-	};
-};
-/** The server's http address for a data-layer path: ws(s)://host/data-layer → http(s)://host/data-layer/<path>. */
-function httpUrl(server, sub) {
-	const url = new URL(server);
-	url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-	url.pathname = url.pathname.replace(/\/$/, "") + sub;
-	url.search = "";
-	return url.toString();
-}
-async function readPairing(file) {
-	try {
-		const value = JSON.parse(await fs.readFile(file, "utf8"));
-		return value && typeof value.accounts === "object" && value.accounts ? value : { accounts: {} };
-	} catch {
-		return { accounts: {} };
-	}
-}
-/** Written whole, through a temp file, so a reader never sees half of it; owner-only. */
-async function writePairing(file, value) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
-	await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-	try {
-		await fs.rename(temp, file);
-	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
-		throw err;
-	}
-}
-const queues = /* @__PURE__ */ new Map();
-/** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
-async function locked(file, writeLock, pid, isAlive, change) {
-	const run = async () => {
-		const until = Date.now() + WRITE_WAIT_MS;
-		while (!await takeLock(writeLock, pid, isAlive, false, Date.now(), { freshMs: WRITE_FRESH_MS })) {
-			if (Date.now() > until) throw new Error(`couldn't take ${writeLock} in ${WRITE_WAIT_MS / 1e3} s`);
-			await new Promise((r) => setTimeout(r, 25));
-		}
-		try {
-			const { write, result } = change(await readPairing(file));
-			if (write) await writePairing(file, write);
-			return result;
-		} finally {
-			await releaseLock(writeLock, pid).catch(() => {});
-		}
-	};
-	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
-	queues.set(file, next.catch(() => {}));
-	return next;
-}
-/** The machine's own id, made the first time it pairs and kept in pairing.json. */
-function machineIdOf(file, writeLock, pid = process.pid, isAlive = alive) {
-	return locked(file, writeLock, pid, isAlive, (all) => {
-		if (all.machine) return {
-			write: null,
-			result: all.machine
-		};
-		const made = randomBytes(16).toString("base64url");
-		return {
-			write: {
-				...all,
-				machine: made
-			},
-			result: made
-		};
-	});
-}
-/**
-* Keeps `credential`, got some other way than this file's callback (src/connect), as the machine's
-* for `server`, under the key pairingKey finds: it replaces the entry's credential, and the token
-* and any link waiting go with the old one, since the server ended that pairing when it made this
-* one.
-*/
-function keepCredential({ file, writeLock, server, account, legacy = false, pid = process.pid, isAlive = alive }, credential) {
-	return locked(file, writeLock, pid, isAlive, (all) => {
-		const { token: _, tokenExpires: __, waiting: ___, email: ____, ...rest } = pairingEntry(all, server, account) ?? { server };
-		return {
-			write: withPairingEntry(all, server, account, {
-				...rest,
-				credential
-			}, legacy),
-			result: void 0
-		};
-	});
-}
-//#endregion
 //#region src/connect/link.ts
-const LOOPBACK = /* @__PURE__ */ new Set([
+const LOOPBACK$1 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"localhost",
 	"[::1]"
@@ -13952,7 +13879,7 @@ function parseLink(text) {
 	if (!URL.canParse(office)) return "the link's office isn't an address";
 	const at = new URL(office);
 	if (at.username || at.password || at.pathname !== "/" || at.search || at.hash || ![at.origin, `${at.origin}/`].includes(office)) return "the link's office should be an address with no path";
-	if (at.protocol !== "https:" && !(at.protocol === "http:" && LOOPBACK.has(at.hostname))) return `the office ${at.host} isn't https, so nothing is sent to it (plain http only to this computer)`;
+	if (at.protocol !== "https:" && !(at.protocol === "http:" && LOOPBACK$1.has(at.hostname))) return `the office ${at.host} isn't https, so nothing is sent to it (plain http only to this computer)`;
 	if (!/^[\w-]{43}$/.test(code)) return "the link's code isn't one an office makes";
 	if (!name || name.length > MAX_NAME) return `the office's name should be 1 to ${MAX_NAME} characters of plain text`;
 	if (at.hostname === "localhost") at.hostname = "127.0.0.1";
@@ -14039,7 +13966,7 @@ const CONFIG_LOCK_MS = 1e4;
 const connectLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "connect.lock");
 const configLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "config.write.lock");
 /** An office's refusal, as the person sees it: its own words, cut short and labelled as its. */
-const refusal = (answer) => typeof answer.body.error === "string" && answer.body.error ? `the office said: "${shown(answer.body.error, MAX_SAID) ?? ""}"` : `the office answered ${answer.status}`;
+const refusal$1 = (answer) => typeof answer.body.error === "string" && answer.body.error ? `the office said: "${shown(answer.body.error, MAX_SAID) ?? ""}"` : `the office answered ${answer.status}`;
 /** Handles one link; true once the machine is connected. */
 async function connect(text, o) {
 	const lock = connectLockPath(o.claudeDir);
@@ -14048,12 +13975,12 @@ async function connect(text, o) {
 		return false;
 	}
 	try {
-		return await connectOne(text, o);
+		return await connectOne$1(text, o);
 	} finally {
 		await releaseLock(lock, process.pid).catch(() => {});
 	}
 }
-async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, words = CLAUDE_CODE_CONNECT_WORDS, post = postJson }) {
+async function connectOne$1(text, { claudeDir, defaultsPath, account, machine, ask, tell, restart, log, words = CLAUDE_CODE_CONNECT_WORDS, post = postJson }) {
 	const link = parseLink(text);
 	const fail = async (why, host) => {
 		log(`not connected: ${why}`);
@@ -14070,7 +13997,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 		const body = answer.body;
 		const person = typeof body.person?.name === "string" ? shown(body.person.name) : null;
 		const email = typeof body.person?.email === "string" ? shown(body.person.email, MAX_SAID) : null;
-		if (answer.status !== 200 || !person || !email) return fail(answer.status === 200 ? "the office didn't say whose link this is" : refusal(answer), link.host);
+		if (answer.status !== 200 || !person || !email) return fail(answer.status === 200 ? "the office didn't say whose link this is" : refusal$1(answer), link.host);
 		whose = {
 			person,
 			email
@@ -14102,7 +14029,7 @@ async function connectOne(text, { claudeDir, defaultsPath, account, machine, ask
 				id: await machineIdOf(file, writeLock)
 			}
 		});
-		if (answer.status !== 200 || typeof answer.body.credential !== "string") return fail(refusal(answer), link.host);
+		if (answer.status !== 200 || typeof answer.body.credential !== "string") return fail(refusal$1(answer), link.host);
 		credential = answer.body.credential;
 	} catch (err) {
 		return fail(`the office couldn't be reached (${String(err?.message ?? err)})`, link.host);
@@ -14223,6 +14150,441 @@ async function stopReporting(claudeDir, { isAlive = alive, commandOf = processCo
 	return stopped;
 }
 //#endregion
+//#region src/connect/profile-link.ts
+/** Whether `text` is meant for a profile, well made or not, so it is answered as one and never as an office's. */
+function isProfileLink(text) {
+	if (!URL.canParse(text)) return false;
+	const url = new URL(text);
+	return url.protocol === "isoplan:" && url.host === "profile";
+}
+/** The link's code, or why it isn't one a profile page makes. */
+function parseProfileLink(text) {
+	if (!URL.canParse(text)) return "this isn't a link Isoplan can read";
+	const url = new URL(text);
+	if (!isProfileLink(text) || !["", "/"].includes(url.pathname) || url.port || url.username || url.password || /#/.test(text)) return "this isn't a link from an Isoplan profile page";
+	const keys = [...url.searchParams.keys()];
+	if (keys.length !== 1 || keys[0] !== "code") return "the link should hold a code and nothing else";
+	const code = url.searchParams.get("code");
+	if (!/^[\w-]{43}$/.test(code)) return "the link's code isn't one a profile page makes";
+	return { code };
+}
+//#endregion
+//#region src/profile/folder.ts
+const profileDir = (claudeDir) => path.join(claudeDir, "isoplan", "profile");
+const profileFiles = (folder) => ({
+	/** The key for the person's Isoplan account, for its user only (account-file.ts). */
+	account: path.join(folder, "account.json"),
+	/** This computer's id, made for this and nothing else (computer-file.ts). */
+	computer: path.join(folder, "computer.json"),
+	totals: path.join(folder, "totals.json"),
+	history: path.join(folder, "history.json"),
+	totalsSetAside: path.join(folder, "totals.damaged.json"),
+	historySetAside: path.join(folder, "history.damaged.json"),
+	handovers: path.join(folder, "handovers.json"),
+	/** The sessions its person drove from the floor (driven-sessions.ts). */
+	drivenSessions: path.join(folder, "driven-sessions.json"),
+	/** How the offer to make a profile stands (offer.ts). */
+	offer: path.join(folder, "offer.json"),
+	/** What accounts has accepted (sent-file.ts). */
+	sent: path.join(folder, "sent.json"),
+	/** There while counting is stopped, because the person deleted their profile (counting.ts). */
+	stopped: path.join(folder, "stopped.json")
+});
+//#endregion
+//#region src/profile/origin.ts
+const ACCOUNTS = "https://accounts.isoplan.app";
+const LOOPBACK = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+/** Whether `value` is an address and nothing more: https, or plain http to this computer alone. */
+function isAccountsOrigin(value) {
+	if (typeof value !== "string" || !URL.canParse(value)) return false;
+	const url = new URL(value);
+	return [url.origin, `${url.origin}/`].includes(value) && (url.protocol === "https:" || url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+/** The accounts address to use. A person's own that isn't one leaves the plugin's, as any other setting. */
+async function accountsOrigin(io, defaultsPath, userPath) {
+	const mine = await loadSettings(io, defaultsPath, userPath);
+	const plugins = await loadSettings(io, defaultsPath, defaultsPath);
+	return new URL([mine.accounts, plugins.accounts].find(isAccountsOrigin) ?? ACCOUNTS).origin;
+}
+//#endregion
+//#region src/profile/whole-file.ts
+/** A write lock is free once this old (its holder has gone), and waited for at most this long. */
+const FRESH_MS = 1e4;
+const WAIT_MS$1 = 15e3;
+const BUSY = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const codeOf = (err) => err?.code ?? "";
+/** On Windows a reader that has the file open makes a change to it fail for a moment. */
+async function patiently(change) {
+	for (let tries = 0;; tries++) try {
+		return await change();
+	} catch (err) {
+		if (tries >= 5 || !BUSY.includes(codeOf(err))) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The file's object, or null when there is none or it isn't one. Rejects when it is there and can't be read. */
+async function readWhole(file) {
+	let text;
+	try {
+		text = await patiently(() => fs.readFile(file, "utf8"));
+	} catch (err) {
+		if (codeOf(err) === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const value = JSON.parse(text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** Written for its user only: on Windows the mode does nothing, and the file takes its folder's permissions. */
+async function writeWhole(file, value) {
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+		await patiently(() => fs.rename(temp, file));
+	} catch (err) {
+		await fs.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const removeFile = (file) => patiently(() => fs.rm(file, { force: true }));
+const queues = /* @__PURE__ */ new Map();
+/** Whether a new file can be made beside `file`. */
+async function canWriteBeside(file) {
+	const probe = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await patiently(() => fs.writeFile(probe, "", { flag: "wx" }));
+		await removeFile(probe);
+		return true;
+	} catch {
+		return false;
+	}
+}
+/** Runs `change` while no other process or caller is changing `file`. Rejects within a second where nothing can be written. */
+function changing(file, change) {
+	const lock = `${file}.lock`;
+	const run = async () => {
+		const until = Date.now() + WAIT_MS$1;
+		let isWritable = false;
+		const refused = async (err) => {
+			if (!BUSY.includes(codeOf(err)) || !(isWritable ||= await canWriteBeside(file))) throw err;
+			return false;
+		};
+		while (!await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS }).catch(refused)) {
+			if (Date.now() > until) throw new Error(`couldn't take ${path.basename(lock)} in ${WAIT_MS$1 / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			return await change();
+		} finally {
+			await releaseLock(lock, process.pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+//#endregion
+//#region src/profile/account-file.ts
+const text = (v) => typeof v === "string" && v !== "";
+async function readAccount(folder) {
+	const a = await readWhole(profileFiles(folder).account);
+	if (a?.v !== 1 || !text(a.key) || !text(a.email) || !text(a.connection) || !text(a.origin) || !isAccountsOrigin(a.origin)) return null;
+	return {
+		key: a.key,
+		email: a.email,
+		origin: a.origin,
+		connection: a.connection
+	};
+}
+function keepAccount(folder, { key, email, origin }) {
+	const file = profileFiles(folder).account;
+	return changing(file, () => writeWhole(file, {
+		v: 1,
+		key,
+		email,
+		origin,
+		connection: randomBytes(9).toString("base64url")
+	}));
+}
+//#endregion
+//#region src/profile/computer-file.ts
+/** The id, made and kept the first time it is asked for. */
+function computerIdOf(folder) {
+	const file = profileFiles(folder).computer;
+	return changing(file, async () => {
+		const kept = (await readWhole(file))?.id;
+		if (typeof kept === "string" && /^[\w-]{22}$/.test(kept)) return kept;
+		const id = randomBytes(16).toString("base64url");
+		await writeWhole(file, {
+			v: 1,
+			id
+		});
+		return id;
+	});
+}
+/** Keeps `id` as this computer's, the one its key was just made for. */
+function keepComputerId(folder, id) {
+	const file = profileFiles(folder).computer;
+	return changing(file, async () => {
+		if ((await readWhole(file))?.id !== id) await writeWhole(file, {
+			v: 1,
+			id
+		});
+	});
+}
+//#endregion
+//#region src/profile/counting.ts
+const countAgain = (folder) => removeFile(profileFiles(folder).stopped);
+//#endregion
+//#region src/profile/post.ts
+const TIMEOUT_MS = 15e3;
+/** A sender over `fetchIt`. A redirect is refused, so a code or a key never follows one to another address. */
+const profilePost = (fetchIt = fetch) => async (origin, route, body, key) => {
+	const response = await fetchIt(`${origin}/computer/v1/${route}`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			...key && { authorization: `Bearer ${key}` }
+		},
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(TIMEOUT_MS)
+	});
+	const value = await response.json().catch(() => null);
+	return {
+		status: response.status,
+		body: value && typeof value === "object" && !Array.isArray(value) ? value : {}
+	};
+};
+/** An error's code, such as code-gone, or "" when the answer carries none: only its fixed shape is ever logged. */
+const errorCode = ({ body }) => typeof body.error === "string" && /^[a-z][a-z-]{0,39}$/.test(body.error) ? body.error : "";
+//#endregion
+//#region src/profile/connect-profile.ts
+const TITLE = "Connect this computer to your Isoplan profile";
+const MAX_COMPUTER_NAME = 64;
+/** The longest an email address can be. */
+const MAX_EMAIL = 254;
+/** Handles one link; true once the computer is connected. */
+async function connectProfile(text, o) {
+	const lock = connectLockPath(o.claudeDir);
+	if (!await takeLock(lock, process.pid, alive, false)) {
+		o.log("refused a profile link: another link is being handled on this computer");
+		return false;
+	}
+	try {
+		return await connectOne(text, o);
+	} finally {
+		await releaseLock(lock, process.pid).catch(() => {});
+	}
+}
+async function connectOne(text, { claudeDir, origin, machine, ask, tell, start, log, post = profilePost(), words = CLAUDE_CODE_CONNECT_WORDS }) {
+	const folder = profileDir(claudeDir);
+	const fail = async (why) => {
+		log(`profile not connected: ${why}`);
+		await tell(TITLE, `This computer wasn't connected: ${why}. Nothing was changed.`, true);
+		return false;
+	};
+	const link = parseProfileLink(text);
+	if (typeof link === "string") return fail(link);
+	const accounts = await origin();
+	const unreached = `${new URL(accounts).host} couldn't be reached. Check your internet connection, then press the button on your profile page again`;
+	let peeked;
+	try {
+		peeked = await post(accounts, "connect/peek", {
+			v: 1,
+			code: link.code
+		});
+	} catch {
+		return fail(unreached);
+	}
+	if (peeked.status !== 200) return fail(refusal(peeked));
+	const email = typeof peeked.body.email === "string" && peeked.body.email.length <= MAX_EMAIL ? shown(peeked.body.email, MAX_EMAIL) : null;
+	if (!email) return fail(TOO_OLD);
+	let before;
+	try {
+		before = await readAccount(folder);
+	} catch {
+		return fail("this computer's own Isoplan files couldn't be read");
+	}
+	const other = before && !(before.origin === accounts && before.email.toLowerCase() === email.toLowerCase()) ? before : null;
+	let yes;
+	try {
+		yes = await ask(TITLE, profileDialogText(email, other?.email ?? null));
+	} catch (err) {
+		return fail(`the question couldn't be shown (${String(err?.message ?? err)})`);
+	}
+	if (!yes) {
+		log("profile not connected: cancelled");
+		return false;
+	}
+	let id;
+	try {
+		id = await computerIdOf(folder);
+	} catch {
+		return fail("this computer's own Isoplan files couldn't be written");
+	}
+	let answer;
+	try {
+		answer = await post(accounts, "connect", {
+			v: 1,
+			code: link.code,
+			computer: {
+				id,
+				name: shown(machine, MAX_COMPUTER_NAME) ?? "This computer"
+			}
+		});
+	} catch {
+		return fail(unreached);
+	}
+	if (answer.status !== 200) return fail(refusal(answer));
+	const key = answer.body.key;
+	if (typeof key !== "string" || !/^[\w-]{43}$/.test(key)) return fail(TOO_OLD);
+	try {
+		await keepComputerId(folder, id);
+		await keepAccount(folder, {
+			key,
+			email,
+			origin: accounts
+		});
+	} catch {
+		log("profile connected, but its key couldn't be saved here");
+		await post(accounts, "disconnect", { v: 1 }, key).catch(() => {});
+		await tell(TITLE, "Your Isoplan account accepted this computer, but the key for it couldn't be saved here, so nothing will be sent. Press the button on your profile page again.", true);
+		return false;
+	}
+	await countAgain(folder).catch(() => log("couldn't remove the note that counting was stopped"));
+	if (other) {
+		const ended = await post(other.origin, "disconnect", { v: 1 }, other.key).catch(() => null);
+		log(ended?.status === 204 || ended?.status === 401 ? "ended the key of the account used before" : "couldn't end the key of the account used before; it is no longer used here");
+	}
+	log("profile connected");
+	await tell("Isoplan", `This computer is connected to ${email}. ${await start().catch(() => false) ? "Its totals will show on your profile page shortly." : `Its totals will show on your profile page after your next session in ${words.anyAgent}.`}`);
+	return true;
+}
+const TOO_OLD = "the Isoplan plugin on this computer is too old for this. Update the plugin, start a new session, then press the button on your profile page again";
+/** Why accounts wouldn't, in plain words: its own message is never shown. */
+function refusal(answer) {
+	if (answer.status === 410) return "the link has expired or was used already. Press the button on your profile page again";
+	if (errorCode(answer) === "unknown-version" || answer.status === 404) return TOO_OLD;
+	if (errorCode(answer) === "too-many-computers") return "your Isoplan account already has 20 computers connected. Remove one on your profile page, then press the button there again";
+	if (answer.status === 429) return "there were too many tries just now. Wait a few minutes, then press the button on your profile page again";
+	if (answer.status >= 500) return "Isoplan accounts isn't working right now. Try again in a few minutes";
+	return `Isoplan accounts didn't accept the link (${answer.status}). Press the button on your profile page again`;
+}
+/** What the person is asked: the account first, since a link can come from someone else, and last when to connect. */
+function profileDialogText(email, before) {
+	return [
+		`Send this computer's usage totals to the Isoplan account ${email}?`,
+		...before ? [`This computer sends to ${before} now. It will switch, and stop sending there.`] : [],
+		"",
+		"Isoplan counts the sessions of your coding agents on this computer and sends the totals for each day. It never sends what was said in them.",
+		"",
+		"Only connect if this is your account and you just pressed the button on your profile page."
+	].join("\n");
+}
+//#endregion
+//#region src/runner/start-outside-caller.ts
+const DETACHED_PROCESS = 8;
+const WMI_MS = 2e4;
+const WMI_START = `$want = $input | ConvertFrom-Json
+$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]${DETACHED_PROCESS}; EnvironmentVariables = [string[]]$want.env }
+$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $want.command; CurrentDirectory = $want.cwd; ProcessStartupInformation = $startup }
+"started $($made.ReturnValue)"`;
+/** One argument of a Windows command line, quoted as Windows programs read it (CommandLineToArgvW): backslashes before a quote are doubled. */
+const windowsArgument = (arg) => arg && !/[\s"]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
+const asciiJson = (value) => JSON.stringify(value).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+/** Has Windows start `file args`; false when it wouldn't, or didn't say in time. */
+function startThroughWindows(file, args, cwd, env, powershell, waitMs) {
+	const want = {
+		command: [file, ...args].map(windowsArgument).join(" "),
+		cwd,
+		env: Object.entries(env).flatMap(([name, value]) => value === void 0 || name.startsWith("=") ? [] : [`${name}=${value}`])
+	};
+	return new Promise((resolve) => {
+		let said = "";
+		const shell = spawn(powershell, [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			WMI_START
+		], {
+			windowsHide: true,
+			stdio: [
+				"pipe",
+				"pipe",
+				"ignore"
+			],
+			timeout: waitMs
+		});
+		shell.on("error", () => resolve(false)).on("close", () => resolve(said.trim() === "started 0"));
+		shell.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
+		shell.stdin.on("error", () => {}).end(asciiJson(want) + "\n");
+	});
+}
+const startAsChild = (file, args, cwd, env) => spawn(file, args, {
+	cwd,
+	env,
+	detached: true,
+	stdio: "ignore",
+	windowsHide: true
+}).on("error", () => {}).unref();
+/** Starts `file args` in `cwd`, hidden, where the caller's end doesn't end it; settles once it has been started. */
+async function startProgramOutsideCaller(file, args, cwd, env, { platform = process.platform, powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), waitMs = WMI_MS } = {}) {
+	if (platform === "win32" && await startThroughWindows(file, args, cwd, env, powershell, waitMs)) return "outside";
+	startAsChild(file, args, cwd, env);
+	return "child";
+}
+/**
+* Starts `node <args>` in `cwd` with `env` (else this process's) where the caller's end doesn't end
+* it: `StartOptions.spawn` for what runs inside Codex. A caller that is about to exit waits for it.
+*/
+const startOutsideCaller = (args, cwd, env, options) => startProgramOutsideCaller(process.execPath, args, cwd, env ?? process.env, options);
+/** Opens the desktop app the same way (`StartOptions.open`), since it is the runner where it is installed. */
+function openAppOutsideCaller(app, claudeDir, options) {
+	const { file, args, env } = appCommand(app, claudeDir, process.platform, process.env, os.homedir());
+	return startProgramOutsideCaller(file, args, claudeDir, env, options);
+}
+//#endregion
+//#region src/wake/outside.ts
+async function startFromOutside({ paths, spawn, login, open, isAlive }) {
+	const { claudeDir } = paths;
+	const states = Object.values(await agentStates(paths).catch(() => ({})));
+	if (states.includes("uninstalled")) {
+		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
+		if (!states.some(isHeld)) return "uninstalling";
+	}
+	if (states.length && !states.includes("enabled")) {
+		for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);
+		return "disabled";
+	}
+	if (login && !await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"))) {
+		await unregisterLoginItem({
+			...login,
+			claudeDir,
+			script: wakeScriptPath(claudeDir)
+		}).catch(() => []);
+		return "off";
+	}
+	return startRunner({
+		claudeDir,
+		spawn,
+		open,
+		...isAlive && { isAlive }
+	});
+}
+//#endregion
 //#region src/connect/offices-here.ts
 /** The account this computer pairs as. `claudeJson` is Claude Code's .claude.json, which need not be there. */
 const accountHere = (claudeJson) => accountOf({
@@ -14282,12 +14644,12 @@ function resultOf(log, run) {
 		if (text.startsWith("paired by ") || text.startsWith("paired with ")) return { kind: "unfinished" };
 		if (text.startsWith("refused a connect link:")) return { kind: "busy" };
 		if (text.startsWith("couldn't connect:")) return { kind: "failed" };
-		if (text.startsWith("not connected: ")) return failure(text.slice(15));
+		if (text.startsWith("not connected: ")) return failure$1(text.slice(15));
 	}
 	return null;
 }
 /** connect.ts's reason, as one of the fixed results. */
-function failure(why) {
+function failure$1(why) {
 	if (why.startsWith("the office said:")) return { kind: why.includes("expired or been used") ? "gone" : "refused" };
 	if (why.startsWith("the office answered")) return { kind: "refused" };
 	if (why.startsWith("the office couldn't be reached")) return { kind: "unreachable" };
@@ -14297,14 +14659,16 @@ function failure(why) {
 }
 /**
 * Reads connect.log (`read`) each second until resultOf has an answer for `run`, for up to `waitMs`;
-* null when none came. Once the connect it started has gone (`alive`) with nothing said, "died".
+* null when none came. Once the connect it started has gone (`alive`) with nothing said, `died`.
 */
-async function waitForResult(read, run, { waitMs = WAIT_MS, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
+const waitForResult = (read, run, wait = {}) => waitFor(read, (log) => resultOf(log, run), { kind: "died" }, wait);
+/** waitForResult for whatever `find` reads in the log: a profile's connect too (profile-status.ts). */
+async function waitFor(read, find, died, { waitMs = WAIT_MS, everyMs = 1e3, now = Date.now, alive = () => true } = {}) {
 	for (const until = now() + waitMs; now() < until;) {
 		await new Promise((r) => setTimeout(r, everyMs));
-		const result = resultOf(await read(), run);
+		const result = find(await read());
 		if (result) return result;
-		if (!alive()) return resultOf(await read(), run) ?? { kind: "died" };
+		if (!alive()) return find(await read()) ?? died;
 	}
 	return null;
 }
@@ -14344,6 +14708,52 @@ function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
 	return `This computer is connected to Isoplan at ${list(yes)}.${also}`;
 }
 //#endregion
+//#region src/connect/profile-status.ts
+/** How the connect tagged `run` ended, or null while none of its lines says. */
+function profileResultOf(log, run) {
+	const tag = ` ${runTag(run)} `;
+	for (const line of log.split("\n")) {
+		const at = line.indexOf(tag);
+		if (at < 0) continue;
+		const text = line.slice(at + tag.length).trimEnd();
+		if (text === "profile connected") return "connected";
+		if (text.startsWith("profile connected, but")) return "unsaved";
+		if (text === "profile not connected: cancelled") return "cancelled";
+		if (text.startsWith("refused a profile link:")) return "busy";
+		if (text.startsWith("profile not connected: ")) return failure(text);
+		if (text.startsWith("couldn't connect:")) return "failed";
+	}
+	return null;
+}
+/** connect-profile.ts's reason, as one of the fixed results. */
+function failure(why) {
+	if (why.includes("has expired or was used")) return "gone";
+	if (why.includes("couldn't be reached")) return "unreachable";
+	if (why.includes("couldn't be shown")) return "no-window";
+	if (why.includes("too old")) return "outdated";
+	return "failed";
+}
+const AGAIN = "press Connect this computer on your Isoplan profile page";
+/** The sentence for a link no profile page makes: `why` is parseProfileLink's. */
+const notAProfileLink = (why) => `Not connected, because ${why}; ${AGAIN} to try again.`;
+/** The same, naming the coding agents on this computer. */
+function profileResultIn(words, result) {
+	const not = (why) => `This computer wasn't connected to an Isoplan profile, because ${why}; ${AGAIN} to try again.`;
+	switch (result) {
+		case null: return "The window on this computer asking to connect it to your Isoplan profile hasn't been answered yet: answer it, then look at your profile page.";
+		case "connected": return `This computer is connected to your Isoplan profile. Its totals show on your profile page within a few minutes, or once you have opened a new ${words.anyAgent} window if Isoplan was only just installed.`;
+		case "unsaved": return `Your Isoplan account accepted this computer, but that couldn't be saved here, so nothing will be sent; ${AGAIN} to try again.`;
+		case "cancelled": return not("the window was cancelled or ran out of time");
+		case "gone": return not("the link has expired or was already used");
+		case "busy": return "This computer wasn't connected to an Isoplan profile, because another window asking to connect is already open on it; answer that one first.";
+		case "unreachable": return not("Isoplan accounts couldn't be reached");
+		case "no-window": return not("the window asking you to connect couldn't be shown on this computer");
+		case "outdated": return `This computer wasn't connected to an Isoplan profile, because its Isoplan plugin is too old; update the plugin, open a new ${words.anyAgent} window, then ${AGAIN}.`;
+		case "failed": return not("something went wrong");
+		case "died": return not("the window didn't open");
+	}
+}
+//#endregion
 //#region src/connect/main.ts
 const ENV = "ISOPLAN_CONNECT_URL";
 const RUN_ENV = "ISOPLAN_CONNECT_RUN";
@@ -14362,7 +14772,7 @@ const paths = {
 	pluginDirs: pluginDirsOf(process.env)
 };
 const agents = await agentsToName(paths).catch(() => []);
-const words = connectWords(agents, link && !isStartRunnerLink(link) && agents.includes("codex") && await isCodexReady(claudeDir).catch(() => false) ? ["codex"] : []);
+const words = connectWords(agents, link && !isStartRunnerLink(link) && !isProfileLink(link) && agents.includes("codex") && await isCodexReady(claudeDir).catch(() => false) ? ["codex"] : []);
 const startDetached = (link, run) => {
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
 		detached: true,
@@ -14380,11 +14790,13 @@ const startDetached = (link, run) => {
 	return () => running;
 };
 const putCodexIn = async () => agents.includes("codex") ? putInAsConnected(claudeDir).catch((err) => [`couldn't put Isoplan's hooks in Codex: ${String(err?.message ?? err)}`]) : [];
-const startAgain = async () => agents.some((agent) => agent !== "claude-code") ? [STARTED[await startFromOutside({
+const besideAnother = agents.some((agent) => agent !== "claude-code");
+const startOutside = () => startFromOutside({
 	paths,
 	spawn: startOutsideCaller,
 	open: openAppOutsideCaller
-})]] : [];
+});
+const startAgain = async () => besideAnother ? [STARTED[await startOutside()]] : [];
 const log = (text) => {
 	fs.mkdir(path.dirname(logFile), { recursive: true }).then(() => fs.appendFile(logFile, `${(/* @__PURE__ */ new Date()).toISOString()} ${run ? `${runTag(run)} ` : ""}${text}\n`)).catch(() => {});
 };
@@ -14397,7 +14809,7 @@ const STARTED = {
 	uninstalling: "Isoplan's plugin was uninstalled, so it is being taken off this computer.",
 	off: "Isoplan no longer starts when you log in on this computer."
 };
-if (link && !mode && isStartRunnerLink(link)) {
+const start = () => {
 	const hidden = (args, cwd, env) => spawn(process.execPath, args, {
 		cwd,
 		env,
@@ -14405,15 +14817,29 @@ if (link && !mode && isStartRunnerLink(link)) {
 		stdio: "ignore",
 		windowsHide: true
 	}).on("error", () => {}).unref();
-	const said = STARTED[await startFromOutside({
+	return startFromOutside({
 		paths,
 		spawn: hidden
-	})];
+	});
+};
+if (link && !mode && isStartRunnerLink(link)) {
+	const said = STARTED[await start()];
 	log(`isoplan://start-runner: ${said}`);
 	process.stdout.write(said + "\n");
 } else if (mode === "--status") {
 	const config = await loadConfig(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json"));
 	process.stdout.write(statusSentence(await officesHere(claudeDir, claudeJson, config), words) + "\n");
+} else if (mode === "--wait" && link && isProfileLink(link)) {
+	const parsed = parseProfileLink(link);
+	if (typeof parsed === "string") {
+		process.stdout.write(notAProfileLink(parsed) + "\n");
+		process.exitCode = 1;
+	} else {
+		const id = randomBytes(8).toString("hex");
+		const result = await waitFor(() => fs.readFile(logFile, "utf8").catch(() => ""), (text) => profileResultOf(text, id), "died", { alive: startDetached(link, id) });
+		process.stdout.write(profileResultIn(words, result) + "\n");
+		if (result !== "connected") process.exitCode = 1;
+	}
 } else if (mode === "--wait" && link) {
 	const parsed = parseLink(link);
 	if (typeof parsed === "string") {
@@ -14432,7 +14858,19 @@ if (link && !mode && isStartRunnerLink(link)) {
 	process.stderr.write("usage: node connect.js [--wait] <isoplan://connect?...>, node connect.js isoplan://start-runner, or node connect.js --status\n");
 	process.exitCode = 2;
 } else try {
-	await connect(link, {
+	if (isProfileLink(link)) {
+		const isUp = async () => ["started", "running"].includes(await (besideAnother ? startOutside() : start()));
+		await connectProfile(link, {
+			claudeDir,
+			origin: () => accountsOrigin(nodeIo(), defaultsPath, path.join(claudeDir, "isoplan", "config.json")),
+			machine: os.hostname(),
+			ask: (title, text) => ask(process.platform, title, text),
+			tell: (title, text, problem) => tell(process.platform, title, text, problem),
+			start: isUp,
+			log,
+			words
+		});
+	} else await connect(link, {
 		claudeDir,
 		defaultsPath,
 		account: async (person) => {

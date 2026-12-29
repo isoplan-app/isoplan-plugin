@@ -7,6 +7,9 @@ import { modDir } from "../../data-layer/fixture.js";
 import { nodeIo } from "../../data-layer/io.js";
 import { connectScriptPath } from "../../install/runner-copy.js";
 import { computer } from "../../install/two-agents-fixture.js";
+import { profileDir, profileFiles } from "../../profile/folder.js";
+import { madeUpCounts } from "../../profile/made-up-counts.js";
+import { endOffer, startOfferDays } from "../../profile/offer.js";
 import type { Forms } from "../mcp/forms.js";
 import type { CodexParts } from "../parts.js";
 import { readPluginFiles } from "../plugin-files.js";
@@ -89,6 +92,32 @@ test("what isn't a connect link, and a computer Isoplan isn't on yet, start noth
   fs.rmSync(connectScriptPath(c.claudeDir));
   expect(await c.connect()).toContain("close Codex, open it again");
   expect(c.started).toEqual([]);
+});
+
+const PROFILE = `isoplan://profile?code=${"c".repeat(43)}`;
+
+test("a link from the person's own profile page connects that, with no git and nothing put in Codex's files", async () => {
+  const c = await codexHere("profile connected");
+  expect(await c.connect({ link: PROFILE, isGitHere: async () => false })).toBe(
+    "This computer is connected to your Isoplan profile. Its totals show on your profile page within a few minutes, or once you have opened a new Codex window if Isoplan was only just installed.",
+  );
+  expect(c.started[0]!.env.ISOPLAN_CONNECT_URL).toBe(PROFILE);
+  expect(fs.existsSync(hooksPath(c.codexHome))).toBe(false);
+  expect(await c.connect({ link: "isoplan://profile?code=1" })).toBe("Not connected, because the link's code isn't one a profile page makes; press Connect this computer on your Isoplan profile page to try again.");
+});
+
+test("someone with no office is told of the profile they can make, once they had their active days and until they have one", async () => {
+  const c = await codexHere();
+  const folder = profileDir(c.claudeDir);
+  const day = (n: number) => `2026-12-0${n}`;
+  const { totals } = madeUpCounts({ codex: { from: day(1), days: Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [day(n), {}])) } }, new Date("2026-12-08T12:00:00"));
+  c.write(profileFiles(folder).totals, JSON.stringify(totals));
+  await startOfferDays(folder, new Date("2026-12-02T12:00:00"));
+  expect(await c.connect({ link: null })).not.toContain("profile");
+  c.write(profileFiles(folder).offer, JSON.stringify({ v: 1, since: day(1) }));
+  expect(await c.connect({ link: null })).toMatch(/^This computer isn't connected to an Isoplan office yet\..* 7 sessions with your coding agents so far\. See them add up on a profile\. It is at https:\/\/accounts\.isoplan\.app\/profile\.$/);
+  await endOffer(folder);
+  expect(await c.connect({ link: null })).not.toContain("profile");
 });
 
 test("no git, or a Codex that is too old, is said plainly before anything else", async () => {

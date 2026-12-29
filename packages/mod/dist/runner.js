@@ -128,7 +128,7 @@ function slugify(input) {
 	return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 const captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {};
-function isObject$7(data) {
+function isObject$8(data) {
 	return typeof data === "object" && data !== null && !Array.isArray(data);
 }
 const allowsEval = /* @__PURE__*/ cached(() => {
@@ -142,12 +142,12 @@ const allowsEval = /* @__PURE__*/ cached(() => {
 	}
 });
 function isPlainObject(o) {
-	if (isObject$7(o) === false) return false;
+	if (isObject$8(o) === false) return false;
 	const ctor = o.constructor;
 	if (ctor === void 0) return true;
 	if (typeof ctor !== "function") return true;
 	const prot = ctor.prototype;
-	if (isObject$7(prot) === false) return false;
+	if (isObject$8(prot) === false) return false;
 	if (Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf") === false) return false;
 	return true;
 }
@@ -2094,7 +2094,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		}
 		return propValues;
 	});
-	const isObject = isObject$7;
+	const isObject = isObject$8;
 	const catchall = def.catchall;
 	let value;
 	const memo = globalConfig.memoizer;
@@ -2232,7 +2232,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 		return doc.compile();
 	};
 	let fastpass;
-	const isObject = isObject$7;
+	const isObject = isObject$8;
 	const jit = !globalConfig.jitless;
 	const fastEnabled = jit && allowsEval.value;
 	const catchall = def.catchall;
@@ -2351,7 +2351,7 @@ const $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnio
 	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
-		if (!isObject$7(input)) {
+		if (!isObject$8(input)) {
 			payload.issues.push({
 				code: "invalid_type",
 				expected: "object",
@@ -9801,6 +9801,14 @@ discriminatedUnion("type", [
 		v: Version,
 		id: HandoffId
 	}),
+	object({
+		type: literal$1("profile-offered"),
+		v: Version
+	}),
+	object({
+		type: literal$1("profile-offer-ended"),
+		v: Version
+	}),
 	AskExpertMessageSchema,
 	ExpertCreationSuggestionMessageSchema,
 	RunnerExpertCreationSuggestionEndedMessageSchema,
@@ -10168,6 +10176,10 @@ const HandoversMessageSchema = object({
 * or takes included, goes only to a server that lists that source on the runner's connection that is
 * up now: a server put back to an earlier version lists none on the next one. Strings, not
 * SourceSchema, so a source newer than the runner doesn't cost it the message.
+*
+* `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
+* runner sends them only to a server that said so on its link, since one from before them writes what
+* it drops, with the computer's name, to its log.
 */
 const SessionSharingMessageSchema = object({
 	type: literal$1("session-sharing"),
@@ -10176,7 +10188,8 @@ const SessionSharingMessageSchema = object({
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
 	set: boolean().optional(),
-	sources: array(string().min(1).max(50)).max(20).optional()
+	sources: array(string().min(1).max(50)).max(20).optional(),
+	profileOffers: literal$1(true).optional()
 });
 /**
 * The experts this session may ask now (protocol 0.13.0), the whole list each time, sorted by name:
@@ -11504,7 +11517,11 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	MultiplayerPointMessageSchema,
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
-	MultiplayerInvitationsMessageSchema
+	MultiplayerInvitationsMessageSchema,
+	object({
+		type: literal$1("end-profile-offer"),
+		v: Version
+	})
 ]);
 /** Validates a message a data layer received from an office server. */
 function parseOfficeServerMessage(value) {
@@ -11972,11 +11989,21 @@ const builderToolUnreachableText = (words) => `Nothing was sent: Isoplan couldn'
 /** No office the session's link is connected to gives it the tools now. */
 const NO_OFFICE_GIVES_BUILDER_TOOLS = "Nothing was sent: no office this session reports to takes the employee builder's tools now.";
 //#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
 	const asked = (await readJson$5(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$2.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
 	}
@@ -12050,7 +12077,7 @@ function atMostLongestWait(key, value) {
 	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
 	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
 }
-const LOOPBACK$1 = /* @__PURE__ */ new Set([
+const LOOPBACK$2 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -12058,7 +12085,7 @@ const LOOPBACK$1 = /* @__PURE__ */ new Set([
 function isWebSocketUrl(value) {
 	if (!URL.canParse(value)) return false;
 	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$2.has(url.hostname);
 }
 async function readJson$5(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
@@ -12339,7 +12366,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		try {
 			await fs$1.rename(file, aside);
 		} catch (err) {
-			if (["ENOENT", ...BUSY$3].includes(err.code ?? "")) continue;
+			if (["ENOENT", ...BUSY$4].includes(err.code ?? "")) continue;
 			throw err;
 		}
 		const moved = await fs$1.readFile(aside, "utf8").catch(() => null);
@@ -12356,7 +12383,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
-const BUSY$3 = [
+const BUSY$4 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -12380,7 +12407,7 @@ async function removeStale(file, seen) {
 		const now = await readText$3(file);
 		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs$1.rm(file, { force: true });
 	} catch (err) {
-		if (!BUSY$3.includes(err.code ?? "")) throw err;
+		if (!BUSY$4.includes(err.code ?? "")) throw err;
 	} finally {
 		await fs$1.rm(take, { force: true });
 	}
@@ -12505,7 +12532,7 @@ function httpUrl(server, sub) {
 	url.search = "";
 	return url.toString();
 }
-const LOOPBACK = /* @__PURE__ */ new Set([
+const LOOPBACK$1 = /* @__PURE__ */ new Set([
 	"127.0.0.1",
 	"[::1]",
 	"localhost"
@@ -12513,7 +12540,7 @@ const LOOPBACK = /* @__PURE__ */ new Set([
 /** Whether `server` is plain ws:// to another machine, where a credential would cross the network unencrypted. */
 const isPlainRemote = (server) => {
 	const url = new URL(server);
-	return url.protocol === "ws:" && !LOOPBACK.has(url.hostname);
+	return url.protocol === "ws:" && !LOOPBACK$1.has(url.hostname);
 };
 async function readPairing(file) {
 	try {
@@ -12535,7 +12562,7 @@ async function writePairing(file, value) {
 		throw err;
 	}
 }
-const queues = /* @__PURE__ */ new Map();
+const queues$1 = /* @__PURE__ */ new Map();
 /** Runs `change` on pairing.json under both locks, and writes what it returns (or nothing, for null). */
 async function locked(file, writeLock, pid, isAlive, change) {
 	const run = async () => {
@@ -12552,8 +12579,8 @@ async function locked(file, writeLock, pid, isAlive, change) {
 			await releaseLock(writeLock, pid).catch(() => {});
 		}
 	};
-	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
-	queues.set(file, next.catch(() => {}));
+	const next = (queues$1.get(file) ?? Promise.resolve()).then(run, run);
+	queues$1.set(file, next.catch(() => {}));
 	return next;
 }
 /** The machine's own id, made the first time it pairs and kept in pairing.json. */
@@ -13690,7 +13717,7 @@ const SERVER_EXPERT_RECORD_TYPES = /* @__PURE__ */ new Set([
 	"employee-builder-answer",
 	"employee-builder-session-start"
 ]);
-function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onSharing, onMultiplayer, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onUnreadable, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
+function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, retryCapMs = 3e4, notWantedRetryMs = 36e5, takenRetryMs = 36e5, onNotWanted, onPairingEnded, onMessage, onDrive, onSharing, onMultiplayer, onEndProfileOffer, onExpertRecordMessages, onExpertCreationSuggestionMessages, onOpen, onUnreadable, onClose, filter = (facts) => facts, answered, pairing, pairPollMs = 5e3, admit, random = Math.random, onError }) {
 	const outbox = [];
 	let latest = null;
 	let socket = null;
@@ -13956,6 +13983,7 @@ function createLink({ url, hello, emit, minIntervalMs = 1e3, retryBaseMs = 1e3, 
 		else if (onDrive && (message.type === "drive" || message.type === "drive-policy")) onDrive(message);
 		else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) onSharing(message);
 		else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations")) onMultiplayer(message);
+		else if (onEndProfileOffer && message.type === "end-profile-offer") onEndProfileOffer();
 		else if (onExpertRecordMessages && SERVER_EXPERT_RECORD_TYPES.has(message.type)) onExpertRecordMessages(message);
 		else if (onExpertCreationSuggestionMessages && (message.type === "expert-creation-suggestion-dismissals" || message.type === "draft-office-wide-expert-creation-suggestion" || message.type === "create-expert-from-suggestion" || message.type === "expert-creation-suggestion-ended")) onExpertCreationSuggestionMessages(message);
 		else emit({
@@ -15898,8 +15926,8 @@ function workflowLaunch(toolUseResult) {
 	const base = typeof r.scriptPath === "string" ? r.scriptPath.split(/[\\/]/).pop() : "";
 	return {
 		runId: r.runId,
-		name: text$1(r.workflowName),
-		description: text$1(r.summary),
+		name: text$2(r.workflowName),
+		description: text$2(r.summary),
 		script: SCRIPT_NAME.test(base) ? base : null
 	};
 }
@@ -15982,8 +16010,8 @@ function createWorkflowReader(io) {
 			}
 			if (!ev || typeof ev !== "object" || typeof ev.agentId !== "string" || !ev.agentId) continue;
 			if (ev.type === "started") st.started.set(ev.agentId, {
-				label: text$1(ev.label) ?? "",
-				phase: text$1(ev.phase) ?? ""
+				label: text$2(ev.label) ?? "",
+				phase: text$2(ev.phase) ?? ""
 			});
 			if (ev.type === "result") st.results.set(ev.agentId, resultText$2(ev.result));
 		}
@@ -16060,8 +16088,8 @@ function viewWorkflow(input) {
 	const agents = /* @__PURE__ */ new Map();
 	for (const a of input.agents) {
 		const started = run.started.get(a.file.id);
-		const label = cut$4(started?.label || text$1(a.meta.description) || "", 200);
-		const phase = cut$4(started?.phase || text$1(a.meta.workflowPhase) || "", 100);
+		const label = cut$4(started?.label || text$2(a.meta.description) || "", 200);
+		const phase = cut$4(started?.phase || text$2(a.meta.workflowPhase) || "", 100);
 		const workflow = {
 			id: files.id,
 			phase,
@@ -16203,12 +16231,12 @@ function parseRecord(textIn) {
 	const endedAt = start !== null && duration !== null ? start + duration : stamp;
 	const tokens = num(r.totalTokens);
 	return {
-		status: text$1(r.status) ?? "failed",
+		status: text$2(r.status) ?? "failed",
 		startedAt: start,
 		endedAt,
 		tokens: tokens !== null && tokens >= 0 ? Math.round(tokens) : null,
-		name: text$1(r.workflowName),
-		description: text$1(r.summary),
+		name: text$2(r.workflowName),
+		description: text$2(r.summary),
 		phases: phasesOf(r.phases)
 	};
 }
@@ -16220,8 +16248,8 @@ function parseScriptMeta(src) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const o = value;
 	return {
-		name: text$1(o.name),
-		description: text$1(o.description),
+		name: text$2(o.name),
+		description: text$2(o.description),
 		phases: phasesOf(o.phases)
 	};
 }
@@ -16229,9 +16257,9 @@ function phasesOf(v) {
 	if (!Array.isArray(v)) return null;
 	const out = [];
 	for (const p of v) {
-		const title = p && typeof p === "object" ? text$1(p.title) : null;
+		const title = p && typeof p === "object" ? text$2(p.title) : null;
 		if (!title) continue;
-		const detail = text$1(p.detail);
+		const detail = text$2(p.detail);
 		out.push({
 			title,
 			...detail ? { detail } : {}
@@ -16364,7 +16392,7 @@ function resultText$2(v) {
 		return null;
 	}
 }
-const text$1 = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
+const text$2 = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
 function cut$4(s, max) {
 	if (s.length <= max) return s;
 	let end = max;
@@ -17291,9 +17319,9 @@ function readNotifications(st, text, at) {
 */
 function agentStatus(a, results, notes, spawn, now, starterMtimeMs, config) {
 	const r = typeof a.meta.toolUseId === "string" ? results.get(a.meta.toolUseId) : void 0;
-	if (r && !r.launched) return ended$1(r.status, r.at);
+	if (r && !r.launched) return ended$2(r.status, r.at);
 	const n = notes.get(a.id);
-	if (n && !(a.t.lastAt > n.at)) return ended$1(n.status, n.at);
+	if (n && !(a.t.lastAt > n.at)) return ended$2(n.status, n.at);
 	if (spawn) {
 		const stalledMs = config.stalledMinutes * 6e4;
 		const quietSince = Math.max(a.mtimeMs, starterMtimeMs);
@@ -17306,13 +17334,13 @@ function agentStatus(a, results, notes, spawn, now, starterMtimeMs, config) {
 			since: spawn.at
 		};
 	}
-	if (now - a.mtimeMs >= config.quietSeconds * 1e3 && a.t.lastRole === "assistant" && !a.t.waiting) return ended$1("completed", a.t.lastAt);
+	if (now - a.mtimeMs >= config.quietSeconds * 1e3 && a.t.lastRole === "assistant" && !a.t.waiting) return ended$2("completed", a.t.lastAt);
 	return {
 		status: "working",
 		since: a.t.firstAt
 	};
 }
-function ended$1(state, at) {
+function ended$2(state, at) {
 	return {
 		status: endStatus(state),
 		since: at,
@@ -23018,7 +23046,7 @@ const COLLEAGUE_NOT_READIED = "The session couldn't be readied on this computer,
 const COLLEAGUE_OPEN = "The session for this multiplayer session is open on this computer already.";
 const NOT_ELSEWHERE = "This computer's Isoplan can only run new sessions from the floor, so nothing was started.";
 const PROBLEM_WITHHELD = "What went wrong is held back on this computer: it may contain a secret. Its runner log says what.";
-const BUSY$2 = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
+const BUSY$3 = "The agent is still working on the last instruction. Wait for it to finish, or stop it.";
 const NOT_CLOSED = "Claude Code couldn't be closed for this session on this computer, so it is still running there. Try again in a moment.";
 const TURN_GONE = "This computer no longer has that instruction's output (Isoplan restarted since, or it was long ago). Ask for the whole session's output instead.";
 const RELEASE_GONE = "Nothing is held back under that id on this computer any more: Isoplan may have restarted since.";
@@ -23992,6 +24020,7 @@ function createDriver(o) {
 				forget(s);
 				return refuse(server, m.id, problem.reason, { detail: problem.detail });
 			}
+			if (m.task === void 0) o.drivenByPerson?.(session);
 			prune();
 			const { permissions } = s.record.driven;
 			emit(s, () => ({
@@ -24139,7 +24168,7 @@ function createDriver(o) {
 	async function instruct(s, id, text) {
 		const server = s.record.driven.office;
 		if (!current(s)) return refuse(server, id, "not-found");
-		if (s.turn) return refuse(server, id, "busy", { detail: BUSY$2 });
+		if (s.turn) return refuse(server, id, "busy", { detail: BUSY$3 });
 		if (s.child && s.record.driven.permissions === "bypassPermissions" && policies.has(server) && modeFor(s) !== "bypassPermissions") {
 			queue(s, () => closeForPolicy(s));
 			return refuse(server, id, "unavailable", { detail: BYPASS_STILL_RUNNING });
@@ -24605,6 +24634,7 @@ function createDriver(o) {
 					forget(s);
 					return;
 				}
+				o.drivenByPerson?.(s.record.session);
 				prune();
 				const { permissions } = s.record.driven;
 				emit(s, () => ({
@@ -25103,7 +25133,7 @@ function answerOffices(o) {
 				}
 			}
 			if (!o.idle()) continue;
-			if (!states.some((s) => s.link)) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
+			if (!states.some((s) => s.link) && !await o.keepWithoutOffice?.()) return states.some((s) => s.notWanted) ? "not-wanted" : "unpaired";
 			if (!await o.keep?.() && !await o.lit()) return "done";
 		}
 	}
@@ -25758,7 +25788,7 @@ var Bad$2 = class extends Error {
 		this.reason = reason;
 	}
 };
-const isObject$6 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$7 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** `text` as the expert file named `fileName` (its base name is the expert's name). */
 function parseExpertFile(text, fileName) {
 	let value;
@@ -25783,7 +25813,7 @@ function parseExpertFile(text, fileName) {
 	}
 }
 function parse$2(value, base) {
-	if (!isObject$6(value)) throw new Bad$2("(file)", "must be a JSON object");
+	if (!isObject$7(value)) throw new Bad$2("(file)", "must be a JSON object");
 	const o = value;
 	const whole = (field, v, min, fallback) => {
 		if (v === void 0 && fallback !== void 0) return fallback;
@@ -25809,9 +25839,9 @@ function parse$2(value, base) {
 	const model = words("model", o.model);
 	if (model.startsWith("-")) throw new Bad$2("model", "must be a model name, not starting with -");
 	const caps = o.caps === void 0 ? {} : o.caps;
-	if (!isObject$6(caps)) throw new Bad$2("caps", "must be an object");
+	if (!isObject$7(caps)) throw new Bad$2("caps", "must be an object");
 	if (o.proof === void 0) throw new Bad$2("proof", "is required");
-	if (!isObject$6(o.proof)) throw new Bad$2("proof", "must be an object with a question and its answer");
+	if (!isObject$7(o.proof)) throw new Bad$2("proof", "must be an object with a question and its answer");
 	if (o.areas !== void 0 && !(Array.isArray(o.areas) && o.areas.every((a) => typeof a === "string"))) throw new Bad$2("areas", "must be a list of globs");
 	const expert = {
 		version: 1,
@@ -26064,7 +26094,7 @@ async function folderExcerpts(checkout, files, max = 6) {
 	}
 	return out;
 }
-async function writeWhole$1(file, text) {
+async function writeWhole$2(file, text) {
 	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
 	await fs$1.writeFile(temp, text);
@@ -26129,7 +26159,7 @@ function createExpertCreationSuggestions(o) {
 	const done = (m) => m.state === "ready" || m.state === "failed";
 	const save = () => {
 		const copy = JSON.stringify(saved, null, 2) + "\n";
-		saving = saving.then(() => writeWhole$1(file, copy)).catch((err) => say(`couldn't save the expert creation suggestions: ${err.message}`));
+		saving = saving.then(() => writeWhole$2(file, copy)).catch((err) => say(`couldn't save the expert creation suggestions: ${err.message}`));
 		return saving;
 	};
 	const lineOf = (r, server) => {
@@ -26154,7 +26184,7 @@ function createExpertCreationSuggestions(o) {
 		if (!bare || !/^[\w-]{1,200}$/.test(bare)) return;
 		const write = async () => {
 			const open = saved.expertCreationSuggestions.filter((r) => r.bare === bare).flatMap((r) => Object.entries(r.offices).filter(([, s]) => s === "open").map(([server]) => lineOf(r, server)));
-			if (open.length) await writeWhole$1(sessionFile(bare), JSON.stringify({ expertCreationSuggestions: open }, null, 2) + "\n");
+			if (open.length) await writeWhole$2(sessionFile(bare), JSON.stringify({ expertCreationSuggestions: open }, null, 2) + "\n");
 			else await fs$1.rm(sessionFile(bare), { force: true });
 		};
 		const next = (sessionWrites.get(bare) ?? Promise.resolve()).then(write).catch((err) => say(`couldn't write the open expert creation suggestions of session ${bare}: ${err.message}`)).finally(() => sessionWrites.get(bare) === next && sessionWrites.delete(bare));
@@ -26747,7 +26777,7 @@ function createExpertCreationSuggestions(o) {
 			const parsed = parseExpertFile(text, `${m.key}.json`);
 			if (!parsed.ok) return fail(`its expert file wouldn't be read: ${parsed.field} ${parsed.reason}`);
 			try {
-				await writeWhole$1(expertFile(m.key), text);
+				await writeWhole$2(expertFile(m.key), text);
 			} catch (err) {
 				say(`couldn't write the expert file ${expertFile(m.key)}: ${err.message}`);
 				return fail("its expert file couldn't be written on that computer");
@@ -26993,16 +27023,6 @@ function applyClaudeDir(argv, env, home) {
 	else env.CLAUDE_CONFIG_DIR = dir;
 }
 //#endregion
-//#region src/codex/codex-home.ts
-function codexHomeOf(env, home) {
-	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
-	try {
-		return fs.realpathSync.native(dir);
-	} catch {
-		return dir;
-	}
-}
-//#endregion
 //#region src/install/whole-file.ts
 /** A JSON file as an object; {} when there is none yet. A leading byte order mark is skipped. Throws when it isn't a JSON object, so a file that can't be merged into is left alone. */
 async function readSettings(file) {
@@ -27023,11 +27043,11 @@ async function readSettings(file) {
 	return value;
 }
 /** Writes a JSON file whole, as two-space JSON. */
-const writeSettings = (file, settings) => writeWhole(file, JSON.stringify(settings, null, 2) + "\n");
+const writeSettings = (file, settings) => writeWhole$1(file, JSON.stringify(settings, null, 2) + "\n");
 /** Writes `text` unless the file holds it already; true when it wrote. */
 async function writeIfChanged(file, text) {
 	if (await fs$1.readFile(file, "utf8").catch(() => null) === text) return false;
-	await writeWhole(file, text);
+	await writeWhole$1(file, text);
 	return true;
 }
 const targetOf = (file) => fs$1.realpath(file).catch(() => file);
@@ -27035,7 +27055,7 @@ const targetOf = (file) => fs$1.realpath(file).catch(() => file);
 * Writes `text` to a file beside the target, then moves it over the target. A symlink is followed,
 * so the link stays and the file it points at is replaced; the file's mode is kept.
 */
-async function writeWhole(file, text, { mode: ofNew, before } = {}) {
+async function writeWhole$1(file, text, { mode: ofNew, before } = {}) {
 	const target = await targetOf(file);
 	const mode = (await fs$1.stat(target).catch(() => null))?.mode ?? ofNew;
 	await fs$1.mkdir(path.dirname(target), { recursive: true });
@@ -27213,9 +27233,9 @@ const nameOf$3 = (id) => id.slice(0, id.lastIndexOf("@"));
 async function installs(plugins) {
 	const record = await readJson$2(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
-	if (record?.version !== 2 || !isObject$5(list) || !Object.values(list).every(Array.isArray)) return null;
+	if (record?.version !== 2 || !isObject$6(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
-		const e = isObject$5(entry) ? entry : {};
+		const e = isObject$6(entry) ? entry : {};
 		const text = (key) => typeof e[key] === "string" ? e[key] : null;
 		return {
 			id,
@@ -27230,7 +27250,7 @@ async function installs(plugins) {
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
 	const value = (await readJson$2(file))?.enabledPlugins;
-	return isObject$5(value) && typeof value[id] === "boolean" ? value[id] : null;
+	return isObject$6(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
 * What Claude Code says of the plugin `dataLayer` belongs to. With `project` (a session's project
@@ -27287,11 +27307,11 @@ async function gitRoot(dir) {
 		if (path.dirname(at) === at) return null;
 	}
 }
-const isObject$5 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isObject$6 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 async function readJson$2(file) {
 	try {
 		const value = JSON.parse((await fs$1.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
-		return isObject$5(value) ? value : null;
+		return isObject$6(value) ? value : null;
 	} catch {
 		return null;
 	}
@@ -27491,7 +27511,7 @@ async function isOffInCodex(home, plugin) {
 //#endregion
 //#region src/install/folder-gone.ts
 /** True when it is there; false when it isn't, and null when that can't be told. */
-const isThere = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
+const isThere$1 = (at) => fs$1.stat(at).then(() => true, (err) => err.code === "ENOENT" || err.code === "ENOTDIR" ? false : null);
 /** Whether `folder` is on another drive than `own` is; true, too, when that can't be told. */
 async function isOnOtherDrive(own, folder) {
 	const [a, b] = await Promise.all([own, folder].map((at) => fs$1.stat(at, { bigint: true }).then((stat) => stat.dev, () => null)));
@@ -27500,7 +27520,7 @@ async function isOnOtherDrive(own, folder) {
 /** Whether a link is in the way to `folder`, which isn't there, that leads nowhere now: its drive may be away, or it was put there since the folder was recorded. */
 async function isBehindDeadLink(folder) {
 	for (let at = path.resolve(folder);; at = path.dirname(at)) {
-		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere(at) === false;
+		if (await fs$1.lstat(at).then(() => true, () => false)) return await isThere$1(at) === false;
 		if (path.dirname(at) === at) return false;
 	}
 }
@@ -27515,8 +27535,8 @@ const INSTALL_WAIT_MS = 15e3;
 //#endregion
 //#region src/install/install-lock.ts
 const installLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "install.lock");
-const FRESH_MS = 6e4;
-const BUSY$1 = [
+const FRESH_MS$1 = 6e4;
+const BUSY$2 = [
 	"EPERM",
 	"EBUSY",
 	"EACCES"
@@ -27539,11 +27559,11 @@ async function holding(lock, change, waitMs) {
 	let busySince = null;
 	for (const until = Date.now() + waitMs;; await new Promise((r) => setTimeout(r, 50))) {
 		try {
-			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS })) break;
+			if (await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS$1 })) break;
 			busySince = null;
 		} catch (err) {
 			busySince ??= Date.now();
-			if (!BUSY$1.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
+			if (!BUSY$2.includes(err.code ?? "") || Date.now() - busySince >= BUSY_MS) throw err;
 		}
 		if (Date.now() >= until) throw new Error(`another install is running (${lock})`);
 	}
@@ -27597,7 +27617,7 @@ async function recordAgent(claudeDir, agent, setUp) {
 async function recordInstalledAgain(claudeDir) {
 	const again = async () => {
 		const entries = Object.entries(await otherAgents(claudeDir));
-		const areThere = await Promise.all(entries.map(async ([, { plugin, isUninstalled }]) => isUninstalled === true && await isThere(plugin) === true));
+		const areThere = await Promise.all(entries.map(async ([, { plugin, isUninstalled }]) => isUninstalled === true && await isThere$1(plugin) === true));
 		return entries.filter((_, i) => areThere[i]);
 	};
 	if (!(await again()).length) return;
@@ -27620,9 +27640,9 @@ async function writeEntry(claudeDir, agent, setUp) {
 }
 /** Whether an agent other than Claude Code still has the plugin, and has it on. Each keeps its switch in a way of its own; Codex's is the one known. */
 async function setUpState({ home, plugin, otherDrive, isUninstalled }) {
-	if (await isThere(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
+	if (await isThere$1(plugin) !== false) return await isOffInCodex(home, plugin) ? "disabled" : "enabled";
 	if (isUninstalled) return "uninstalled";
-	const hasHome = await isThere(home);
+	const hasHome = await isThere$1(home);
 	if (hasHome === null || await isBehindDeadLink(plugin)) return "enabled";
 	if (hasHome) return !otherDrive || normalPath(plugin).startsWith(`${normalPath(home)}/`) ? "uninstalled" : "enabled";
 	if (otherDrive) return "enabled";
@@ -28043,8 +28063,8 @@ function runHidden(argv, cwd, { env = commandEnv(process.env), timeoutMs = COMMA
 async function turnOnAutoUpdate(settings, marketplace) {
 	const current = await readSettings(settings);
 	const known = current.extraKnownMarketplaces;
-	const entry = isObject$4(known) ? known[marketplace] : void 0;
-	if (!isObject$4(entry) || !isObject$4(entry.source) || "autoUpdate" in entry) return null;
+	const entry = isObject$5(known) ? known[marketplace] : void 0;
+	if (!isObject$5(entry) || !isObject$5(entry.source) || "autoUpdate" in entry) return null;
 	entry.autoUpdate = true;
 	await writeSettings(settings, current);
 	return `turned on Claude Code's auto-update for the ${marketplace} marketplace in ${settings}`;
@@ -28136,7 +28156,7 @@ async function checkForUpdate({ claudeDir, settings, plugins, id, cwd, claude, e
 	}
 }
 const lastLine = (output) => output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
-const isObject$4 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+const isObject$5 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
 //#region src/multiplayer/without-words.ts
 /** Whether what a session says stays from the office at `server`, when it goes to `only` alone: null for any session no colleague joined. */
@@ -29989,11 +30009,11 @@ function toolFiles(tool, input, cwd, config, machine) {
 //#endregion
 //#region src/data-layer/agent-events/subagents.ts
 const MAX_SPAWNS = 200;
-const text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
+const text$1 = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
 /** An agent called a tool that starts another. */
 function spawnCalled(state, by, id, input, at) {
 	if (state.spawns.some((s) => s.id === id)) return;
-	const task = input && typeof input === "object" ? text(input.task_name) : null;
+	const task = input && typeof input === "object" ? text$1(input.task_name) : null;
 	state.spawns.push({
 		id,
 		by,
@@ -30009,7 +30029,7 @@ function spawnAnswered(state, id, answer) {
 	const spawn = state.spawns.find((s) => s.id === id);
 	if (!spawn) return;
 	spawn.done = true;
-	spawn.agent = text(parsed(answer)?.agent_id) ?? spawn.agent;
+	spawn.agent = text$1(parsed(answer)?.agent_id) ?? spawn.agent;
 }
 function parsed(answer) {
 	let value = answer;
@@ -30026,7 +30046,7 @@ function parsed(answer) {
 * name of its work, from the caller down (`tests`, `tests/unit`) or from the lead (`/root/tests`).
 */
 function stoppedBy(state, by, tool, input) {
-	const target = stopsAgent(tool) && input && typeof input === "object" ? text(input.target) : null;
+	const target = stopsAgent(tool) && input && typeof input === "object" ? text$1(input.target) : null;
 	if (!target) return [];
 	const spawns = matchSpawns(state);
 	const startedBy = (id) => Object.values(state.agents).filter((a) => a.id !== state.id && (spawns.get(a.id)?.by ?? a.parent) === id);
@@ -30198,13 +30218,13 @@ const tally = () => ({
 	cacheRead: 0,
 	output: 0
 });
-const count = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+const count$2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 function counted(usage) {
-	const input = count(usage.input_tokens);
-	const output = count(usage.output_tokens);
-	const cacheRead = Math.min(count(usage.cached_input_tokens), input);
-	const cacheWrite = count(usage.cache_write_input_tokens);
-	const apart = count(usage.total_tokens) >= input + output + cacheWrite && cacheWrite > 0;
+	const input = count$2(usage.input_tokens);
+	const output = count$2(usage.output_tokens);
+	const cacheRead = Math.min(count$2(usage.cached_input_tokens), input);
+	const cacheWrite = count$2(usage.cache_write_input_tokens);
+	const apart = count$2(usage.total_tokens) >= input + output + cacheWrite && cacheWrite > 0;
 	const written = apart ? cacheWrite : Math.min(cacheWrite, input - cacheRead);
 	return {
 		counts: {
@@ -30442,7 +30462,7 @@ function takeEvent(state, event, config, machine, goesOn = false) {
 			break;
 		case "PostToolUse":
 			if (startsAgent(event.data.tool_name)) spawnAnswered(state, event.data.tool_use_id, event.data.tool_response);
-			for (const stopped of stoppedBy(state, agent.id, event.data.tool_name, event.data.tool_input)) if (stopped.turn.open && stopped.turn.id && at >= stopped.turn.openedAt) ended(stopped, { turn_id: stopped.turn.id }, at, "interrupt");
+			for (const stopped of stoppedBy(state, agent.id, event.data.tool_name, event.data.tool_input)) if (stopped.turn.open && stopped.turn.id && at >= stopped.turn.openedAt) ended$1(stopped, { turn_id: stopped.turn.id }, at, "interrupt");
 			if (agent.turn.failedAt === null) working(agent, event.data.turn_id, at);
 			break;
 		case "PostModelRequest":
@@ -30458,15 +30478,15 @@ function takeEvent(state, event, config, machine, goesOn = false) {
 		case "SubagentStop":
 			agent.agentType = typeOf(event.data.agent_type);
 			agent.parent = parentOf(agent, event.data.transcript_path);
-			ended(agent, event.data, at, "stop");
+			ended$1(agent, event.data, at, "stop");
 			break;
 		case "Stop":
 			if (lead) inFolder(state, event.data.cwd, at);
 			if (goesOn) working(agent, event.data.turn_id, at);
-			else ended(agent, event.data, at, "stop");
+			else ended$1(agent, event.data, at, "stop");
 			break;
 		case "Interrupt":
-			ended(agent, event.data, at, "interrupt");
+			ended$1(agent, event.data, at, "interrupt");
 			break;
 		case "PostCompact": agent.compacted = true;
 	}
@@ -30489,7 +30509,7 @@ function forgetOutOfView(state, viewMs) {
 function working(agent, turn, at) {
 	if (turnGoesOn(agent.turn, turn, at)) agent.lastCall = null;
 }
-function ended(agent, data, at, by) {
+function ended$1(agent, data, at, by) {
 	if (!turnEnds(agent.turn, data.turn_id, at, by)) return;
 	agent.lastCall = null;
 	const said = data.last_assistant_message;
@@ -31236,7 +31256,7 @@ function createAgentSessionsHere(o) {
 }
 //#endregion
 //#region src/runner/codex-mcp-servers.ts
-const TIMEOUT_MS = 2e4;
+const TIMEOUT_MS$1 = 2e4;
 /** Codex's arguments that turn `servers` off. */
 function withoutMcpServers(servers) {
 	const plain = servers.filter((name) => /^[\w-]+$/.test(name));
@@ -31259,7 +31279,7 @@ function mcpServersOf(start, ms) {
 		let said = "";
 		let stderr = "";
 		const unread = (why) => reject(/* @__PURE__ */ new Error(`couldn't list the person's MCP servers, which mustn't start with it: ${why}`));
-		const timer = setTimeout(() => (unread("codex didn't answer"), killTree(child)), Math.min(ms, TIMEOUT_MS));
+		const timer = setTimeout(() => (unread("codex didn't answer"), killTree(child)), Math.min(ms, TIMEOUT_MS$1));
 		child.stdout.setEncoding("utf8").on("data", (piece) => said += piece);
 		child.stderr.setEncoding("utf8").on("data", (piece) => stderr = (stderr + piece).slice(-2e3));
 		child.stdin.on("error", () => {});
@@ -31554,7 +31574,7 @@ function openWebSocket(input, output, onMessage) {
 	let left = Buffer.alloc(0);
 	let isOpen = false;
 	let pieces = [];
-	const send = (opcode, data) => void (output.writable && output.write(frame(opcode, data)));
+	const send = (opcode, data) => void (output.writable && output.write(frame$1(opcode, data)));
 	return new Promise((resolve, reject) => {
 		input.on("end", () => reject(/* @__PURE__ */ new Error("the connection ended before it was open")));
 		input.on("error", reject);
@@ -31595,7 +31615,7 @@ function openWebSocket(input, output, onMessage) {
 	});
 }
 /** A whole message, masked, as a client's must be. */
-function frame(opcode, data) {
+function frame$1(opcode, data) {
 	const size = data.length < 126 ? Buffer.from([data.length]) : data.length < 2 ** 16 ? Buffer.alloc(3) : Buffer.alloc(9);
 	if (size.length === 3) {
 		size[0] = 126;
@@ -33012,7 +33032,7 @@ var Bad$1 = class extends Error {
 		this.reason = reason;
 	}
 };
-const isObject$3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$4 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** `text` as the instance file named `fileName` (its base name is the expert's key). */
 function parseExpertInstanceFile(text, fileName) {
 	let value;
@@ -33037,7 +33057,7 @@ function parseExpertInstanceFile(text, fileName) {
 	}
 }
 function parse$1(o, base) {
-	if (!isObject$3(o)) throw new Bad$1("(file)", "must be a JSON object");
+	if (!isObject$4(o)) throw new Bad$1("(file)", "must be a JSON object");
 	const whole = (field, v, min, fallback) => {
 		if (v === void 0) return fallback;
 		if (typeof v !== "number" || !Number.isInteger(v) || v < min) throw new Bad$1(field, `must be a whole number of at least ${min}`);
@@ -33050,7 +33070,7 @@ function parse$1(o, base) {
 	if (typeof o.server !== "string" || !o.server.trim()) throw new Bad$1("server", "must be the office server's address it was set up from");
 	if (typeof o.repo !== "string" || !path.isAbsolute(o.repo.trim())) throw new Bad$1("repo", "must be the full path of the folder it runs from");
 	const caps = o.caps === void 0 ? {} : o.caps;
-	if (!isObject$3(caps)) throw new Bad$1("caps", "must be an object");
+	if (!isObject$4(caps)) throw new Bad$1("caps", "must be an object");
 	return {
 		ok: true,
 		instance: {
@@ -37805,7 +37825,7 @@ function jobToolsPlaces(env, repo) {
 const mcpNameOf = (server) => server.replace(/[^A-Za-z0-9_-]/g, "_");
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/;
 const SKILL_TOOL = /^Skill\(([^()]*)\)$/;
-const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const samePath = (a, b) => {
 	const norm = (p) => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
 	return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
@@ -37819,10 +37839,10 @@ async function readJson$1(file) {
 	}
 }
 function serverOf(config, repo, name) {
-	const projects = isObject$2(config.projects) ? config.projects : {};
+	const projects = isObject$3(config.projects) ? config.projects : {};
 	const local = Object.entries(projects).find(([p]) => samePath(p, repo))?.[1];
-	for (const servers of [isObject$2(local) ? local.mcpServers : void 0, config.mcpServers]) {
-		if (!isObject$2(servers)) continue;
+	for (const servers of [isObject$3(local) ? local.mcpServers : void 0, config.mcpServers]) {
+		if (!isObject$3(servers)) continue;
 		const found = Object.entries(servers).find(([n]) => mcpNameOf(n) === name);
 		if (found) return {
 			name: found[0],
@@ -38147,7 +38167,7 @@ var Bad = class extends Error {
 		this.reason = reason;
 	}
 };
-const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** Whether this computer knows `zone` as a time zone. */
 function knownTimeZone(zone) {
 	try {
@@ -38181,7 +38201,7 @@ function parseEmployeeFile(text, fileName) {
 	}
 }
 function parse(value, base) {
-	if (!isObject$1(value)) throw new Bad("(file)", "must be a JSON object");
+	if (!isObject$2(value)) throw new Bad("(file)", "must be a JSON object");
 	const o = value;
 	const words = (field, v) => {
 		if (v === void 0) throw new Bad(field, "is required");
@@ -38202,7 +38222,7 @@ function parse(value, base) {
 	if (o.promoteAtTokens !== void 0 && !(Number.isInteger(o.promoteAtTokens) && o.promoteAtTokens > 0)) throw new Bad("promoteAtTokens", "must be a whole number of at least 1");
 	const folders = (v) => Array.isArray(v) ? v.map((x) => typeof x === "string" && x.length > 1 ? x.replace(/\/+$/, "") : x) : v;
 	if (Array.isArray(o.tools) && !o.tools.includes("Read")) throw new Bad("tools", JOB_NEEDS_READ);
-	if (isObject$1(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
+	if (isObject$2(o.schedule) && typeof o.schedule.timeZone === "string" && !knownTimeZone(o.schedule.timeZone)) throw new Bad("schedule.timeZone", `${o.schedule.timeZone} isn't a time zone this computer knows, such as Europe/London`);
 	const job = Object.fromEntries(JOB_FIELDS.filter((f) => o[f] !== void 0).map((f) => [f, f === "documents" || f === "examples" ? folders(o[f]) : o[f]]));
 	const parsed = JobSchema.safeParse({
 		rules: [],
@@ -38228,9 +38248,9 @@ function parse(value, base) {
 		},
 		unknown: [
 			...Object.keys(o).filter((k) => !ORDER.includes(k)),
-			...isObject$1(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
-			...isObject$1(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
-			...isObject$1(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
+			...isObject$2(o.schedule) ? Object.keys(o.schedule).filter((k) => !KNOWN_SCHEDULE.includes(k)).map((k) => `schedule.${k}`) : [],
+			...isObject$2(o.limits) ? Object.keys(o.limits).filter((k) => !KNOWN_LIMITS.includes(k)).map((k) => `limits.${k}`) : [],
+			...isObject$2(o.afterApproval) ? Object.keys(o.afterApproval).filter((k) => !KNOWN_AFTER_APPROVAL.includes(k)).map((k) => `afterApproval.${k}`) : []
 		]
 	};
 }
@@ -39826,12 +39846,12 @@ async function goOn(state, p, to) {
 }
 //#endregion
 //#region src/runner/builder-employee-file.ts
-const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isObject$1 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 /** Whether `text` is a job file of `version: 2`, which employees.ts leaves to the builder-made employees' registry. */
 function isBuilderEmployeeFileText(text) {
 	try {
 		const value = JSON.parse(text);
-		return isObject(value) && value.version === 2;
+		return isObject$1(value) && value.version === 2;
 	} catch {
 		return false;
 	}
@@ -39853,7 +39873,7 @@ function parseBuilderEmployeeFile(text, fileName) {
 		field,
 		reason
 	});
-	if (!isObject(o)) return bad("(file)", "must be a JSON object");
+	if (!isObject$1(o)) return bad("(file)", "must be a JSON object");
 	if (!ExpertNameSchema.safeParse(path.basename(fileName, ".json")).success) return bad("(file)", "its name must be the employee's key: lowercase letters, digits and dashes");
 	if (o.version === void 0) return bad("version", "is required");
 	if (typeof o.version === "number" && Number.isInteger(o.version) && o.version > 2) return bad("version", `is ${o.version}: written for a newer runner; update the Isoplan plugin on this computer`);
@@ -44142,7 +44162,7 @@ const DAY = 864e5;
 const ISOPLAN_COMMANDS = "isoplan:";
 /** A prompt as it is matched: lower case, white space collapsed, its first 2000 characters. */
 const normalisedPrompt = (text) => text.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 2e3);
-const localDay = (t) => {
+const localDay$1 = (t) => {
 	const d = new Date(t);
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
@@ -44222,7 +44242,7 @@ function createJobsStartedByHand(o) {
 			starts = starts.filter((x) => now() - x.at < settings.rememberStartsDays * DAY);
 			const start = {
 				session: s.bare,
-				day: localDay(s.at),
+				day: localDay$1(s.at),
 				at: s.at,
 				...started,
 				server: s.server,
@@ -45464,7 +45484,7 @@ function inBatches(said) {
 }
 //#endregion
 //#region src/multiplayer/in-sessions.ts
-const WAIT_MS = 5e3;
+const WAIT_MS$1 = 5e3;
 const POLL_MS = 250;
 function createSessionsMultiplayer(o) {
 	const sessions = /* @__PURE__ */ new Map();
@@ -45624,7 +45644,7 @@ function createSessionsMultiplayer(o) {
 			};
 		},
 		async ownerSaid(session, server, point, words) {
-			const until = Date.now() + (o.waitMs ?? WAIT_MS);
+			const until = Date.now() + (o.waitMs ?? WAIT_MS$1);
 			for (;;) {
 				const s = sessions.get(session);
 				const at = s?.points.get(keyOf(server, point));
@@ -46080,6 +46100,1067 @@ function tellIn(text) {
 	}
 }
 //#endregion
+//#region src/profile/folder.ts
+const profileDir = (claudeDir) => path.join(claudeDir, "isoplan", "profile");
+const profileFiles = (folder) => ({
+	/** The key for the person's Isoplan account, for its user only (account-file.ts). */
+	account: path.join(folder, "account.json"),
+	/** This computer's id, made for this and nothing else (computer-file.ts). */
+	computer: path.join(folder, "computer.json"),
+	totals: path.join(folder, "totals.json"),
+	history: path.join(folder, "history.json"),
+	totalsSetAside: path.join(folder, "totals.damaged.json"),
+	historySetAside: path.join(folder, "history.damaged.json"),
+	handovers: path.join(folder, "handovers.json"),
+	/** The sessions its person drove from the floor (driven-sessions.ts). */
+	drivenSessions: path.join(folder, "driven-sessions.json"),
+	/** How the offer to make a profile stands (offer.ts). */
+	offer: path.join(folder, "offer.json"),
+	/** What accounts has accepted (sent-file.ts). */
+	sent: path.join(folder, "sent.json"),
+	/** There while counting is stopped, because the person deleted their profile (counting.ts). */
+	stopped: path.join(folder, "stopped.json")
+});
+//#endregion
+//#region src/profile/whole-file.ts
+/** A write lock is free once this old (its holder has gone), and waited for at most this long. */
+const FRESH_MS = 1e4;
+const WAIT_MS = 15e3;
+const BUSY$1 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const codeOf = (err) => err?.code ?? "";
+/** On Windows a reader that has the file open makes a change to it fail for a moment. */
+async function patiently(change) {
+	for (let tries = 0;; tries++) try {
+		return await change();
+	} catch (err) {
+		if (tries >= 5 || !BUSY$1.includes(codeOf(err))) throw err;
+		await new Promise((r) => setTimeout(r, 50 * (tries + 1)));
+	}
+}
+/** The file's object, or null when there is none or it isn't one. Rejects when it is there and can't be read. */
+async function readWhole$1(file) {
+	let text;
+	try {
+		text = await patiently(() => fs$1.readFile(file, "utf8"));
+	} catch (err) {
+		if (codeOf(err) === "ENOENT") return null;
+		throw err;
+	}
+	try {
+		const value = JSON.parse(text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+/** Written for its user only: on Windows the mode does nothing, and the file takes its folder's permissions. */
+async function writeWhole(file, value) {
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+		await patiently(() => fs$1.rename(temp, file));
+	} catch (err) {
+		await fs$1.rm(temp, { force: true }).catch(() => {});
+		throw err;
+	}
+}
+const removeFile = (file) => patiently(() => fs$1.rm(file, { force: true }));
+/** Whether the file is there. A file that can't be looked at counts as there, so nothing is thrown away on a guess. */
+const isThere = (file) => fs$1.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
+const queues = /* @__PURE__ */ new Map();
+/** Whether a new file can be made beside `file`. */
+async function canWriteBeside(file) {
+	const probe = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		await patiently(() => fs$1.writeFile(probe, "", { flag: "wx" }));
+		await removeFile(probe);
+		return true;
+	} catch {
+		return false;
+	}
+}
+/** Runs `change` while no other process or caller is changing `file`. Rejects within a second where nothing can be written. */
+function changing(file, change) {
+	const lock = `${file}.lock`;
+	const run = async () => {
+		const until = Date.now() + WAIT_MS;
+		let isWritable = false;
+		const refused = async (err) => {
+			if (!BUSY$1.includes(codeOf(err)) || !(isWritable ||= await canWriteBeside(file))) throw err;
+			return false;
+		};
+		while (!await takeLock(lock, process.pid, alive, false, Date.now(), { freshMs: FRESH_MS }).catch(refused)) {
+			if (Date.now() > until) throw new Error(`couldn't take ${path.basename(lock)} in ${WAIT_MS / 1e3} s`);
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		try {
+			return await change();
+		} finally {
+			await releaseLock(lock, process.pid).catch(() => {});
+		}
+	};
+	const next = (queues.get(file) ?? Promise.resolve()).then(run, run);
+	queues.set(file, next.catch(() => {}));
+	return next;
+}
+//#endregion
+//#region src/usage/day.ts
+/** The day it is here at `at`. */
+function localDay(at) {
+	const d = new Date(at);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+/** `days` days before `day` (after it, when negative). */
+function daysBefore(day, days) {
+	const [y, m, d] = day.split("-").map(Number);
+	return new Date(Date.UTC(y, m - 1, d - days)).toISOString().slice(0, 10);
+}
+const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+//#endregion
+//#region src/usage/types.ts
+const AGENTS = ["claude-code", "codex"];
+//#endregion
+//#region src/usage/files.ts
+const totalsPath = (folder) => path.join(folder, "totals.json");
+const historyPath = (folder) => path.join(folder, "history.json");
+/** The history kept in `folder`; an empty one when there is none, or it is damaged. It throws when the file is there and can't be opened. */
+async function readHistory(folder, log) {
+	return await readWhole(historyPath(folder), isHistory, log) ?? {
+		v: 1,
+		agents: {}
+	};
+}
+/** The totals kept in `folder`, or null when there are none, or they are damaged: the next count writes them again. */
+const readTotals = (folder, log) => readWhole(totalsPath(folder), isTotals, log);
+async function readWhole(file, is, log) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	let value = null;
+	try {
+		value = JSON.parse(text);
+	} catch {}
+	if (is(value)) return value;
+	log(`${path.basename(file)} is damaged, so it is set aside`);
+	await fs$1.rename(file, file.replace(/\.json$/, ".damaged.json"));
+	return null;
+}
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const areCounts = (v) => isObject(v) && Object.values(v).every(isCount);
+const areAgents = (v) => Array.isArray(v) && v.every((a) => AGENTS.includes(a));
+const isAgentDay = (v) => isObject(v) && [
+	v.started,
+	v.active,
+	v.subagents
+].every(isCount) && isObject(v.tokens) && Object.values(v.tokens).every((t) => isObject(t) && [
+	t.written,
+	t.newRead,
+	t.reRead
+].every(isCount));
+const isAgentUsage = (v) => isObject(v) && (v.completeFrom === null || isDay(v.completeFrom)) && typeof v.readable === "boolean" && (v.unread === void 0 || Array.isArray(v.unread) && v.unread.every((s) => isObject(s) && isDay(s.from) && isDay(s.to))) && (v.emptied === void 0 || Array.isArray(v.emptied) && v.emptied.every(isDay)) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isAgentDay(d) && isObject(d) && areCounts(d.skills) && areCounts(d.repos) && isCount(d.unplaced) && isCount(d.conflicts));
+const isHistory = (v) => isObject(v) && v.v === 1 && isObject(v.agents) && Object.values(v.agents).every(isAgentUsage) && (v.failed === void 0 || areAgents(v.failed));
+const isTotals = (v) => isObject(v) && v.v === 1 && typeof v.countedAt === "string" && isObject(v.completeFrom) && Object.values(v.completeFrom).every(isDay) && areAgents(v.unreadable) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isObject(d) && isObject(d.agents) && Object.values(d.agents).every(isAgentDay) && [
+	d.skills,
+	d.unplaced,
+	d.conflicts
+].every(isCount));
+//#endregion
+//#region src/profile/origin.ts
+const ACCOUNTS = "https://accounts.isoplan.app";
+const LOOPBACK = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+/** Whether `value` is an address and nothing more: https, or plain http to this computer alone. */
+function isAccountsOrigin(value) {
+	if (typeof value !== "string" || !URL.canParse(value)) return false;
+	const url = new URL(value);
+	return [url.origin, `${url.origin}/`].includes(value) && (url.protocol === "https:" || url.protocol === "http:" && LOOPBACK.has(url.hostname));
+}
+/** The accounts address to use. A person's own that isn't one leaves the plugin's, as any other setting. */
+async function accountsOrigin(io, defaultsPath, userPath) {
+	const mine = await loadSettings(io, defaultsPath, userPath);
+	const plugins = await loadSettings(io, defaultsPath, defaultsPath);
+	return new URL([mine.accounts, plugins.accounts].find(isAccountsOrigin) ?? ACCOUNTS).origin;
+}
+//#endregion
+//#region src/profile/account-file.ts
+const text = (v) => typeof v === "string" && v !== "";
+async function readAccount(folder) {
+	const a = await readWhole$1(profileFiles(folder).account);
+	if (a?.v !== 1 || !text(a.key) || !text(a.email) || !text(a.connection) || !text(a.origin) || !isAccountsOrigin(a.origin)) return null;
+	return {
+		key: a.key,
+		email: a.email,
+		origin: a.origin,
+		connection: a.connection
+	};
+}
+/**
+* Removes the account while it still holds `key`, after `first`; false, with nothing done, when the
+* person has connected the computer again since.
+*/
+function dropAccount(folder, key, first = async () => {}) {
+	const file = profileFiles(folder).account;
+	return changing(file, async () => {
+		if ((await readAccount(folder))?.key !== key) return false;
+		await first();
+		await removeFile(file);
+		return true;
+	});
+}
+//#endregion
+//#region src/profile/count-in-child.ts
+/** The first count reads the whole history, and takes under a minute for a year of heavy use. */
+const LIMIT_MS = 6e5;
+/** How much of the limit it may count for; the rest is for writing it down. */
+const COUNTING_SHARE = .8;
+/** `script` is the built program, beside the Isoplan app's own. */
+function countInChild({ script, cwd, log, node = machineNode(), limitMs = LIMIT_MS }) {
+	let end = () => {};
+	return {
+		count: () => new Promise((resolve) => {
+			const child = spawn(node, [
+				script,
+				"--within",
+				String(Math.floor(limitMs * COUNTING_SHARE))
+			], {
+				cwd,
+				windowsHide: true,
+				detached: process.platform !== "win32",
+				stdio: [
+					"ignore",
+					"ignore",
+					"pipe"
+				]
+			});
+			let words = "";
+			child.stderr.setEncoding("utf8").on("data", (piece) => words = (words + piece).slice(-500));
+			end = () => {
+				if (child.exitCode === null && child.signalCode === null && child.pid !== void 0) killPid(child.pid);
+			};
+			const limit = setTimeout(() => {
+				log(`stopped a count that took longer than ${limitMs / 6e4} minutes`);
+				end();
+			}, limitMs);
+			const over = (ok) => {
+				clearTimeout(limit);
+				end = () => {};
+				resolve(ok);
+			};
+			child.on("error", (err) => (log(`couldn't start a count (${err.code ?? err.name})`), over(false)));
+			child.on("close", (code) => {
+				for (const line of words.split("\n")) if (code === 0 ? line.trim() : line.startsWith("couldn't count")) log(line.trim());
+				over(code === 0);
+			});
+		}),
+		stop: () => end()
+	};
+}
+//#endregion
+//#region src/profile/counting.ts
+/** Whether counting is stopped: whatever counts asks this before each pass, and before it writes. */
+async function countingStopped(folder) {
+	const files = profileFiles(folder);
+	return await isThere(files.stopped) && !await isThere(files.account);
+}
+/** The person deleted their profile: stops counting, and deletes the key and all that was counted. Nothing when they have connected again since. */
+async function forgetProfile(folder, key, now) {
+	const files = profileFiles(folder);
+	const dropped = await dropAccount(folder, key, async () => {
+		await writeWhole(files.stopped, {
+			v: 1,
+			since: now.toISOString()
+		});
+		await removeFile(files.computer);
+	});
+	if (dropped) await deleteCounts(folder);
+	return dropped;
+}
+/** Deletes what was counted; run again while counting is stopped, in case a count was being written meanwhile, so it writes nothing where nothing is left. */
+async function deleteCounts(folder) {
+	const files = profileFiles(folder);
+	for (const file of [
+		files.handovers,
+		files.drivenSessions,
+		files.offer
+	]) if (await isThere(file)) await changing(file, () => removeFile(file));
+	for (const file of [
+		files.totals,
+		files.history,
+		files.totalsSetAside,
+		files.historySetAside,
+		files.sent
+	]) await removeFile(file);
+}
+//#endregion
+//#region src/profile/handovers.ts
+const days = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string" && isDay(e[1]))) : {};
+async function readHandovers(folder) {
+	const h = await readWhole$1(profileFiles(folder).handovers);
+	return h?.v === 1 && typeof h.since === "string" && isDay(h.since) ? {
+		v: 1,
+		since: h.since,
+		sent: days(h.sent),
+		taken: days(h.taken)
+	} : null;
+}
+async function change$1(folder, now, edit) {
+	const file = profileFiles(folder).handovers;
+	await changing(file, async () => {
+		if (await countingStopped(folder)) return;
+		const kept = await readHandovers(folder);
+		const next = kept ?? {
+			v: 1,
+			since: localDay(now),
+			sent: {},
+			taken: {}
+		};
+		if (edit(next) || !kept) await writeWhole(file, next);
+	});
+}
+/** Marks today as the first day handovers are recorded, unless an earlier one is. Never rejects. */
+async function startRecordingHandovers(folder, now = /* @__PURE__ */ new Date()) {
+	if (await readHandovers(folder).catch(() => null)) return;
+	await change$1(folder, now, () => false).catch(() => {});
+}
+/**
+* Records that this computer sent or took a handover, once however often it is told of the same one.
+* Never rejects: a count must not get in the way of a handover.
+*/
+async function recordHandover(folder, how, id, now = /* @__PURE__ */ new Date()) {
+	await change$1(folder, now, (h) => {
+		if (Object.hasOwn(h[how], id)) return false;
+		h[how] = {
+			...h[how],
+			[id]: localDay(now)
+		};
+		return true;
+	}).catch(() => {});
+}
+/** How many a day, for the days that have any. */
+function handoversByDay(h) {
+	const by = /* @__PURE__ */ new Map();
+	for (const how of ["sent", "taken"]) for (const day of Object.values(h[how])) {
+		const n = by.get(day) ?? {
+			sent: 0,
+			taken: 0
+		};
+		n[how]++;
+		by.set(day, n);
+	}
+	return by;
+}
+//#endregion
+//#region src/profile/offer.ts
+async function readOffer(folder) {
+	const o = await readWhole$1(profileFiles(folder).offer);
+	return o?.v === 1 && typeof o.since === "string" ? {
+		v: 1,
+		since: o.since,
+		...typeof o.shownIn === "string" && { shownIn: o.shownIn },
+		...o.ended === true && { ended: true }
+	} : null;
+}
+async function change(folder, now, edit) {
+	const file = profileFiles(folder).offer;
+	await changing(file, async () => {
+		if (await countingStopped(folder)) return;
+		const kept = await readOffer(folder);
+		const next = kept ?? {
+			v: 1,
+			since: localDay(now)
+		};
+		if (edit(next) || !kept) await writeWhole(file, next);
+	});
+}
+/** This computer counts: its first day is remembered, once. */
+async function startOfferDays(folder, now = /* @__PURE__ */ new Date()) {
+	if (!await readOffer(folder)) await change(folder, now, () => false);
+}
+/** Ends it for good on this computer. */
+async function endOffer(folder, now = /* @__PURE__ */ new Date()) {
+	if (!(await readOffer(folder))?.ended) await change(folder, now, (o) => !o.ended && (o.ended = true));
+}
+const activeDays = (totals, since) => Object.entries(totals.days).filter(([day, d]) => day >= since && Object.values(d.agents).some((a) => a.active > 0)).length;
+/** Which session drew the offer, if one has, while nothing has ended it; null once something has. */
+async function offerStands(folder) {
+	const offer = await readOffer(folder);
+	if (!offer || offer.ended || await isThere(profileFiles(folder).account) || await countingStopped(folder)) return null;
+	return {
+		since: offer.since,
+		shownIn: offer.shownIn ?? null
+	};
+}
+/** The offer while it is open; null before its day, and once it has ended. */
+async function openOffer(folder, days) {
+	const offer = await offerStands(folder);
+	if (!offer) return null;
+	const totals = await readTotals(folder, () => {});
+	if (!totals || activeDays(totals, offer.since) < days) return null;
+	return {
+		sessions: Object.values(totals.days).reduce((n, d) => n + Object.values(d.agents).reduce((m, a) => m + a.started, 0), 0),
+		shownIn: offer.shownIn
+	};
+}
+//#endregion
+//#region src/usage/model-names.ts
+const OTHER = "other";
+//#endregion
+//#region src/usage/totals.ts
+const count$1 = (n) => Number.isSafeInteger(n) && n > 0 ? n : 0;
+/** Tokens under the names that may be sent, at most MAX_MODELS of them. */
+function byModel(tokens, names) {
+	const out = {};
+	const add = (name, t) => {
+		const sum = out[name] ??= {
+			written: 0,
+			newRead: 0,
+			reRead: 0
+		};
+		sum.written += count$1(t.written);
+		sum.newRead += count$1(t.newRead);
+		sum.reRead += count$1(t.reRead);
+	};
+	for (const [written, t] of Object.entries(tokens)) add(written === "other" ? OTHER : names(written), t);
+	const least = Object.keys(out).filter((n) => n !== OTHER).sort((a, b) => out[b].written - out[a].written).slice(19);
+	for (const name of least) {
+		add(OTHER, out[name]);
+		delete out[name];
+	}
+	return out;
+}
+//#endregion
+//#region src/usage/unread.ts
+const includes = ({ from, to }, day) => from <= day && day <= to;
+//#endregion
+//#region src/profile/build-request.ts
+const MAX_DAYS = 31;
+/** The days up to today that a profile's page counts repos and skills over. */
+const SHOWN_DAYS = 30;
+/** An agent's day with nothing on it. */
+const NOTHING = {
+	started: 0,
+	active: 0,
+	subagents: 0,
+	tokens: []
+};
+/** Under the contract's 1 MiB, with room for the fields around the days. */
+const MAX_DAYS_BYTES = 9e5;
+const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : 0;
+const sum = (numbers) => count(numbers.reduce((a, b) => a + b, 0));
+/** The request that only asks for the answer. When `sent` shows nothing is left to send, it says too that every day is complete, and that the ticks are done unless a day the page shows couldn't be read. */
+function buildAsk(counted, sent) {
+	const done = sent.ticks && !buildRequests(counted, sent.ticks, sent).length;
+	return {
+		...frame(counted, !!done),
+		...done && isShownKnown(counted) && { ticksVersion: sent.ticks.version },
+		days: []
+	};
+}
+/**
+* The requests for the days accounts doesn't have as they are now, in day order; none when it has
+* them all. With new ticks that is every day. The last request alone says from when every day is
+* complete, and that those ticks are done, since accounts has them all only then: a pass that breaks
+* off never makes a day it didn't send look empty. Accounts takes no day from before the one it says
+* so of an agent, so with such a day in the last part, an emptied one, a request with no days says it.
+*/
+function buildRequests(counted, ticks, sent) {
+	const parts = [];
+	const days = daysOf(counted, ticks);
+	for (const day of days) {
+		const text = JSON.stringify(day);
+		const digest = createHash("sha256").update(`${ticks.version} ${text}`).digest("base64url").slice(0, 22);
+		if (Object.hasOwn(sent.days, day.day) && sent.days[day.day] === digest) continue;
+		const bytes = Buffer.byteLength(text) + 1;
+		let part = parts.at(-1);
+		if (!part || part.days.length === MAX_DAYS || part.bytes + bytes > MAX_DAYS_BYTES) parts.push(part = {
+			days: [],
+			digests: {},
+			bytes: 0
+		});
+		part.days.push(day);
+		part.digests[day.day] = digest;
+		part.bytes += bytes;
+	}
+	const isKnown = knownDays(counted);
+	const named = !!counted.totals && isShownKnown(counted) && days.every((d) => d.repos || !isKnown(d.day));
+	const completeFrom = completeFromOf(counted);
+	if (parts.at(-1)?.days.some((d) => AGENTS.some((a) => d.agents[a] && completeFrom[a] && d.day < completeFrom[a])) || !parts.length && counted.totals && sent.ticks?.version !== ticks.version) parts.push({
+		days: [],
+		digests: {},
+		bytes: 0
+	});
+	return parts.map(({ days, digests }, i) => {
+		const last = i === parts.length - 1;
+		return {
+			body: {
+				...frame(counted, last),
+				...named && last && { ticksVersion: ticks.version },
+				days
+			},
+			digests
+		};
+	});
+}
+/** What every request says; `all`: accounts has every day once it has taken this one. */
+function frame(counted, all) {
+	return {
+		v: 1,
+		today: counted.today,
+		completeFrom: all ? completeFromOf(counted) : {},
+		unreadable: AGENTS.filter((a) => counted.totals?.unreadable.includes(a))
+	};
+}
+function completeFromOf({ today, totals, handovers, hasOffice }) {
+	const completeFrom = {};
+	for (const agent of AGENTS) {
+		const from = totals?.completeFrom[agent];
+		if (from && isDay(from) && from <= today) completeFrom[agent] = from;
+	}
+	if (totals && handovers && hasOffice && handovers.since <= today) completeFrom.handovers = handovers.since;
+	return completeFrom;
+}
+/**
+* Whether all the work of a day could be counted: false where an agent has something its reader couldn't
+* count, which one that can be read may have too, in older files. Where the reader of one that can't be
+* read failed, or didn't say, that may be any day after the last one held of that agent.
+*/
+function knownDays({ totals, history }) {
+	const held = Object.entries(totals?.days ?? {}).filter(([day]) => isDay(day)).sort(([a], [b]) => a < b ? -1 : 1);
+	const agents = AGENTS.map((a) => {
+		const unread = history.agents[a]?.unread;
+		return {
+			unread: unread ?? [],
+			isTold: !totals?.unreadable.includes(a) || !!unread && !history.failed?.includes(a),
+			last: held.findLast(([, d]) => d.agents[a])?.[0]
+		};
+	});
+	return (day) => agents.every(({ unread, isTold, last }) => !unread.some((s) => includes(s, day)) && (isTold || last !== void 0 && day <= last));
+}
+/** Whether all the work of every day the page shows could be counted. */
+function isShownKnown(counted) {
+	return Array.from({ length: SHOWN_DAYS }, (_, i) => daysBefore(counted.today, i)).every(knownDays(counted));
+}
+/** Every day this computer holds and may send, first to last, with those it holds no longer. */
+function daysOf(counted, ticks) {
+	const { today, totals, history, handovers, hasOffice } = counted;
+	if (!totals) return [];
+	const completeFrom = completeFromOf(counted);
+	const passed = completeFrom.handovers && handovers ? handoversByDay(handovers) : null;
+	const repos = matcher(ticks.repos);
+	const skills = matcher(ticks.skills);
+	const emptied = (agent) => totals.unreadable.includes(agent) ? [] : history.agents[agent]?.emptied ?? [];
+	const isKnown = knownDays(counted);
+	const days = [];
+	for (const day of [.../* @__PURE__ */ new Set([
+		...Object.keys(totals.days),
+		...passed?.keys() ?? [],
+		...AGENTS.flatMap(emptied)
+	])].sort()) {
+		if (!isDay(day) || day > today) continue;
+		const held = Object.hasOwn(totals.days, day) ? totals.days[day] : void 0;
+		const agents = {};
+		for (const agent of AGENTS) {
+			const of = held?.agents[agent];
+			if (of && completeFrom[agent] && day >= completeFrom[agent]) agents[agent] = agentTotals(of);
+			else if (!of && emptied(agent).includes(day)) agents[agent] = NOTHING;
+		}
+		const handed = passed?.get(day);
+		if (!Object.keys(agents).length && !handed) continue;
+		const known = isKnown(day);
+		const details = known ? detailsOf(history, held?.agents ?? {}, day) : null;
+		days.push({
+			day,
+			agents,
+			counts: {
+				...known && {
+					skills: count(held?.skills),
+					unplaced: count(held?.unplaced)
+				},
+				...completeFrom.handovers && day >= completeFrom.handovers && {
+					handoversSent: handed?.sent ?? 0,
+					handoversTaken: handed?.taken ?? 0
+				},
+				...known && hasOffice && { conflicts: count(held?.conflicts) }
+			},
+			...details && {
+				repos: repos(details.map((d) => d.repos)),
+				skills: skills(details.map((d) => d.skills))
+			}
+		});
+	}
+	return days;
+}
+/** What history.json says of each agent counted that day, or null when it lacks one, so its names aren't known. */
+function detailsOf(history, agents, day) {
+	const details = AGENTS.filter((a) => agents[a]).map((a) => history.agents[a]?.days[day]);
+	return details.every((d) => d !== void 0) ? details : null;
+}
+const sendable = (model) => /^[a-z0-9][a-z0-9.-]{0,63}$/.test(model) ? model : OTHER;
+function agentTotals(of) {
+	return {
+		started: count(of.started),
+		active: count(of.active),
+		subagents: count(of.subagents),
+		tokens: Object.entries(byModel(of.tokens, sendable)).sort(([a], [b]) => a < b ? -1 : 1).map(([model, t]) => ({
+			model,
+			written: t.written,
+			newRead: t.newRead,
+			reRead: t.reRead
+		}))
+	};
+}
+/** Adds up the counts of the ticked `names`, found in any letter case and named as ticked. */
+function matcher(names) {
+	const ticked = /* @__PURE__ */ new Map();
+	for (const name of names) if (!ticked.has(name.toLowerCase())) ticked.set(name.toLowerCase(), name);
+	return (found) => {
+		const counts = /* @__PURE__ */ new Map();
+		for (const [name, n] of found.flatMap((f) => Object.entries(f))) {
+			const as = ticked.get(name.toLowerCase());
+			if (as !== void 0 && count(n)) counts.set(as, sum([counts.get(as) ?? 0, n]));
+		}
+		return Object.fromEntries([...counts].sort(([a], [b]) => a < b ? -1 : 1));
+	};
+}
+//#endregion
+//#region src/profile/post.ts
+const TIMEOUT_MS = 15e3;
+/** A sender over `fetchIt`. A redirect is refused, so a code or a key never follows one to another address. */
+const profilePost = (fetchIt = fetch) => async (origin, route, body, key) => {
+	const response = await fetchIt(`${origin}/computer/v1/${route}`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			...key && { authorization: `Bearer ${key}` }
+		},
+		body: JSON.stringify(body),
+		redirect: "error",
+		signal: AbortSignal.timeout(TIMEOUT_MS)
+	});
+	const value = await response.json().catch(() => null);
+	return {
+		status: response.status,
+		body: value && typeof value === "object" && !Array.isArray(value) ? value : {}
+	};
+};
+/** An error's code, such as code-gone, or "" when the answer carries none: only its fixed shape is ever logged. */
+const errorCode = ({ body }) => typeof body.error === "string" && /^[a-z][a-z-]{0,39}$/.test(body.error) ? body.error : "";
+//#endregion
+//#region src/profile/wire.ts
+/** How often to send when accounts hasn't said. */
+const NEXT_SECONDS = 3600;
+/** Accounts' wait, within what the contract allows. */
+const waitOf = (value) => typeof value === "number" && Number.isFinite(value) ? Math.min(86400, Math.max(60, Math.round(value))) : NEXT_SECONDS;
+const strings = (value) => Array.isArray(value) ? value.filter((v) => typeof v === "string") : null;
+/** The ticks in `value`, or null when it holds none. A repo that isn't GitHub's is left out: only those can be ticked. */
+function readTicks(value) {
+	const t = value ?? {};
+	const [repos, skills] = [strings(t.repos), strings(t.skills)];
+	if (!Number.isSafeInteger(t.version) || !repos || !skills) return null;
+	return {
+		version: t.version,
+		repos: repos.filter((r) => /^github\.com\/[^/\s]+\/[^/\s]+$/i.test(r)),
+		skills: skills.filter((s) => s !== "")
+	};
+}
+/** The answer, or null when it isn't one. */
+function readAnswer(body) {
+	const ticks = readTicks(body.ticks);
+	return typeof body.on === "boolean" && ticks ? {
+		on: body.on,
+		ticks,
+		nextSeconds: waitOf(body.nextSeconds)
+	} : null;
+}
+//#endregion
+//#region src/profile/sent-file.ts
+async function readSent(folder, connection) {
+	const s = await readWhole$1(profileFiles(folder).sent);
+	if (s?.v !== 1 || s.connection !== connection || !s.days || typeof s.days !== "object") return {
+		connection,
+		ticks: null,
+		nextSeconds: NEXT_SECONDS,
+		days: {}
+	};
+	return {
+		connection,
+		ticks: readTicks(s.ticks),
+		nextSeconds: waitOf(s.nextSeconds),
+		days: s.days
+	};
+}
+const writeSent = (folder, sent) => writeWhole(profileFiles(folder).sent, {
+	v: 1,
+	...sent
+});
+//#endregion
+//#region src/profile/send.ts
+/** How soon a computer that isn't connected looks again: it reads one small file, and asks nobody. */
+const LOOK_AGAIN_SECONDS = 60;
+/** How often one pass starts over because the ticks changed under it. */
+const MAX_ROUNDS = 5;
+const NOT_CONNECTED = {
+	state: "not-connected",
+	nextSeconds: LOOK_AGAIN_SECONDS
+};
+/** One pass. Never rejects. */
+async function sendTotals(o) {
+	try {
+		return await pass(o);
+	} catch (err) {
+		o.log(`profile: something went wrong while sending (${errorName(err)})`);
+		return {
+			state: "later",
+			nextSeconds: NEXT_SECONDS
+		};
+	}
+}
+async function pass({ folder, origin, hasOffice, log, post = profilePost(), now = () => /* @__PURE__ */ new Date() }) {
+	const account = await readAccount(folder);
+	if (!account) {
+		if (await countingStopped(folder)) await deleteCounts(folder);
+		return NOT_CONNECTED;
+	}
+	if (account.origin !== await origin()) {
+		log("profile: not sent, since this computer's key is for another accounts address than the one in config.json");
+		return NOT_CONNECTED;
+	}
+	const at = now();
+	await startRecordingHandovers(folder, at);
+	const counted = await readCounted(folder, at, await hasOffice(), log);
+	let sent = await readSent(folder, account.connection);
+	/** The answer to one request, or how the pass ends without one. */
+	const request = async (body) => {
+		let answer;
+		try {
+			answer = await post(account.origin, "totals", body, account.key);
+		} catch (err) {
+			log(`profile: Isoplan accounts couldn't be reached (${errorName(err)})`);
+			return {
+				state: "later",
+				nextSeconds: sent.nextSeconds
+			};
+		}
+		if (answer.status === 401) return ended(folder, account, answer, at, log);
+		const read = answer.status === 200 ? readAnswer(answer.body) : null;
+		if (read) return read;
+		log(`profile: Isoplan accounts answered ${answer.status} ${errorCode(answer)}`.trimEnd());
+		return {
+			state: "later",
+			nextSeconds: sent.nextSeconds
+		};
+	};
+	const keep = async (change) => writeSent(folder, sent = {
+		...sent,
+		...change
+	});
+	let answer = await request(buildAsk(counted, sent));
+	let days = 0;
+	for (let round = 0; round < MAX_ROUNDS; round++) {
+		if ("state" in answer) return answer;
+		if (answer.nextSeconds !== sent.nextSeconds) await keep({ nextSeconds: answer.nextSeconds });
+		if (!answer.on) return {
+			state: "off",
+			nextSeconds: answer.nextSeconds
+		};
+		const { ticks } = answer;
+		for (const { body, digests } of buildRequests(counted, ticks, sent)) {
+			answer = await request(body);
+			if ("state" in answer) return answer;
+			if (!answer.on) break;
+			days += body.days.length;
+			await keep({
+				nextSeconds: answer.nextSeconds,
+				days: {
+					...sent.days,
+					...digests
+				},
+				...body.ticksVersion !== void 0 && { ticks }
+			});
+			if (answer.ticks.version !== ticks.version) break;
+		}
+		if (answer.on && answer.ticks.version === ticks.version) {
+			if (days) log(`profile: sent ${days} ${days === 1 ? "day" : "days"}`);
+			return {
+				state: "sent",
+				nextSeconds: answer.nextSeconds
+			};
+		}
+	}
+	return {
+		state: "later",
+		nextSeconds: answer.nextSeconds
+	};
+}
+async function readCounted(folder, at, hasOffice, log) {
+	const today = localDay(at);
+	const say = (line) => log(`profile: ${line}`);
+	const [totals, history, handovers] = await Promise.all([
+		readTotals(folder, say),
+		readHistory(folder, say),
+		readHandovers(folder)
+	]);
+	return {
+		today,
+		totals: !!totals && localDay(new Date(totals.countedAt)) === today ? totals : null,
+		history,
+		handovers,
+		hasOffice
+	};
+}
+/** Accounts ended the key: this computer never uses it again (Contract D section 5). */
+async function ended(folder, account, answer, at, log) {
+	if (errorCode(answer) === "profile-deleted") {
+		if (await forgetProfile(folder, account.key, at)) log("profile: it was deleted, so this computer deleted its totals and stopped counting");
+	} else if (await dropAccount(folder, account.key)) log("profile: this computer is no longer connected to the account; it goes on counting here");
+	return NOT_CONNECTED;
+}
+/** An error by its code or its kind, never its message, which can hold a path or an address. */
+function errorName(err) {
+	const e = err;
+	return [
+		e?.cause?.code,
+		e?.code,
+		e?.name
+	].find((v) => typeof v === "string" && /^\w{1,40}$/.test(v)) ?? "unknown";
+}
+//#endregion
+//#region src/profile/profile-job.ts
+/** The first look waits, so the app has its sessions on the floor first. */
+const FIRST_LOOK_MS = 1e4;
+const LOOK_MS$2 = 15e3;
+/** A count that failed isn't tried again before this, and looks that keep failing are at most this far apart. */
+const COUNT_AGAIN_MS = 36e5;
+/** The job over given parts, which its tests stand in for. */
+function runProfileJob(folder, { config, count, stopCount, send, log, now = Date.now, firstLookMs = FIRST_LOOK_MS, lookMs = LOOK_MS$2 }) {
+	let stopped = false;
+	let looking = null;
+	const over = (at, ms) => now() < at || now() - at >= ms;
+	let sent = null;
+	let countedAt = null;
+	let triedAt = -Infinity;
+	let recording = false;
+	let failures = 0;
+	const counts = async () => (await config()).countUsage && !await countingStopped(folder);
+	async function countWhenDue({ countUsageHours }) {
+		countedAt ??= Date.parse((await readTotals(folder, () => {}))?.countedAt ?? "") || 0;
+		if (!over(countedAt, countUsageHours * 36e5) || !over(triedAt, Math.min(COUNT_AGAIN_MS, countUsageHours * 36e5))) return;
+		triedAt = now();
+		if (await count()) countedAt = triedAt;
+	}
+	async function lookOnce() {
+		const isCounting = await counts();
+		if (isCounting && !recording) {
+			await startRecordingHandovers(folder);
+			await startOfferDays(folder);
+			recording = true;
+		}
+		if (!isCounting) recording = false;
+		const account = await readAccount(folder);
+		if (!account) {
+			sent = null;
+			if (isCounting) await countWhenDue(await config());
+			else await send();
+			return;
+		}
+		if (sent?.key !== account.key) await endOffer(folder);
+		else if (!over(sent.at, sent.ms)) return;
+		if (isCounting && await count()) countedAt = now();
+		if (stopped) return;
+		const pass = await send();
+		sent = {
+			key: account.key,
+			at: now(),
+			ms: pass.nextSeconds * 1e3
+		};
+	}
+	const look = () => looking ??= lookOnce().then(() => void (failures = 0), (err) => {
+		failures++;
+		log(`profile: something went wrong (${err?.code ?? err?.name ?? "unknown"})`);
+	}).finally(() => looking = null);
+	let timer;
+	const again = (ms) => {
+		timer = setTimeout(() => void look().then(() => stopped || again(Math.min(lookMs * 2 ** failures, COUNT_AGAIN_MS))), ms);
+		timer.unref();
+	};
+	again(firstLookMs);
+	return {
+		counts: () => counts().catch(() => false),
+		connected: () => readAccount(folder).then(Boolean, () => false),
+		idle: () => looking === null,
+		look,
+		stop() {
+			stopped = true;
+			clearTimeout(timer);
+			stopCount();
+		}
+	};
+}
+/** The job as the Isoplan app runs it: `here` is the folder of its built programs, `appDir` that of its settings. */
+function startProfileJob({ claudeDir, appDir, here, extension, log }) {
+	const io = nodeIo();
+	const defaults = path.join(appDir, "config.json");
+	const own = path.join(claudeDir, "isoplan", "config.json");
+	const config = () => loadConfig(io, defaults, own);
+	const child = countInChild({
+		script: path.join(here, `count-usage${extension}`),
+		cwd: claudeDir,
+		log: (line) => log(`profile: ${line}`)
+	});
+	const folder = profileDir(claudeDir);
+	return runProfileJob(folder, {
+		config,
+		count: child.count,
+		stopCount: child.stop,
+		send: () => sendTotals({
+			folder,
+			origin: () => accountsOrigin(io, defaults, own),
+			hasOffice: async () => officesOf(await config()).some((o) => !o.plainRefused),
+			log
+		}),
+		log
+	});
+}
+//#endregion
+//#region src/profile/driven-sessions.ts
+/** A count marks the sessions it finds here for good, so an older one has been counted, or its transcript is gone. */
+const KEPT_DAYS = 90;
+/** Session id (without `claude-code:`) to the day it was started. */
+async function readDrivenSessions(folder) {
+	const file = await readWhole$1(profileFiles(folder).drivenSessions);
+	const sessions = file?.v === 1 && file.sessions && typeof file.sessions === "object" ? file.sessions : {};
+	return Object.fromEntries(Object.entries(sessions).filter((e) => typeof e[1] === "string" && isDay(e[1])));
+}
+/** Records a session as its person starts it. Never rejects: a count must not get in a session's way. */
+async function recordDrivenSession(folder, session, now = /* @__PURE__ */ new Date()) {
+	const file = profileFiles(folder).drivenSessions;
+	await changing(file, async () => {
+		if (await countingStopped(folder)) return;
+		const oldest = daysBefore(localDay(now), KEPT_DAYS);
+		const kept = Object.entries(await readDrivenSessions(folder)).filter(([, day]) => day >= oldest);
+		await writeWhole(file, {
+			v: 1,
+			sessions: {
+				...Object.fromEntries(kept),
+				[session.replace(/^claude-code:/, "")]: localDay(now)
+			}
+		});
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/records.ts
+function usageRecords(claudeDir, settings) {
+	const folder = profileDir(claudeDir);
+	const whenCounting = async (record) => {
+		if ((await settings().catch(() => null))?.countUsage) await record();
+	};
+	return {
+		handover: (how, id) => whenCounting(() => recordHandover(folder, how, id)),
+		driven: (session) => whenCounting(() => recordDrivenSession(folder, session))
+	};
+}
+//#endregion
+//#region src/usage/codex/homes.ts
+/** `named` and those recorded in `claudeDir`, each once, in one spelling. */
+async function codexHomesOf(claudeDir, named) {
+	const recorded = Object.keys(await readCodexFiles(claudeDir).catch(() => ({})));
+	return [...new Set([...named, ...recorded].map((dir) => codexHomeOf({ CODEX_HOME: dir }, "")))];
+}
+//#endregion
+//#region src/usage/codex/session-files.ts
+const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
+/** Whether a session in any of `codexHomes` was written to since `since` (ms). */
+async function anySessionSince(codexHomes, since) {
+	for (const codexHome of codexHomes) {
+		const root = path.join(codexHome, "sessions");
+		for (const relative of await namesIn(root).catch(() => [])) {
+			if (!FILE.test(path.basename(relative))) continue;
+			const stat = await fs$1.stat(path.join(root, relative)).catch(() => null);
+			if (stat?.isFile() && stat.mtimeMs >= since) return true;
+		}
+	}
+	return false;
+}
+async function namesIn(root) {
+	try {
+		return await fs$1.readdir(root, { recursive: true });
+	} catch (err) {
+		if (err.code === "ENOENT") return [];
+		throw err;
+	}
+}
+//#endregion
+//#region src/runner/profile-offer-to-the-floor.ts
+const LOOK_MS$1 = 6e4;
+function createProfileOfferToTheFloor({ folder, offices, settings, send, log, lookMs = LOOK_MS$1 }) {
+	/** What each office was last told on its link, true while it is offered. */
+	const told = Array.from({ length: offices }, () => false);
+	const takes = Array.from({ length: offices }, () => false);
+	let looks = Promise.resolve();
+	const look = () => {
+		looks = looks.then(async () => {
+			const { countUsage, profileOfferDays } = await settings();
+			const open = countUsage && await openOffer(folder, profileOfferDays) !== null;
+			told.forEach((was, index) => {
+				if (takes[index] && was !== open && send(index, {
+					type: open ? "profile-offered" : "profile-offer-ended",
+					v: 1
+				})) told[index] = open;
+			});
+		}).catch((err) => log(`profile: couldn't see to its offer (${err?.code ?? err?.name ?? "unknown"})`));
+		return looks;
+	};
+	const timer = setInterval(() => void look(), lookMs);
+	timer.unref();
+	return {
+		linked(index) {
+			told[index] = false;
+			takes[index] = false;
+		},
+		taken(index) {
+			takes[index] = true;
+			look();
+		},
+		endedOnTheFloor: () => void endOffer(folder).then(look, () => {}),
+		stop: () => clearInterval(timer)
+	};
+}
+//#endregion
+//#region src/runner/without-office.ts
+const CHECK_MS$1 = 5e3;
+/** Long enough for the job's first look, which starts a count, however soon a session ends. */
+const STAY_MS = 12e4;
+/** Until an office is there (`office`), or it isn't needed (`done`). */
+async function untilAnOffice({ job, hasOffice, startAtLogin, lit, inUse, gone, checkMs = CHECK_MS$1, stayMs = STAY_MS }) {
+	let isGone = false;
+	let wake = () => {};
+	gone.then(() => (isGone = true, wake()));
+	const since = Date.now();
+	let looked = since;
+	for (;;) {
+		if (!isGone) await new Promise((resolve) => (wake = resolve, setTimeout(resolve, checkMs)));
+		if (isGone) return "done";
+		if (await hasOffice().catch(() => false)) return "office";
+		if (Date.now() - since < stayMs || Date.now() - looked < Math.min(6e4, stayMs)) continue;
+		if (!job.idle()) continue;
+		looked = Date.now();
+		if (!(await job.connected() ? await startAtLogin().catch(() => true) || await lit() : await inUse())) return "done";
+	}
+}
+//#endregion
 //#region src/runner/status.ts
 const statusPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "status.json");
 function createStatus({ file, offices, pid = process.pid, now = Date.now }) {
@@ -46288,11 +47369,11 @@ async function changeFile(file, change, backup) {
 		};
 		await notALinkToNothing(file);
 		if (now !== null) await notReadOnly(file);
-		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole(backup.file, was, { mode: (await fs$1.stat(file)).mode });
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole$1(backup.file, was, { mode: (await fs$1.stat(file)).mode });
 		if (now === null) {
 			await isStill();
 			await fs$1.rm(file, { force: true });
-		} else await writeWhole(file, now, { before: isStill });
+		} else await writeWhole$1(file, now, { before: isStill });
 		return true;
 	} catch (err) {
 		if (!(err instanceof ChangedMeanwhile || BUSY.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
@@ -46824,12 +47905,54 @@ async function worker() {
 	const io = nodeIo();
 	const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(isoplanDir, "config.json"));
 	const settings = () => loadSettings(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
-	const first = await config();
-	const offices = officesOf(first);
+	const gone = new Promise((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
+	const profile = startProfileJob({
+		claudeDir,
+		appDir,
+		here,
+		extension: path.extname(self),
+		log
+	});
+	process.on("exit", profile.stop);
+	const usage = usageRecords(claudeDir, config);
+	const paths = {
+		claudeDir,
+		settings: path.join(claudeDir, "settings.json"),
+		plugins: pluginsDir(claudeDir, process.env),
+		managed: managedDir(process.platform),
+		pluginDirs: pluginDirsOf(process.env)
+	};
+	watchForUninstalledPlugins(paths, log);
+	let first = await config();
+	let offices = officesOf(first);
 	for (const { server } of offices.filter((o) => o.plainRefused)) log(`the runner doesn't answer through ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`);
 	if (!offices.length) log("no office is set up on this computer yet: Connect Claude Code on an office's page adds one");
-	if (offices.every((o) => o.plainRefused)) return 0;
 	const started = await settings();
+	if (offices.every((o) => o.plainRefused)) {
+		removeOldNoHooks(os.tmpdir());
+		tidyStarts(claudeDir, () => true);
+		const alone = createStatus({
+			file: statusPath(claudeDir),
+			offices: []
+		});
+		const now = () => config().catch(() => first);
+		const writtenSince = async (ms) => await anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - ms) || anySessionSince(await codexHomesOf(claudeDir, [codexHomeOf(process.env, os.homedir())]), Date.now() - ms);
+		if (await untilAnOffice({
+			job: profile,
+			hasOffice: async () => officesOf(await config()).some((o) => !o.plainRefused),
+			startAtLogin: async () => (await settings()).startAtLogin,
+			lit: async () => writtenSince(askableMs(await now())),
+			inUse: async () => writtenSince((await now()).idleMinutes * 6e4),
+			gone
+		}) === "done") {
+			profile.stop();
+			await alone.written();
+			return 0;
+		}
+		log("an office is set up on this computer now");
+		first = await config();
+		offices = officesOf(first);
+	}
 	const clones = await useClonesFolder(claudeDir, started.clonesFolder, log).catch(async (err) => {
 		log(`couldn't record clonesFolder in runner.json, so new clones and experts' copies go under ${isoplanDir}: ${err.message}`);
 		return {
@@ -46878,13 +48001,6 @@ async function worker() {
 		log
 	});
 	for (const office of answering) shared(office, first);
-	const paths = {
-		claudeDir,
-		settings: path.join(claudeDir, "settings.json"),
-		plugins: pluginsDir(claudeDir, process.env),
-		managed: managedDir(process.platform),
-		pluginDirs: pluginDirsOf(process.env)
-	};
 	const isOff = async (folder) => await recordedState(paths, folder).catch(() => "enabled") !== "enabled";
 	const scanText = async (text) => scan(text, await loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log));
 	let rehook = (_session) => {};
@@ -47388,7 +48504,6 @@ async function worker() {
 	});
 	await claude.check().catch((err) => log(`couldn't check for Claude Code here: ${err.message}`));
 	setInterval(() => void checkDesktop().then(() => claude.check()).catch(() => {}), DESKTOP_CHECK_MS).unref();
-	watchForUninstalledPlugins(paths, log);
 	const names = askingRemoteNames(claudeDir);
 	const gitCacheMs = first.gitCacheSeconds * 1e3;
 	const homeIo = machineHomeIo(first.workspaceRepos, names, os.hostname(), false, gitCacheMs);
@@ -47532,7 +48647,9 @@ async function worker() {
 						names,
 						...pushAnyway ? { pushAnyway } : {}
 					}).catch((err) => Promise.reject(told(err)));
-					return "held" in pushed ? pushed : pushed.repos;
+					if ("held" in pushed) return pushed;
+					usage.handover("sent", handoff);
+					return pushed.repos;
 				},
 				take: async (message, dropped) => {
 					const taken = await takeHandoff(message, {
@@ -47559,6 +48676,7 @@ async function worker() {
 						names
 					});
 					if (taken.session) await recordTakenOffice(claudeDir, taken.session, server).catch(() => {});
+					if (taken.session) usage.handover("taken", message.handoff.id);
 					return taken;
 				},
 				onTaken: (message, taken, opens) => {
@@ -47962,6 +49080,7 @@ async function worker() {
 		scan: scanText,
 		log,
 		namer,
+		drivenByPerson: (session) => void usage.driven(session),
 		removed: (session) => reporting.end(bareId(session), REMOVED, true),
 		endStrays: (session, folder) => endStrays(session, folder, { log }),
 		projectOf: async (folder) => (await homeIo.projectOf(await homeIo.resolve(folder), folder)).id,
@@ -48039,6 +49158,13 @@ async function worker() {
 	});
 	await expertCreationSuggestions.start();
 	expertCreationSuggestionsOnceStarted = expertCreationSuggestions;
+	const profileOffer = createProfileOfferToTheFloor({
+		folder: profileDir(claudeDir),
+		offices: answering.length,
+		settings: config,
+		send: (index, message) => live(index)(message),
+		log
+	});
 	const links = answerOffices({
 		offices: answering,
 		name: (office) => office.server,
@@ -48057,8 +49183,13 @@ async function worker() {
 				pairing,
 				onMessage: (message) => (sourcesOfficesTake.heard(office.server, message), runner.take(message)),
 				onDrive: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
-				onSharing: (message) => (sourcesOfficesTake.heard(office.server, message), sharing.take(office.server, message)),
+				onSharing: (message) => {
+					sourcesOfficesTake.heard(office.server, message);
+					if (message.type === "session-sharing" && message.profileOffers) profileOffer.taken(answering.indexOf(office));
+					sharing.take(office.server, message);
+				},
 				onMultiplayer: (message) => (sourcesOfficesTake.heard(office.server, message), message.type === "multiplayer-invitations" && invitations.take(office.server, message)),
+				onEndProfileOffer: profileOffer.endedOnTheFloor,
 				onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
 				onExpertCreationSuggestionMessages: (message) => {
 					sourcesOfficesTake.heard(office.server, message);
@@ -48073,6 +49204,7 @@ async function worker() {
 					employeeLink.onOpen();
 					builderEmployeeLink.onOpen();
 					expertCreationSuggestions.linked(answering.indexOf(office));
+					profileOffer.linked(answering.indexOf(office));
 					readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
 				},
 				onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
@@ -48107,7 +49239,8 @@ async function worker() {
 			return (codexSessions.folders()[0]?.at ?? 0) >= since || anyRoomSince(io, path.join(claudeDir, "projects"), since);
 		},
 		keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
-		gone: new Promise((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume()),
+		keepWithoutOffice: profile.counts,
+		gone,
 		log,
 		checkMs: CHECK_MS,
 		holdOffMs: HOLD_OFF_MS
@@ -48115,6 +49248,8 @@ async function worker() {
 	send = links.sender;
 	live = links.live;
 	const ended = await links.ended;
+	profile.stop();
+	profileOffer.stop();
 	for (const link of recordLinks.values()) link.stop();
 	for (const link of learnedLinks.values()) link.stop();
 	for (const link of employeeLinks.values()) link.stop();

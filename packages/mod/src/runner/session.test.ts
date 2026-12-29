@@ -220,6 +220,8 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
   const current = { ...SETTINGS, ...settings };
   // The sessions whose reporting was ended as they were removed.
   const removed: string[] = [];
+  // The sessions said to be started by a person.
+  const byPerson: string[] = [];
   // The sessions, with their folders, whose stray processes were asked to be ended as they were removed.
   const strays: [string, string][] = [];
   const driver = createDriver({
@@ -259,6 +261,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
     ...(builderMcp ? { builderMcp, builderSystemPrompt: "builder-system.md" } : {}),
     // Isoplan's own clones made with real git, from a local origin standing in for GitHub; worktrees too.
     ...(hiddenClones ? { isoplanClone: createIsoplanClones({ git: createRunGit(), claudeDir, timeoutMs: async () => 30000, log, cloneFrom: () => true }) } : {}),
+    drivenByPerson: (session) => void byPerson.push(session),
     removed: async (session) => void removed.push(session),
     endStrays: async (session, f) => void strays.push([session, f]),
   });
@@ -283,7 +286,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
   driver.linked(SERVER);
   if (first) policy(first);
   sent.splice(0);
-  return { root, claudeDir, state, bin, folder, file, driver, registry, sent, folders, all, listing, dropped, link, logs, current, removed, strays, drive, policy, until, of, fakeLog, saved };
+  return { root, claudeDir, state, bin, folder, file, driver, registry, sent, folders, all, listing, dropped, link, logs, current, byPerson, removed, strays, drive, policy, until, of, fakeLog, saved };
 }
 
 const start = (id: string, extra: Record<string, unknown> = {}) => ({ id, kind: "start", room: "room-1", project: PROJECT, roomSessions: ["claude-code:gone", "claude-code:room-1"], permissions: "auto", ...extra });
@@ -365,6 +368,25 @@ test("start for a task: a new worktree beside the lead's folder, under the uuid 
   t.drive({ id: "d2", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-2", attempt: "a-2", spec: "Build part 2.", lead: "claude-code:elsewhere", session: UUIDS[1] } });
   await t.until(() => t.of("refused").length === 1);
   expect(t.of("refused")[0]).toMatchObject({ id: "d2", reason: "no-folder" });
+});
+
+test("a session is said to be a person's when they start it or take a handover into it, and not when it is a lead's task's or the builder's (isoplan-app#531)", async () => {
+  const t = await setUp({ builderMcp: async () => ({ config: path.join(t.root, "builder-mcp.json"), allowedTools: [], close: () => {} }) });
+  const worktree = path.join(t.root, "app-task-t-1-a-1");
+  fs.mkdirSync(worktree);
+  t.listing.taskFolders.set(`${t.folder} isoplan/task/t-1-a-1`, worktree);
+  t.drive({ id: "d1", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-1", attempt: "a-1", spec: "Build part 1.", lead: "claude-code:room-1", session: "6f1c2b9e-8d4a-4c3b-9a7e-2f5d1c0b3a49" } });
+  await t.until(() => t.of("turn-ended").length === 1);
+  t.driver.startBuilder(SERVER, { id: "b1", employee: "6f0c1b2a-3d4e-4f5a-8b6c-7d8e9f0a1b2c", owner: ADA.id, folder: t.folder, project: "local:m/employee-builder/e", model: "sonnet", instruction: "Build a job." }, () => {});
+  await t.until(() => t.of("turn-ended").length === 2);
+  expect(t.byPerson).toEqual([]);
+  t.drive(start("d2"));
+  await t.until(() => t.of("turn-ended").length === 3 || t.of("started").length === 2);
+  const take = { session: UUIDS[2]!, folder: t.folder, prompt: "Isoplan handoff h1: read the brief", name: "Isoplan handoff h1", addDir: path.join(t.root, "brief"), room: "room-2", by: ADA, permissions: "auto" as const };
+  expect(await t.driver.prepareTake(SERVER, take)).toBe(null);
+  t.driver.taken(UUIDS[2]!, true);
+  await t.until(() => t.byPerson.length === 2);
+  expect(t.byPerson).toEqual([t.of("started")[1]!.session, `claude-code:${UUIDS[2]}`]);
 });
 
 test("an employee builder's session: it opens in the folder its start names, in no repo, on its model with the builder's tools allowed, as Isoplan's builder expert with its own system prompt and no other tools; it is answered before it is held, never `started`; its tools close as its process ends (isoplan-app#456)", async () => {

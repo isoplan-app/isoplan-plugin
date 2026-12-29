@@ -14,11 +14,12 @@
 import { PROTOCOL_VERSION, type HandedOverMessage, type HandoffRepo, type HandOverReadyMessage } from "@isoplan/protocol";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { floorUrl } from "../lead/text.js";
+import { usageRecords } from "../profile/records.js";
 import { scan } from "../runner/scan.js";
 import { handoffId, receiverName, TAKE_CODE, toSelf } from "./accepted-input.js";
 import { gitFailed, handoffBranch, handoffNote, HandoffGitError, pushHandoff } from "./git.js";
 import { handedOverText } from "./handed-over-text.js";
-import { patternsOf, settingsOf, type HandoverCall } from "./handover-call.js";
+import { configOf, patternsOf, settingsOf, type HandoverCall } from "./handover-call.js";
 import { starting } from "./how-it-is-called.js";
 import { ANSWER_MS, exchange, said } from "./office-exchange.js";
 import { officeHere } from "./offices-here.js";
@@ -96,6 +97,7 @@ export async function handOver(call: HandoverCall, asked: HandOverAsked): Promis
     const answer = await link.next((m): m is HandedOverMessage => m.type === "handed-over" && m.handoff === id, ANSWER_MS);
     const pushedBranches = sent.map((r) => (r.path === "." ? r.branch : `${r.branch} in ${r.path}`)).join(", ");
     if (answer.type === "error") return stop(`${said(answer)}\nPushed: ${pushedBranches}. ${starting(called.handOverAgain)} with the same id once that is fixed.`);
+    await usageRecords(call.claudeDir, () => configOf(call)).handover("sent", id);
     await asked.written.sent(id);
     const inRepos = sent.some((r) => r.path !== ".") ? ` in ${sent.map((r) => (r.branch === branch ? r.path : `${r.path} (as ${r.branch})`)).join(", ")}` : "";
     // How they are told, or what to pass on to them, when the office says (isoplan-app#466). An invite

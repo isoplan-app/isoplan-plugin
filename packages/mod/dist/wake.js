@@ -2077,7 +2077,8 @@ const WRITTEN = [
 	"introduced.json",
 	"introduced-codex.json",
 	"agent-sessions",
-	"codex.json"
+	"codex.json",
+	"profile/account.json"
 ];
 const SESSION_TRACES = [
 	"live",

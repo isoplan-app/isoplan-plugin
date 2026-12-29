@@ -231,6 +231,7 @@ import { heardForResult, isMultiplayerLine, multiplayerForgotten, multiplayerHel
 import { keyCame, looksAtWorkOf, type AgentNotes, type NoteAbout } from "./multiplayer-state.js";
 import { multiplayerToolCall } from "./multiplayer-tools.js";
 import { agentStopped, turnStarted } from "./multiplayer-turns.js";
+import { profileOfferCame, profileOfferDrawn, profileOfferEdit, profileOfferGone, profileOfferKey, profileOfferTurn } from "./profile-offer.js";
 import { closeSettings, offerBeforeCommand, openSettings, settingsDrawn, settingsEdit, settingsForgotten, settingsKey, settingsKeyCame, settingsOpen } from "./settings-menu.js";
 import { terminalDrawsLinks } from "./terminal-links.js";
 import type { CommandRunInput, CommandRunResult, Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
@@ -433,6 +434,7 @@ export function register(on: On): void {
       if (e.agentId === undefined) {
         mainTurn = "running";
         turnStarted(e.text);
+        profileOfferTurn($);
         hadTurn($);
       }
       return next(e);
@@ -442,6 +444,7 @@ export function register(on: On): void {
       if (e.agentId === undefined) {
         mainTurn = "ended";
         multiplayerTurnEnded($, e, agentNotes($));
+        profileOfferTurn($);
         void wake($);
       }
       return result;
@@ -466,6 +469,8 @@ export function register(on: On): void {
     on("prompt.edit", async ($, e, next) => {
       const kept = settingsEdit($, e);
       if (kept) return kept;
+      const offered = await profileOfferEdit($, e);
+      if (offered) return offered;
       if (handoverMenu.shown() && e.inputText) {
         closeMenu($);
         return next(e);
@@ -482,7 +487,7 @@ export function register(on: On): void {
       return next(e);
     });
     // While the menu is open the prompt's arrows, Enter and Escape are its: the box is empty then.
-    on("ui.key", ($, e, next) => (e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : multiplayerMenuOpen() ? multiplayerKey($, e.key, bandHost($)) : menuKey($, e.key)) ? {} : next(e)));
+    on("ui.key", ($, e, next) => (e.component === "Prompt" && !e.ctrl && !e.meta && (settingsOpen() ? settingsKey($, e.key) : multiplayerMenuOpen() ? multiplayerKey($, e.key, bandHost($)) : handoverMenu.shown() ? menuKey($, e.key) : profileOfferKey($, e.key)) ? {} : next(e)));
   } catch {
     // Options alone opens the menu.
   }
@@ -889,6 +894,7 @@ async function run($: Host): Promise<void> {
       zeroAt = null;
       handoverMenu.forget();
       settingsForgotten();
+      profileOfferGone($);
       introducing = false;
       for (const wait of remindedLater.values()) wait.cancel();
       remindedLater.clear();
@@ -1038,6 +1044,12 @@ function handle($: Host, text: string): void {
       break;
     case "title-ask":
       writeTitle($, line);
+      break;
+    case "profile-offer":
+      profileOfferCame($, line);
+      break;
+    case "profile-offer-ended":
+      profileOfferGone($);
       break;
     case "settings-key":
       settingsKeyCame(line.key);
@@ -1308,7 +1320,9 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
   if (settingsOpen()) multiplayerMenuGone();
   const settings = settingsDrawn($) ?? multiplayerDrawn($, bandHost($));
   const multiplayer = multiplayerRows($, bandHost($));
-  if (e.props.hasSurvey || (!rows.length && !settings && !multiplayer.length)) return next(e);
+  // Below everything else, and never over an answer in progress (profile-offer.ts).
+  const offer = profileOfferDrawn($, !e.props.hasSurvey && !rows.length && !settings && !multiplayer.length && mainTurn !== "running" && !e.props.isWorking);
+  if (e.props.hasSurvey || (!rows.length && !settings && !multiplayer.length && !offer)) return next(e);
   const { Box, Text, Button, Link } = $.ui.resolve(e);
   const clicks = e.surface !== "terminal" || e.viewport?.isFullscreen === true;
   const between = () => Text({ children: [" · "] });
@@ -1339,6 +1353,14 @@ function band($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderN
     const link = settings.link === null ? [] : [Text({ children: [settings.link] })];
     const keys = e.surface === "terminal" ? [Text({ dimColor: true, children: [settings.keys] })] : [];
     return fit([Text({ children: [settings.title] }), ...settings.detail.map((d) => Text({ dimColor: true, children: [d] })), ...typing, ...said, ...link, ...choiceRows(settings.items, settings.cursor), ...keys]);
+  }
+  if (offer) {
+    const terminal = e.surface === "terminal";
+    const said = oneLine("profile-offer", offer.text, undefined);
+    if (offer.cursor !== null) return fit([said, ...choiceRows(offer.items, offer.cursor), ...(terminal ? [Text({ dimColor: true, children: [offer.keys] })] : [])]);
+    const hint = terminal ? [Text({ dimColor: true, children: [offer.hint] })] : [];
+    const buttons = clicks ? offer.items.map((item, i) => Button({ key: `profile-offer-${i}`, label: item.label, onPress: () => item.pick() })) : [];
+    return fit([said, line("profile-offer-choices", [...hint, ...buttons].flatMap((node, i) => (i ? [between(), node] : [node])))]);
   }
   const open = handoverMenu.shown();
   if (open) {

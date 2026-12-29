@@ -1,8 +1,9 @@
 // The person's handovers each office tells the runner of. Session sharing itself is gone
 // (isoplan-app#480, isoplan-app ADR 0018): every session goes to the offices that take its repo. An
 // office still sends `session-sharing`, to runners from before, and it is ignored here, though it also
-// says which coding agents the office takes (sources-offices-take.ts); the runner's hello still says
-// `sessionSharing`, as a server sends `handovers` only to a runner that does.
+// says which coding agents the office takes (sources-offices-take.ts) and whether it takes the offer of a
+// profile (main.ts); the runner's hello still says `sessionSharing`, as a server sends `handovers` only
+// to a runner that does.
 //
 // An office's `handovers` says which handovers wait for this person, which they made, and which they
 // took. The waiting ones go to every session's hooks module, for the band above its prompt, each saying whether

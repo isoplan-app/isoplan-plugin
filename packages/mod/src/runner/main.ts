@@ -68,6 +68,9 @@
 // first, and what other instances learned comes back from them (what-was-learned-link.ts,
 // isoplan-app#366); its hello says `sharesWhatExpertInstancesLearn`.
 //
+// Apart from all that, it counts its person's own usage and sends the totals to their Isoplan account
+// once they connect it (profile/profile-job.ts, isoplan-app#531), with no office too (without-office.ts).
+//
 // It suggests creating experts where a session it reports would have been helped by one (expert-creation-suggestions.ts; its hello
 // says `canCreateExpertsFromSuggestions`): from each session's areas, drafted by a local model (expert-creation-suggestion-model-calls.ts), and it creates
 // the expert an office's `create-expert-from-suggestion` asks for, writing its file in <claude dir>/isoplan/experts.
@@ -78,15 +81,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL_VERSION, type DrivenMessage, type HandoverRejectionSeenMessage, type HandoverRejectMessage, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
+import { PROTOCOL_VERSION, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
 import { bareId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
+import { codexHomeOf } from "../codex/codex-home.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
 import { askingRemoteNames } from "../data-layer/remote-names.js";
 import { accountOf, claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
-import { createLink, type LiveMultiplayerMessage, type RunnerExpertCreationSuggestionMessage, type RunnerExpertRecordMessage } from "../data-layer/link.js";
+import { createLink, type LiveMessage } from "../data-layer/link.js";
 import { pairingEntry, pairingPath, pairingWriteLockPath, readPairing } from "../data-layer/pairing.js";
 import { commandPairing } from "../repos/repos.js";
 import { changeAt } from "../settings/office.js";
@@ -185,6 +189,13 @@ import { createWatch, type WatchSettings } from "../multiplayer/watch.js";
 import type { Answerer } from "./answerer.js";
 import { runnerEnvPath } from "./environment.js";
 import { applyClaudeDir, LOCK_REFRESH_MS, RUNNER_FRESH_MS, runnerCode, runnerLockPath } from "./start.js";
+import { profileDir } from "../profile/folder.js";
+import { startProfileJob } from "../profile/profile-job.js";
+import { usageRecords } from "../profile/records.js";
+import { codexHomesOf } from "../usage/codex/homes.js";
+import { anySessionSince } from "../usage/codex/session-files.js";
+import { createProfileOfferToTheFloor } from "./profile-offer-to-the-floor.js";
+import { untilAnOffice } from "./without-office.js";
 import { closeProcess, createStatus, sessionsSeen, statusPath } from "./status.js";
 import { watchForUninstalledPlugins } from "./uninstalled-plugins.js";
 
@@ -278,13 +289,47 @@ async function worker(): Promise<number> {
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(isoplanDir, "config.json"));
   const settings = () => loadSettings<RunnerSettings & TakeSettings & DriveSettings & NamingSettings & ExpertCreationSuggestionsRunnerSettings & ExpertQuestionsAskedHereSettings & { claudeModel: string; repoSearchDepth: number; startAtLogin: boolean; trayRefreshSeconds: number; expertJudgeModel: string; clonesFolder: string; employees: EmployeesSettings; multiplayer: ColleagueModel & WatchSettings }>(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
-  const first = await config();
+  // The supervisor holds stdin open; it closes when the supervisor has gone.
+  const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
+  // A person's own usage, counted and sent to their Isoplan account apart from everything below (profile/profile-job.ts).
+  const profile = startProfileJob({ claudeDir, appDir, here, extension: path.extname(self), log });
+  process.on("exit", profile.stop);
+  const usage = usageRecords(claudeDir, config);
+  const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
+  // Also with no office, where it may run for a person's profile alone and no agent's hook says that its plugin has gone.
+  watchForUninstalledPlugins(paths, log);
+  let first = await config();
   // Plain ws:// to another machine would send the machine's credential unencrypted.
-  const offices = officesOf(first);
+  let offices = officesOf(first);
   for (const { server } of offices.filter((o) => o.plainRefused)) log(`the runner doesn't answer through ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json`);
   if (!offices.length) log("no office is set up on this computer yet: Connect Claude Code on an office's page adds one");
-  if (offices.every((o) => o.plainRefused)) return 0;
   const started = await settings(); // a broken runner.json of the plugin's is a crash to see at once
+  if (offices.every((o) => o.plainRefused)) {
+    // Left by earlier versions, or by sessions started outside the floor a week ago or more.
+    void removeOldNoHooks(os.tmpdir());
+    void tidyStarts(claudeDir, () => true); // each kept as long as a colleague's: with no office, whose it was isn't read here
+    const alone = createStatus({ file: statusPath(claudeDir), offices: [] });
+    const now = () => config().catch(() => first);
+    // Codex's hooks tell of nothing before an office is connected, so its session files are looked at as Claude Code's are.
+    const writtenSince = async (ms: number) =>
+      (await anyRoomSince(io, path.join(claudeDir, "projects"), Date.now() - ms)) || anySessionSince(await codexHomesOf(claudeDir, [codexHomeOf(process.env, os.homedir())]), Date.now() - ms);
+    const why = await untilAnOffice({
+      job: profile,
+      hasOffice: async () => officesOf(await config()).some((o) => !o.plainRefused),
+      startAtLogin: async () => (await settings()).startAtLogin,
+      lit: async () => writtenSince(askableMs(await now())),
+      inUse: async () => writtenSince((await now()).idleMinutes * 60000),
+      gone,
+    });
+    if (why === "done") {
+      profile.stop();
+      await alone.written();
+      return 0;
+    }
+    log("an office is set up on this computer now");
+    first = await config();
+    offices = officesOf(first);
+  }
   // Where new clones and experts' copies go, read as the runner starts, and every folder it has
   // named, where those made earlier are still used (repo-folders.ts useClonesFolder).
   const clones = await useClonesFolder(claudeDir, started.clonesFolder, log).catch(async (err: Error) => {
@@ -325,7 +370,6 @@ async function worker(): Promise<number> {
   // Every session on the machine is reported from here (reporting.ts), started first, so a runner
   // started again has them on the floor again soon: those of hooks modules once they say hello, the
   // recent ones without once the first look's hold of twice runnerRetrySeconds has passed.
-  const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
   const isOff = async (folder: string) => (await recordedState(paths, folder).catch(() => "enabled" as const)) !== "enabled";
   const scanText = async (text: string) => scan(text, await loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log));
   // Each session's hooks module reaches the runner here (src/pipe/server.ts), opened before the first
@@ -744,7 +788,6 @@ async function worker(): Promise<number> {
   const claude = createClaudeSetup({ binary, send: (message) => driver?.say(message), scan: scanText, log, cwd: os.homedir(), env: forkEnv(process.env) });
   await claude.check().catch((err: Error) => log(`couldn't check for Claude Code here: ${err.message}`));
   setInterval(() => void checkDesktop().then(() => claude.check()).catch(() => {}), DESKTOP_CHECK_MS).unref();
-  watchForUninstalledPlugins(paths, log);
   // A GitHub repo's current name, asked for before a remote first seen is used (remote-names.ts).
   const names = askingRemoteNames(claudeDir);
   // Where a folder sits in git is looked up again once older than config.json's gitCacheSeconds, as a session's data layer does.
@@ -764,7 +807,7 @@ async function worker(): Promise<number> {
     slots: forks,
   };
   let send = (_index: number): Parameters<typeof createRunner>[0]["send"] => () => {};
-  let live = (_index: number) => (_message: DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage): boolean => false;
+  let live = (_index: number) => (_message: LiveMessage): boolean => false;
   const isDir = (p: string) => fs.stat(p).then((s) => s.isDirectory(), () => false);
   const drives: DriveOffice[] = [];
   // Each office's list of this computer's repos (repo-folders.ts), with branches or without.
@@ -877,7 +920,9 @@ async function worker(): Promise<number> {
       },
       push: async (_session, lead, handoff, pushAnyway) => {
         const pushed = await pushHandoff(git, lead.cwd, handoff, await gitMs(), { scan: scanText, depth: (await settings()).repoSearchDepth, prepared: preparedFor.get(handoff), takes: await takes(), names, ...(pushAnyway ? { pushAnyway } : {}) }).catch((err) => Promise.reject(told(err)));
-        return "held" in pushed ? pushed : pushed.repos;
+        if ("held" in pushed) return pushed;
+        void usage.handover("sent", handoff);
+        return pushed.repos;
       },
       // The session it opens asks the room in this office (handoff/taken-office.ts).
       take: async (message, dropped) => {
@@ -902,6 +947,7 @@ async function worker(): Promise<number> {
           names,
         });
         if (taken.session) await recordTakenOffice(claudeDir, taken.session, server).catch(() => {});
+        if (taken.session) void usage.handover("taken", message.handoff.id);
         return taken;
       },
       // A driven take's session opens once its `taken` has been handed to the link, which sends it now
@@ -1266,6 +1312,7 @@ async function worker(): Promise<number> {
     scan: scanText,
     log,
     namer,
+    drivenByPerson: (session) => void usage.driven(session),
     // Kept on disk, so it isn't reported again after a runner restart either; it is once its
     // transcript is written again (resumed in a terminal, say), or its hooks module connects.
     removed: (session) => reporting.end(bareId(session), REMOVED, true),
@@ -1350,9 +1397,8 @@ async function worker(): Promise<number> {
   await expertCreationSuggestions.start();
   expertCreationSuggestionsOnceStarted = expertCreationSuggestions;
 
-  // The supervisor holds stdin open; it closes when the supervisor has gone.
-  const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
-  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage>({
+  const profileOffer = createProfileOfferToTheFloor({ folder: profileDir(claudeDir), offices: answering.length, settings: config, send: (index, message) => live(index)(message), log });
+  const links = answerOffices<Office, ReplyMessage | RefusalMessage | TakenMessage, LiveMessage>({
     offices: answering,
     name: (office) => office.server,
     open: (office, said) => {
@@ -1371,9 +1417,14 @@ async function worker(): Promise<number> {
         onMessage: (message) => (sourcesOfficesTake.heard(office.server, message), runner.take(message)),
         // A drive-policy or an expert directory may follow a save of the office's repos: its list is asked for at once (approved-list-cue.ts).
         onDrive: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), drive.take(office.server, message)),
-        onSharing: (message) => (sourcesOfficesTake.heard(office.server, message), sharing.take(office.server, message)),
+        onSharing: (message) => {
+          sourcesOfficesTake.heard(office.server, message);
+          if (message.type === "session-sharing" && message.profileOffers) profileOffer.taken(answering.indexOf(office));
+          sharing.take(office.server, message);
+        },
         // The rest is for sessions, on their own links.
         onMultiplayer: (message) => (sourcesOfficesTake.heard(office.server, message), message.type === "multiplayer-invitations" && invitations.take(office.server, message)),
+        onEndProfileOffer: profileOffer.endedOnTheFloor,
         onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
           sourcesOfficesTake.heard(office.server, message);
@@ -1391,6 +1442,7 @@ async function worker(): Promise<number> {
           employeeLink.onOpen();
           builderEmployeeLink.onOpen();
           expertCreationSuggestions.linked(answering.indexOf(office));
+          profileOffer.linked(answering.indexOf(office));
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
@@ -1432,6 +1484,8 @@ async function worker(): Promise<number> {
     },
     // An employee tied to a published record, or made in the employee builder, keeps its runner up for its runs.
     keep: async () => drive.held() > 0 || employeesOnThisComputer.anyTied() || builderEmployeeRuns.any() || (await settings()).startAtLogin,
+    // Its links open again by themselves, and meanwhile there is still a person's usage to count and send.
+    keepWithoutOffice: profile.counts,
     gone,
     log,
     checkMs: CHECK_MS,
@@ -1440,6 +1494,8 @@ async function worker(): Promise<number> {
   send = links.sender;
   live = links.live;
   const ended = await links.ended;
+  profile.stop();
+  profileOffer.stop();
   for (const link of recordLinks.values()) link.stop();
   for (const link of learnedLinks.values()) link.stop();
   for (const link of employeeLinks.values()) link.stop();

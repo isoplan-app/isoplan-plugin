@@ -6,6 +6,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import type { Approvals } from "./codex-home.js";
 import { codexKit, editStep, isoplanToolStep, shellStep, sleep, subagentStep, waitForSubagentsStep, type CodexKit, type KitOptions } from "./kit.js";
+import { profileCount } from "./profile-count.js";
 import type { Step } from "./scripted-model.js";
 import { shareRepo } from "./shared-repos.js";
 
@@ -51,6 +52,7 @@ test.for<Approvals>(["on-request", "never", "auto-review"])("with approvals set 
   // The check left nothing in the person's repo.
   expect(kit.computer.git("status", "--short")).toBe("M cart.ts");
   expect(kit.computer.git("branch", "--all")).not.toContain("kim-cart");
+  expect(await profileCount(kit)).toEqual({ started: 1, subagents: 0, conflicts: 1 });
 });
 
 test("told only the file, as an agent held at the end of its turn is, it is given the note and then the check", async () => {
@@ -64,6 +66,7 @@ test("told only the file, as an agent held at the end of its turn is, it is give
   expect(found).toContain("conflict in git");
   // Given once: the note isn't in the second answer again.
   expect(found).not.toContain(NOTE);
+  expect(await profileCount(kit)).toEqual({ started: 1, subagents: 0, conflicts: 1 });
 });
 
 test("two changes git merges by itself show the person nothing", async () => {
@@ -86,4 +89,5 @@ test("a subagent settles the conflict of its own edit, and the person reads its 
   await codex.until(/Done\./, { ms: 60_000 });
   await sleep(1500);
   expect(codex.text(true)).toContain("Conflict resolved with");
+  expect(await profileCount(kit)).toEqual({ started: 1, subagents: 1, conflicts: 1 });
 });

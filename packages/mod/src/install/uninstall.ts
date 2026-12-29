@@ -11,7 +11,10 @@
 // desktop app, app.ts, when it is the runner, and its folder), the plugin's files under
 // <claude dir>/isoplan, and last the hooks, so a stop part way never leaves settings.json naming a
 // wake.mjs that has gone. The files a person writes there are kept: config.json, runner.json,
-// secret-patterns.json, personal-data-patterns.json, and a claude-binary.json set by hand.
+// secret-patterns.json, personal-data-patterns.json, and a claude-binary.json set by hand. Of the
+// person's profile (isoplan-app#531) only the key for their Isoplan account goes: the counts and this
+// computer's id stay, since a plugin installed again counts on from there and accounts would count
+// another id's days twice. While another agent stays, its plugin goes on counting, and the key stays too.
 //
 // The install script's uninstall leaves wake.json as `{ "disabled": true }`, so Claude Code's plugin,
 // if it is still installed, doesn't put the hook back when its data layer next starts; only the
@@ -62,9 +65,10 @@ import { readSettings, writeIfChanged, writeSettings, type Json } from "./whole-
 // say of a multiplayer session's conversation, without its words (heard/), GitHub repos'
 // current names (remote-names.json), the empty folder git runs with as its hooks (no-hooks/),
 // the marks that each agent's headless commands were introduced (introduced*.json), what the other coding agents'
-// hooks told of their sessions (agent-sessions/), and where Codex is (codex.json).
+// hooks told of their sessions (agent-sessions/), where Codex is (codex.json), and the key of the
+// person's profile (profile/account.json).
 // Removed before the hooks. clones/, experts/ and the folder runner.json's clonesFolder names are kept.
-const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "heard", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json"];
+const WRITTEN = ["runner", "pipe", "pairing.json", "pairing.lock", "pairing.write.lock", "live", "logs", "titles", "released", "waits", "answers", "handoffs", "windows", "offices", "approved.json", "update.json", "update.lock", "link-handler.lock", "login-item.lock", "install.lock", "starts", "messages", "heard", "remote-names.json", "no-hooks", "introduced.json", "introduced-codex.json", "agent-sessions", "codex.json", "profile/account.json"];
 // What a session's data layer writes as it runs, so may come back during an uninstall.
 const SESSION_TRACES = ["live", "titles", "released", "waits", "answers", "windows", "offices", "approved.json", "update.json", "update.lock", "messages", "heard", "introduced.json", "introduced-codex.json"];
 

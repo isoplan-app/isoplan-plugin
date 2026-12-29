@@ -39,5 +39,9 @@
   "codexMenuWaitSeconds": 60,
   "codexConfirmCodeSeconds": 120,
   "codexFirstPromptWaitSeconds": 3,
-  "codexPopupLookSeconds": 4
+  "codexPopupLookSeconds": 4,
+  "accounts": "https://accounts.isoplan.app",
+  "countUsage": true,
+  "countUsageHours": 6,
+  "profileOfferDays": 7
 }

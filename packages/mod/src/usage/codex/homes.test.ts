@@ -1,0 +1,98 @@
+// A person with more than one CODEX_HOME, and more than one config folder: each session is counted once, by one of them.
+
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+import { modDir, tempRoot } from "../../data-layer/fixture.js";
+import { codexFilesPath } from "../../codex/install/files-record.js";
+import { copiedAs, runnerAppDir } from "../../install/runner-copy.js";
+import { profileDir } from "../../profile/folder.js";
+import { writeSent } from "../../profile/sent-file.js";
+import { readTotals } from "../files.js";
+import { countHere } from "../main.js";
+import { A_DAY, DAY, NEXT_DAY, oneReply, uuid } from "./fixture.js";
+
+afterEach(() => void vi.unstubAllEnvs());
+
+function computer() {
+  const home = fs.realpathSync(tempRoot());
+  const codexHome = (name: string) => path.join(home, name);
+  const claudeDir = (name: string) => {
+    fs.mkdirSync(path.join(home, name, "projects"), { recursive: true });
+    return path.join(home, name);
+  };
+  return {
+    codexHome,
+    /** A session of one reply in a CODEX_HOME, on the day `minutes` after noon falls on. */
+    session(codex: string, id: string, minutes = 0) {
+      const day = minutes < A_DAY ? DAY : NEXT_DAY;
+      const file = path.join(codexHome(codex), "sessions", ...day.split("-"), `rollout-${day}T12-00-00-${id}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, oneReply(id, minutes).map((l) => JSON.stringify(l) + "\n").join(""));
+    },
+    /** The plugin was opened in the Codex of these homes, with this config folder. */
+    knows(claude: string, ...codex: string[]) {
+      const file = codexFilesPath(claudeDir(claude));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(Object.fromEntries(codex.map((name) => [codexHome(name), { plugin: home, codex: null }]))));
+    },
+    /** Isoplan's app is installed in the default folder; the function returned takes it away. */
+    installed(): () => void {
+      const app = runnerAppDir(claudeDir(".claude"));
+      fs.mkdirSync(path.join(app, "dist"), { recursive: true });
+      fs.copyFileSync(path.join(modDir, "config.json"), path.join(app, "config.json"));
+      const counter = path.join(app, copiedAs("dist/count-usage.js"));
+      fs.writeFileSync(counter, "");
+      return () => fs.rmSync(counter);
+    },
+    /** Counts for a config folder, whose app runs with CODEX_HOME `codex`: the Codex sessions it has, by day. */
+    async count(claude: string, codex = ".codex") {
+      vi.stubEnv("CODEX_HOME", codexHome(codex));
+      const folder = profileDir(claudeDir(claude));
+      expect(await countHere({ appDir: modDir, claudeDir: claudeDir(claude), home, folder, log: () => {} })).toBe("counted");
+      const { days } = (await readTotals(folder, () => {}))!;
+      return Object.fromEntries(Object.entries(days).flatMap(([day, d]) => (d.agents.codex?.started ? [[day, d.agents.codex.started]] : [])));
+    },
+    sent: (claude: string, days: string[]) => writeSent(profileDir(claudeDir(claude)), { connection: "a", ticks: null, nextSeconds: 3600, days: Object.fromEntries(days.map((day) => [day, "x"])) }),
+  };
+}
+
+test("every CODEX_HOME the plugin was opened in is counted, a session in two of them once, whichever Codex started the app", async () => {
+  const c = computer();
+  c.session(".codex", uuid(0, 1));
+  c.session("codex-work", uuid(0, 2));
+  // Its folder was copied.
+  c.session("codex-work", uuid(0, 1));
+  expect(await c.count(".claude")).toEqual({ [DAY]: 1 });
+  c.knows(".claude", ".codex", "codex-work");
+  expect(await c.count(".claude")).toEqual({ [DAY]: 2 });
+  expect(await c.count(".claude", "codex-work")).toEqual({ [DAY]: 2 });
+  // Taken out of one of them, its days go on.
+  c.knows(".claude", ".codex");
+  c.session("codex-work", uuid(A_DAY, 3), A_DAY);
+  expect(await c.count(".claude")).toEqual({ [DAY]: 2, [NEXT_DAY]: 1 });
+});
+
+test("a CODEX_HOME for work, that only the config folder for work knows, is counted there, and the person's own by the default folder alone", async () => {
+  const c = computer();
+  const uninstall = c.installed();
+  c.session(".codex", uuid(0, 1));
+  c.session("codex-work", uuid(0, 2));
+  c.knows("claude-work", ".codex", "codex-work");
+  // Which ones the default folder counts isn't known before its first count.
+  expect(await c.count("claude-work", "codex-work")).toEqual({});
+  expect(await c.count(".claude")).toEqual({ [DAY]: 1 });
+  expect(await c.count("claude-work", "codex-work")).toEqual({ [DAY]: 1 });
+
+  // The default folder's stopped, and the day it sent is left out of its own CODEX_HOME alone.
+  await c.sent(".claude", [DAY]);
+  uninstall();
+  for (const home of [".codex", "codex-work"]) c.session(home, uuid(A_DAY, home.length), A_DAY);
+  expect(await c.count("claude-work", "codex-work")).toEqual({ [DAY]: 1, [NEXT_DAY]: 2 });
+
+  // It counts again, and now knows both.
+  c.installed();
+  c.knows(".claude", ".codex", "codex-work");
+  expect(await c.count(".claude")).toEqual({ [DAY]: 2, [NEXT_DAY]: 2 });
+  expect(await c.count("claude-work", "codex-work")).toEqual({});
+});

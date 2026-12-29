@@ -1,0 +1,27 @@
+{
+  "v": 1,
+  "today": "2026-12-26",
+  "completeFrom": { "claude-code": "2026-11-27", "codex": "2026-05-02", "handovers": "2026-12-14" },
+  "unreadable": [],
+  "ticksVersion": 7,
+  "days": [
+    {
+      "day": "2026-12-25",
+      "agents": {
+        "claude-code": {
+          "started": 4,
+          "active": 5,
+          "subagents": 31,
+          "tokens": [
+            { "model": "claude-opus-5-6", "written": 412000, "newRead": 3900000, "reRead": 61000000 },
+            { "model": "other", "written": 1200, "newRead": 9000, "reRead": 0 }
+          ]
+        },
+        "codex": { "started": 1, "active": 1, "subagents": 0, "tokens": [{ "model": "gpt-5.5-codex", "written": 8000, "newRead": 120000, "reRead": 900000 }] }
+      },
+      "counts": { "skills": 7, "unplaced": 1, "handoversSent": 1, "handoversTaken": 0, "conflicts": 2 },
+      "repos": { "github.com/ana/tides": 3 },
+      "skills": { "grilling": 2 }
+    }
+  ]
+}
