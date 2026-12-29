@@ -102,6 +102,17 @@ test("a fork that may hold a colleague's conversation is told to no office until
   expect(other.connections).toEqual([]);
 });
 
+test("a fork that isn't handed over since nobody knows what it is a copy of can be on a later try, though it isn't reported", async () => {
+  let origin: ForkedFrom | null = null;
+  const { ours, r } = await twoOffices(async () => origin);
+  await r.colleagues.add({ session: "noors", server: ours.url, owner: "Adam", at: "2026-12-29T10:00:00.000Z" });
+  await r.connect("fork", "/elsewhere");
+  await r.event({ ...by("fork", "/elsewhere").start("fork"), forkedFrom: { sessions: ["between"], isAll: false } });
+  expect(await r.codex.about("fork")).toMatchObject({ mayBeACopy: true });
+  origin = { sessions: ["ordinary", "between"], isAll: true };
+  await expect.poll(() => r.codex.about("fork"), soon).not.toHaveProperty("mayBeACopy");
+});
+
 test("a Codex session can take part once its own connection says so, also one that is reported already", async () => {
   const { ours, r, works } = await twoOffices();
   const { lead } = await works("s1", { connected: {} });

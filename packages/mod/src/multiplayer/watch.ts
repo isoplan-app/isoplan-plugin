@@ -44,7 +44,7 @@ export interface WatchOptions {
 
 /** What a check goes by, as one pass over the colleague's session found it. */
 export interface Watched {
-  /** The colleague's session, `claude-code:<uuid>`. */
+  /** The colleague's session, `<source>:<uuid>`. */
   session: string;
   owner: string;
   /** What the owner wanted a view on. */

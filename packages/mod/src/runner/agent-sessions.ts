@@ -338,13 +338,16 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       // Whether another session works in its folder is looked at next, where it takes a handover.
       await settled();
       const servers = officesOf(await config()).map(({ server }) => server);
+      const mayBeACopy = forks.mayBeACopy(session);
+      // Not waited for: it is for the next try, where no report of the session asks it.
+      if (mayBeACopy) void forks.copied(session).catch(() => {});
       return {
         folder: sessions.state(session)?.folder ?? null,
         editedFiles: sessions.editedFiles(session),
         hasTurns: sessions.hasTurns(session),
         officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
         officesUnpaired: servers.filter(o.isOfficeUnpaired),
-        ...(forks.mayBeACopy(session) && { mayBeACopy: true as const }),
+        ...(mayBeACopy && { mayBeACopy }),
       };
     },
     settled,
