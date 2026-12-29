@@ -471,7 +471,7 @@ async function worker(): Promise<number> {
     windows: async () => (await codexProcesses())?.filter(isWindow) ?? null,
     queue: async (session, line) => {
       const why = await queueInCodex(session, line);
-      if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
+      if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It is tried again a few times, and gets it with its next turn at the latest`);
       return !why;
     },
     noteMaxBytes: { tool: TOOL_CONTEXT_MAX_BYTES, prompt: PROMPT_CONTEXT_MAX_BYTES },

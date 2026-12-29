@@ -234,6 +234,7 @@ These keys of `packages/mod/config.json` are Codex's, and can be overridden in `
 | `codexConfirmCodeSeconds` | 120 | How long the code that confirms a settings change can be typed. |
 | `codexFirstPromptWaitSeconds` | 3 | With a footer of your own: how long a session's first prompt is held to see whether a handover waits for you. |
 | `codexJoinWaitSeconds` | 20 | How long joining a multiplayer session waits for the office before Isoplan says that it takes longer, and then for a look at the owner's branch. |
+| `codexQueueAgainSeconds` | 5, 20, 60 | Codex can refuse to start your agent for a note and take it a moment later. How long after each refusal it is tried again; after the last, the note goes with your next prompt. |
 | `codexPopupLookSeconds` | 4 | With a footer of your own, while a handover waits: how often Isoplan looks for a new session of yours to show it in. Where Codex's background server doesn't answer, ever less often, up to 64 times this. |
 
 ## Disable or uninstall

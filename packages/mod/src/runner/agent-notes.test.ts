@@ -20,14 +20,14 @@ const MAX = { tool: 900, prompt: 3800 };
 const NOTHING: AgentAnswerToGive = {};
 
 /** The notes of a store's sessions, and how the runner puts an event through them (agent-sessions.ts). */
-function notesOn(store: Store, { stored = true } = {}) {
+function notesOn(store: Store, { stored = true, isStored = () => stored } = {}) {
   let now = 0;
   const queued: string[] = [];
   const read: string[] = [];
   const notes = createAgentNotes({
     sessions: store.sessions,
-    config: async () => ({ footerFreshSeconds: 5, lightsOffHours: 12, stalledMinutes: 5, failedCallSeconds: 45 }),
-    queue: async (_session, line) => (queued.push(line), stored),
+    config: async () => ({ footerFreshSeconds: 5, lightsOffHours: 12, stalledMinutes: 5, failedCallSeconds: 45, codexQueueAgainSeconds: [5, 20] }),
+    queue: async (_session, line) => (queued.push(line), isStored()),
     nothingLeft: async () => LATE,
     parts: async () => PARTS,
     maxBytes: MAX,
@@ -284,6 +284,29 @@ test("one that couldn't be queued isn't tried again and again, and stays for the
   await shows();
   expect(queued).toEqual([LINE]);
   expect(await said(lead.prompt("And the total"))).toEqual({ context: NOTE });
+});
+
+test("Codex can refuse to queue once and take it a moment later, so it is tried again: later each time, and only so often", async () => {
+  const { store, lead } = await editing();
+  let isStored = false;
+  const { notes, said, shows, queued } = notesOn(store, { isStored: () => isStored });
+  await said(lead.stop());
+  await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  const tries: number[] = [];
+  for (let second = 1; second <= 60; second++) {
+    const before = queued.length;
+    await shows();
+    if (queued.length > before) tries.push(second);
+  }
+  expect(tries).toEqual([1, 6, 26]);
+
+  // Another note has its own tries.
+  isStored = true;
+  await notes.add("s1", "s1", { line: "Isoplan: a reply has come.", text: "R" });
+  await shows();
+  await shows();
+  expect(queued.slice(3)).toEqual(["Isoplan: a reply has come."]);
+  expect(await said(lead.prompt("Isoplan: a reply has come."))).toEqual({ context: `${NOTE}\n\nR` });
 });
 
 test("the tool the agent asks for its notes with gives them, and nothing does after it", async () => {

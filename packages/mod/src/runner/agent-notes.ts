@@ -39,7 +39,7 @@ import { textsThatFit, type PartWords } from "../texts-that-fit.js";
 
 export interface AgentNotesOptions {
   sessions: Pick<AgentSessions, "state" | "notes" | "keepNotes">;
-  config: () => Promise<Pick<Config, "footerFreshSeconds" | "lightsOffHours" | "stalledMinutes" | "failedCallSeconds">>;
+  config: () => Promise<Pick<Config, "footerFreshSeconds" | "lightsOffHours" | "stalledMinutes" | "failedCallSeconds" | "codexQueueAgainSeconds">>;
   /** Queues `line` as the session's next prompt; false when it couldn't be. */
   queue(session: string, line: string): Promise<boolean>;
   /** What the agent is told when a queued line comes back with no note left to give. */
@@ -85,8 +85,9 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   // On their way to the agent now: another hook of it meanwhile doesn't carry them too.
   const going = new Set<string>();
   const queueing = new Set<string>();
-  // Those it couldn't be started for, by note: not tried again and again as its footer is read.
-  const notQueued = new Set<string>();
+  // Those it couldn't be started for, by note: how often, and when last. Codex refuses at times what it takes a
+  // moment later, as while its background server is slow, so each is tried again: a few times, not at each footer.
+  const notQueued = new Map<string, { times: number; at: number }>();
   // Who hears that the agent has a note, by the note.
   const hearing = new Map<string, () => void>();
 
@@ -135,6 +136,11 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     }
   }
 
+  function isLeft({ id }: WaitingNote, again: number[]): boolean {
+    const failed = notQueued.get(id);
+    return failed !== undefined && !(now() - failed.at >= (again[failed.times - 1] ?? Infinity) * 1000);
+  }
+
   /** What the lead would be started for, and since when it could be; null when nothing, or not now. */
   function toWakeFor(session: string, limits: Awaited<ReturnType<typeof config>>): { isAsked: WaitingNote[]; since: number } | null {
     const state = sessions.state(session);
@@ -142,7 +148,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     const { turn } = leadOf(state);
     const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy !== null;
     const isStopped = !turn.open && turn.closedBy === "interrupt";
-    const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id) && (!isStopped || n.fromItsPerson));
+    const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
     return isOver && isAsked.length ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
   }
 
@@ -158,8 +164,8 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
       // Before it is queued: it may come back as a prompt before the command that queued it has ended.
       await keep(session, mark("queued"), [...sessions.notes(session).queued.filter((l) => l !== line), line].slice(-MAX_QUEUED));
       if (await queue(session, line)) return;
-      for (const id of ids) notQueued.add(id);
-      // The note waits for the agent's next tool call or prompt, or the end of its next turn.
+      for (const id of ids) notQueued.set(id, { times: (notQueued.get(id)?.times ?? 0) + 1, at: now() });
+      // The note waits for the next try, and for the agent's next tool call or prompt, or the end of its next turn.
       await keep(session, mark(null), sessions.notes(session).queued.filter((l) => l !== line));
     } finally {
       queueing.delete(session);

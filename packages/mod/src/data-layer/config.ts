@@ -97,6 +97,8 @@ export interface Config {
   codexMenuWaitSeconds: number;
   /** How long the code that confirms a settings change can be typed, where Codex shows Isoplan's menus as numbered lists. */
   codexConfirmCodeSeconds: number;
+  /** Where Codex refused to start its agent for a note, after how many seconds each further try is made; then the note waits for the agent's next turn. */
+  codexQueueAgainSeconds: number[];
   /** How long a Codex session's first prompt is held, for a person with a footer of their own, until it is known whether a handover waits. */
   codexFirstPromptWaitSeconds: number;
   /** How long a person who joins a multiplayer session in their Codex session waits for its office before they are told that it is slow, and then for a look at the owner's branch. */

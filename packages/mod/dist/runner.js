@@ -31008,7 +31008,7 @@ const linesOf = (notes) => [...new Set(notes.map((n) => n.line))].join("\n");
 function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxBytes, now = Date.now }) {
 	const going = /* @__PURE__ */ new Set();
 	const queueing = /* @__PURE__ */ new Set();
-	const notQueued = /* @__PURE__ */ new Set();
+	const notQueued = /* @__PURE__ */ new Map();
 	const hearing = /* @__PURE__ */ new Map();
 	const waitingFor = (session, agent) => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id));
 	const keep = (session, change, queued = sessions.notes(session).queued) => sessions.keepNotes(session, {
@@ -31062,6 +31062,10 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 			throw err;
 		}
 	}
+	function isLeft({ id }, again) {
+		const failed = notQueued.get(id);
+		return failed !== void 0 && !(now() - failed.at >= (again[failed.times - 1] ?? Infinity) * 1e3);
+	}
 	/** What the lead would be started for, and since when it could be; null when nothing, or not now. */
 	function toWakeFor(session, limits) {
 		const state = sessions.state(session);
@@ -31069,7 +31073,7 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 		const { turn } = leadOf(state);
 		const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy !== null;
 		const isStopped = !turn.open && turn.closedBy === "interrupt";
-		const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id) && (!isStopped || n.fromItsPerson));
+		const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
 		return isOver && isAsked.length ? {
 			isAsked,
 			since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at))
@@ -31089,7 +31093,10 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 			} : n;
 			await keep(session, mark("queued"), [...sessions.notes(session).queued.filter((l) => l !== line), line].slice(-20));
 			if (await queue(session, line)) return;
-			for (const id of ids) notQueued.add(id);
+			for (const id of ids) notQueued.set(id, {
+				times: (notQueued.get(id)?.times ?? 0) + 1,
+				at: now()
+			});
 			await keep(session, mark(null), sessions.notes(session).queued.filter((l) => l !== line));
 		} finally {
 			queueing.delete(session);
@@ -50638,7 +50645,7 @@ async function worker() {
 		windows: async () => (await codexProcesses())?.filter(isWindow) ?? null,
 		queue: async (session, line) => {
 			const why = await queueInCodex(session, line);
-			if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
+			if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It is tried again a few times, and gets it with its next turn at the latest`);
 			return !why;
 		},
 		noteMaxBytes: {
