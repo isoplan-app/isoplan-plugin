@@ -28,12 +28,14 @@ import { createFolderInGit } from "./footer/git-folder.js";
 import { createHooksApproval } from "./footer/hooks-approval.js";
 import { createListHooks } from "./footer/list-hooks.js";
 import { agentEventTool } from "./hook-tool/agent-event-tool.js";
+import { readsOnly } from "./hook-tool/reads-only.js";
 import { connectCommand } from "./install/connect-command.js";
 import { installFromCodex, type Installed } from "./install/install.js";
 import { createNewerPlugin } from "./install/newer-plugin.js";
 import { startApp } from "./install/start-app.js";
 import { createOriginOf } from "./interface/origin.js";
 import { createSessionReader } from "./interface/session-reader.js";
+import { transcriptOf } from "./interface/transcript-of.js";
 import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
@@ -192,7 +194,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, readsOnly: readsOnly({ claudeDir, config, originOf, transcriptOf: (session) => transcriptOf(codexHome, session), log }), tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = thread.shown.doing), draw(thread)), seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

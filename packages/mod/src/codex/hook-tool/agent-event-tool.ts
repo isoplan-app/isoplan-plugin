@@ -18,9 +18,10 @@ import { typedBy } from "../prompt/typed-by.js";
 import { footerCaughtUp } from "../thread/footer-caught-up.js";
 import { personHasRead, rejectionsRead } from "../thread/shown.js";
 import { isFresh, type Thread, type Threads } from "../thread/thread.js";
-import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
+import { hookAnswer, NOTHING, refusedCall, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
+import type { ReadsOnly } from "./reads-only.js";
 import { AGENT_STOPPED_TEXT, endOfTurn, turnSeen } from "./running-turn.js";
 import { withOrigin } from "./with-origin.js";
 
@@ -33,6 +34,8 @@ export interface AgentEventToolOptions {
   typedIn?(thread: Thread): void;
   /** Whose copy a session is that began as one (with-origin.ts); without it, none is said to be. */
   originOf?: OriginOf;
+  /** Why a colleague's session may not make a call (reads-only.ts); without it, every call is made. */
+  readsOnly?: ReadsOnly;
   tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
   log(text: string): void;
   now?: () => number;
@@ -43,7 +46,7 @@ const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]
 /** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
 const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
-export function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+export function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
   const addOrigin = withOrigin(originOf);
   /** Tells the app, and answers with what it says and the lines that wait for the person. */
   async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
@@ -65,6 +68,9 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
     seen(thread);
     if (event.event !== "UserPromptSubmit" || !isLeads) {
       if (isLeads) turnSeen(thread, event);
+      const why = event.event === "PreToolUse" ? await readsOnly(thread, event) : null;
+      // The app, which would take it for a change of a file, isn't told.
+      if (why !== null) return refusedCall(why);
       return hookAnswer(event.event, await tell(thread, event));
     }
 
