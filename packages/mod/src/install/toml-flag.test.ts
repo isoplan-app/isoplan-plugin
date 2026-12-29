@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { tomlFlag } from "./toml-flag.js";
+import { isInToml, tomlFlag } from "./toml-flag.js";
 
 const ID = "isoplan@isoplan";
 const flag = (text: string) => tomlFlag(text, ["plugins", ID, "enabled"]);
@@ -43,4 +43,16 @@ source = '\\\\?\\C:\\mk'
 
 test.each(["", "enabled = false", `[plugins."${ID}"]`, `[plugins."${ID}"]\nenabled = "false"`, `[plugins."${ID}"\nenabled = false`, "= 1", `plugins = { "${ID}" = {`, "a = [", 'a = "'])("not said, or not TOML: %s", (text) => {
   expect(flag(text)).toBeNull();
+});
+
+test.each([
+  [true, `[plugins."${ID}"]\n`],
+  [true, `plugins."${ID}".enabled = false`],
+  [true, `[plugins]\n"${ID}" = {}`],
+  [true, `[plugins."${ID}".mcp_servers.isoplan]\nenabled = false`],
+  [false, ""],
+  [false, `[plugins."other@isoplan"]\nenabled = true\n[marketplaces.isoplan]\nsource = "${ID}"`],
+  [null, `[plugins."${ID}"`],
+])("whether a file names it: %s", (isIn, text) => {
+  expect(isInToml(text, ["plugins", ID])).toBe(isIn);
 });

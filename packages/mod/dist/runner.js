@@ -27507,6 +27507,15 @@ function valueAt(text, wanted) {
 const tomlFlag = (text, wanted) => valueAt(text, wanted)?.isTrue ?? null;
 /** The same for one whose value is a word in quotes. */
 const tomlString = (text, wanted) => valueAt(text, wanted)?.text ?? null;
+/** Whether the file has a table or a setting `wanted`, or anything in one; null when the text can't be read as TOML. */
+function isInToml(text, wanted) {
+	try {
+		const tables = readToml(text);
+		return [...tables, ...settingsIn(tables)].some(({ name }) => isUnder(name, wanted));
+	} catch {
+		return null;
+	}
+}
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -31344,7 +31353,7 @@ const NOTE_MAX = 1e3;
 /** What follows each conflict note, as prompts/conflict.md does for Claude Code: here Isoplan's check_conflict tool runs git (handoff/check-conflict.ts), since the agent's own shell may not reach the remote or write to the repo. */
 const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
 /** The longest a question about a session waits for others to be known to have ended. The one who asks takes Isoplan's app to be busy after four seconds (codex/main.ts). */
-const SETTLE_MS = 2500;
+const SETTLE_MS$1 = 2500;
 /** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
 const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
 /** How it is told that a question to the earlier session has a late reply. */
@@ -31498,7 +31507,7 @@ function createAgentSessionsHere(o) {
 	};
 	const has = (session) => connected.has(session) || sessions.state(session) !== null;
 	async function settled() {
-		const until = Date.now() + SETTLE_MS;
+		const until = Date.now() + SETTLE_MS$1;
 		const pause = (ms) => new Promise((resolve) => void setTimeout(resolve, ms).unref());
 		for (;;) {
 			const times = await config();
@@ -48005,9 +48014,10 @@ async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
 /** No check was made, as a Codex has just started and looks itself: ask again soon. */
 const CODEX_IS_STARTING = "codex-is-starting";
 const SAID_CHARS = 1e3;
-/** The marketplace the plugin of this CODEX_HOME came from, where it is one to look in for a newer version; else null. */
-async function marketplaceOf(setUp) {
-	const marketplace = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(setUp.plugin)?.[1];
+const SETTLE_MS = 1e3;
+/** Null when its marketplace isn't one to look in for a newer version. */
+async function lookedAfter(setUp) {
+	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(setUp.plugin) ?? [];
 	if (!marketplace || await isThere$1(setUp.plugin) !== true || await setUpState(setUp) !== "enabled") return null;
 	const config = await fs$1.readFile(configPath(setUp.home), "utf8").catch(() => "");
 	return tomlString(config, [
@@ -48018,18 +48028,28 @@ async function marketplaceOf(setUp) {
 		"marketplaces",
 		marketplace,
 		"auto_update"
-	]) !== false ? marketplace : null;
+	]) !== false ? {
+		home: setUp.home,
+		plugin: setUp.plugin,
+		id: `${name}@${marketplace}`,
+		marketplace
+	} : null;
 }
 async function toCheck(claudeDir) {
 	const entry = (await otherAgents(claudeDir)).codex;
 	const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
-	return (await Promise.all([...homes.values()].map(async (one) => ({
-		home: one.home,
-		marketplace: await marketplaceOf(one)
-	})))).flatMap(({ home, marketplace }) => marketplace ? [{
-		home,
-		marketplace
-	}] : []);
+	return (await Promise.all([...homes.values()].map(lookedAfter))).filter((one) => one !== null);
+}
+/** Whether config.toml names the plugin; null when it can't be read. One that another of Codex's settings files names isn't in it. */
+const isNamed = async ({ home, id }) => {
+	const text = await fs$1.readFile(configPath(home), "utf8").catch(() => null);
+	return text === null ? null : isInToml(text, ["plugins", id]);
+};
+/** Whether the person has removed the plugin, whose folder is there: config.toml named it, and doesn't any more. */
+async function wasRemoved(one, wasNamed) {
+	if (!wasNamed || await isNamed(one) !== false || await isThere$1(one.plugin) !== true) return false;
+	await new Promise((r) => setTimeout(r, SETTLE_MS));
+	return await isNamed(one) === false;
 }
 /** Those that never look themselves: what hands a session a message, and Codex's commands for plugins. */
 const NEVER_LOOKS = /* @__PURE__ */ new Set(["queue", "plugin"]);
@@ -48059,16 +48079,25 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 		const codex = await readCodexRecord(claudeDir);
 		if (!codex) return ["it isn't known here where Codex is, so its plugin can't be updated: Isoplan learns it as a Codex session opens"];
 		const said = [];
-		for (const { home, marketplace } of all) {
-			const args = [
+		for (const one of all) {
+			const { home, id, marketplace } = one;
+			const ofCodex = codexEnv(env, home);
+			const run = async (args, why = "") => {
+				const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
+				said.push(`codex ${args.join(" ")}, for ${home}${why}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+			};
+			const wasNamed = await isNamed(one);
+			await run([
 				"plugin",
 				"marketplace",
 				"upgrade",
 				marketplace
-			];
-			const ofCodex = codexEnv(env, home);
-			const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
-			said.push(`codex ${args.join(" ")}, for ${home}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+			]);
+			if (await wasRemoved(one, wasNamed)) await run([
+				"plugin",
+				"remove",
+				id
+			], ", as it was removed while that ran");
 		}
 		return said;
 	});

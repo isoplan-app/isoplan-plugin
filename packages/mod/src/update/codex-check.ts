@@ -13,6 +13,10 @@
 // - Two at once: the later one to finish finds the marketplace changed and fails (source). Where that is
 //   Codex's own, it says so in the person's window. So none is made while a Codex that has just started may
 //   be at it.
+// - It goes by the plugins that config.toml names as it starts, so one that the person removes while it
+//   fetches gets its folder back. Nothing loads that, but Isoplan tells by the folder that Codex has the
+//   plugin, and would leave its hooks in, each of which then fails in the person's window. So it is taken
+//   out again.
 //
 // Codex documents no setting that turns its plugin updates off (Dec 2026). Its config.toml knows
 // `auto_update` for a marketplace, which nothing in it acts on yet: a person who wrote `false` there wants no
@@ -24,7 +28,7 @@ import { codexHomesIn } from "../codex/install/files-record.js";
 import { codexProcesses, startedAt } from "../codex/window/codex-processes.js";
 import { otherAgents, setUpState, type AgentSetUp } from "../install/agents-set-up.js";
 import { isThere } from "../install/folder-gone.js";
-import { tomlFlag, tomlString } from "../install/toml-flag.js";
+import { isInToml, tomlFlag, tomlString } from "../install/toml-flag.js";
 import { codexEnv } from "../runner/codex-answerer.js";
 import { readCodexRecord } from "../runner/codex-record.js";
 import { codexUpdateLockPath, codexUpdateRecordPath } from "./codex-update-files.js";
@@ -37,6 +41,7 @@ export const CODEX_IS_STARTING = "codex-is-starting";
 
 // The most of what Codex printed that goes to the log.
 const SAID_CHARS = 1000;
+const SETTLE_MS = 1000;
 
 export interface CodexCheck {
   claudeDir: string;
@@ -50,21 +55,42 @@ export interface CodexCheck {
   now?: () => number;
 }
 
-/** The marketplace the plugin of this CODEX_HOME came from, where it is one to look in for a newer version; else null. */
-async function marketplaceOf(setUp: AgentSetUp): Promise<string | null> {
+/** A CODEX_HOME whose plugin is to be looked after: its folder, and the name Codex knows it by, `<name>@<marketplace>`. */
+interface ToCheck {
+  home: string;
+  plugin: string;
+  id: string;
+  marketplace: string;
+}
+
+/** Null when its marketplace isn't one to look in for a newer version. */
+async function lookedAfter(setUp: AgentSetUp): Promise<ToCheck | null> {
   // The path alone names it. A plugin that runs from a folder of its own, such as a checkout, has none.
-  const marketplace = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(setUp.plugin)?.[1];
+  const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(setUp.plugin) ?? [];
   if (!marketplace || (await isThere(setUp.plugin)) !== true || (await setUpState(setUp)) !== "enabled") return null;
   const config = await fs.readFile(configPath(setUp.home), "utf8").catch(() => "");
   const isWanted = tomlString(config, ["marketplaces", marketplace, "source_type"]) !== "local" && tomlFlag(config, ["marketplaces", marketplace, "auto_update"]) !== false;
-  return isWanted ? marketplace : null;
+  return isWanted ? { home: setUp.home, plugin: setUp.plugin, id: `${name}@${marketplace}`, marketplace } : null;
 }
 
-async function toCheck(claudeDir: string): Promise<{ home: string; marketplace: string }[]> {
+async function toCheck(claudeDir: string): Promise<ToCheck[]> {
   const entry = (await otherAgents(claudeDir)).codex;
   const homes = new Map([...(entry ? [entry] : []), ...(await codexHomesIn(claudeDir))].map((one) => [one.home, one]));
-  const found = await Promise.all([...homes.values()].map(async (one) => ({ home: one.home, marketplace: await marketplaceOf(one) })));
-  return found.flatMap(({ home, marketplace }) => (marketplace ? [{ home, marketplace }] : []));
+  return (await Promise.all([...homes.values()].map(lookedAfter))).filter((one) => one !== null);
+}
+
+/** Whether config.toml names the plugin; null when it can't be read. One that another of Codex's settings files names isn't in it. */
+const isNamed = async ({ home, id }: ToCheck): Promise<boolean | null> => {
+  const text = await fs.readFile(configPath(home), "utf8").catch(() => null);
+  return text === null ? null : isInToml(text, ["plugins", id]);
+};
+
+/** Whether the person has removed the plugin, whose folder is there: config.toml named it, and doesn't any more. */
+async function wasRemoved(one: ToCheck, wasNamed: boolean | null): Promise<boolean> {
+  if (!wasNamed || (await isNamed(one)) !== false || (await isThere(one.plugin)) !== true) return false;
+  // A file that something is writing at this moment may be empty.
+  await new Promise((r) => setTimeout(r, SETTLE_MS));
+  return (await isNamed(one)) === false;
 }
 
 /** Those that never look themselves: what hands a session a message, and Codex's commands for plugins. */
@@ -83,13 +109,18 @@ export async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStar
     const codex = await readCodexRecord(claudeDir);
     if (!codex) return ["it isn't known here where Codex is, so its plugin can't be updated: Isoplan learns it as a Codex session opens"];
     const said: string[] = [];
-    for (const { home, marketplace } of all) {
-      const args = ["plugin", "marketplace", "upgrade", marketplace];
+    for (const one of all) {
+      const { home, id, marketplace } = one;
       const ofCodex = codexEnv(env, home);
       // In Codex's own folder, where no project's settings or git config are in effect.
-      const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
-      // All of it in one line: why it failed isn't in the last.
-      said.push(`codex ${args.join(" ")}, for ${home}: ${[failureOf(r), linesOf(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+      const run = async (args: string[], why = "") => {
+        const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
+        // All of it in one line: why it failed isn't in the last.
+        said.push(`codex ${args.join(" ")}, for ${home}${why}: ${[failureOf(r), linesOf(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);
+      };
+      const wasNamed = await isNamed(one);
+      await run(["plugin", "marketplace", "upgrade", marketplace]);
+      if (await wasRemoved(one, wasNamed)) await run(["plugin", "remove", id], ", as it was removed while that ran");
     }
     return said;
   });

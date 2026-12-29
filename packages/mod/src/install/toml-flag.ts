@@ -16,3 +16,13 @@ export const tomlFlag = (text: string, wanted: readonly string[]): boolean | nul
 
 /** The same for one whose value is a word in quotes. */
 export const tomlString = (text: string, wanted: readonly string[]): string | null => valueAt(text, wanted)?.text ?? null;
+
+/** Whether the file has a table or a setting `wanted`, or anything in one; null when the text can't be read as TOML. */
+export function isInToml(text: string, wanted: readonly string[]): boolean | null {
+  try {
+    const tables = readToml(text);
+    return [...tables, ...settingsIn(tables)].some(({ name }) => isUnder(name, wanted));
+  } catch {
+    return null;
+  }
+}

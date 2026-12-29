@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { recordCodexFiles } from "../src/codex/install/files-record.js";
+import { footerIn } from "../src/codex/install/footer-text.js";
 import { hooksPath } from "../src/codex/install/own-parts.js";
 import { codexUpdateRecordPath } from "../src/update/codex-update-files.js";
 import { addAnotherPlugin } from "./another-plugin.js";
@@ -14,7 +15,7 @@ import { codexKit, sleep, type CodexKit } from "./kit.js";
 import type { Computer } from "./made-up-computer.js";
 import { appsVersion, hasUpdated, NEW, publish, UPDATE, used, versionsHere, WARNING } from "./new-version.js";
 import { runCodex } from "./run-codex.js";
-import { unreachable } from "./stage-plugin.js";
+import { onGitHub, unreachable } from "./stage-plugin.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
 
 /**
@@ -103,6 +104,30 @@ test("with no Codex open: it changes what Codex's own command changes and no mor
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
   expect(codex.text(true)).not.toMatch(/Hooks need review/);
   expect(codex.text()).not.toMatch(UPDATE);
+});
+
+test("removed by the person while a check fetches, it stays removed: Isoplan goes from Codex, and the next one says nothing of it", { timeout: 400_000 }, async () => {
+  const { kit, open } = await used();
+  const { computer } = kit;
+  await open.quit();
+  fs.copyFileSync(computer.env.GIT_CONFIG_GLOBAL!, path.join(computer.env.HOME!, ".gitconfig"));
+  publish(kit);
+  onGitHub(computer, path.join(computer.root, "market"), "isoplan-app/isoplan-plugin", 6000);
+  checkOften(kit);
+  // A folder there means that it has seen the new version, and is fetching it.
+  const fetching = path.join(computer.codexHome, ".tmp", "marketplaces", ".staging");
+  await expect.poll(() => fs.existsSync(fetching) && fs.readdirSync(fetching).length, { ...NEXT_LOOK, interval: 50 }).toBeGreaterThan(0);
+  runCodex(computer, "plugin", "remove", "isoplan@isoplan");
+  const ofIsoplan = () => ({
+    plugin: fs.existsSync(path.join(computer.codexHome, "plugins", "cache", "isoplan", "isoplan")),
+    hooks: fs.existsSync(hooksPath(computer.codexHome)),
+    footer: footerIn(fs.readFileSync(path.join(computer.codexHome, "config.toml"), "utf8")),
+  });
+  await expect.poll(ofIsoplan, { timeout: 150_000 }).toEqual({ plugin: false, hooks: false, footer: "none" });
+  const next = await kit.open();
+  await next.type("hello");
+  await next.until(/Worked for/, { ms: 60_000 });
+  expect(next.text(true)).not.toMatch(/Hook failed|Status line unavailable/);
 });
 
 test("while a Codex that has just started may be looking itself no check is made, and one is once it has had the time", { timeout: 300_000 }, async () => {

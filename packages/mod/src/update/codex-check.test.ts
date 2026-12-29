@@ -25,13 +25,18 @@ async function computer() {
   const claudeDir = path.join(root, "claude");
   const ran = path.join(root, "ran.txt");
   const script = path.join(root, "codex.js");
-  // What it says and ends with, by the CODEX_HOME it is run for.
-  const answers = (home: string, code: number, out: string) => fs.writeFileSync(path.join(home, "answer.json"), JSON.stringify({ code, out }));
+  // What it says and ends with, by the CODEX_HOME it is run for, and what config.toml is by then.
+  const answers = (home: string, code: number, out: string, config?: string) => fs.writeFileSync(path.join(home, "answer.json"), JSON.stringify({ code, out, config }));
   fs.writeFileSync(
     script,
     `const fs = require("node:fs"), home = process.env.CODEX_HOME, { env } = process;
     fs.appendFileSync(${JSON.stringify(ran)}, JSON.stringify({ args: process.argv.slice(2), home, cwd: process.cwd(), git: [env.GIT_TERMINAL_PROMPT, env.GCM_INTERACTIVE, env.CODEX_THREAD_ID] }) + "\\n");
-    const { code, out } = JSON.parse(fs.readFileSync(home + "/answer.json", "utf8"));
+    if (process.argv[3] === "remove") {
+      fs.rmSync(home + "/plugins/cache/" + process.argv[4].split("@").reverse().join("/"), { recursive: true });
+      return console.log("Removed plugin");
+    }
+    const { code, out, config } = JSON.parse(fs.readFileSync(home + "/answer.json", "utf8"));
+    if (config !== undefined) fs.writeFileSync(home + "/config.toml", config);
     process.stderr.write(out); process.exitCode = code;`,
   );
   await writeCodexRecord(claudeDir, { command: [process.execPath, script], home: path.join(root, "home") });
@@ -104,6 +109,28 @@ test("offline, a git that fails, or a Codex older than the command: one line, an
   expect(line).toMatch(/failed with exit code 2: error: unrecognized subcommand 'upgrade' Usage:/);
   expect(line!.length).toBeLessThan(1500);
   expect(line).not.toContain("\n");
+});
+
+test("removed by the person while the command ran, which put the plugin's folder back: it is taken out again, with Codex's own command", async () => {
+  const c = await computer();
+  const { home, plugin } = await c.home("home");
+  c.answers(home, 0, "Upgraded\n", `[marketplaces.isoplan]\n${GIT}\n`);
+  expect(await c.said()).toEqual([expect.stringMatching(/: Upgraded$/), `codex plugin remove isoplan@isoplan, for ${home}, as it was removed while that ran: Removed plugin`]);
+  expect(c.ran().map(({ args }) => args.join(" "))).toEqual(["plugin marketplace upgrade isoplan", "plugin remove isoplan@isoplan"]);
+  expect(fs.existsSync(plugin)).toBe(false);
+});
+
+test.each([
+  ["turned off meanwhile", '[plugins."isoplan@isoplan"]\nenabled = true\n', '[plugins."isoplan@isoplan"]\nenabled = false\n'],
+  ["settings that can't be read by then", '[plugins."isoplan@isoplan"]\nenabled = true\n', '[plugins."isoplan@isoplan"\n'],
+  ["settings that never named it, as they do somewhere else", 'model = "x"\n', 'model = "y"\n'],
+])("the plugin stays with %s", async (_, before, after) => {
+  const c = await computer();
+  const { home, plugin } = await c.home("home");
+  fs.writeFileSync(path.join(home, "config.toml"), before);
+  c.answers(home, 0, "Upgraded\n", after);
+  expect(await c.said()).toHaveLength(1);
+  expect(fs.existsSync(plugin)).toBe(true);
 });
 
 test("a Codex that isn't known here, or isn't there any more, is said once in each interval", async () => {
