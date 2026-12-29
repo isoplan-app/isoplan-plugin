@@ -34,6 +34,8 @@ export interface Cursor {
   reply?: Reply;
   /** Skill calls with no result yet, by the call's id. */
   skillCalls?: Record<string, { day: Day; skill: string }>;
+  /** The files that calls with no result yet are to edit, by the call's id. */
+  editCalls?: Record<string, { day: Day; files: string[]; shell?: true }>;
   /** A lead's replies, typed skills and conflict notes, each as a short hash, separated by spaces: a session continued in a new file repeats them there. */
   seen?: string;
   /** The day of a line in a shape the reader doesn't know, where it stopped. */

@@ -13441,7 +13441,7 @@ const TYPED = Buffer.from("<command-message>");
 const RESULT = Buffer.from("\"tool_result\"");
 const CWD = Buffer.from("\"cwd\":");
 function foldLine(line, c) {
-	if (!(c.cursor.skillCalls && line.includes(RESULT)) && !line.includes(ASSISTANT) && !line.includes(HOOK_NOTE) && !line.includes(TYPED) && !(c.folder && line.includes(CWD))) return "read";
+	if (!((c.cursor.skillCalls || c.cursor.editCalls) && line.includes(RESULT)) && !line.includes(ASSISTANT) && !line.includes(HOOK_NOTE) && !line.includes(TYPED) && !(c.folder && line.includes(CWD))) return "read";
 	let ev;
 	try {
 		ev = JSON.parse(line.toString("utf8"));
@@ -13459,6 +13459,7 @@ function foldLine(line, c) {
 	const again = c.cursor.countedUpTo !== void 0 && at <= c.cursor.countedUpTo;
 	if (ev.type === "user") {
 		skillResults(ev, c);
+		editResults(ev, c);
 		const typed = typedSkill(ev);
 		if (typed && !again && first(ev.uuid, c)) add$1(day(c, localDay(at)).skills ??= {}, typed, 1);
 	} else if (ev.type === "attachment" && ev.attachment?.type === "hook_additional_context" && Array.isArray(ev.attachment.content)) {
@@ -13509,15 +13510,39 @@ function foldCall(call, cwd, on, c) {
 		day: on,
 		skill: input.skill.replace(/^\//, "")
 	};
+	if (typeof call.id !== "string") return;
 	if (c.touchedTools.includes(call.name)) {
 		const file = input.file_path ?? input.notebook_path;
-		if (typeof file === "string" && file && (cwd || isAbsolute(file))) c.edited(cwd ? join$1(cwd, file) : file, on);
-	} else if (c.shellTools.includes(call.name) && typeof input.command === "string") for (const file of shellFiles(input.command, cwd, {
-		powershell: call.name === "PowerShell",
-		home: c.home,
-		isDir: c.isDir
-	}).writes) c.edited(file, on);
+		if (typeof file === "string" && file && (cwd || isAbsolute(file))) (c.cursor.editCalls ??= {})[call.id] = {
+			day: on,
+			files: [cwd ? join$1(cwd, file) : file]
+		};
+	} else if (c.shellTools.includes(call.name) && typeof input.command === "string") {
+		const files = shellFiles(input.command, cwd, {
+			powershell: call.name === "PowerShell",
+			home: c.home,
+			isDir: c.isDir
+		}).writes;
+		if (files.length) (c.cursor.editCalls ??= {})[call.id] = {
+			day: on,
+			files,
+			shell: true
+		};
+	}
 }
+const RAN = /^\s*(<error>)?\s*Exit code \d/;
+function editResults(ev, c) {
+	const calls = c.cursor.editCalls;
+	if (!calls || !Array.isArray(ev.message?.content)) return;
+	for (const block of ev.message.content) {
+		const call = block?.type === "tool_result" && Object.hasOwn(calls, block.tool_use_id) ? calls[block.tool_use_id] : void 0;
+		if (!call) continue;
+		delete calls[block.tool_use_id];
+		if (block.is_error !== true || call.shell && RAN.test(textOf(block.content))) for (const file of call.files) c.edited(file, call.day);
+	}
+	if (!Object.keys(calls).length) delete c.cursor.editCalls;
+}
+const textOf = (content) => typeof content === "string" ? content : Array.isArray(content) && typeof content[0]?.text === "string" ? content[0].text : "";
 function skillResults(ev, c) {
 	const calls = c.cursor.skillCalls;
 	if (!calls || !Array.isArray(ev.message?.content)) return;

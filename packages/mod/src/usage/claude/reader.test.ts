@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { agent, gitRepo, gitWorktree, line } from "../../data-layer/fixture.js";
 import { recordDrivenSession } from "../../profile/driven-sessions.js";
 import { profileDir } from "../../profile/folder.js";
-import { at, counter, MODEL, reply, sum } from "./fixture.js";
+import { at, counter, did, MODEL, reply, sum } from "./fixture.js";
 
 beforeEach(() => void vi.stubEnv("TZ", "UTC"));
 afterEach(() => void vi.unstubAllEnvs());
@@ -102,7 +102,7 @@ test("a session with no reply is none: neither a prompt alone nor a line Claude 
 test("a script's run adds its tokens and nothing else, unless a person went on with it", async () => {
   const c = counter();
   const script = { entrypoint: "sdk-cli", calls: [edit(path.join(gitRepo(path.join(c.home, "repo")), "a.ts")), { id: "k", name: "Skill", input: { skill: "x" } }] };
-  const file = c.lead("s1", [reply("r1", "2026-12-18T10:00:00Z", script), at("2026-12-18T10:00:01Z", line.result(c.home, "k", {}))]);
+  const file = c.lead("s1", [reply("r1", "2026-12-18T10:00:00Z", script), at("2026-12-18T10:00:01Z", line.result(c.home, "k", {})), at("2026-12-18T10:00:01Z", line.result(c.home, "e1", {}))]);
   agent(c.home, "s1", "a1", {}, [reply("r2", "2026-12-18T11:00:00Z", { entrypoint: "sdk-cli" })]);
   const before = await c.count(NOW);
   expect(sum(before)).toEqual({ started: 0, active: 0, subagents: 0, written: 2, newRead: 20, reRead: 200, skills: 0, conflicts: 0, unplaced: 0 });
@@ -180,11 +180,11 @@ test("a session counts once in each repo its agents edited, on the first day, th
   const other = gitRepo(path.join(c.home, "other"));
   const tree = gitWorktree(app, path.join(c.home, "tree"), "tree", "b");
   c.lead("s1", [
-    reply("r1", "2026-12-17T10:00:00Z", { calls: [{ id: "b", name: "Bash", input: { command: "echo hi > notes.txt" } }], cwd: other }),
-    reply("r2", "2026-12-18T10:00:00Z", { calls: [edit(path.join(app, "not", "yet", "there.ts")), { id: "rd", name: "Read", input: { file_path: path.join(c.home, "read-only", "x") } }] }),
-    reply("r3", "2026-12-19T10:00:00Z", { calls: [edit(path.join(app, "b.ts"))] }),
+    ...did("r1", "2026-12-17T10:00:00Z", { calls: [{ id: "b", name: "Bash", input: { command: "echo hi > notes.txt" } }], cwd: other }),
+    ...did("r2", "2026-12-18T10:00:00Z", { calls: [edit(path.join(app, "not", "yet", "there.ts")), { id: "rd", name: "Read", input: { file_path: path.join(c.home, "read-only", "x") } }] }),
+    ...did("r3", "2026-12-19T10:00:00Z", { calls: [edit(path.join(app, "b.ts"))] }),
   ]);
-  agent(c.home, "s1", "a", {}, [reply("r4", "2026-12-18T09:00:00Z", { calls: [edit(path.join(tree, "c.ts"))] })]);
+  agent(c.home, "s1", "a", {}, [...did("r4", "2026-12-18T09:00:00Z", { calls: [edit(path.join(tree, "c.ts"))] })]);
   const { days } = await c.count(NOW);
   expect(Object.keys(days["2026-12-17"]!.repos)).toEqual([expect.stringMatching(/^local:/)]);
   expect(days["2026-12-18"]!.repos).toEqual({ "github.com/ana/app": 1 });
@@ -200,16 +200,40 @@ test("an edit in a deleted worktree is placed by what was remembered of it; with
   const seen = gitWorktree(app, path.join(c.home, "trees", "seen"), "seen", "b");
   fs.mkdirSync(path.join(c.claudeDir, "isoplan", "runner"), { recursive: true });
   fs.writeFileSync(path.join(c.claudeDir, "isoplan", "runner", "checkouts.json"), JSON.stringify({ [process.platform === "win32" ? gone.replace(/\\/g, "/").toLowerCase() : gone]: app }));
-  c.lead("byRunner", [reply("r1", "2026-12-18T10:00:00Z", { calls: [edit(path.join(gone, "src", "a.ts"))] })]);
-  c.lead("byCount", [reply("r2", "2026-12-18T10:00:00Z", { calls: [edit(path.join(seen, "a.ts"))] })]);
+  c.lead("byRunner", [...did("r1", "2026-12-18T10:00:00Z", { calls: [edit(path.join(gone, "src", "a.ts"))] })]);
+  c.lead("byCount", [...did("r2", "2026-12-18T10:00:00Z", { calls: [edit(path.join(seen, "a.ts"))] })]);
   await c.count(NOW);
   fs.rmSync(seen, { recursive: true });
-  c.lead("later", [reply("r3", "2026-12-18T10:00:00Z", { calls: [edit(path.join(seen, "src", "b.ts"))] })]);
-  c.lead("lost", [reply("r4", "2026-12-18T10:00:00Z", { calls: [edit(path.join(c.home, "trees", "unknown", "a.ts"))] })]);
-  c.lead("half", [reply("r5", "2026-12-18T10:00:00Z", { calls: [edit(path.join(c.home, "trees", "unknown", "a.ts")), edit(path.join(app, "a.ts"), "e2")] })]);
+  c.lead("later", [...did("r3", "2026-12-18T10:00:00Z", { calls: [edit(path.join(seen, "src", "b.ts"))] })]);
+  c.lead("lost", [...did("r4", "2026-12-18T10:00:00Z", { calls: [edit(path.join(c.home, "trees", "unknown", "a.ts"))] })]);
+  c.lead("half", [...did("r5", "2026-12-18T10:00:00Z", { calls: [edit(path.join(c.home, "trees", "unknown", "a.ts")), edit(path.join(app, "a.ts"), "e2")] })]);
   const day = (await c.count(NOW)).days["2026-12-18"]!;
   expect(day.repos).toEqual({ "github.com/ana/app": 4 });
   expect(day.unplaced).toBe(1);
+});
+
+test("an edit that was refused or failed isn't one; a command that ran and failed may have written its files first, a refused one hasn't", async () => {
+  const c = counter();
+  const [refused, failed, blocked, ran] = ["refused", "failed", "blocked", "ran"].map((name) => gitRepo(path.join(c.home, name))) as [string, string, string, string];
+  const shell = { calls: [{ id: "b", name: "Bash", input: { command: "echo hi > notes.txt && false" } }] };
+  c.lead("s1", [
+    ...did("r1", "2026-12-17T10:00:00Z", { calls: [edit(path.join(refused, "a.ts"))] }, "Permission to use Edit has been denied."),
+    ...did("r2", "2026-12-17T10:01:00Z", { calls: [edit(path.join(failed, "a.ts"))] }, "<tool_use_error>File has not been read yet.</tool_use_error>"),
+    ...did("r3", "2026-12-17T10:02:00Z", { ...shell, cwd: blocked }, "Permission to use Bash has been denied."),
+  ]);
+  const none = (await c.count(NOW)).days["2026-12-17"]!;
+  expect([none.started, none.repos, none.unplaced]).toEqual([1, {}, 0]);
+  c.lead("s2", did("r4", "2026-12-18T10:00:00Z", { ...shell, cwd: ran }, "Exit code 1\nhi"));
+  expect(Object.values((await c.count(NOW)).days["2026-12-18"]!.repos)).toEqual([1]);
+});
+
+test("an edit counts on the day of its call once its result is there, which can be after a count", async () => {
+  const c = counter();
+  const [call, result] = did("r1", "2026-12-18T10:00:00Z", { calls: [edit(path.join(gitRepo(path.join(c.home, "repo")), "a.ts"))] });
+  const file = c.lead("s1", [call!]);
+  expect((await c.count(NOW)).days["2026-12-18"]!.repos).toEqual({});
+  c.append(file, { ...result!, timestamp: "2026-12-19T10:00:00Z" });
+  expect(Object.values((await c.count(NOW)).days["2026-12-18"]!.repos)).toEqual([1]);
 });
 
 test("days outlive their transcripts, one that comes back adds only what is new, and a missing projects folder loses nothing", async () => {
@@ -289,7 +313,7 @@ test("a count out of time anywhere goes on from there, and ends with what one co
   for (const c of [often, once]) {
     const repo = gitRepo(path.join(c.home, "repo"));
     fs.writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/ana/tides.git\n');
-    for (const s of ["a", "b"]) c.lead(s, [1, 2, 3].map((i) => reply(`${s}${i}`, day(i + 4), { written: i, calls: [edit(path.join(repo, "x.ts"), `${s}${i}`)] })));
+    for (const s of ["a", "b"]) c.lead(s, [1, 2, 3].flatMap((i) => did(`${s}${i}`, day(i + 4), { written: i, calls: [edit(path.join(repo, "x.ts"), `${s}${i}`)] })));
     agent(c.home, "b", "agent-1", {}, [reply("g1", day(6), { written: 9 })]);
   }
   const all = await once.count(NOW);
