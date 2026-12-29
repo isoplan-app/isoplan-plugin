@@ -40,6 +40,18 @@ test("a prompt Isoplan uses never reaches the model, and the app isn't told a tu
   expect(threads.of("lead").isPrompted).toBe(true);
 });
 
+test("a rejected handover that was on the screen goes with a prompt for the model, not with one that Isoplan uses, which may be to open it", async () => {
+  const seen: string[][] = [];
+  const { run, threads } = hooks([({ text, thread }) => (seen.push(thread.shown.rejected.map(({ id }) => id)), text === "$isoplan:menu" ? { to: "person", say: "Closed." } : null)]);
+  const { shown } = threads.of("lead");
+  shown.rejected = [{ id: "h1", by: "Kim", repo: "app", isSeen: true }, { id: "h2", by: "Sam", repo: "app" }];
+  shown.said = "Reminded.";
+  await run("lead", prompt("$isoplan:menu"));
+  expect([seen, shown.rejected.length, shown.said]).toEqual([[["h1", "h2"]], 2, null]);
+  await run("lead", prompt("Fix the login"));
+  expect(shown.rejected.map(({ id }) => id)).toEqual(["h2"]);
+});
+
 test("where Codex reads no footer of Isoplan's, its window is noted as the person types, and not for a program's prompt", async () => {
   const transcript = path.join(tempRoot(), "s.jsonl");
   const began = (turn: string, by: string) => JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: turn, turn_attribution: { turn_trigger: by } } });

@@ -4,10 +4,11 @@
 
 import { PROTOCOL_VERSION as v } from "@isoplan/protocol";
 import { expect, test } from "vitest";
-import { codexKit, KEYS, shellStep, sleep, type CodexKit } from "./kit.js";
+import { codexKit, KEYS, shellStep, sleep, type CodexKit, type KitOptions } from "./kit.js";
 import type { Step } from "./scripted-model.js";
 import type { Screen } from "./screen.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
+import { chooseByNumber, leave } from "./work-menus.js";
 
 const REJECTED = 'Isoplan: Kim rejected your handover in app: "I am away this week"';
 const REPLY_LINE = /› Isoplan: a reply to your question to the earlier session has come/;
@@ -15,8 +16,8 @@ const REPLY_LINE = /› Isoplan: a reply to your question to the earlier session
 const LOOKED_MS = 12_000;
 
 /** A Codex window whose agent has worked on `steps`. */
-async function working(steps: (kit: () => CodexKit) => Step[], { background = false } = {}): Promise<{ kit: CodexKit; codex: Screen }> {
-  const kit: CodexKit = await codexKit({ background }, { work: steps(() => kit) });
+async function working(steps: (kit: () => CodexKit) => Step[], o: KitOptions = {}): Promise<{ kit: CodexKit; codex: Screen }> {
+  const kit: CodexKit = await codexKit(o, { work: steps(() => kit) });
   await tellWhereCodexIs(kit.computer);
   const codex = await kit.open();
   await codex.type("RUN:work");
@@ -54,6 +55,22 @@ test("a rejection that comes as the agent has nothing to do starts nothing, and 
   await codex.type("and on");
   await expect.poll(() => kit.model.requests.length, { timeout: 20_000 }).toBe(before + 2);
   expect(timesTold(kit, REJECTED)).toBe(1);
+});
+
+test.each([
+  ["as a menu,", "on-request", leave],
+  ["as a numbered list, where Codex shows no menus,", "never", (codex: Screen) => chooseByNumber(codex, "Close")],
+] as const)("$isoplan:menu opens the handovers that were rejected first, %s and the notice stays until the person's next prompt for their agent", async (_, approvals, close) => {
+  const { kit, codex } = await working(() => [], { approvals });
+  await isIdle(kit);
+  await rejected(kit);
+  await codex.until(/Kim rejected your handover in app/);
+  await codex.type("$isoplan:menu");
+  await codex.until(/Your handovers that were rejected[^]*Dismiss/);
+  await close(codex);
+  await expect.poll(() => codex.footer(), { timeout: 10_000 }).toMatch(/Kim rejected your handover in app/);
+  await codex.type("go on");
+  await expect.poll(() => codex.footer(), { timeout: 20_000 }).toMatch(/Isoplan\s+Acme ✓/);
 });
 
 test.each([

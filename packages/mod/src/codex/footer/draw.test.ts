@@ -4,7 +4,7 @@
 import { expect, test, vi } from "vitest";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { Shown, ShownList } from "../thread/shown.js";
-import { nothingShown, personHasRead } from "../thread/shown.js";
+import { nothingShown, personHasRead, rejectionsRead } from "../thread/shown.js";
 import { draw, isoplansWords, marksOf, OFFICE, session, wordsOf } from "./footer-fixture.js";
 import { drawFooter } from "./draw.js";
 import { offeredHandover } from "./offered-handover.js";
@@ -201,9 +201,9 @@ test("a conflict says whose work, on what and how much, in words as well as in t
 
 test("a rejection goes with the person's next prompt, but not before it was on the screen", () => {
   const thread = session({ rejected: [{ id: "h1", by: "Kim", repo: "app", reason: "Not mine" }] });
-  personHasRead(thread.shown);
+  rejectionsRead(thread.shown);
   expect(isoplansWords(thread)).toBe('Isoplan  Kim rejected your handover in app: "Not mine"');
-  personHasRead(thread.shown);
+  rejectionsRead(thread.shown);
   expect(isoplansWords(thread)).toBe("Isoplan  Acme ✓");
 });
 

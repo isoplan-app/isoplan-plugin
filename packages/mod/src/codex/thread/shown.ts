@@ -46,7 +46,7 @@ export interface Shown {
   pairings: Map<string, PairLine>;
   /** The handovers waiting for this person, by office; null until Isoplan's app has said. */
   waiting: Map<string, WaitingHandover[]> | null;
-  /** One goes with the person's next prompt after the footer has shown it (`isSeen`): it is told to one session, once. */
+  /** One goes with the person's next prompt for their agent after the footer has shown it (`isSeen`): it is told to one session, once. */
   rejected: (RejectedHandover & { isSeen?: true })[];
   remindChoices: RemindLaterChoice[];
   /** This is the first session of this computer's that an office shows: what to try next is said in it, until its person tries it (prompt/commands.ts). */
@@ -95,6 +95,10 @@ export const nothingShown = (): Shown => ({
 export function personHasRead(shown: Shown): void {
   shown.said = null;
   shown.conflict = null;
+}
+
+/** That prompt wasn't for Isoplan. One that is may be to open the handovers of theirs that were rejected ($isoplan:menu), so these stay until then. */
+export function rejectionsRead(shown: Shown): void {
   shown.rejected = shown.rejected.filter((r) => !r.isSeen);
 }
 

@@ -15,7 +15,7 @@ import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
 import { typedBy } from "../prompt/typed-by.js";
 import { footerCaughtUp } from "../thread/footer-caught-up.js";
-import { personHasRead } from "../thread/shown.js";
+import { personHasRead, rejectionsRead } from "../thread/shown.js";
 import { isFresh, type Thread, type Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
@@ -77,6 +77,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, l
       await tell(thread, end);
       return usedUp(`${used.say}\n${AGENT_STOPPED_TEXT}`);
     }
+    rejectionsRead(thread.shown);
     thread.isPrompted = true;
     turnSeen(thread, event);
     // Shown with the prompt, before what the app says.

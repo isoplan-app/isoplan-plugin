@@ -15595,6 +15595,9 @@ const nothingShown = () => ({
 function personHasRead(shown) {
 	shown.said = null;
 	shown.conflict = null;
+}
+/** That prompt wasn't for Isoplan. One that is may be to open the handovers of theirs that were rejected ($isoplan:menu), so these stay until then. */
+function rejectionsRead(shown) {
 	shown.rejected = shown.rejected.filter((r) => !r.isSeen);
 }
 /** The handovers waiting, every office's together. */
@@ -17306,6 +17309,7 @@ function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now
 			await tell(thread, end);
 			return usedUp(`${used.say}\n${AGENT_STOPPED_TEXT}`);
 		}
+		rejectionsRead(thread.shown);
 		thread.isPrompted = true;
 		turnSeen(thread, event);
 		if (used?.to === "on") thread.toSay.push(used.say);
