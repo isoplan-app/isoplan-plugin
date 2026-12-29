@@ -35,6 +35,7 @@ import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
 import { createLeftForAnother } from "./left-for-another.js";
+import { createColleaguesInCodex } from "./multiplayer/colleagues-in-codex.js";
 import { createOwnersInCodex, type OwnersInCodexOptions } from "./multiplayer/owners-in-codex.js";
 import { createSaidToSession, type SaidToSession } from "./multiplayer/said-to-session.js";
 import { createOfficesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
@@ -86,7 +87,7 @@ export interface AgentSessionsHereOptions {
   patterns: () => Promise<Pattern[] | null>;
   /** The multiplayer sessions its sessions are in, and whose words each holds: what may be sent of it follows from this computer's own records (src/multiplayer). */
   multiplayer: {
-    sessions: Pick<SessionsMultiplayer, "forSession" | "shown" | "isEnding">;
+    sessions: Pick<SessionsMultiplayer, "forSession" | "shown" | "isEnding" | "heardTaken">;
     colleagues: Pick<ColleagueSessions, "get" | "tell">;
     office: Pick<OfficeOfSession, "wordsOnlyFor">;
     forks: Forks;
@@ -188,6 +189,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     log,
   });
 
+  const colleaguesAgents = createColleaguesInCodex({ sessions, multiplayer: o.multiplayer.sessions, note: (session, about, had) => note(session, about, had), dropNotes: notes.drop, prompt, log });
+
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
     const agent = parseSessionId(message.agent);
@@ -228,7 +231,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const toldOfMultiplayer = (line: DataLayerLine) => {
         said.took(line);
         owners.took(sessionId, line);
-        send(line);
+        colleaguesAgents.took(sessionId, line);
+        // The conversation is for the agent alone, and goes to it as notes.
+        if (line.type !== "multiplayer-heard") send(line);
       };
       const multiplayer = connection(sessionId)?.multiplayer ? o.multiplayer.sessions.forSession(sessionId, toldOfMultiplayer, source) : undefined;
       if (multiplayer) ofMultiplayer.set(sessionId, said);
@@ -379,13 +384,18 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       // All of it is for their person too, who is shown it in the footer. As in Claude Code, the agent isn't started for it.
       void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
-    askedMultiplayer: (session, request, told) => (connection(session) ? owners.asked(session, request, told) : undefined),
+    askedMultiplayer(session, request, told) {
+      if (!connection(session)) return;
+      owners.asked(session, request, told);
+      colleaguesAgents.asked(session, request, told);
+    },
     telling(session) {
       const to = connection(session);
       if (!to) return null;
       return {
         send(line) {
           owners.took(session, line);
+          colleaguesAgents.took(session, line);
           to.send(line);
         },
       };

@@ -52,7 +52,7 @@ export interface AgentNotesOptions {
 }
 
 /** What a note says and when (WaitingNote says each). */
-export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "fromItsPerson" | "isNeverSaved">;
+export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "fromItsPerson" | "isNeverSaved" | "mayComeAgain">;
 
 export interface AgentNotes {
   /**
@@ -99,7 +99,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     const { waiting, queued, told: before = [] } = sessions.notes(session);
     const ids = new Set(notes.map((n) => n.id));
     const keys = [...before];
-    for (const { key } of notes) if (key !== undefined) firstTime(keys, key);
+    for (const { key, mayComeAgain } of notes) if (key !== undefined && !mayComeAgain) firstTime(keys, key);
     // Asked to look once more for what is left.
     const left = waiting.filter((n) => !ids.has(n.id)).map((n) => (n.id === begun?.id ? { ...n, text: rest!, asked: null } : n));
     await sessions.keepNotes(session, { waiting: left, queued, ...(keys.length && { told: keys }) });

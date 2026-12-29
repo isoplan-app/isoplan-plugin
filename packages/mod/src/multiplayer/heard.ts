@@ -25,6 +25,8 @@ export interface Heard {
   hooked(send: ((line: MultiplayerHeardLine) => void) | null): void;
   /** Reads what the hooks module said went in: the time to tell the office, or null with nothing new to tell. */
   taken(): Promise<string | null>;
+  /** The agent has the message `said`, and all before it, from this app itself: the time to tell the office, as above. */
+  had(said: string): string | null;
   /** What the agent doesn't have yet, oldest first. */
   waiting(): readonly MultiplayerSaid[];
 }
@@ -42,6 +44,23 @@ export function createHeard({ server, multiplayer, dir }: { server: string; mult
     const file = path.join(dir, `${randomUUID()}.json`);
     if (said.length) files.set(file, said.at(-1)!.id);
     send({ type: "multiplayer-heard", server, multiplayer, said, ...(some && { missed: true as const }), file });
+  };
+
+  const upTo = (id: string) => {
+    const index = held.findIndex((s) => s.id === id);
+    if (index < 0) return;
+    tookAt.push(...held.slice(0, index + 1).map((s) => s.at));
+    held = held.slice(index + 1);
+    missed = false;
+  };
+
+  // Never a time that one still waiting shares or comes before: the owner's computer sends again only what is after it.
+  const toTell = () => {
+    const waiting = Math.min(...held.map((s) => Date.parse(s.at)));
+    const told = tookAt.filter((at) => Date.parse(at) < waiting);
+    if (!told.length) return null;
+    tookAt.splice(0, tookAt.length, ...tookAt.filter((at) => !told.includes(at)));
+    return told.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
   };
 
   return {
@@ -75,18 +94,13 @@ export function createHeard({ server, multiplayer, dir }: { server: string; mult
           continue;
         }
         files.delete(file);
-        const index = held.findIndex((s) => s.id === until);
-        if (index < 0) continue;
-        tookAt.push(...held.slice(0, index + 1).map((s) => s.at));
-        held = held.slice(index + 1);
-        missed = false;
+        upTo(until);
       }
-      // Never a time that one still waiting shares or comes before: the owner's computer sends again only what is after it.
-      const waiting = Math.min(...held.map((s) => Date.parse(s.at)));
-      const told = tookAt.filter((at) => Date.parse(at) < waiting);
-      if (!told.length) return null;
-      tookAt.splice(0, tookAt.length, ...tookAt.filter((at) => !told.includes(at)));
-      return told.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
+      return toTell();
+    },
+    had(said) {
+      upTo(said);
+      return toTell();
     },
     waiting: () => held,
   };

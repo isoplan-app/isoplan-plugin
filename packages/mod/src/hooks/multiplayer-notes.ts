@@ -141,12 +141,12 @@ export const ownerAwayText = (owner: string) =>
 /** That it is connected, for an agent that was told it wasn't, or may have been before its session was opened again. */
 export const ownerBackText = (owner: string) => `Isoplan: ${owner}'s session is connected now. What your person sends reaches ${owner}'s agent now, so don't go by an earlier note that says it is closed or offline.`;
 
-/** That it ended, for the agent: on its next tool result or prompt, never a turn of its own. */
-export function endedNoteText(fact: Pick<MultiplayerFact, "role" | "other" | "ended">): string {
+/** That it ended, for the agent: on its next tool result or prompt, never a turn of its own. `opens`: what its person opens for changes of their own. */
+export function endedNoteText(fact: Pick<MultiplayerFact, "role" | "other" | "ended">, opens = "a new Claude Code window"): string {
   const why = fact.ended ? ` The reason: ${fact.ended}` : "";
   return fact.role === "owner"
     ? `Isoplan: the multiplayer session with ${fact.other} has ended.${why} Nothing more is passed on to ${fact.other}, and any message of theirs without an outcome needs none now.`
-    : `Isoplan: the multiplayer session with ${fact.other} has ended.${why} You can't send ${fact.other}'s agent anything now, and this session stays read-only: go on leaving the code here as it is. Your person can go on talking with you about the work. For changes of their own, they open a new Claude Code window.`;
+    : `Isoplan: the multiplayer session with ${fact.other} has ended.${why} You can't send ${fact.other}'s agent anything now, and this session stays read-only: go on leaving the code here as it is. Your person can go on talking with you about the work. For changes of their own, they open ${opens}.`;
 }
 
 // ── Lines for the person ─────────────────────────────────────────────────────────────────────────
