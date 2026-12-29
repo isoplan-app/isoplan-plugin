@@ -148,7 +148,22 @@ test("what is typed while a join is still on its way waits for it, and goes on w
     else expect(used).toEqual({ to: "on", say: "It isn't open any more." });
     expect(s.asked).toHaveLength(1);
   }
-});
+}, 20000);
+
+test("typed just as a join that nobody waited for comes through, it goes on with the brief, once", async () => {
+  let answer!: (said: Partial<PipeAnswer>) => void;
+  let appHasIt!: () => void;
+  const s = await invited([new Promise((resolve) => (answer = resolve))], { codexJoinWaitSeconds: 0.2 });
+  await s.type("1", undefined, { tellApp: () => new Promise((resolve) => (appHasIt = resolve)) });
+  answer({ start: START });
+  await expect.poll(() => s.thread.shown.colleagueOf).toBe("Adam");
+  const typed = s.type("what is this about?");
+  appHasIt();
+  expect(await typed).toEqual({ to: "on", say: JOINED });
+  expect(s.thread.owed).toEqual([expect.stringContaining("> The button calls refund().")]);
+  // Nor is the person told again to type something.
+  expect(s.thread.shown.said).toBeNull();
+}, 20000);
 
 test("with Isoplan's app starting again meanwhile, it is asked again once it has the session", async () => {
   const s = await invited(["refused", "unreachable", { start: START }]);

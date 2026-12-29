@@ -47,6 +47,8 @@ interface Joining {
   result: Joined | null;
   /** The prompt that waits for it now. */
   prompt: Prompt | null;
+  /** What to tell the person, once the brief waits for the agent; null until it is known with no prompt there. */
+  later: Promise<string> | null;
 }
 
 type Prompt = Pick<PersonsPrompt, "thread" | "folder" | "signal" | "tellApp">;
@@ -66,11 +68,11 @@ export async function joinForPerson(parts: CodexParts, prompt: Prompt, invitatio
     thread.shown.doing = null;
     return { to: "person", say: why ?? "" };
   }
-  const joining: Joining = { from, folder: about!.folder ?? folder, joined: askToJoin(parts, thread, about!.folder ?? folder, invitation), result: null, prompt: null };
+  const joining: Joining = { from, folder: about!.folder ?? folder, joined: askToJoin(parts, thread, about!.folder ?? folder, invitation), result: null, prompt: null, later: null };
   all.set(thread, joining);
   void joining.joined.then((result) => {
     joining.result = result;
-    if (!joining.prompt) return later(parts, prompt, joining, result);
+    if (!joining.prompt) joining.later = later(parts, prompt, joining, result);
   });
   return (await waitFor(parts, prompt, joining))!;
 }
@@ -79,6 +81,12 @@ export async function joinForPerson(parts: CodexParts, prompt: Prompt, invitatio
 export async function typedWhileJoining(parts: CodexParts, prompt: Prompt): Promise<Used | null> {
   const joining = all.get(prompt.thread);
   if (!joining) return null;
+  if (joining.later) {
+    // It came through just before: the brief goes with this prompt, as all that waits for the agent does.
+    const say = await joining.later;
+    prompt.thread.shown.said = null;
+    return { to: "on", say };
+  }
   const used = await waitFor(parts, prompt, joining);
   return used.to === "person" && joining.result && "why" in joining.result ? { to: "on", say: used.say } : used;
 }
@@ -90,7 +98,7 @@ async function waitFor(parts: CodexParts, prompt: Prompt, joining: Joining): Pro
   if (joining.prompt === prompt) joining.prompt = null;
   if (result) return joined(parts, prompt, joining, result);
   // Known in the very moment that the prompt was given up on.
-  if (joining.result) void later(parts, prompt, joining, joining.result);
+  if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
   return { to: "person", say: slowText(joining.from) };
 }
 
@@ -123,16 +131,17 @@ async function joined(parts: CodexParts, prompt: Prompt, joining: Joining, resul
 }
 
 /** The same with nobody there: the person pressed Esc, or was told that the office is slow. `prompt`: the one it was asked with. */
-async function later(parts: CodexParts, prompt: Prompt, joining: Joining, result: Joined): Promise<void> {
+async function later(parts: CodexParts, prompt: Prompt, joining: Joining, result: Joined): Promise<string> {
   const { thread } = prompt;
   if ("why" in result) {
     done(thread);
     thread.shown.said = result.why;
-    return;
+    return result.why;
   }
-  const { brief, sayLater } = await begun(parts, prompt, joining, result.start);
+  const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
   briefForLater(parts, thread, brief, LATER_PROMPT);
   thread.shown.said = sayLater;
+  return say;
 }
 
 /** The session is a colleague's from here on. `sayLater`: with nobody there, so in the footer. */
