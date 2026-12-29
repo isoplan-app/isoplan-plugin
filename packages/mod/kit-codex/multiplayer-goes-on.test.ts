@@ -78,7 +78,8 @@ test.each([
   await expect.poll(() => kit.app.sessions().length, soon).toBe(2);
   await sleep(6000);
   await codex.type("and more");
-  await codex.until(/Your multiplayer session with Adam stayed with your earlier conversation[^]*To go back to it: \/resume\./, { ms: 40_000 });
+  // Codex breaks a line after the `/` too, where it comes to the edge.
+  await codex.until(/Your multiplayer session with Adam stayed with your earlier conversation[^]*To go back to it: \/\s*resume\./, { ms: 40_000 });
   expect(codex.footer()).not.toContain("Multiplayer with");
   expect(adam.heard(kit.office)).toEqual(["owner: one", "agent: Done.", "--"]);
   await codex.type("$isoplan:multiplayer end");
