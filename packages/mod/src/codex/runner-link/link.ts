@@ -84,7 +84,7 @@ export function createLink(o: LinkOptions): Link {
       const { root, version } = o.plugin;
       const ended = await relay({
         claudeDir: o.claudeDir,
-        hello: { session: thread.session, source: "codex", cwd: thread.folder!, since, messages: false, rejections: true, root, version, env: sessionEnv(process.env) },
+        hello: { session: thread.session, source: "codex", cwd: thread.folder!, since, messages: false, rejections: true, multiplayer: true, root, version, env: sessionEnv(process.env) },
         out,
         goOn,
         startRunner: o.startApp,

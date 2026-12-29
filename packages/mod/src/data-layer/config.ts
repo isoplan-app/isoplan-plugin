@@ -99,6 +99,8 @@ export interface Config {
   codexConfirmCodeSeconds: number;
   /** How long a Codex session's first prompt is held, for a person with a footer of their own, until it is known whether a handover waits. */
   codexFirstPromptWaitSeconds: number;
+  /** How long a person who joins a multiplayer session in their Codex session waits for its office before they are told that it is slow, and then for a look at the owner's branch. */
+  codexJoinWaitSeconds: number;
   /** While one waits, how often Codex is asked whether such a person has opened a session that could take it. */
   codexPopupLookSeconds: number;
   /** The Isoplan accounts address a person's profile lives on (isoplan-app#531). */

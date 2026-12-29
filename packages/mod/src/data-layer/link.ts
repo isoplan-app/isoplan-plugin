@@ -138,6 +138,7 @@ import {
   type MultiplayerHeardTakenMessage,
   type MultiplayerInvitationAnswerMessage,
   type MultiplayerInvitationsMessage,
+  type MultiplayerJoinedMessage,
   type MultiplayerPointMessage,
   type MultiplayerPointShownMessage,
   type MultiplayerSaidMessage,
@@ -224,7 +225,7 @@ type Outgoing = ReplyMessage | RefusalMessage | TakenMessage;
 export type ServerAsk = RequestMessage | ReleaseMessage | HandoffMessage | DropMessage;
 
 /** What the server tells a session of the multiplayer sessions it takes part in, and a runner of the invitations to one (isoplan-app#530). */
-export type ServerMultiplayerMessage = MultiplayerStateMessage | MultiplayerPointMessage | MultiplayerHeardMessage | MultiplayerInvitationsMessage;
+export type ServerMultiplayerMessage = MultiplayerStateMessage | MultiplayerPointMessage | MultiplayerHeardMessage | MultiplayerInvitationsMessage | MultiplayerJoinedMessage;
 
 /** What a session or a runner says of them on its own link, live: never on a connection the server hasn't sent one of its own on, which an older server would close. */
 export type LiveMultiplayerMessage = MultiplayerSaidMessage | MultiplayerHeardTakenMessage | MultiplayerPointShownMessage | MultiplayerInvitationAnswerMessage;
@@ -536,7 +537,7 @@ export function createLink({
       onDrive(message);
     } else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) {
       onSharing(message);
-    } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations")) {
+    } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations" || message.type === "multiplayer-joined")) {
       onMultiplayer(message);
     } else if (onEndProfileOffer && message.type === "end-profile-offer") {
       onEndProfileOffer();

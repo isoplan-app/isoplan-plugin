@@ -12,7 +12,9 @@ import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
 import { fromText } from "./handover-line.js";
 import { appLogFile } from "./app-log.js";
+import { toJoinText } from "./invitation-line.js";
 import { heldUpHandovers, takeableHandovers } from "./offered-handover.js";
+import { joinableInvitations } from "./offered-invitation.js";
 
 const must = (text: string): Piece => ({ text, isMust: true });
 
@@ -54,8 +56,9 @@ function hooksPiece(thread: Thread): Piece | null {
     case "missing":
     case "not-approved":
     case "partly-approved": {
+      const [invitation] = joinableInvitations(thread);
       const [handover] = takeableHandovers(thread);
-      const what = handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
+      const what = invitation ? toJoinText(invitation) : handover ? `${fromText(handover)}: to take it,` : thread.shown.hooks === "partly-approved" ? "doesn't get all of this session, as some of its hooks aren't approved:" : "almost ready:";
       return must(`${what} ${CODEX_WORDS.approveHooks}`);
     }
     case "turned-off":

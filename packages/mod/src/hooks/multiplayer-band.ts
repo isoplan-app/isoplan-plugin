@@ -13,6 +13,7 @@
 
 import { BACK_LABEL, CLOSE_LABEL, OPEN_SUMMARY_LABEL, REMIND_LATER_LABEL, type RemindLaterChoice } from "./band.js";
 import type { MultiplayerInvitationsLine } from "../multiplayer/lines.js";
+import { CONFIRM_DECLINE_LABEL, CONFIRM_END_LABEL, DECLINE_LABEL, declineQuestion, END_DETAIL, END_LABEL, endQuestion, KEEP_INVITATION_LABEL, KEEP_SESSION_LABEL, remindOfInvitationQuestion } from "../multiplayer/menu-words.js";
 import type { Host } from "./host.js";
 import { endOne } from "./multiplayer-command.js";
 import { goingOn, toldOfEnd } from "./multiplayer-ending.js";
@@ -23,13 +24,7 @@ import type { SettingsDrawn, SettingsItem } from "./settings-menu.js";
 
 export const JOIN_TERMINAL_LABEL = "Join in a new terminal";
 export const JOIN_FLOOR_LABEL = "Join on the floor";
-export const DECLINE_LABEL = "Decline";
-export const KEEP_INVITATION_LABEL = "No, keep it";
-export const CONFIRM_DECLINE_LABEL = "Yes, decline";
-export const END_LABEL = "End it";
 export const TAKE_BACK_LABEL = "Take it back";
-export const KEEP_SESSION_LABEL = "No, keep it going";
-export const CONFIRM_END_LABEL = "Yes, end it";
 export const HANDOVERS_LABEL = "Handovers";
 
 type Invitation = MultiplayerInvitationsLine["waiting"][number] & { server: string };
@@ -211,11 +206,11 @@ export function multiplayerDrawn($: Host, host: BandHost): SettingsDrawn | null 
   const drawn = { typing: null, said: null, link: null, items, cursor, keys };
   if ("session" in thing) {
     const s = thing.session;
-    if (menu!.view === "end" && canEnd(s)) return { ...drawn, title: `End the multiplayer session with ${s.other}?`, detail: ["It ends for both of you, and can't be started again: it takes a new invitation."] };
+    if (menu!.view === "end" && canEnd(s)) return { ...drawn, title: endQuestion(s.other), detail: [END_DETAIL] };
     return { ...drawn, title: sessionText(s) + count, detail: s.state === "live" && !toldOfEnd(s.id) ? [readsLine(s)] : [] };
   }
   const i = thing.invitation;
-  const title = menu!.view === "decline" ? `Decline ${i.from}'s invitation?` : menu!.view === "later" ? `Remind you of ${i.from}'s invitation in:` : invitationText(i);
+  const title = menu!.view === "decline" ? declineQuestion(i.from) : menu!.view === "later" ? remindOfInvitationQuestion(i.from) : invitationText(i);
   // `view` is the inviter's own words, so they are quoted.
   const detail = actions ? [i.summary, ...(i.view ? [`${i.from} asks: "${i.view}"`] : []), ...(i.problem ? [i.problem] : []), `It opens in a new session in ${i.repo}; this one stays as it is.`] : [];
   return { ...drawn, title: title + (actions ? count : ""), detail };

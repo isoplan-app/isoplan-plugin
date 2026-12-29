@@ -17,7 +17,7 @@ const footer = { type: "agent-footer", source: "codex", session: "t1", name: "Fi
 const open = { type: "agent-window", source: "codex", session: "t1", at: 1766570400000 };
 const notes = { type: "agent-notes", source: "codex", session: "t1", thread: "t2" };
 const session = { type: "agent-session", source: "codex", session: "t1" };
-const about = { folder: "C:/w/shop", editedFiles: ["C:/w/shop/cart.ts"], hasTurns: true, officesTake: { "wss://acme.example/data-layer": true, "wss://old.example/data-layer": null } };
+const about = { folder: "C:/w/shop", editedFiles: ["C:/w/shop/cart.ts"], isNew: false, hasTurns: true, officesTake: { "wss://acme.example/data-layer": true, "wss://old.example/data-layer": null } };
 
 async function runner(options: Partial<PipeServerOptions>) {
   const claudeDir = path.join(tempRoot(), "claude");

@@ -159,7 +159,7 @@ test("nothing is reported before the session's first prompt, whatever its footer
   await store.sessions.footer("s1", { name: null, contextWindow: 258400, used: false, at: s.now() });
   await store.sessions.take(s.start());
   expect(await store.facts("s1")).toBe(null);
-  expect(store.sessions.hasTurns("s1")).toBe(false);
+  expect([store.sessions.hasTurns("s1"), store.sessions.isNew("s1")]).toEqual([false, true]);
   await store.sessions.take(s.prompt("fix the cart"));
   expect((await store.facts("s1"))!.agents[0]!.status).toBe("working");
   expect(store.sessions.hasTurns("s1")).toBe(true);
@@ -170,6 +170,18 @@ test("a session nothing is known of, or resumed with answers in it, counts as on
   expect(store.sessions.hasTurns("never-heard-of")).toBe(true);
   await store.sessions.footer("resumed", { name: "Cart fixes", contextWindow: 258400, used: true, at: 1 });
   expect(store.sessions.hasTurns("resumed")).toBe(true);
+  expect([store.sessions.isNew("never-heard-of"), store.sessions.isNew("resumed")]).toEqual([false, false]);
+});
+
+test("where nobody sees what its agent shows, a session is new by how it began: never one resumed or forked", async () => {
+  const store = await storeIn(inShop());
+  const isNew = async (id: string, source: string) => {
+    await store.sessions.take(by(id, REPOS.Windows).start(source));
+    return store.sessions.isNew(id);
+  };
+  expect([await isNew("a", "startup"), await isNew("b", "clear"), await isNew("c", "resume"), await isNew("d", "fork")]).toEqual([true, true, false, false]);
+  await store.sessions.take(by("a", REPOS.Windows).prompt("fix the cart"));
+  expect(store.sessions.isNew("a")).toBe(false);
 });
 
 test("the session's folder is where it was prompted, never where a command ran", async () => {

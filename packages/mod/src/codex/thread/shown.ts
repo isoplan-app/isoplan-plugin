@@ -8,7 +8,9 @@ import type { RejectedHandover, WaitingHandover } from "../../band/handover-rows
 import type { MenuScreen } from "../../band/menu-screen.js";
 import type { RemindLaterChoice } from "../../band/remind-later.js";
 import type { ConflictReport } from "../../hooks/conflict-notice.js";
+import type { MultiplayerFact } from "@isoplan/protocol";
 import type { PairLine, StatusLine } from "../../lines.js";
+import type { MultiplayerInvitationsLine } from "../../multiplayer/lines.js";
 
 /**
  * How this session reaches Isoplan's app on this computer. `held-off` and `not-installed`: it isn't
@@ -34,6 +36,9 @@ export interface ShownList {
   confirm: { question: string; code: string } | null;
 }
 
+/** An invitation to a multiplayer session that waits for this person, with its office. */
+export type WaitingInvitation = MultiplayerInvitationsLine["waiting"][number] & { server: string };
+
 export interface Shown {
   // From Isoplan's app, by runner-link/lines.ts.
   app: AppLink;
@@ -49,6 +54,12 @@ export interface Shown {
   /** One goes with the person's next prompt for their agent after the footer has shown it (`isSeen`): it is told to one session, once. */
   rejected: (RejectedHandover & { isSeen?: true })[];
   remindChoices: RemindLaterChoice[];
+  /** The invitations to a multiplayer session (isoplan-app#530) that can be joined from a session, by office (runner-link/multiplayer-lines.ts). */
+  invitations: Map<string, WaitingInvitation[]>;
+  /** The multiplayer sessions this one is in, or was, as each office last said, by its server. */
+  multiplayer: Map<string, MultiplayerFact[]>;
+  /** Whose work it was made to look at, by this computer's own record: null in every session but a colleague's and its copies. */
+  colleagueOf: string | null;
   /** This is the first session of this computer's that an office shows: what to try next is said in it, until its person tries it (prompt/commands.ts). */
   isFirst: boolean;
   /** A newer version of the plugin is here than this session runs. */
@@ -81,6 +92,9 @@ export const nothingShown = (): Shown => ({
   waiting: null,
   rejected: [],
   remindChoices: [],
+  invitations: new Map(),
+  multiplayer: new Map(),
+  colleagueOf: null,
   isFirst: false,
   hasNewerPlugin: false,
   codexTooOld: null,

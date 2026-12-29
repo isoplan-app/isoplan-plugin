@@ -74,7 +74,19 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
     let by: ReturnType<typeof typedBy> | null = null;
     const typed = () => (by ??= typedBy(transcript, turn));
     if (typedIn && thread.readAt === null) void typed().then((who) => who === "person" && typedIn(thread));
-    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed }, log);
+    let hasGoneBack = false as boolean;
+    const tellNow = async () => {
+      thread.isPrompted = true;
+      turnSeen(thread, event);
+      const { context } = await tellApp(thread, await addOrigin(event));
+      if (context) thread.owed.push(context);
+      if (!hasGoneBack && !call.signal.aborted) return;
+      const { prompt: _, ...data } = event.data;
+      turnSeen(thread, { ...event, event: "Interrupt", data });
+      await tellApp(thread, { ...event, event: "Interrupt", data });
+    };
+    const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed, tellApp: tellNow }, log);
+    hasGoneBack = used?.to === "person";
     if (used?.to === "person") {
       await footerCaughtUp(thread, call.signal);
       const end = endOfTurn(thread, event);

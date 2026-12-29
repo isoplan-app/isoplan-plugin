@@ -58,12 +58,15 @@ export interface MultiplayerTellLine {
 
 /**
  * The invitations waiting for this session's person from one office, the whole list each time, for the
- * band above the prompt: sent to every session with a hooks module. `repo` is the repo's own name.
+ * band above the prompt: sent to every session with a hooks module. `repo` is the repo's own name;
+ * `here`, for a session that can only be joined in itself, whether its folder is in that repo.
  */
 export interface MultiplayerInvitationsLine {
   type: "multiplayer-invitations";
   server: string;
-  waiting: (MultiplayerInvitationsMessage["waiting"][number] & { repo: string })[];
+  waiting: (MultiplayerInvitationsMessage["waiting"][number] & { repo: string; here?: boolean })[];
+  /** They can be joined in a session its person has open (join-from-session.ts): without it, a session that can only be joined in offers none. */
+  joinsFromSession?: true;
 }
 
 /**
@@ -76,5 +79,8 @@ export interface MultiplayerOutcomeTakenLine {
   point: string;
   text?: string;
 }
+
+const TYPES = new Set<string>(["multiplayer-colleague-session", "multiplayer-state", "multiplayer-point", "multiplayer-heard", "multiplayer-tell", "multiplayer-invitations", "multiplayer-outcome-taken"] satisfies MultiplayerLine["type"][]);
+export const isMultiplayerLine = (line: { type: string }): line is MultiplayerLine => TYPES.has(line.type);
 
 export type MultiplayerLine = MultiplayerColleagueSessionLine | MultiplayerStateLine | MultiplayerPointLine | MultiplayerHeardLine | MultiplayerTellLine | MultiplayerInvitationsLine | MultiplayerOutcomeTakenLine;
