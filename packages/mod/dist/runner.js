@@ -30930,11 +30930,14 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 	const sessions = /* @__PURE__ */ new Map();
 	const windows = /* @__PURE__ */ new Map();
 	let waiting = /* @__PURE__ */ new Set();
+	let asking = /* @__PURE__ */ new Set();
 	let isListing = false;
+	/** The windows the system named last, and when. */
+	let named = null;
 	async function note() {
 		isListing = true;
 		while (waiting.size) {
-			const asking = waiting;
+			asking = waiting;
 			waiting = /* @__PURE__ */ new Set();
 			const running = await list().catch(() => null);
 			if (!running) continue;
@@ -30945,13 +30948,18 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 				isDecided: false
 			});
 			const keys = new Set(running.map(({ key }) => key));
+			named = {
+				keys,
+				at: now()
+			};
 			for (const window of windows.values()) if (!keys.has(window.key)) window.endedAt ??= now();
 			for (const session of asking) {
 				const shown = sessions.get(session);
 				if (shown) shown.by = keys;
 			}
+			asking = /* @__PURE__ */ new Set();
 			for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS$1) sessions.delete(id);
-			const noted = new Set([...sessions.values()].flatMap(({ by }) => [...by ?? []]));
+			const noted = /* @__PURE__ */ new Set([...keys, ...[...sessions.values()].flatMap(({ by }) => [...by ?? []])]);
 			for (const key of windows.keys()) if (!noted.has(key)) windows.delete(key);
 		}
 		isListing = false;
@@ -30978,7 +30986,7 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 		return ends.includes(null) ? null : Math.max(...ends);
 	};
 	return {
-		read(session, at, times) {
+		read(session, at, times, { isUsed = true } = {}) {
 			const shown = sessions.get(session);
 			if (shown && at <= shown.readAt) return;
 			look(times);
@@ -30986,16 +30994,29 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 			const isBack = !shown || at - shown.readAt > longMs || allEndedAt(shown) !== null && now() - shown.askedAt > longMs;
 			if (shown) Object.assign(shown, {
 				readAt: at,
+				isUsed,
 				closedAt: null
 			});
 			else sessions.set(session, {
+				since: at,
 				readAt: at,
+				isUsed,
 				askedAt: 0,
 				by: null,
+				isSure: false,
 				closedAt: null
 			});
+			const read = sessions.get(session);
+			if (!isBack && named && at > named.at && !waiting.has(session) && !asking.has(session)) Object.assign(read, {
+				by: named.keys,
+				isSure: true
+			});
 			if (!isBack) return;
-			sessions.get(session).askedAt = now();
+			Object.assign(read, {
+				since: at,
+				isSure: false,
+				askedAt: now()
+			});
 			waiting.add(session);
 			if (!isListing) note();
 		},
@@ -31006,6 +31027,17 @@ function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
 			if (shown.closedAt !== null) return true;
 			const at = allEndedAt(shown);
 			return at !== null && shown.readAt <= at && now() - at >= silentMs(times);
+		},
+		mayBeOpen(session, times) {
+			const shown = sessions.get(session);
+			if (!shown?.isSure) return false;
+			look(times);
+			const all = [...windows.values()];
+			const running = all.filter(({ endedAt }) => endedAt === null);
+			if (shown.closedAt !== null || !running.some(({ key }) => shown.by.has(key))) return false;
+			const ended = Math.max(0, ...all.map(({ endedAt }) => endedAt ?? 0));
+			const others = [...sessions].filter(([id, s]) => id !== session && s.isSure && s.readAt > ended && now() - s.readAt < silentMs(times) && (s.isUsed || s.since <= shown.readAt));
+			return running.length > others.length;
 		},
 		undecidedFor(times) {
 			look(times);
@@ -31035,13 +31067,25 @@ function watchHookFedSessions(o) {
 	/** Why the session isn't there any more; null while it is, or can't be told yet. */
 	const endedWhy = (id, s, limits) => {
 		const gone = o.gone?.(id, limits) ?? null;
-		if (!s.connection) return gone ?? (now() - s.since > limits.agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null);
+		const heardAt = Math.max(sessions.footerAt(id) ?? 0, sessions.state(id)?.lastAt ?? 0);
+		/** `why`, once it has been so for `seconds`, or for as long as a session out of sight may be there. */
+		const quiet = (since, seconds, why) => {
+			if (s.quiet?.connection === s.connection && heardAt <= s.quiet.after) return s.quiet.why;
+			const ms = now() - since;
+			if (ms <= seconds * 1e3 || ms <= limits.idleMinutes * 6e4 && o.mayBeOpen?.(id, limits)) return null;
+			s.quiet = {
+				connection: s.connection,
+				after: heardAt,
+				why
+			};
+			return why;
+		};
+		if (!s.connection) return gone ?? quiet(s.since, limits.agentGoneSeconds, "its agent's link to the runner closed");
 		const footerAt = sessions.footerAt(id);
 		if (footerAt === null || footerAt < s.since) return null;
 		const state = sessions.state(id);
 		if (state && isAtWork(state, now(), limits)) return null;
-		if (gone) return gone;
-		return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1e3 ? "its agent stopped showing it, and nothing has come from it since" : null;
+		return gone ?? quiet(heardAt, limits.footerQuietSeconds, "its agent stopped showing it, and nothing has come from it since");
 	};
 	const start = (id, s, cwd) => {
 		let stop = (_why) => {};
@@ -31073,7 +31117,8 @@ function watchHookFedSessions(o) {
 				since: now(),
 				running: null,
 				leftAt: null,
-				isHeld: false
+				isHeld: false,
+				quiet: null
 			});
 		} else if (s.connection !== connection) Object.assign(s, {
 			connection,
@@ -31323,6 +31368,7 @@ function createAgentSessionsHere(o) {
 			if (closedWindows.isClosed(session, times)) return "its window was closed";
 			return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;
 		},
+		mayBeOpen: closedWindows.mayBeOpen,
 		connection,
 		config,
 		patterns: o.patterns,
@@ -31441,7 +31487,7 @@ function createAgentSessionsHere(o) {
 		async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
 			const readAt = Math.min(at, Date.now());
 			const times = await config();
-			closedWindows.read(session, readAt, times);
+			closedWindows.read(session, readAt, times, { isUsed: used });
 			leftForAnother.read(session, readAt, times);
 			await sessions.footer(session, {
 				name,

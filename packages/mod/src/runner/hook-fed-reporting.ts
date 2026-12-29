@@ -13,6 +13,10 @@
 //   nothing has come from its hooks since: the connection can outlast the agent. One that is at work may
 //   be out of sight while its person has another session open in the same window, where its footer isn't
 //   read, and a long command tells nothing meanwhile: so it counts as there for `idleMinutes`.
+// The first and the last say little while the window it was in may still have it (`mayBeOpen`,
+// closed-windows.ts): the agent's server is away for a while, or a side chat is open beside the session. It
+// counts as there for `idleMinutes` then too: taken for one that has ended, another could take a handover in
+// its folder under it.
 // A session that moves to another folder is reported again from there, since the repo decides which
 // office it goes to. One whose report ended by itself is reported again at its next event; one that another
 // process still reports, once that lets go: as a new version of the plugin comes, the app of the earlier one
@@ -42,6 +46,8 @@ export interface HookFedReportingOptions {
   isHeld: (sessionId: string) => Promise<boolean>;
   /** Why no window shows the session any more, where that is known; null while one may. */
   gone?: (sessionId: string, times: Pick<Config, "footerSilentSeconds" | "sameWindowSeconds" | "windowEndSeconds">) => string | null;
+  /** Whether a window that runs may still have the session, though its footer isn't read. */
+  mayBeOpen?: (sessionId: string, times: Pick<Config, "footerSilentSeconds" | "windowEndSeconds">) => boolean;
   log: (text: string) => void;
   /** The secret patterns a report's error is checked against before `log` says it (scan.ts errorText). */
   patterns: () => Promise<Pattern[] | null>;
@@ -58,6 +64,8 @@ interface Seen {
   leftAt: number | null;
   /** Another process reported it when it was tried last. */
   isHeld: boolean;
+  /** It ended since it wasn't heard of: `after` this connection and what was heard of it last. More has to come for it to be there again. */
+  quiet: { connection: object | null; after: number; why: string } | null;
 }
 
 export interface HookFedReporting extends Reporting {
@@ -76,14 +84,22 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
   /** Why the session isn't there any more; null while it is, or can't be told yet. */
   const endedWhy = (id: string, s: Seen, limits: Limits): string | null => {
     const gone = o.gone?.(id, limits) ?? null;
-    if (!s.connection) return gone ?? (now() - s.since > limits.agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null);
+    const heardAt = Math.max(sessions.footerAt(id) ?? 0, sessions.state(id)?.lastAt ?? 0);
+    /** `why`, once it has been so for `seconds`, or for as long as a session out of sight may be there. */
+    const quiet = (since: number, seconds: number, why: string): string | null => {
+      if (s.quiet?.connection === s.connection && heardAt <= s.quiet.after) return s.quiet.why;
+      const ms = now() - since;
+      if (ms <= seconds * 1000 || (ms <= limits.idleMinutes * 60000 && o.mayBeOpen?.(id, limits))) return null;
+      s.quiet = { connection: s.connection, after: heardAt, why };
+      return why;
+    };
+    if (!s.connection) return gone ?? quiet(s.since, limits.agentGoneSeconds, "its agent's link to the runner closed");
     const footerAt = sessions.footerAt(id);
     // Only a footer read over this connection says that reads were coming.
     if (footerAt === null || footerAt < s.since) return null;
     const state = sessions.state(id);
     if (state && isAtWork(state, now(), limits)) return null;
-    if (gone) return gone;
-    return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1000 ? "its agent stopped showing it, and nothing has come from it since" : null;
+    return gone ?? quiet(heardAt, limits.footerQuietSeconds, "its agent stopped showing it, and nothing has come from it since");
   };
 
   const start = (id: string, s: Seen, cwd: string) => {
@@ -111,7 +127,7 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
     let s = seen.get(id);
     if (!s) {
       if (!connection) return;
-      seen.set(id, (s = { connection, since: now(), running: null, leftAt: null, isHeld: false }));
+      seen.set(id, (s = { connection, since: now(), running: null, leftAt: null, isHeld: false, quiet: null }));
     } else if (s.connection !== connection) Object.assign(s, { connection, since: now() });
     const gone = endedWhy(id, s, limits);
     if (gone) {

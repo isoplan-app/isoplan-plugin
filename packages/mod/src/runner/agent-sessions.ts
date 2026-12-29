@@ -161,6 +161,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (closedWindows.isClosed(session, times)) return "its window was closed";
       return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;
     },
+    mayBeOpen: closedWindows.mayBeOpen,
     connection,
     config,
     patterns: o.patterns,
@@ -274,7 +275,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
       const readAt = Math.min(at, Date.now());
       const times = await config();
-      closedWindows.read(session, readAt, times);
+      closedWindows.read(session, readAt, times, { isUsed: used });
       leftForAnother.read(session, readAt, times);
       await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: readAt });
       if (sessions.notes(session).waiting.length) wake(session, sessions.footerAt(session)!);

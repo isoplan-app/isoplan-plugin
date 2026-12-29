@@ -25,6 +25,7 @@ async function watched(claudeDir?: string) {
   let failNext: Error | null = null;
   const logged: string[] = [];
   let gone: string | null = null;
+  let mayBeOpen = false;
   const reporting = watchHookFedSessions({
     sessions: store.sessions,
     connection: (id) => connections.get(id) ?? null,
@@ -44,6 +45,7 @@ async function watched(claudeDir?: string) {
     log: (text) => void logged.push(text),
     patterns: async () => [],
     gone: () => gone,
+    mayBeOpen: () => mayBeOpen,
     isHeld: async () => false,
   });
   watching = reporting;
@@ -59,6 +61,7 @@ async function watched(claudeDir?: string) {
     s,
     fail: (err: Error) => void (failNext = err),
     gone: (why: string | null) => void (gone = why),
+    mayBeOpen: (is: boolean) => void (mayBeOpen = is),
     connect: async (id = "s1") => (connections.set(id, {}), reporting.rehook(id), settle()),
     disconnect: async (id = "s1") => (connections.delete(id), reporting.rehook(id), settle()),
     take: async (...events: Parameters<typeof store.sessions.take>[0][]) => {
@@ -181,6 +184,43 @@ test("one whose window closed ends at once, with its connection or without; one 
   w.gone("its window was closed");
   await w.disconnect();
   await w.pass(1);
+  expect(w.ended).toHaveLength(3);
+});
+
+test("one that isn't read goes on while a window may have it still, for half an hour; once it has ended it takes more than that to begin again", async () => {
+  const w = await watched();
+  await w.connect();
+  await w.take(w.s.prompt("Fix the cart"), w.s.stop());
+  await w.footer();
+  w.mayBeOpen(true);
+  await w.pass(10 * 60);
+  // Codex's background server went away, and is back.
+  await w.disconnect();
+  await w.pass(10 * 60);
+  await w.connect();
+  await w.footer();
+  expect([w.started.length, w.ended]).toEqual([1, []]);
+
+  await w.pass(29 * 60);
+  expect(w.ended).toEqual([]);
+  await w.pass(2 * 60);
+  expect(w.ended).toEqual(["its agent stopped showing it, and nothing has come from it since"]);
+  await w.footer();
+  await w.pass(1);
+  expect(w.started).toHaveLength(2);
+  w.mayBeOpen(false);
+  await w.pass(32);
+  expect(w.ended).toHaveLength(2);
+  // What was read in its place isn't read for a moment, so it might have a window again.
+  w.mayBeOpen(true);
+  await w.pass(5);
+  expect(w.started).toHaveLength(2);
+  await w.footer();
+  await w.pass(1);
+  expect(w.started).toHaveLength(3);
+
+  await w.disconnect();
+  await w.pass(31 * 60);
   expect(w.ended).toHaveLength(3);
 });
 

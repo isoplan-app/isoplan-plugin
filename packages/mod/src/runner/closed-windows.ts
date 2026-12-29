@@ -11,6 +11,11 @@
 // Each only where the session was shown by one of them, and only once a footer that is still on a screen
 // would have been read again. A session whose footer is read after all, or again, isn't closed.
 //
+// A session that isn't read may still be open (`mayBeOpen`): its person has a side chat beside it, or Codex's
+// background server is away and will be back. That is so while there is a window that could have it: more of
+// them run than sessions are read in one. One that was read in its place after it counts only once something
+// was asked of it, as a side chat can't be told from a new session before that.
+//
 // A person with a footer of their own has none of this: nothing says which session a window shows. Nor has a
 // window that closes within about three seconds of opening: it takes that long until its footer has been read
 // and the system has said which windows there are.
@@ -34,20 +39,27 @@ export interface ClosedWindowsOptions {
 type Times = Pick<Config, "footerSilentSeconds" | "windowEndSeconds">;
 
 export interface ClosedWindows {
-  /** The session's footer was read at `at`. */
-  read(session: string, at: number, times: Times): void;
+  /** The session's footer was read at `at`; `isUsed`: something was asked of it before. */
+  read(session: string, at: number, times: Times, o?: { isUsed?: boolean }): void;
   /** Whether the session's window has closed, and none shows it now. */
   isClosed(session: string, times: Times): boolean;
+  /** Whether a window that runs still has the session, for all that can be told, though its footer isn't read now. False also where nothing is known of its window. */
+  mayBeOpen(session: string, times: Times): boolean;
   /** How long, in ms, until that is known of every window that has ended; 0 once it is. */
   undecidedFor(times: Times): number;
 }
 
 interface Shown {
+  /** The first and the last read since it came on a screen. */
+  since: number;
   readAt: number;
+  isUsed: boolean;
   /** When the windows were last asked for because of it. */
   askedAt: number;
   /** The windows of which one shows it; null while they aren't known. */
   by: Set<string> | null;
+  /** It was read after the system named those, so the one that shows it is among them. */
+  isSure: boolean;
   closedAt: number | null;
 }
 
@@ -63,27 +75,32 @@ const FORGET_MS = 24 * 3600_000;
 export function createClosedWindows({ list, isAlive = alive, now = Date.now }: ClosedWindowsOptions): ClosedWindows {
   const sessions = new Map<string, Shown>();
   const windows = new Map<string, Watched>();
-  // Those waiting for a list asked for after they came on a screen.
+  // Those waiting for a list asked for after they came on a screen, and those the one asked for now is for.
   let waiting = new Set<string>();
+  let asking = new Set<string>();
   let isListing = false;
+  /** The windows the system named last, and when. */
+  let named: { keys: Set<string>; at: number } | null = null;
 
   async function note(): Promise<void> {
     isListing = true;
     while (waiting.size) {
-      const asking = waiting;
+      asking = waiting;
       waiting = new Set();
       const running = await list().catch(() => null);
       if (!running) continue;
       for (const { pid, key } of running) if (!windows.has(key)) windows.set(key, { pid, key, endedAt: null, isDecided: false });
       const keys = new Set(running.map(({ key }) => key));
+      named = { keys, at: now() };
       // Its number may be another program's by now.
       for (const window of windows.values()) if (!keys.has(window.key)) window.endedAt ??= now();
       for (const session of asking) {
         const shown = sessions.get(session);
         if (shown) shown.by = keys;
       }
+      asking = new Set();
       for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS) sessions.delete(id);
-      const noted = new Set([...sessions.values()].flatMap(({ by }) => [...(by ?? [])]));
+      const noted = new Set([...keys, ...[...sessions.values()].flatMap(({ by }) => [...(by ?? [])])]);
       for (const key of windows.keys()) if (!noted.has(key)) windows.delete(key);
     }
     isListing = false;
@@ -115,17 +132,20 @@ export function createClosedWindows({ list, isAlive = alive, now = Date.now }: C
   };
 
   return {
-    read(session, at, times) {
+    read(session, at, times, { isUsed = true } = {}) {
       const shown = sessions.get(session);
       if (shown && at <= shown.readAt) return;
       look(times);
       const longMs = times.windowEndSeconds * 1000;
       // It came on a screen again, or another window shows it than those that did.
       const isBack = !shown || at - shown.readAt > longMs || (allEndedAt(shown) !== null && now() - shown.askedAt > longMs);
-      if (shown) Object.assign(shown, { readAt: at, closedAt: null });
-      else sessions.set(session, { readAt: at, askedAt: 0, by: null, closedAt: null });
+      if (shown) Object.assign(shown, { readAt: at, isUsed, closedAt: null });
+      else sessions.set(session, { since: at, readAt: at, isUsed, askedAt: 0, by: null, isSure: false, closedAt: null });
+      const read = sessions.get(session)!;
+      // Its window was there as the system named them, whichever session that was asked for.
+      if (!isBack && named && at > named.at && !waiting.has(session) && !asking.has(session)) Object.assign(read, { by: named.keys, isSure: true });
       if (!isBack) return;
-      sessions.get(session)!.askedAt = now();
+      Object.assign(read, { since: at, isSure: false, askedAt: now() });
       waiting.add(session);
       if (!isListing) void note();
     },
@@ -136,6 +156,18 @@ export function createClosedWindows({ list, isAlive = alive, now = Date.now }: C
       if (shown.closedAt !== null) return true;
       const at = allEndedAt(shown);
       return at !== null && shown.readAt <= at && now() - at >= silentMs(times);
+    },
+    mayBeOpen(session, times) {
+      const shown = sessions.get(session);
+      if (!shown?.isSure) return false;
+      look(times);
+      const all = [...windows.values()];
+      const running = all.filter(({ endedAt }) => endedAt === null);
+      if (shown.closedAt !== null || !running.some(({ key }) => shown.by!.has(key))) return false;
+      // One read before a window ended may be the one that was in it.
+      const ended = Math.max(0, ...all.map(({ endedAt }) => endedAt ?? 0));
+      const others = [...sessions].filter(([id, s]) => id !== session && s.isSure && s.readAt > ended && now() - s.readAt < silentMs(times) && (s.isUsed || s.since <= shown.readAt));
+      return running.length > others.length;
     },
     undecidedFor(times) {
       look(times);

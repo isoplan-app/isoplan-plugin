@@ -13,10 +13,12 @@ function computer(...open: string[]) {
   let running: string[] | null = [];
   let listed = 0;
   let wait: Promise<void> | null = null;
+  let look: Promise<void> | null = null;
   const window = (name: string): AgentWindow => ({ pid: pids.get(name)!, key: name });
   const windows = createClosedWindows({
     list: async () => {
       listed++;
+      await look;
       const now = running?.map(window) ?? null;
       await wait;
       return now;
@@ -25,28 +27,38 @@ function computer(...open: string[]) {
     now: () => time,
   });
   const shows = new Map<string, string>();
+  const unused = new Set<string>();
   const c = {
-    open(name: string, session = name) {
+    /** `isUnused`: nothing has been asked of the session yet. */
+    open(name: string, session = name, isUnused = false) {
+      if (isUnused) unused.add(session);
       pids.set(name, pids.size + 1);
       running!.push(name);
       shows.set(name, session);
     },
     close: (name: string) => void (running = running!.filter((n) => n !== name)),
     /** Its window shows something else, with no footer of a session's. */
-    look: (name: string, session: string | null) => void (session ? shows.set(name, session) : shows.delete(name)),
+    look(name: string, session: string | null, isUnused = false) {
+      if (isUnused) unused.add(session!);
+      session ? shows.set(name, session) : shows.delete(name);
+    },
+    ask: (session: string) => void unused.delete(session),
     listed: () => listed,
     cantList: () => void (running = null),
+    /** The system looks at once and answers late, or looks late. */
     wait: (until: Promise<void> | null) => void (wait = until),
+    waitToLook: (until: Promise<void> | null) => void (look = until),
     /** Reads every footer on a screen each second, for as long as this. */
     async pass(seconds: number) {
       for (let i = 0; i < seconds; i++) {
-        for (const name of running ?? []) if (shows.has(name)) windows.read(shows.get(name)!, time, TIMES);
-        for (let turn = 0; turn < 5; turn++) await null;
+        for (const name of running ?? []) if (shows.has(name)) windows.read(shows.get(name)!, time, TIMES, { isUsed: !unused.has(shows.get(name)!) });
+        for (let turn = 0; turn < 8; turn++) await null;
         time += 1000;
         closed();
       }
     },
     undecidedFor: () => windows.undecidedFor(TIMES),
+    mayBeOpen: () => ["s1", "s2", "s3"].filter((session) => windows.mayBeOpen(session, TIMES)),
   };
   const closed = () => ["s1", "s2", "s3"].filter((session) => windows.isClosed(session, TIMES));
   for (const name of open) c.open(name);
@@ -154,4 +166,87 @@ test("where the system won't say which windows run, or one closed before it did,
   await slow.pass(4);
   // It was in the list, and is seen to have ended since.
   expect(slow.closed()).toEqual(["s2"]);
+});
+
+test("a session with a side chat beside it, of which nothing was asked yet, may be open for as long as its window runs", async () => {
+  const c = computer("s1", "s2");
+  await c.pass(3);
+  // Isoplan can't tell a side chat from a new session until its first prompt.
+  c.look("s1", "side", true);
+  await c.pass(60);
+  expect([c.mayBeOpen(), c.closed()]).toEqual([["s1", "s2"], []]);
+  // Another window opens and closes meanwhile, and is no reason to think otherwise at any moment.
+  c.open("s3", "s3", true);
+  for (let i = 0; i < 5; i++) {
+    await c.pass(1);
+    expect(c.mayBeOpen()).toContain("s1");
+  }
+  c.close("s3");
+  for (let i = 0; i < 8; i++) {
+    await c.pass(1);
+    expect(c.mayBeOpen()).toContain("s1");
+  }
+  expect(c.closed()).toEqual(["s3"]);
+  c.close("s1");
+  await c.pass(3);
+  expect(c.mayBeOpen()).toEqual(["s2"]);
+});
+
+test("a session whose window went on to one that is in use isn't open, nor is one whose window closed unseen", async () => {
+  const c = computer("s1", "s2");
+  await c.pass(3);
+  c.look("s1", "s3", true);
+  await c.pass(10);
+  expect(c.mayBeOpen()).toContain("s1");
+  c.ask("s3");
+  await c.pass(1);
+  expect(c.mayBeOpen()).toEqual(["s2", "s3"]);
+
+  const d = computer("s1", "s2");
+  await d.pass(3);
+  d.look("s1", null);
+  await d.pass(20);
+  expect(d.mayBeOpen()).toEqual(["s1", "s2"]);
+  // Which of the two ended isn't known from its footer, but the other's is read still.
+  d.close("s1");
+  await d.pass(3);
+  expect(d.mayBeOpen()).toEqual(["s2"]);
+});
+
+test("while no footer can be read, as Codex's server is away, each session whose window runs may be open", async () => {
+  const c = computer("s1", "s2");
+  await c.pass(3);
+  c.look("s1", null);
+  c.look("s2", null);
+  await c.pass(60);
+  expect(c.mayBeOpen()).toEqual(["s1", "s2"]);
+  // A third window starts that server again, and work begins in it before the other two are back.
+  c.open("s3");
+  for (let i = 0; i < 5; i++) {
+    await c.pass(1);
+    expect(c.mayBeOpen()).toEqual(expect.arrayContaining(["s1", "s2"]));
+  }
+  c.look("s1", "s1");
+  c.look("s2", "s2");
+  await c.pass(10);
+  expect([c.mayBeOpen(), c.closed()]).toEqual([["s1", "s2", "s3"], []]);
+});
+
+test("one whose window may not have been among those the system named isn't said to be open", async () => {
+  const c = computer("s1");
+  await c.pass(3);
+  let listed = () => {};
+  c.waitToLook(new Promise((resolve) => (listed = resolve)));
+  c.open("s2");
+  await c.pass(1);
+  c.close("s2");
+  await c.pass(2);
+  listed();
+  await c.pass(40);
+  expect(c.mayBeOpen()).toEqual(["s1"]);
+
+  const blind = computer("s1");
+  blind.cantList();
+  await blind.pass(3);
+  expect(blind.mayBeOpen()).toEqual([]);
 });

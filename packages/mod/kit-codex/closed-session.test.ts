@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { HANDOVER_BRANCH, handoverOffice } from "./handover-office.js";
+import { stopBackgroundServer } from "./background-server.js";
 import { codexKit, KEYS, sleep, subagentStep, waitForSubagentsStep, type CodexKit, type KitOptions } from "./kit.js";
 import type { Screen } from "./screen.js";
 import { shareRepo } from "./shared-repos.js";
@@ -90,7 +91,7 @@ test("a session that is open and quiet still counts, though another window close
 
 const SUBAGENTS = { next: "\x1b[1;3D", back: "\x1b[1;3C" };
 
-test.each<[string, KitOptions, string, (codex: Screen) => Promise<unknown>, (codex: Screen) => Promise<unknown>]>([
+test.each<[string, KitOptions, string, (codex: Screen, kit: CodexKit) => Promise<unknown>, (codex: Screen) => Promise<unknown>]>([
   [
     "whose subagent is on the screen",
     {},
@@ -103,9 +104,36 @@ test.each<[string, KitOptions, string, (codex: Screen) => Promise<unknown>, (cod
     },
     (codex) => codex.press(SUBAGENTS.back),
   ],
+  [
+    "with a side chat beside it",
+    { background: true },
+    "hello",
+    async (codex) => {
+      await codex.type("/side");
+      await codex.until(/Side chat/);
+      await sleep(35_000);
+    },
+    // It asks whether to put the side chat away for good.
+    async (codex) => {
+      await codex.press(KEYS.ctrlC);
+      await codex.until(/2\. Yes, archive/);
+      await codex.press("2");
+    },
+  ],
+  [
+    "that waits for Codex's background server",
+    { background: true },
+    "hello",
+    async (_codex, kit) => {
+      stopBackgroundServer(kit.computer);
+      await sleep(12_000);
+    },
+    // The window opened to take it started it again.
+    (codex) => codex.until(REPORTED, { ms: 40_000 }),
+  ],
 ])("a session %s is open: the work goes beside its folder", { timeout: 300_000 }, async (_, o, prompt, enter, leave) => {
   const { kit, codex, branch } = await working(o, prompt);
-  await enter(codex);
+  await enter(codex, kit);
   const said = await take(await kit.open());
   // Codex doesn't close from there as from its prompt.
   await leave(codex);
