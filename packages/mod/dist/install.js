@@ -2839,6 +2839,8 @@ const RUNNER_FILES = [
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
 	"prompts/note-nothing-left.md",
+	"prompts/note-goes-on.md",
+	"prompts/note-the-rest.md",
 	"prompts/hand-over-tool.md",
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",

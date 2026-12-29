@@ -7205,7 +7205,7 @@ const MultiplayerChoiceSchema = object({
 * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
 * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
 * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
-* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
 * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
 */
 const MultiplayerPointSchema = object({
@@ -7350,7 +7350,7 @@ const MultiplayerEndMessageSchema = object({
 });
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 const MultiplayerSaidSchema = object({
-	/** Its id in the transcript, so one that comes again is known. */
+	/** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
 	id: string().min(1).max(100),
 	from: _enum(["owner", "agent"]),
 	at: Time$1,
@@ -7393,13 +7393,33 @@ const MultiplayerHeardTakenMessageSchema = object({
 	multiplayer: MultiplayerIdSchema,
 	until: Time$1
 });
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+/**
+* The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+* without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+* open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+* Codex session is reported from its first prompt. Sent with `session` only to a server whose
+* `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+* `multiplayer-joined` there.
+*/
 const MultiplayerInvitationAnswerMessageSchema = object({
 	type: literal("multiplayer-invitation-answer"),
 	v: Version$1,
 	multiplayer: MultiplayerIdSchema,
 	answer: _enum(["accept", "decline"]),
-	place: MultiplayerPlaceSchema.optional()
+	place: MultiplayerPlaceSchema.optional(),
+	session: SessionId.optional()
+}).superRefine((m, context) => {
+	if (m.session === void 0) return;
+	if (m.answer !== "accept") context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "only an accept names the session joined in"
+	});
+	if (m.place !== void 0) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "a session that is open already has no place to open in"
+	});
 });
 /**
 * One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
@@ -7506,7 +7526,10 @@ const MultiplayerAnswerMessageSchema = object({
 /**
 * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
 * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
-* accept didn't start a session, in one plain sentence.
+* accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+* `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+* before it drops that field and opens a Claude Code session instead, so without it no invitation is
+* offered in a session that can only be joined in as it is.
 */
 const MultiplayerInvitationsMessageSchema = object({
 	type: literal("multiplayer-invitations"),
@@ -7520,15 +7543,17 @@ const MultiplayerInvitationsMessageSchema = object({
 		view: string().min(1).optional(),
 		page: string().min(1).optional(),
 		problem: string().min(1).optional()
-	})).max(20)
+	})).max(20),
+	joinsFromSession: literal(true).optional()
 });
 /**
 * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
-* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+* `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
 * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
 * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
 * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
-* when it is known. The runner picks the model and effort, from its own settings.
+* when it is known. The runner picks the model and effort of one it opens, from its own settings.
 */
 const MultiplayerStartSchema = object({
 	id: MultiplayerIdSchema,
@@ -7542,6 +7567,38 @@ const MultiplayerStartSchema = object({
 	brief: Brief,
 	briefAt: Time$1,
 	ownerBranch: string().min(1).max(500).optional()
+});
+/**
+* The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+* session is the colleague's from now on, with what its brief is written from. Only then does the
+* runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+* one plain sentence for the runner's person. The accept may come again for the session that has joined,
+* when its answer was lost with the connection: it is answered with the `start` again.
+*/
+const MultiplayerJoinedMessageSchema = object({
+	type: literal("multiplayer-joined"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	session: SessionId,
+	start: MultiplayerStartSchema.optional(),
+	problem: string().min(1).max(500).optional()
+}).superRefine((m, context) => {
+	if (m.start === void 0 === (m.problem === void 0)) context.addIssue({
+		code: "custom",
+		path: ["problem"],
+		message: "a problem, unless there is a start"
+	});
+	if (m.start === void 0) return;
+	if (m.start.id !== m.multiplayer) context.addIssue({
+		code: "custom",
+		path: ["start", "id"],
+		message: "the start is for the multiplayer session it answers"
+	});
+	if (m.start.session !== bareId(m.session)) context.addIssue({
+		code: "custom",
+		path: ["start", "session"],
+		message: "the start is for the session it answers"
+	});
 });
 const Version = literal(1);
 const Seq = number().int().nonnegative();
@@ -7764,6 +7821,10 @@ const HelloMessageSchema = object({
 * (a drive `start` with `multiplayer`) and show its person's invitations to one
 * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
 * beside `drive`.
+* `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+* its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+* it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+* only Codex can't be invited while their Isoplan is too old to say it.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -7784,7 +7845,8 @@ const RunnerHelloMessageSchema = object({
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
-	multiplayer: literal(true).optional()
+	multiplayer: literal(true).optional(),
+	multiplayerInCodex: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -11733,6 +11795,7 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
 	MultiplayerInvitationsMessageSchema,
+	MultiplayerJoinedMessageSchema,
 	object({
 		type: literal("end-profile-offer"),
 		v: Version
@@ -12676,6 +12739,21 @@ const notConnectedSentence = (words) => `This computer isn't connected to an Iso
 notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
 //#endregion
+//#region src/handoff/how-it-is-called.ts
+const AS_A_SCRIPT = {
+	handOverAgain: "run hand-over again",
+	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
+	missingId: "Missing --id: run prepare first.",
+	withTheOffice: "run this again with --office \"<label>\"",
+	inOffice: (label) => `use --office "${label}"`,
+	passOffice: (label) => `pass --office "${label}" to hand-over`,
+	pushAnyway: "--push-anyway",
+	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
+	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
+};
+/** The same words at the start of a sentence. */
+const starting = (words) => words[0].toUpperCase() + words.slice(1);
+//#endregion
 //#region src/runner/expert-state.ts
 /** Writes `value` as JSON whole: a reader never sees half of it. */
 async function writeJson(file, value) {
@@ -12794,12 +12872,12 @@ function createColleagueSessions({ file, onlyReads, log }) {
 const wordsStayFrom = (only, server) => only !== null && !(only.length === 1 && only[0] === server);
 //#endregion
 //#region src/multiplayer/office-of-session.ts
-/** `offices`: how many this computer reports to. */
-function createOfficeOfSession({ colleagues, owners, offices }) {
+/** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
+function createOfficeOfSession({ colleagues, owners, offices, mayBeACopy = () => false }) {
 	const wordsOnlyFor = (session) => {
 		const colleague = colleagues.get(session);
 		if (colleague) return [colleague.server];
-		return owners.servers(session) ?? (offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
+		return owners.servers(session) ?? (mayBeACopy(session) || offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
 	};
 	return {
 		wordsOnlyFor,
@@ -12837,6 +12915,7 @@ function createOwnerSessions({ file, onlyReads, log }) {
 	return {
 		load: record.load,
 		servers,
+		any: () => unwritten.size > 0 || record.any(),
 		isWhole: record.isWhole,
 		live(session, more) {
 			const all = [.../* @__PURE__ */ new Set([...servers(session) ?? [], ...more])];
@@ -12852,8 +12931,10 @@ function createOwnerSessions({ file, onlyReads, log }) {
 }
 //#endregion
 //#region src/multiplayer/handover-office.ts
-/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to. */
-async function whyNotHandedOver(session, office, offices, claudeDir) {
+/** Of a fork while it isn't known what it was made from (forks.ts). */
+const MAY_BE_A_COPY = "This session began as a copy of another one, and Isoplan can't tell now whether that one holds a colleague's conversation, so it isn't handed over. Try again in a minute. If that doesn't help, hand the work over from the session it was copied from.";
+/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to; `inOffice`: how the command is called again for one (handoff/how-it-is-called.ts). */
+async function whyNotHandedOver(session, office, offices, claudeDir, inOffice = AS_A_SCRIPT.inOffice) {
 	const beside = {
 		onlyReads: true,
 		log: () => {}
@@ -12877,22 +12958,8 @@ async function whyNotHandedOver(session, office, offices, claudeDir) {
 	const joined = owners.servers(session);
 	if (!joined) return `Isoplan can't tell now whether a colleague joined this session in another office, so it isn't handed over in ${office.label}. Try again in a moment. If that doesn't help, restart the Isoplan app and try once more.`;
 	const theirs = joined.length === 1 ? offices.find((o) => o.server === joined[0]) : void 0;
-	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: use --office "${theirs.label}".` : ""}`;
+	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: ${inOffice(theirs.label)}.` : ""}`;
 }
-//#endregion
-//#region src/handoff/how-it-is-called.ts
-const AS_A_SCRIPT = {
-	handOverAgain: "run hand-over again",
-	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
-	missingId: "Missing --id: run prepare first.",
-	withTheOffice: "run this again with --office \"<label>\"",
-	passOffice: (label) => `pass --office "${label}" to hand-over`,
-	pushAnyway: "--push-anyway",
-	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
-	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
-};
-/** The same words at the start of a sentence. */
-const starting = (words) => words[0].toUpperCase() + words.slice(1);
 //#endregion
 //#region src/handoff/offices.ts
 async function findRoom(offices, hint, code, io, readAgain = listReadAgain("claude-code")) {
@@ -12981,7 +13048,7 @@ async function officeHere(call, name) {
 	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
 	const without = await notTaken(call, chosen.office);
 	if (without) stop(without);
-	const kept = call.source === "claude-code" ? await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir) : null;
+	const kept = call.mayBeACopy ? MAY_BE_A_COPY : await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir, call.called.inOffice);
 	if (kept) stop(kept);
 	return chosen;
 }

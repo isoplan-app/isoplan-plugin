@@ -9,6 +9,12 @@ import { promisify } from "node:util";
 //#region ../protocol/src/session-id.ts
 /** The coding agents whose sessions an office shows (SourceSchema). */
 const SOURCES = ["claude-code", "codex"];
+const sourceOf = (text) => SOURCES.find((source) => text.startsWith(`${source}:`)) ?? null;
+/** `text` without its source: a session's bare id. One that names no source known here, such as an id that is bare already, stays as it is. */
+function bareId(text) {
+	const source = sourceOf(text);
+	return source ? text.slice(source.length + 1) : text;
+}
 //#endregion
 //#region src/codex/codex-home.ts
 function codexHomeOf(env, home) {
@@ -931,800 +937,6 @@ function onLines(stream, line) {
 	});
 }
 //#endregion
-//#region src/codex/mcp/json-rpc.ts
-const isObject$1 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-//#endregion
-//#region src/codex/footer/list-hooks.ts
-const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folder) => {
-	const [program, ...before] = await command() ?? [];
-	if (!program) return null;
-	try {
-		return await ask$1([
-			program,
-			...before,
-			"-c",
-			"features.plugins=false",
-			"app-server"
-		], codexHome, folder, timeoutMs);
-	} catch (err) {
-		log(`Codex couldn't be asked whether Isoplan's hooks may run: ${err.message}`);
-		return null;
-	}
-};
-const LIST = 2;
-function ask$1([program, ...args], codexHome, folder, timeoutMs) {
-	const child = spawn(program, args, {
-		cwd: codexHome,
-		env: {
-			...process.env,
-			CODEX_HOME: codexHome,
-			CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1"
-		},
-		windowsHide: true,
-		stdio: [
-			"pipe",
-			"pipe",
-			"ignore"
-		],
-		timeout: timeoutMs
-	});
-	const answered = new Promise((resolve, reject) => {
-		child.on("error", reject);
-		child.on("exit", () => reject(/* @__PURE__ */ new Error("it ended, or took too long")));
-		child.stdin.on("error", () => {});
-		onLines(child.stdout, (line) => {
-			const { id, result, error } = parsed(line);
-			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
-			if (id !== LIST) return;
-			const [entry] = isObject$1(result) && Array.isArray(result.data) ? result.data : [];
-			if (!isObject$1(entry) || !Array.isArray(entry.hooks)) return reject(/* @__PURE__ */ new Error("it answered something else"));
-			resolve(entry.hooks.filter(isObject$1));
-		});
-	});
-	const say = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
-	say({
-		id: 1,
-		method: "initialize",
-		params: {
-			clientInfo: {
-				name: "isoplan",
-				title: "Isoplan",
-				version: "1"
-			},
-			capabilities: { experimentalApi: true }
-		}
-	});
-	say({ method: "initialized" });
-	say({
-		id: LIST,
-		method: "hooks/list",
-		params: { cwds: [folder] }
-	});
-	return answered.finally(() => child.kill());
-}
-function parsed(line) {
-	try {
-		const message = JSON.parse(line);
-		return isObject$1(message) ? message : {};
-	} catch {
-		return {};
-	}
-}
-//#endregion
-//#region src/install/quiet-file.ts
-const QUIET_MS = 300;
-/** For a file with nothing in it, or none at all, which is seldom what its person means it to be. */
-const BLANK_MS = 2e3;
-const GONE_MS = 300;
-const KEEPS_CHANGING = "another program keeps changing it";
-var NotUtf8 = class extends Error {};
-/** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
-async function readPersonsFile(file) {
-	let bytes;
-	try {
-		bytes = await fs.readFile(file);
-	} catch (err) {
-		if (err.code === "ENOENT") return null;
-		throw err;
-	}
-	const text = bytes.toString("utf8");
-	if (!Buffer.from(text, "utf8").equals(bytes)) throw new NotUtf8("it isn't written in UTF-8");
-	return text;
-}
-/** The same, once it has stayed as it is for a moment. Throws when that isn't before `until`. */
-async function readQuietFile(file, until) {
-	let seen = null;
-	let since = 0;
-	for (;;) {
-		const text = await readPersonsFile(file).catch((err) => {
-			if (err instanceof NotUtf8) return err;
-			throw err;
-		});
-		const changed = await fs.stat(file).then((stat) => stat.mtimeMs, () => null);
-		const now = Date.now();
-		if (seen === null || String(seen.text) !== String(text) || seen.changed !== changed) {
-			seen = {
-				text,
-				changed
-			};
-			since = now;
-		}
-		const quietMs = Math.max(now - since, changed === null ? 0 : now - changed);
-		const left = (text === null ? GONE_MS : typeof text === "string" && text.trim() === "" ? BLANK_MS : QUIET_MS) - quietMs;
-		if (left <= 0) {
-			if (text instanceof NotUtf8) throw text;
-			return text;
-		}
-		if (now > until) throw new Error(KEEPS_CHANGING);
-		await new Promise((r) => setTimeout(r, Math.min(left, 50)));
-	}
-}
-//#endregion
-//#region src/install/change-file.ts
-const BUSY$1 = [
-	"EPERM",
-	"EBUSY",
-	"EACCES"
-];
-const TRIES = 5;
-/** In all, as whoever else puts Isoplan in place waits for this. */
-const GIVE_UP_MS = 1e4;
-var ChangedMeanwhile = class extends Error {};
-/**
-* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
-* changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
-* file meanwhile, `change` is asked again.
-*/
-async function changeFile(file, change, backup) {
-	const until = Date.now() + GIVE_UP_MS;
-	for (const one of backup ? [file, backup.file] : [file]) await clearLeftCopies(one);
-	for (let tries = 1;; tries++) try {
-		const was = await readQuietFile(file, until);
-		const now = change(was);
-		if (now === was) return false;
-		const isStill = async () => {
-			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
-		};
-		await notALinkToNothing(file);
-		if (now !== null) await notReadOnly(file);
-		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole$1(backup.file, was, { mode: (await fs.stat(file)).mode });
-		if (now === null) {
-			await isStill();
-			await fs.rm(file, { force: true });
-		} else await writeWhole$1(file, now, { before: isStill });
-		return true;
-	} catch (err) {
-		if (!(err instanceof ChangedMeanwhile || BUSY$1.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
-		await new Promise((r) => setTimeout(r, 50 * tries));
-	}
-}
-/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
-async function notALinkToNothing(file) {
-	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
-	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
-}
-/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
-async function notReadOnly(file) {
-	if (process.platform !== "win32") return;
-	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
-	if (mode !== null && !(mode & 128)) throw new Error("it is read-only");
-}
-/** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
-const isNewEnough = ({ version }) => version !== null && compareVersions(version, "0.178.0") >= 0;
-//#endregion
-//#region src/install/toml-edit.ts
-/** The setting at `name` and what is in it, in every way it may be written; none when there is none, or can't be read. */
-function settingsAt(text, name) {
-	return settingsIn(readToml(text)).filter((setting) => isUnder(setting.name, name));
-}
-const lineEndOf$1 = (text) => text.includes("\r\n") ? "\r\n" : "\n";
-/** Where the line `at` is on ends, before its line end. */
-const endOfLine = (text, at) => {
-	const next = text.indexOf("\n", at);
-	if (next < 0) return text.length;
-	return text[next - 1] === "\r" && next > at ? next - 1 : next;
-};
-const startOfLine = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
-const cut = (text, start, end) => text.slice(0, start) + text.slice(end);
-/**
-* Puts `key = value` (as TOML text) in `table`, a table of the file's top level, where it has no such
-* setting. Throws when the file can't be read, or `table` isn't one.
-*/
-function addSetting(text, table, key, value) {
-	const tables = readToml(text);
-	const settings = settingsIn(tables);
-	if (tables.some((t) => t.isListed && t.name[0] === table && t.name.length === 1)) throw new Error(`${table} is a list of tables`);
-	const nl = lineEndOf$1(text);
-	const added = (at, more, isTableNew = false) => {
-		const edited = text.slice(0, at) + more + text.slice(at);
-		checkOthers(text, edited, [table, key]);
-		return {
-			text: edited,
-			isTableNew
-		};
-	};
-	const below = (start, end, line) => added(endOfLine(text, end), nl + /^[ \t]*/.exec(text.slice(startOfLine(text, start)))[0] + line);
-	const own = tables.find((t) => t.name.length === 1 && t.name[0] === table);
-	if (own) return below(own.keys.at(-1)?.start ?? own.start, own.end, `${key} = ${value}`);
-	const above = settings.filter((s) => s.table === tables[0] && !s.within.length && s.name[0] === table);
-	const whole = above.find((s) => s.name.length === 1);
-	if (whole) {
-		const inline = whole.key.value;
-		if (!inline.keys) throw new Error(`${table} isn't a table`);
-		const after = text[inline.start + 1] === " " ? "" : " ";
-		return added(inline.start + 1, ` ${key} = ${value}${inline.keys.length ? `,${after}` : after}`);
-	}
-	const dotted = above.at(-1)?.key;
-	if (dotted) return below(dotted.start, dotted.value.end, `${table}.${key} = ${value}`);
-	const before = !text || text === "﻿" ? "" : text.endsWith("\n") ? nl : nl + nl;
-	return added(text.length, `${before}[${table}]${nl}${key} = ${value}${nl}`, true);
-}
-/** Takes out the setting at `name`, however it is written; with `emptyTable`, also the heading of a table of that name that is left with nothing in it. */
-function takeOutSetting(text, name, { emptyTable } = {}) {
-	let edited = text;
-	for (;;) {
-		const tables = readToml(edited);
-		const setting = settingsIn(tables).filter((s) => isUnder(s.name, name) && !s.within.some((_, i) => isUnder(inlineName(s, i), name))).at(-1);
-		const heading = tables.filter((t) => t.name.length && !t.isListed && isUnder(t.name, name) && !t.keys.length).at(-1);
-		if (setting) edited = setting.within.length ? cutFromInline(edited, setting) : cutLine(edited, setting.key.start, setting.key.value.end);
-		else if (heading) edited = cutLine(edited, heading.start, heading.end);
-		else break;
-	}
-	if (emptyTable) {
-		const heading = readToml(edited).find((t) => t.name.length === 1 && t.name[0] === emptyTable && !t.isListed && !t.keys.length);
-		if (heading) edited = cutLine(edited, heading.start, heading.end, true);
-	}
-	checkOthers(text, edited, name);
-	return edited;
-}
-const inlineName = ({ table, within }, i) => [...table.name, ...within.slice(0, i + 1).flatMap((key) => key.name)];
-function cutLine(text, start, end, blankToo = false) {
-	const from = startOfLine(text, start);
-	const to = endOfLine(text, end);
-	if (!from) return cut(text, text.startsWith("﻿") ? 1 : 0, to + /^(?:\r?\n)?/.exec(text.slice(to))[0].length);
-	return cut(text, from - (blankToo ? /(?:\r?\n){1,2}$/ : /\r?\n$/).exec(text.slice(0, from))[0].length, to);
-}
-function cutFromInline(text, { key, within }) {
-	const inline = within.at(-1).value;
-	const keys = inline.keys;
-	const i = keys.indexOf(key);
-	if (keys.length === 1) return cut(text, inline.start + 1, inline.end - 1);
-	return i < keys.length - 1 ? cut(text, key.start, keys[i + 1].start) : cut(text, keys[i - 1].value.end, key.value.end);
-}
-/** Throws unless every setting that isn't in `name` is the same, with the same text, in both. */
-function checkOthers(before, after, name) {
-	const others = (text) => {
-		const tables = readToml(text);
-		const isOurs = (at) => isUnder(at, name) || isUnder(name, at);
-		const settings = settingsIn(tables).filter((s) => !isOurs(s.name)).map((s) => `${JSON.stringify(s.name)} = ${text.slice(s.key.value.start, s.key.value.end)}`);
-		const listed = tables.filter((t) => t.isListed).map((t) => `${JSON.stringify(t.name)}: ${text.slice(t.start, t.end)}`);
-		return [...settings, ...listed].join("\n");
-	};
-	if (others(before) !== others(after)) throw new Error("the edit would have changed another setting");
-}
-//#endregion
-//#region src/codex/footer/footer.ts
-const FOOTER_TOOL = "footer";
-//#endregion
-//#region src/codex/install/footer-text.ts
-const TABLE = "tui";
-const KEY = "status_line_provider";
-/** Whose footer the file asks for: nobody has chosen one, Isoplan's, or another of the person's. Throws for a file that can't be read as TOML. */
-function footerIn(text) {
-	const settings = settingsAt(text, [TABLE, KEY]);
-	if (!settings.length) return "none";
-	return settings.some((s) => s.name.length === 3 && s.name[2] === "server" && s.key.value.text === "isoplan") ? "isoplan" : "persons";
-}
-/** The file with Isoplan's footer in it, where none is chosen. */
-const withFooter = (text) => addSetting(text, TABLE, KEY, `{ server = "${SERVER}", tool = "${FOOTER_TOOL}" }`);
-/** The file with Isoplan's footer out of it, the same text when it isn't there; with `isTableOurs`, and the `[tui]` that was made for it when nothing else is in that. */
-const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? takeOutSetting(text, [TABLE, KEY], isTableOurs ? { emptyTable: TABLE } : {}) : text;
-//#endregion
-//#region src/install/json-edit.ts
-/** The file's value, with each part's place in it. Throws when it isn't JSON. */
-function readJson$1(text) {
-	JSON.parse(text);
-	let at = 0;
-	const skip = () => {
-		while (/[\s,:]/.test(text[at] ?? "")) at++;
-	};
-	const string = () => {
-		const match = /"(?:[^"\\]|\\.)*"/y;
-		match.lastIndex = at;
-		match.exec(text);
-		at = match.lastIndex;
-	};
-	const value = () => {
-		skip();
-		const start = at;
-		if (text[at] === "{") {
-			const members = [];
-			for (at++; skip(), text[at] !== "}";) {
-				const from = at;
-				string();
-				const name = JSON.parse(text.slice(from, at));
-				const of = value();
-				members.push({
-					name,
-					start: from,
-					end: of.end,
-					value: of
-				});
-			}
-			return {
-				kind: "object",
-				start,
-				end: ++at,
-				members
-			};
-		}
-		if (text[at] === "[") {
-			const items = [];
-			for (at++; skip(), text[at] !== "]";) items.push(value());
-			return {
-				kind: "array",
-				start,
-				end: ++at,
-				items
-			};
-		}
-		if (text[at] === "\"") string();
-		else while (/[^\s,\]}]/.test(text[at] ?? " ")) at++;
-		return {
-			kind: "scalar",
-			start,
-			end: at
-		};
-	};
-	return value();
-}
-const valueOf = (text, node) => JSON.parse(text.slice(node.start, node.end));
-/** The value of an object's member; undefined when it has none, or `node` isn't one. */
-const memberOf = (node, name) => node?.kind === "object" ? node.members.find((m) => m.name === name)?.value : void 0;
-const lineEndOf = (text) => text.includes("\r\n") ? "\r\n" : "\n";
-const indentAt = (text, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))[0];
-function stepOf(text) {
-	const first = /[{[]\r?\n([ \t]*)/.exec(text);
-	return first ? first[1].slice(indentAt(text, first.index).length) || "  " : text.trim() ? null : "  ";
-}
-const gapOf = (text) => /[,:]\s/.test(text) ? " " : "";
-/** `value` as this file writes one, on lines as far in as `indent` after its first. */
-const written = (text, value, indent) => {
-	const step = stepOf(text);
-	return step === null ? JSON.stringify(value) : JSON.stringify(value, null, step).replaceAll("\n", lineEndOf(text) + indent);
-};
-function putLast(text, box, last, more) {
-	const nl = lineEndOf(text);
-	if (last) {
-		const indent = indentAt(text, last.start);
-		const gap = /\n[ \t]*$/.test(text.slice(box.start, last.start)) ? nl + indent : gapOf(text);
-		return `${text.slice(0, last.end)},${gap}${more(indent)}${text.slice(last.end)}`;
-	}
-	const step = stepOf(text);
-	const outer = indentAt(text, box.start);
-	const inside = step === null ? more("") : nl + outer + step + more(outer + step) + nl + outer;
-	return text.slice(0, box.start + 1) + inside + text.slice(box.end - 1);
-}
-const addItem = (text, array, value) => putLast(text, array, array.items.at(-1), (indent) => written(text, value, indent));
-const addMember = (text, object, name, value) => putLast(text, object, object.members.at(-1), (indent) => `${JSON.stringify(name)}:${stepOf(text) === null ? gapOf(text) : " "}${written(text, value, indent)}`);
-const replaceNode = (text, node, value) => text.slice(0, node.start) + written(text, value, indentAt(text, node.start)) + text.slice(node.end);
-function takeOut(text, box, parts, i) {
-	const [from, to] = parts.length === 1 ? [box.start + 1, box.end - 1] : i === parts.length - 1 ? [parts[i - 1].end, parts[i].end] : [parts[i].start, parts[i + 1].start];
-	return text.slice(0, from) + text.slice(to);
-}
-const takeOutItem = (text, array, i) => takeOut(text, array, array.items, i);
-const takeOutMember = (text, object, name) => takeOut(text, object, object.members, object.members.findIndex((m) => m.name === name));
-//#endregion
-//#region src/codex/install/hooks-text.ts
-/** The group of an event that has only Isoplan's entry in it. */
-const ourGroup = (entry) => ({ hooks: [entry] });
-const EMPTY = { hooks: [] };
-const refuse = (why) => {
-	throw new Error(why);
-};
-function eventsOf(text) {
-	const root = readJson$1(text);
-	if (root.kind !== "object") return refuse("it isn't a JSON object");
-	const once = (object) => new Set(object.members.map((m) => m.name)).size === object.members.length || refuse("a name is in it twice");
-	once(root);
-	const hooks = memberOf(root, "hooks");
-	if (!hooks) return {
-		root,
-		hooks,
-		events: /* @__PURE__ */ new Map()
-	};
-	if (hooks.kind !== "object") return refuse("its \"hooks\" isn't an object");
-	once(hooks);
-	const events = /* @__PURE__ */ new Map();
-	for (const { name, value } of hooks.members) events.set(name, value.kind === "array" ? value : refuse(`its "${name}" isn't a list`));
-	return {
-		root,
-		hooks,
-		events
-	};
-}
-const entriesOf = (group) => {
-	const entries = memberOf(group, "hooks");
-	return entries?.kind === "array" ? entries.items : [];
-};
-const isOurs = (text, entry) => {
-	const { type, server } = valueOf(text, entry) ?? {};
-	return type === "mcp_tool" && server === "isoplan";
-};
-const ourEntries = (text, group) => entriesOf(group).flatMap((entry, i) => isOurs(text, entry) ? [i] : []);
-const isSame = (text, node, value) => JSON.stringify(sorted(valueOf(text, node))) === JSON.stringify(sorted(value));
-const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : value;
-function takeOutOf(text, event, at) {
-	const list = eventsOf(text).events.get(event);
-	const group = list.items[at];
-	const ours = ourEntries(text, group);
-	if (ours.length < entriesOf(group).length) return takeOutItem(text, memberOf(group, "hooks"), ours.at(-1));
-	return at === list.items.length - 1 ? takeOutItem(text, list, at) : replaceNode(text, group, EMPTY);
-}
-function clear(text, event, keep = -1) {
-	for (;;) {
-		const at = (eventsOf(text).events.get(event)?.items ?? []).findLastIndex((group, i) => i !== keep && ourEntries(text, group).length > 0);
-		if (at < 0) return text;
-		text = takeOutOf(text, event, at);
-	}
-}
-/** The file with Isoplan's entries in it, as they are to be: the same text when they are. Null stands for no file. Throws, saying why, for a file that can't be added to. */
-function withOurHooks(file) {
-	let text = file?.trim() ? file : "{\n  \"hooks\": {}\n}\n";
-	const { root, hooks, events } = eventsOf(text);
-	if (!hooks) text = addMember(text, root, "hooks", {});
-	for (const event of events.keys()) if (!Object.hasOwn(HOOK_ENTRIES, event)) text = clear(text, event);
-	for (const [event, entry] of Object.entries(HOOK_ENTRIES)) {
-		const wanted = ourGroup(entry);
-		const groups = () => eventsOf(text).events.get(event)?.items ?? [];
-		const isAlone = (group) => entriesOf(group).length === 1 && ourEntries(text, group).length === 1;
-		const same = groups().findIndex((group) => isSame(text, group, wanted));
-		const at = same >= 0 ? same : groups().findIndex(isAlone);
-		const place = at >= 0 ? at : groups().findLastIndex((group) => isSame(text, group, EMPTY));
-		if (place >= 0 && same < 0) text = replaceNode(text, groups()[place], wanted);
-		text = clear(text, event, place);
-		if (place >= 0) continue;
-		const { hooks, events } = eventsOf(text);
-		const list = events.get(event);
-		text = list ? addItem(text, list, wanted) : addMember(text, hooks, event, [wanted]);
-	}
-	return text;
-}
-/** The file with none of Isoplan's entries in it: the same text when it has none. Throws, saying why, for a file that can't be read. */
-function withoutOurHooks(text) {
-	for (const event of eventsOf(text).events.keys()) {
-		const had = text;
-		text = clear(text, event);
-		if (text !== had && !eventsOf(text).events.get(event).items.length) text = takeOutMember(text, eventsOf(text).hooks, event);
-	}
-	return text;
-}
-/** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
-function ourPlaces(text) {
-	try {
-		return [...eventsOf(text).events].flatMap(([event, list]) => list.items.flatMap((group, i) => ourEntries(text, group).map((j) => `${event.replace(/(?<!^)[A-Z]/g, "_$&").toLowerCase()}:${i}:${j}`)));
-	} catch {
-		return [];
-	}
-}
-/** Whether nothing is left in a file that Isoplan made. */
-const isBare = (text) => isSame(text, readJson$1(text), { hooks: {} });
-//#endregion
-//#region src/codex/install/own-parts.ts
-const hooksPath = (home) => path.join(home, "hooks.json");
-const configPath = (home) => path.join(home, "config.toml");
-const backupOf = (file) => `${file}.before-isoplan`;
-const kept = (file, hasOurs) => ({
-	file: backupOf(file),
-	hasOurs
-});
-const LOOK_AGAIN_MS = 1e3;
-const GONE_RECHECK_MS = 5e3;
-const OUR_HOOKS = /"server"\s*:\s*"isoplan"/;
-const OUR_FOOTER = /status_line_provider[^[]{0,200}["']isoplan["']/;
-/** Whether a file that couldn't be read, or changed, may have Isoplan's part in it: told from its bytes, in whatever it is written. */
-async function mayHold(file, ours) {
-	try {
-		return ours.test((await fs.readFile(file)).toString("latin1").replaceAll("\0", ""));
-	} catch (err) {
-		return err.code !== "ENOENT";
-	}
-}
-const said = (err) => String(err?.message ?? err);
-/**
-* Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
-* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
-* whose folder isn't there now: made anew it would be one without the plugin.
-* A file that can't be changed is left as it is, and `problems` says what the person can do.
-*/
-async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } = {}) {
-	const { home } = setUp;
-	const put = {
-		changes: [],
-		problems: [],
-		hasHooks: false,
-		isNew: false
-	};
-	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere(home) === true && await setUpState(setUp) === "enabled";
-	if (!await mayBe()) return put;
-	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
-		text,
-		wanted: withOurHooks(text)
-	})).catch(() => null);
-	if (hooks && hooks.text === hooks.wanted && (await readCodexFiles(claudeDir))[home]?.isFooterSettled) return {
-		...put,
-		hasHooks: true
-	};
-	const putFooter = () => underInstallLock(claudeDir, async () => {
-		const known = (await readCodexFiles(claudeDir))[home];
-		if (!known) return false;
-		let isTableNew = false;
-		const isChanged = await changeFile(configPath(home), (text) => {
-			if (footerIn(text ?? "") !== "none") return text;
-			const added = withFooter(text ?? "");
-			isTableNew = added.isTableNew;
-			return added.text;
-		}, kept(configPath(home), (text) => footerIn(text) === "isoplan"));
-		await recordCodexFiles(claudeDir, home, {
-			...known,
-			isFooterSettled: true,
-			...isTableNew && { madeTuiTable: true }
-		});
-		return isChanged;
-	});
-	await underInstallLock(claudeDir, async () => {
-		if (!await mayBe()) return;
-		let isMade = false;
-		try {
-			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
-			put.hasHooks = true;
-			if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
-			if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, {
-				...(await readCodexFiles(claudeDir))[home],
-				madeHooksFile: true
-			});
-		} catch (err) {
-			put.problems.push(`Isoplan couldn't add its hooks to ${hooksPath(home)} (${said(err)}), so it hears nothing of your Codex sessions. Put that file right, then close Codex and open it again.`);
-		}
-	});
-	try {
-		if ((await readCodexFiles(claudeDir))[home]?.isFooterSettled) return put;
-		if (await putFooter()) {
-			put.changes.push(`put Isoplan's footer in ${configPath(home)}`);
-			await new Promise((r) => setTimeout(r, lookAgainMs));
-			if (await putFooter()) put.changes.push(`put Isoplan's footer in ${configPath(home)} again, which another program had written over`);
-		}
-	} catch (err) {
-		put.problems.push(`Isoplan couldn't turn on its footer in ${configPath(home)} (${said(err)}).`);
-	}
-	return put;
-}
-/**
-* Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
-* that has them can't be read or written, with that one as it was and the other without them.
-* `isBackSoon`: the plugin is only turned off, so what was settled about the footer stays known.
-*/
-async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
-	return underInstallLock(claudeDir, async () => {
-		const changes = [];
-		const problems = [];
-		const known = (await readCodexFiles(claudeDir))[home];
-		const takeOut = async (file, what, ours, change) => {
-			try {
-				if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text)) changes.push(`took Isoplan's ${what} out of ${file}`);
-			} catch (err) {
-				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
-			}
-			await fs.rm(backupOf(file), { force: true });
-			await clearLeftCopies(backupOf(file), 0);
-		};
-		await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
-			const without = withoutOurHooks(text);
-			return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
-		});
-		let isFooterOurs = false;
-		await takeOut(configPath(home), "footer", OUR_FOOTER, (text) => {
-			isFooterOurs = footerIn(text) === "isoplan";
-			return withoutFooter(text, known?.madeTuiTable ?? false);
-		});
-		if (problems.length) {
-			if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, {
-				...known,
-				isFooterSettled: false,
-				madeTuiTable: false
-			});
-			throw new Error(problems.join("; "));
-		}
-		const { plugin, otherDrive, codex, isFooterSettled } = known ?? {};
-		const left = isBackSoon && plugin ? {
-			plugin,
-			...otherDrive && { otherDrive },
-			codex: codex ?? null,
-			...isFooterSettled && !isFooterOurs && { isFooterSettled }
-		} : null;
-		if (known) await recordCodexFiles(claudeDir, home, left);
-		return changes;
-	});
-}
-async function takeOutOfEach(claudeDir, homes, options) {
-	const changes = [];
-	const problems = [];
-	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said(err)));
-	if (problems.length) throw new Error(problems.join("; "));
-	return changes;
-}
-/** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
-const hasOwnParts = async (home) => {
-	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
-	try {
-		return ourPlaces(hooks ?? "").length > 0 || footerIn(config ?? "") === "isoplan";
-	} catch {
-		return false;
-	}
-};
-/** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
-async function takeOutWhereOff(claudeDir) {
-	const off = [];
-	for (const one of await codexHomesIn(claudeDir)) if (await setUpState(one) === "disabled" && await hasOwnParts(one.home)) off.push(one.home);
-	return takeOutOfEach(claudeDir, off, { isBackSoon: true });
-}
-/**
-* Takes them out of the files of each CODEX_HOME that no longer has the plugin, while another here still
-* does: what they share stays then, and is recorded as the other's. With none left it is the uninstall's
-* to do (uninstall.ts). As that does, it looks twice, `recheckMs` apart: an update has the plugin's folder
-* gone for a moment.
-*/
-async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
-	const look = async () => {
-		const entry = (await otherAgents(claudeDir)).codex;
-		const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
-		const has = [];
-		const gone = [];
-		for (const one of homes.values()) if (await hasPlugin(one)) has.push(one);
-		else gone.push(one.home);
-		return has.length ? {
-			entry,
-			has,
-			gone
-		} : {
-			entry,
-			has,
-			gone: []
-		};
-	};
-	const before = (await look()).gone;
-	if (!before.length) return [];
-	await new Promise((r) => setTimeout(r, recheckMs));
-	const { entry, has, gone } = await look();
-	const still = gone.filter((home) => before.includes(home));
-	if (entry && still.includes(entry.home)) await underInstallLock(claudeDir, () => recordAgent(claudeDir, "codex", has[0]));
-	return takeOutOfEach(claudeDir, still);
-}
-//#endregion
-//#region src/codex/install/as-connected.ts
-const ANSWER_MS = 15e3;
-/** Puts Isoplan's hooks and footer in Codex's files; says what it did, and what it couldn't. */
-async function putInAsConnected(claudeDir) {
-	const setUp = (await otherAgents(claudeDir)).codex;
-	if (!setUp) return [];
-	const { changes, problems } = await putOwnPartsIn(claudeDir, setUp);
-	return [...changes, ...problems];
-}
-/** What Codex says of Isoplan's hooks now, for a session opened next; null when it can't be asked. */
-async function hooksInCodex(claudeDir) {
-	const [setUp, codex] = [(await otherAgents(claudeDir)).codex, await readCodexRecord(claudeDir)];
-	if (!setUp || codex?.home !== setUp.home) return null;
-	const hooks = await createListHooks({
-		command: async () => codex.command,
-		codexHome: codex.home,
-		timeoutMs: ANSWER_MS,
-		log: () => {}
-	})(codex.home);
-	return hooks && whatIs(hooks);
-}
-/** Whether the person has let Isoplan's hooks run in Codex already, so nothing is left for them to do. */
-const isCodexReady = async (claudeDir) => await hooksInCodex(claudeDir) === "approved";
-//#endregion
-//#region src/data-layer/config.ts
-async function loadConfig(io, defaultsPath, userPath) {
-	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson(io, userPath, true)).server;
-	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$2.has(new URL(asked).hostname)) {
-		if (config.allowPlainWs) config.server = asked;
-		else config.plainRefused = asked;
-	}
-	return config;
-}
-/**
-* The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
-* to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
-* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
-* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
-*/
-function officesOf(config) {
-	const offices = [];
-	const add = (server, label, refused) => {
-		let unique = label;
-		for (let n = 2; offices.some((o) => o.label.toLowerCase() === unique.toLowerCase()); n++) unique = `${label}-${n}`;
-		offices.push({
-			label: unique,
-			server,
-			...refused && { plainRefused: true },
-			...server === config.server && { legacy: true }
-		});
-	};
-	for (const entry of config.servers) {
-		const { label, server } = entry ?? {};
-		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
-		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
-	}
-	const single = config.plainRefused ?? config.server;
-	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
-	return offices;
-}
-/**
-* The same per-key override for any settings file of the mod's, such as the runner's runner.json. A
-* block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
-*/
-async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson(io, defaultsPath), await readJson(io, userPath, true));
-}
-const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-function overridden(defaults, user) {
-	const config = {};
-	for (const [key, fallback] of Object.entries(defaults)) if (isBlock(fallback)) config[key] = overridden(fallback, isBlock(user[key]) ? user[key] : {});
-	else config[key] = fits(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
-	return config;
-}
-const BYTE_KEYS = /* @__PURE__ */ new Set(["tailBytes"]);
-const FLOORS = /* @__PURE__ */ new Map([
-	["streamSeconds", .25],
-	["processRefreshSeconds", 1],
-	["trayRefreshSeconds", 1],
-	["namingMaxWords", 3]
-]);
-const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
-function fits(key, value, fallback) {
-	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
-	if (typeof fallback === "number") {
-		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
-		if (ZERO_OFF.has(key) && value === 0) return true;
-		return typeof value === "number" && Number.isFinite(value) && value > 0 && value >= (FLOORS.get(key) ?? 0);
-	}
-	if (Array.isArray(fallback)) return Array.isArray(value);
-	return value != null && typeof value === typeof fallback;
-}
-const LONGEST_WAIT_MS = (2 ** 31 - 1) / 2;
-const UNIT_MS = {
-	Seconds: 1e3,
-	Minutes: 6e4
-};
-function atMostLongestWait(key, value) {
-	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
-	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
-}
-const LOOPBACK$2 = /* @__PURE__ */ new Set([
-	"127.0.0.1",
-	"[::1]",
-	"localhost"
-]);
-function isWebSocketUrl(value) {
-	if (!URL.canParse(value)) return false;
-	const url = new URL(value);
-	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$2.has(url.hostname);
-}
-async function readJson(io, p, optional = false) {
-	if (optional && !await io.stat(p)) return {};
-	try {
-		const text = await io.read(p);
-		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
-		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-	} catch (err) {
-		if (optional) return {};
-		throw err;
-	}
-}
-//#endregion
 //#region ../../node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
 	const numericValues = Object.values(entries).filter((v) => typeof v === "number");
@@ -1844,7 +1056,7 @@ function slugify(input) {
 	return input.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
 }
 const captureStackTrace = "captureStackTrace" in Error ? Error.captureStackTrace : (..._args) => {};
-function isObject(data) {
+function isObject$1(data) {
 	return typeof data === "object" && data !== null && !Array.isArray(data);
 }
 const allowsEval = /* @__PURE__*/ cached(() => {
@@ -1858,12 +1070,12 @@ const allowsEval = /* @__PURE__*/ cached(() => {
 	}
 });
 function isPlainObject(o) {
-	if (isObject(o) === false) return false;
+	if (isObject$1(o) === false) return false;
 	const ctor = o.constructor;
 	if (ctor === void 0) return true;
 	if (typeof ctor !== "function") return true;
 	const prot = ctor.prototype;
-	if (isObject(prot) === false) return false;
+	if (isObject$1(prot) === false) return false;
 	if (Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf") === false) return false;
 	return true;
 }
@@ -3757,7 +2969,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 		}
 		return propValues;
 	});
-	const isObject$3 = isObject;
+	const isObject = isObject$1;
 	const catchall = def.catchall;
 	let value;
 	const memo = globalConfig.memoizer;
@@ -3765,7 +2977,7 @@ const $ZodObject = /*@__PURE__*/ $constructor("$ZodObject", (inst, def) => {
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject$3(input)) {
+		if (!isObject(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -3895,7 +3107,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 		return doc.compile();
 	};
 	let fastpass;
-	const isObject$4 = isObject;
+	const isObject = isObject$1;
 	const jit = !globalConfig.jitless;
 	const fastEnabled = jit && allowsEval.value;
 	const catchall = def.catchall;
@@ -3903,7 +3115,7 @@ const $ZodObjectJIT = /*@__PURE__*/ $constructor("$ZodObjectJIT", (inst, def) =>
 	inst._zod.parse = (payload, ctx) => {
 		value ?? (value = _normalized.value);
 		const input = payload.value;
-		if (!isObject$4(input)) {
+		if (!isObject(input)) {
 			payload.issues.push({
 				expected: "object",
 				code: "invalid_type",
@@ -4014,7 +3226,7 @@ const $ZodDiscriminatedUnion = /*@__PURE__*/ $constructor("$ZodDiscriminatedUnio
 	const disc = cached(() => discriminatorMap(def));
 	inst._zod.parse = (payload, ctx) => {
 		const input = payload.value;
-		if (!isObject(input)) {
+		if (!isObject$1(input)) {
 			payload.issues.push({
 				code: "invalid_type",
 				expected: "object",
@@ -8466,7 +7678,7 @@ const MultiplayerChoiceSchema = object({
 * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
 * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
 * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
-* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
 * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
 */
 const MultiplayerPointSchema = object({
@@ -8611,7 +7823,7 @@ const MultiplayerEndMessageSchema = object({
 });
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 const MultiplayerSaidSchema = object({
-	/** Its id in the transcript, so one that comes again is known. */
+	/** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
 	id: string().min(1).max(100),
 	from: _enum(["owner", "agent"]),
 	at: Time$1,
@@ -8654,13 +7866,33 @@ const MultiplayerHeardTakenMessageSchema = object({
 	multiplayer: MultiplayerIdSchema,
 	until: Time$1
 });
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+/**
+* The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+* without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+* open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+* Codex session is reported from its first prompt. Sent with `session` only to a server whose
+* `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+* `multiplayer-joined` there.
+*/
 const MultiplayerInvitationAnswerMessageSchema = object({
 	type: literal("multiplayer-invitation-answer"),
 	v: Version$1,
 	multiplayer: MultiplayerIdSchema,
 	answer: _enum(["accept", "decline"]),
-	place: MultiplayerPlaceSchema.optional()
+	place: MultiplayerPlaceSchema.optional(),
+	session: SessionId.optional()
+}).superRefine((m, context) => {
+	if (m.session === void 0) return;
+	if (m.answer !== "accept") context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "only an accept names the session joined in"
+	});
+	if (m.place !== void 0) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "a session that is open already has no place to open in"
+	});
 });
 /**
 * One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
@@ -8767,7 +7999,10 @@ const MultiplayerAnswerMessageSchema = object({
 /**
 * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
 * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
-* accept didn't start a session, in one plain sentence.
+* accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+* `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+* before it drops that field and opens a Claude Code session instead, so without it no invitation is
+* offered in a session that can only be joined in as it is.
 */
 const MultiplayerInvitationsMessageSchema = object({
 	type: literal("multiplayer-invitations"),
@@ -8781,15 +8016,17 @@ const MultiplayerInvitationsMessageSchema = object({
 		view: string().min(1).optional(),
 		page: string().min(1).optional(),
 		problem: string().min(1).optional()
-	})).max(20)
+	})).max(20),
+	joinsFromSession: literal(true).optional()
 });
 /**
 * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
-* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+* `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
 * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
 * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
 * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
-* when it is known. The runner picks the model and effort, from its own settings.
+* when it is known. The runner picks the model and effort of one it opens, from its own settings.
 */
 const MultiplayerStartSchema = object({
 	id: MultiplayerIdSchema,
@@ -8803,6 +8040,38 @@ const MultiplayerStartSchema = object({
 	brief: Brief,
 	briefAt: Time$1,
 	ownerBranch: string().min(1).max(500).optional()
+});
+/**
+* The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+* session is the colleague's from now on, with what its brief is written from. Only then does the
+* runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+* one plain sentence for the runner's person. The accept may come again for the session that has joined,
+* when its answer was lost with the connection: it is answered with the `start` again.
+*/
+const MultiplayerJoinedMessageSchema = object({
+	type: literal("multiplayer-joined"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	session: SessionId,
+	start: MultiplayerStartSchema.optional(),
+	problem: string().min(1).max(500).optional()
+}).superRefine((m, context) => {
+	if (m.start === void 0 === (m.problem === void 0)) context.addIssue({
+		code: "custom",
+		path: ["problem"],
+		message: "a problem, unless there is a start"
+	});
+	if (m.start === void 0) return;
+	if (m.start.id !== m.multiplayer) context.addIssue({
+		code: "custom",
+		path: ["start", "id"],
+		message: "the start is for the multiplayer session it answers"
+	});
+	if (m.start.session !== bareId(m.session)) context.addIssue({
+		code: "custom",
+		path: ["start", "session"],
+		message: "the start is for the session it answers"
+	});
 });
 const Version = literal(1);
 const Seq = number().int().nonnegative();
@@ -9023,6 +8292,10 @@ const HelloMessageSchema = object({
 * (a drive `start` with `multiplayer`) and show its person's invitations to one
 * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
 * beside `drive`.
+* `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+* its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+* it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+* only Codex can't be invited while their Isoplan is too old to say it.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -9043,7 +8316,8 @@ const RunnerHelloMessageSchema = object({
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
-	multiplayer: literal(true).optional()
+	multiplayer: literal(true).optional(),
+	multiplayerInCodex: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -12992,6 +12266,7 @@ discriminatedUnion("type", [
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
 	MultiplayerInvitationsMessageSchema,
+	MultiplayerJoinedMessageSchema,
 	object({
 		type: literal("end-profile-offer"),
 		v: Version
@@ -13015,6 +12290,848 @@ Object.fromEntries([
 ].map((schema) => [schema.shape.kind.value, Object.keys(schema.shape)]));
 Object.keys(ToolStepInputSchema.shape);
 new Set(JOB_BUILT_IN_TOOLS);
+//#endregion
+//#region src/codex/mcp/json-rpc.ts
+const isObject = (value) => !!value && typeof value === "object" && !Array.isArray(value);
+//#endregion
+//#region src/codex/interface/calls.ts
+/** Codex ended, or took longer than it was given; whatever else goes wrong, it said itself. */
+var NoAnswer = class extends Error {};
+function createCalls(send, timeoutMs) {
+	const waiting = /* @__PURE__ */ new Map();
+	let isOpen = true;
+	let id = 0;
+	const say = (message) => send(JSON.stringify(message));
+	const call = async (method, params, ms = timeoutMs) => {
+		const asked = ++id;
+		let timer;
+		try {
+			return await new Promise((resolve, reject) => {
+				if (!isOpen) return reject(new NoAnswer(`${method}: the connection ended`));
+				waiting.set(asked, {
+					resolve,
+					reject: (err) => reject(err instanceof NoAnswer ? new NoAnswer(`${method}: ${err.message}`) : /* @__PURE__ */ new Error(`${method}: ${err.message}`))
+				});
+				if (ms !== null) timer = setTimeout(() => waiting.get(asked)?.reject(new NoAnswer("no answer in time")), ms);
+				say({
+					id: asked,
+					method,
+					params
+				});
+			});
+		} finally {
+			clearTimeout(timer);
+			waiting.delete(asked);
+		}
+	};
+	return {
+		call,
+		begin() {
+			const answered = call("initialize", {
+				clientInfo: {
+					name: "isoplan",
+					title: "Isoplan",
+					version: String(1)
+				},
+				capabilities: { experimentalApi: true }
+			});
+			say({ method: "initialized" });
+			return answered;
+		},
+		heard(text) {
+			const message = parsed(text);
+			if (typeof message.id !== "number" || message.method !== void 0) return;
+			const asked = waiting.get(message.id);
+			if (message.error) asked?.reject(new Error(typeof message.error === "string" ? message.error : JSON.stringify(message.error)));
+			else asked?.resolve(message.result);
+		},
+		ended() {
+			isOpen = false;
+			for (const { reject } of [...waiting.values()]) reject(new NoAnswer("the connection ended"));
+		},
+		isOpen: () => isOpen
+	};
+}
+function parsed(text) {
+	try {
+		const message = JSON.parse(text);
+		return isObject(message) ? message : {};
+	} catch {
+		return {};
+	}
+}
+//#endregion
+//#region src/codex/interface/app-server.ts
+/** Started at once: what is asked of it meanwhile waits for it. */
+function openAppServer({ command, home }, timeoutMs) {
+	const [program, ...before] = command;
+	const child = spawn(program, [
+		...before,
+		"-c",
+		"features.plugins=false",
+		"app-server"
+	], {
+		cwd: home,
+		env: {
+			...process.env,
+			CODEX_HOME: home,
+			CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1"
+		},
+		windowsHide: true,
+		stdio: [
+			"pipe",
+			"pipe",
+			"ignore"
+		]
+	});
+	const calls = createCalls((text) => void child.stdin.write(`${text}\n`), timeoutMs);
+	const gone = new Promise((resolve) => void child.on("error", () => resolve()).on("exit", () => resolve()));
+	child.on("error", calls.ended).on("close", calls.ended);
+	child.stdin.on("error", () => {});
+	onLines(child.stdout, calls.heard);
+	calls.begin().catch(() => {});
+	return {
+		call: calls.call,
+		isOpen: calls.isOpen,
+		close: () => (child.kill(), gone)
+	};
+}
+//#endregion
+//#region src/codex/footer/list-hooks.ts
+const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folder) => {
+	const known = await command();
+	if (!known?.length) return null;
+	let codex = null;
+	try {
+		codex = openAppServer({
+			command: known,
+			home: codexHome
+		}, timeoutMs);
+		const answer = await codex.call("hooks/list", { cwds: [folder] });
+		const [entry] = isObject(answer) && Array.isArray(answer.data) ? answer.data : [];
+		if (!isObject(entry) || !Array.isArray(entry.hooks)) throw new Error("it answered something else");
+		return entry.hooks.filter(isObject);
+	} catch (err) {
+		log(`Codex couldn't be asked whether Isoplan's hooks may run: ${err instanceof NoAnswer ? "it ended, or took too long" : err.message}`);
+		return null;
+	} finally {
+		await codex?.close();
+	}
+};
+//#endregion
+//#region src/install/quiet-file.ts
+const QUIET_MS = 300;
+/** For a file with nothing in it, or none at all, which is seldom what its person means it to be. */
+const BLANK_MS = 2e3;
+const GONE_MS = 300;
+const KEEPS_CHANGING = "another program keeps changing it";
+var NotUtf8 = class extends Error {};
+/** The file's text, null when there is none. Throws for one that isn't UTF-8, which writing it again would spoil. */
+async function readPersonsFile(file) {
+	let bytes;
+	try {
+		bytes = await fs.readFile(file);
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	const text = bytes.toString("utf8");
+	if (!Buffer.from(text, "utf8").equals(bytes)) throw new NotUtf8("it isn't written in UTF-8");
+	return text;
+}
+/** The same, once it has stayed as it is for a moment. Throws when that isn't before `until`. */
+async function readQuietFile(file, until) {
+	let seen = null;
+	let since = 0;
+	for (;;) {
+		const text = await readPersonsFile(file).catch((err) => {
+			if (err instanceof NotUtf8) return err;
+			throw err;
+		});
+		const changed = await fs.stat(file).then((stat) => stat.mtimeMs, () => null);
+		const now = Date.now();
+		if (seen === null || String(seen.text) !== String(text) || seen.changed !== changed) {
+			seen = {
+				text,
+				changed
+			};
+			since = now;
+		}
+		const quietMs = Math.max(now - since, changed === null ? 0 : now - changed);
+		const left = (text === null ? GONE_MS : typeof text === "string" && text.trim() === "" ? BLANK_MS : QUIET_MS) - quietMs;
+		if (left <= 0) {
+			if (text instanceof NotUtf8) throw text;
+			return text;
+		}
+		if (now > until) throw new Error(KEEPS_CHANGING);
+		await new Promise((r) => setTimeout(r, Math.min(left, 50)));
+	}
+}
+//#endregion
+//#region src/install/change-file.ts
+const BUSY$1 = [
+	"EPERM",
+	"EBUSY",
+	"EACCES"
+];
+const TRIES = 5;
+/** In all, as whoever else puts Isoplan in place waits for this. */
+const GIVE_UP_MS = 1e4;
+var ChangedMeanwhile = class extends Error {};
+/**
+* Writes what `change` makes of the file's text (null: no file, and none any more), and true when that
+* changed it. `backup` then holds the text as it was before Isoplan. When another program writes the
+* file meanwhile, `change` is asked again.
+*/
+async function changeFile(file, change, backup) {
+	const until = Date.now() + GIVE_UP_MS;
+	for (const one of backup ? [file, backup.file] : [file]) await clearLeftCopies(one);
+	for (let tries = 1;; tries++) try {
+		const was = await readQuietFile(file, until);
+		const now = change(was);
+		if (now === was) return false;
+		const isStill = async () => {
+			if (await readPersonsFile(file).catch(() => void 0) !== was) throw new ChangedMeanwhile(KEEPS_CHANGING);
+		};
+		await notALinkToNothing(file);
+		if (now !== null) await notReadOnly(file);
+		if (backup && was?.trim() && !backup.hasOurs(was)) await writeWhole$1(backup.file, was, { mode: (await fs.stat(file)).mode });
+		if (now === null) {
+			await isStill();
+			await fs.rm(file, { force: true });
+		} else await writeWhole$1(file, now, { before: isStill });
+		return true;
+	} catch (err) {
+		if (!(err instanceof ChangedMeanwhile || BUSY$1.includes(err.code ?? "")) || tries >= TRIES || Date.now() > until) throw err;
+		await new Promise((r) => setTimeout(r, 50 * tries));
+	}
+}
+/** A link whose file isn't there, as to a dotfiles folder on a drive that is away, would be replaced by a file of its own. */
+async function notALinkToNothing(file) {
+	if (!await fs.lstat(file).then((stat) => stat.isSymbolicLink(), () => false) || await fs.stat(file).then(() => true, () => false)) return;
+	throw new Error(`it is a link to ${path.resolve(path.dirname(file), await fs.readlink(file))}, which isn't there now`);
+}
+/** Windows never has a read-only file replaced, however often it is tried, though Node.js removes one. Elsewhere that is the folder's to say. */
+async function notReadOnly(file) {
+	if (process.platform !== "win32") return;
+	const mode = await fs.stat(file).then((stat) => stat.mode, () => null);
+	if (mode !== null && !(mode & 128)) throw new Error("it is read-only");
+}
+/** Whether this Codex is new enough; one that doesn't say its version is taken as too old. */
+const isNewEnough = ({ version }) => version !== null && compareVersions(version, "0.178.0") >= 0;
+//#endregion
+//#region src/install/toml-edit.ts
+/** The setting at `name` and what is in it, in every way it may be written; none when there is none, or can't be read. */
+function settingsAt(text, name) {
+	return settingsIn(readToml(text)).filter((setting) => isUnder(setting.name, name));
+}
+const lineEndOf$1 = (text) => text.includes("\r\n") ? "\r\n" : "\n";
+/** Where the line `at` is on ends, before its line end. */
+const endOfLine = (text, at) => {
+	const next = text.indexOf("\n", at);
+	if (next < 0) return text.length;
+	return text[next - 1] === "\r" && next > at ? next - 1 : next;
+};
+const startOfLine = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
+const cut = (text, start, end) => text.slice(0, start) + text.slice(end);
+/**
+* Puts `key = value` (as TOML text) in `table`, a table of the file's top level, where it has no such
+* setting. Throws when the file can't be read, or `table` isn't one.
+*/
+function addSetting(text, table, key, value) {
+	const tables = readToml(text);
+	const settings = settingsIn(tables);
+	if (tables.some((t) => t.isListed && t.name[0] === table && t.name.length === 1)) throw new Error(`${table} is a list of tables`);
+	const nl = lineEndOf$1(text);
+	const added = (at, more, isTableNew = false) => {
+		const edited = text.slice(0, at) + more + text.slice(at);
+		checkOthers(text, edited, [table, key]);
+		return {
+			text: edited,
+			isTableNew
+		};
+	};
+	const below = (start, end, line) => added(endOfLine(text, end), nl + /^[ \t]*/.exec(text.slice(startOfLine(text, start)))[0] + line);
+	const own = tables.find((t) => t.name.length === 1 && t.name[0] === table);
+	if (own) return below(own.keys.at(-1)?.start ?? own.start, own.end, `${key} = ${value}`);
+	const above = settings.filter((s) => s.table === tables[0] && !s.within.length && s.name[0] === table);
+	const whole = above.find((s) => s.name.length === 1);
+	if (whole) {
+		const inline = whole.key.value;
+		if (!inline.keys) throw new Error(`${table} isn't a table`);
+		const after = text[inline.start + 1] === " " ? "" : " ";
+		return added(inline.start + 1, ` ${key} = ${value}${inline.keys.length ? `,${after}` : after}`);
+	}
+	const dotted = above.at(-1)?.key;
+	if (dotted) return below(dotted.start, dotted.value.end, `${table}.${key} = ${value}`);
+	const before = !text || text === "﻿" ? "" : text.endsWith("\n") ? nl : nl + nl;
+	return added(text.length, `${before}[${table}]${nl}${key} = ${value}${nl}`, true);
+}
+/** Takes out the setting at `name`, however it is written; with `emptyTable`, also the heading of a table of that name that is left with nothing in it. */
+function takeOutSetting(text, name, { emptyTable } = {}) {
+	let edited = text;
+	for (;;) {
+		const tables = readToml(edited);
+		const setting = settingsIn(tables).filter((s) => isUnder(s.name, name) && !s.within.some((_, i) => isUnder(inlineName(s, i), name))).at(-1);
+		const heading = tables.filter((t) => t.name.length && !t.isListed && isUnder(t.name, name) && !t.keys.length).at(-1);
+		if (setting) edited = setting.within.length ? cutFromInline(edited, setting) : cutLine(edited, setting.key.start, setting.key.value.end);
+		else if (heading) edited = cutLine(edited, heading.start, heading.end);
+		else break;
+	}
+	if (emptyTable) {
+		const heading = readToml(edited).find((t) => t.name.length === 1 && t.name[0] === emptyTable && !t.isListed && !t.keys.length);
+		if (heading) edited = cutLine(edited, heading.start, heading.end, true);
+	}
+	checkOthers(text, edited, name);
+	return edited;
+}
+const inlineName = ({ table, within }, i) => [...table.name, ...within.slice(0, i + 1).flatMap((key) => key.name)];
+function cutLine(text, start, end, blankToo = false) {
+	const from = startOfLine(text, start);
+	const to = endOfLine(text, end);
+	if (!from) return cut(text, text.startsWith("﻿") ? 1 : 0, to + /^(?:\r?\n)?/.exec(text.slice(to))[0].length);
+	return cut(text, from - (blankToo ? /(?:\r?\n){1,2}$/ : /\r?\n$/).exec(text.slice(0, from))[0].length, to);
+}
+function cutFromInline(text, { key, within }) {
+	const inline = within.at(-1).value;
+	const keys = inline.keys;
+	const i = keys.indexOf(key);
+	if (keys.length === 1) return cut(text, inline.start + 1, inline.end - 1);
+	return i < keys.length - 1 ? cut(text, key.start, keys[i + 1].start) : cut(text, keys[i - 1].value.end, key.value.end);
+}
+/** Throws unless every setting that isn't in `name` is the same, with the same text, in both. */
+function checkOthers(before, after, name) {
+	const others = (text) => {
+		const tables = readToml(text);
+		const isOurs = (at) => isUnder(at, name) || isUnder(name, at);
+		const settings = settingsIn(tables).filter((s) => !isOurs(s.name)).map((s) => `${JSON.stringify(s.name)} = ${text.slice(s.key.value.start, s.key.value.end)}`);
+		const listed = tables.filter((t) => t.isListed).map((t) => `${JSON.stringify(t.name)}: ${text.slice(t.start, t.end)}`);
+		return [...settings, ...listed].join("\n");
+	};
+	if (others(before) !== others(after)) throw new Error("the edit would have changed another setting");
+}
+//#endregion
+//#region src/codex/footer/footer.ts
+const FOOTER_TOOL = "footer";
+//#endregion
+//#region src/codex/install/footer-text.ts
+const TABLE = "tui";
+const KEY = "status_line_provider";
+/** Whose footer the file asks for: nobody has chosen one, Isoplan's, or another of the person's. Throws for a file that can't be read as TOML. */
+function footerIn(text) {
+	const settings = settingsAt(text, [TABLE, KEY]);
+	if (!settings.length) return "none";
+	return settings.some((s) => s.name.length === 3 && s.name[2] === "server" && s.key.value.text === "isoplan") ? "isoplan" : "persons";
+}
+/** The file with Isoplan's footer in it, where none is chosen. */
+const withFooter = (text) => addSetting(text, TABLE, KEY, `{ server = "${SERVER}", tool = "${FOOTER_TOOL}" }`);
+/** The file with Isoplan's footer out of it, the same text when it isn't there; with `isTableOurs`, and the `[tui]` that was made for it when nothing else is in that. */
+const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? takeOutSetting(text, [TABLE, KEY], isTableOurs ? { emptyTable: TABLE } : {}) : text;
+//#endregion
+//#region src/install/json-edit.ts
+/** The file's value, with each part's place in it. Throws when it isn't JSON. */
+function readJson$1(text) {
+	JSON.parse(text);
+	let at = 0;
+	const skip = () => {
+		while (/[\s,:]/.test(text[at] ?? "")) at++;
+	};
+	const string = () => {
+		const match = /"(?:[^"\\]|\\.)*"/y;
+		match.lastIndex = at;
+		match.exec(text);
+		at = match.lastIndex;
+	};
+	const value = () => {
+		skip();
+		const start = at;
+		if (text[at] === "{") {
+			const members = [];
+			for (at++; skip(), text[at] !== "}";) {
+				const from = at;
+				string();
+				const name = JSON.parse(text.slice(from, at));
+				const of = value();
+				members.push({
+					name,
+					start: from,
+					end: of.end,
+					value: of
+				});
+			}
+			return {
+				kind: "object",
+				start,
+				end: ++at,
+				members
+			};
+		}
+		if (text[at] === "[") {
+			const items = [];
+			for (at++; skip(), text[at] !== "]";) items.push(value());
+			return {
+				kind: "array",
+				start,
+				end: ++at,
+				items
+			};
+		}
+		if (text[at] === "\"") string();
+		else while (/[^\s,\]}]/.test(text[at] ?? " ")) at++;
+		return {
+			kind: "scalar",
+			start,
+			end: at
+		};
+	};
+	return value();
+}
+const valueOf = (text, node) => JSON.parse(text.slice(node.start, node.end));
+/** The value of an object's member; undefined when it has none, or `node` isn't one. */
+const memberOf = (node, name) => node?.kind === "object" ? node.members.find((m) => m.name === name)?.value : void 0;
+const lineEndOf = (text) => text.includes("\r\n") ? "\r\n" : "\n";
+const indentAt = (text, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))[0];
+function stepOf(text) {
+	const first = /[{[]\r?\n([ \t]*)/.exec(text);
+	return first ? first[1].slice(indentAt(text, first.index).length) || "  " : text.trim() ? null : "  ";
+}
+const gapOf = (text) => /[,:]\s/.test(text) ? " " : "";
+/** `value` as this file writes one, on lines as far in as `indent` after its first. */
+const written = (text, value, indent) => {
+	const step = stepOf(text);
+	return step === null ? JSON.stringify(value) : JSON.stringify(value, null, step).replaceAll("\n", lineEndOf(text) + indent);
+};
+function putLast(text, box, last, more) {
+	const nl = lineEndOf(text);
+	if (last) {
+		const indent = indentAt(text, last.start);
+		const gap = /\n[ \t]*$/.test(text.slice(box.start, last.start)) ? nl + indent : gapOf(text);
+		return `${text.slice(0, last.end)},${gap}${more(indent)}${text.slice(last.end)}`;
+	}
+	const step = stepOf(text);
+	const outer = indentAt(text, box.start);
+	const inside = step === null ? more("") : nl + outer + step + more(outer + step) + nl + outer;
+	return text.slice(0, box.start + 1) + inside + text.slice(box.end - 1);
+}
+const addItem = (text, array, value) => putLast(text, array, array.items.at(-1), (indent) => written(text, value, indent));
+const addMember = (text, object, name, value) => putLast(text, object, object.members.at(-1), (indent) => `${JSON.stringify(name)}:${stepOf(text) === null ? gapOf(text) : " "}${written(text, value, indent)}`);
+const replaceNode = (text, node, value) => text.slice(0, node.start) + written(text, value, indentAt(text, node.start)) + text.slice(node.end);
+function takeOut(text, box, parts, i) {
+	const [from, to] = parts.length === 1 ? [box.start + 1, box.end - 1] : i === parts.length - 1 ? [parts[i - 1].end, parts[i].end] : [parts[i].start, parts[i + 1].start];
+	return text.slice(0, from) + text.slice(to);
+}
+const takeOutItem = (text, array, i) => takeOut(text, array, array.items, i);
+const takeOutMember = (text, object, name) => takeOut(text, object, object.members, object.members.findIndex((m) => m.name === name));
+//#endregion
+//#region src/codex/install/hooks-text.ts
+/** The group of an event that has only Isoplan's entry in it. */
+const ourGroup = (entry) => ({ hooks: [entry] });
+const EMPTY = { hooks: [] };
+const refuse = (why) => {
+	throw new Error(why);
+};
+function eventsOf(text) {
+	const root = readJson$1(text);
+	if (root.kind !== "object") return refuse("it isn't a JSON object");
+	const once = (object) => new Set(object.members.map((m) => m.name)).size === object.members.length || refuse("a name is in it twice");
+	once(root);
+	const hooks = memberOf(root, "hooks");
+	if (!hooks) return {
+		root,
+		hooks,
+		events: /* @__PURE__ */ new Map()
+	};
+	if (hooks.kind !== "object") return refuse("its \"hooks\" isn't an object");
+	once(hooks);
+	const events = /* @__PURE__ */ new Map();
+	for (const { name, value } of hooks.members) events.set(name, value.kind === "array" ? value : refuse(`its "${name}" isn't a list`));
+	return {
+		root,
+		hooks,
+		events
+	};
+}
+const entriesOf = (group) => {
+	const entries = memberOf(group, "hooks");
+	return entries?.kind === "array" ? entries.items : [];
+};
+const isOurs = (text, entry) => {
+	const { type, server } = valueOf(text, entry) ?? {};
+	return type === "mcp_tool" && server === "isoplan";
+};
+const ourEntries = (text, group) => entriesOf(group).flatMap((entry, i) => isOurs(text, entry) ? [i] : []);
+const isSame = (text, node, value) => JSON.stringify(sorted(valueOf(text, node))) === JSON.stringify(sorted(value));
+const sorted = (value) => Array.isArray(value) ? value.map(sorted) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, sorted(v)])) : value;
+function takeOutOf(text, event, at) {
+	const list = eventsOf(text).events.get(event);
+	const group = list.items[at];
+	const ours = ourEntries(text, group);
+	if (ours.length < entriesOf(group).length) return takeOutItem(text, memberOf(group, "hooks"), ours.at(-1));
+	return at === list.items.length - 1 ? takeOutItem(text, list, at) : replaceNode(text, group, EMPTY);
+}
+function clear(text, event, keep = -1) {
+	for (;;) {
+		const at = (eventsOf(text).events.get(event)?.items ?? []).findLastIndex((group, i) => i !== keep && ourEntries(text, group).length > 0);
+		if (at < 0) return text;
+		text = takeOutOf(text, event, at);
+	}
+}
+/** The file with Isoplan's entries in it, as they are to be: the same text when they are. Null stands for no file. Throws, saying why, for a file that can't be added to. */
+function withOurHooks(file) {
+	let text = file?.trim() ? file : "{\n  \"hooks\": {}\n}\n";
+	const { root, hooks, events } = eventsOf(text);
+	if (!hooks) text = addMember(text, root, "hooks", {});
+	for (const event of events.keys()) if (!Object.hasOwn(HOOK_ENTRIES, event)) text = clear(text, event);
+	for (const [event, entry] of Object.entries(HOOK_ENTRIES)) {
+		const wanted = ourGroup(entry);
+		const groups = () => eventsOf(text).events.get(event)?.items ?? [];
+		const isAlone = (group) => entriesOf(group).length === 1 && ourEntries(text, group).length === 1;
+		const same = groups().findIndex((group) => isSame(text, group, wanted));
+		const at = same >= 0 ? same : groups().findIndex(isAlone);
+		const place = at >= 0 ? at : groups().findLastIndex((group) => isSame(text, group, EMPTY));
+		if (place >= 0 && same < 0) text = replaceNode(text, groups()[place], wanted);
+		text = clear(text, event, place);
+		if (place >= 0) continue;
+		const { hooks, events } = eventsOf(text);
+		const list = events.get(event);
+		text = list ? addItem(text, list, wanted) : addMember(text, hooks, event, [wanted]);
+	}
+	return text;
+}
+/** The file with none of Isoplan's entries in it: the same text when it has none. Throws, saying why, for a file that can't be read. */
+function withoutOurHooks(text) {
+	for (const event of eventsOf(text).events.keys()) {
+		const had = text;
+		text = clear(text, event);
+		if (text !== had && !eventsOf(text).events.get(event).items.length) text = takeOutMember(text, eventsOf(text).hooks, event);
+	}
+	return text;
+}
+/** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
+function ourPlaces(text) {
+	try {
+		return [...eventsOf(text).events].flatMap(([event, list]) => list.items.flatMap((group, i) => ourEntries(text, group).map((j) => `${event.replace(/(?<!^)[A-Z]/g, "_$&").toLowerCase()}:${i}:${j}`)));
+	} catch {
+		return [];
+	}
+}
+/** Whether nothing is left in a file that Isoplan made. */
+const isBare = (text) => isSame(text, readJson$1(text), { hooks: {} });
+//#endregion
+//#region src/codex/install/own-parts.ts
+const hooksPath = (home) => path.join(home, "hooks.json");
+const configPath = (home) => path.join(home, "config.toml");
+const backupOf = (file) => `${file}.before-isoplan`;
+const kept = (file, hasOurs) => ({
+	file: backupOf(file),
+	hasOurs
+});
+const LOOK_AGAIN_MS = 1e3;
+const GONE_RECHECK_MS = 5e3;
+const OUR_HOOKS = /"server"\s*:\s*"isoplan"/;
+const OUR_FOOTER = /status_line_provider[^[]{0,200}["']isoplan["']/;
+/** Whether a file that couldn't be read, or changed, may have Isoplan's part in it: told from its bytes, in whatever it is written. */
+async function mayHold(file, ours) {
+	try {
+		return ours.test((await fs.readFile(file)).toString("latin1").replaceAll("\0", ""));
+	} catch (err) {
+		return err.code !== "ENOENT";
+	}
+}
+const said = (err) => String(err?.message ?? err);
+/**
+* Puts Isoplan's hooks and footer in this Codex's files, where they aren't as they are to be; it has to be
+* connected to an office. Nothing for a Codex that is too old, or that hasn't the plugin, or has it off, or
+* whose folder isn't there now: made anew it would be one without the plugin.
+* A file that can't be changed is left as it is, and `problems` says what the person can do.
+*/
+async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } = {}) {
+	const { home } = setUp;
+	const put = {
+		changes: [],
+		problems: [],
+		hasHooks: false,
+		isNew: false
+	};
+	const mayBe = async () => isNewEnough({ version: (await readCodexFiles(claudeDir))[home]?.codex ?? null }) && await isThere(home) === true && await setUpState(setUp) === "enabled";
+	if (!await mayBe()) return put;
+	const hooks = await readPersonsFile(hooksPath(home)).then((text) => ({
+		text,
+		wanted: withOurHooks(text)
+	})).catch(() => null);
+	if (hooks && hooks.text === hooks.wanted && (await readCodexFiles(claudeDir))[home]?.isFooterSettled) return {
+		...put,
+		hasHooks: true
+	};
+	const putFooter = () => underInstallLock(claudeDir, async () => {
+		const known = (await readCodexFiles(claudeDir))[home];
+		if (!known) return false;
+		let isTableNew = false;
+		const isChanged = await changeFile(configPath(home), (text) => {
+			if (footerIn(text ?? "") !== "none") return text;
+			const added = withFooter(text ?? "");
+			isTableNew = added.isTableNew;
+			return added.text;
+		}, kept(configPath(home), (text) => footerIn(text) === "isoplan"));
+		await recordCodexFiles(claudeDir, home, {
+			...known,
+			isFooterSettled: true,
+			...isTableNew && { madeTuiTable: true }
+		});
+		return isChanged;
+	});
+	await underInstallLock(claudeDir, async () => {
+		if (!await mayBe()) return;
+		let isMade = false;
+		try {
+			put.isNew = await changeFile(hooksPath(home), (text) => (isMade = text === null, withOurHooks(text)), kept(hooksPath(home), (text) => ourPlaces(text).length > 0));
+			put.hasHooks = true;
+			if (put.isNew) put.changes.push(`put Isoplan's hooks in ${hooksPath(home)}`);
+			if (put.isNew && isMade) await recordCodexFiles(claudeDir, home, {
+				...(await readCodexFiles(claudeDir))[home],
+				madeHooksFile: true
+			});
+		} catch (err) {
+			put.problems.push(`Isoplan couldn't add its hooks to ${hooksPath(home)} (${said(err)}), so it hears nothing of your Codex sessions. Put that file right, then close Codex and open it again.`);
+		}
+	});
+	try {
+		if ((await readCodexFiles(claudeDir))[home]?.isFooterSettled) return put;
+		if (await putFooter()) {
+			put.changes.push(`put Isoplan's footer in ${configPath(home)}`);
+			await new Promise((r) => setTimeout(r, lookAgainMs));
+			if (await putFooter()) put.changes.push(`put Isoplan's footer in ${configPath(home)} again, which another program had written over`);
+		}
+	} catch (err) {
+		put.problems.push(`Isoplan couldn't turn on its footer in ${configPath(home)} (${said(err)}).`);
+	}
+	return put;
+}
+/**
+* Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
+* that has them can't be read or written, with that one as it was and the other without them.
+* `isBackSoon`: the plugin is only turned off, so what was settled about the footer stays known.
+*/
+async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
+	return underInstallLock(claudeDir, async () => {
+		const changes = [];
+		const problems = [];
+		const known = (await readCodexFiles(claudeDir))[home];
+		const takeOut = async (file, what, ours, change) => {
+			try {
+				if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text)) changes.push(`took Isoplan's ${what} out of ${file}`);
+			} catch (err) {
+				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said(err)}`);
+			}
+			await fs.rm(backupOf(file), { force: true });
+			await clearLeftCopies(backupOf(file), 0);
+		};
+		await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
+			const without = withoutOurHooks(text);
+			return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
+		});
+		let isFooterOurs = false;
+		await takeOut(configPath(home), "footer", OUR_FOOTER, (text) => {
+			isFooterOurs = footerIn(text) === "isoplan";
+			return withoutFooter(text, known?.madeTuiTable ?? false);
+		});
+		if (problems.length) {
+			if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, {
+				...known,
+				isFooterSettled: false,
+				madeTuiTable: false
+			});
+			throw new Error(problems.join("; "));
+		}
+		const { plugin, otherDrive, codex, isFooterSettled } = known ?? {};
+		const left = isBackSoon && plugin ? {
+			plugin,
+			...otherDrive && { otherDrive },
+			codex: codex ?? null,
+			...isFooterSettled && !isFooterOurs && { isFooterSettled }
+		} : null;
+		if (known) await recordCodexFiles(claudeDir, home, left);
+		return changes;
+	});
+}
+async function takeOutOfEach(claudeDir, homes, options) {
+	const changes = [];
+	const problems = [];
+	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said(err)));
+	if (problems.length) throw new Error(problems.join("; "));
+	return changes;
+}
+/** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
+const hasOwnParts = async (home) => {
+	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
+	try {
+		return ourPlaces(hooks ?? "").length > 0 || footerIn(config ?? "") === "isoplan";
+	} catch {
+		return false;
+	}
+};
+/** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
+async function takeOutWhereOff(claudeDir) {
+	const off = [];
+	for (const one of await codexHomesIn(claudeDir)) if (await setUpState(one) === "disabled" && await hasOwnParts(one.home)) off.push(one.home);
+	return takeOutOfEach(claudeDir, off, { isBackSoon: true });
+}
+/**
+* Takes them out of the files of each CODEX_HOME that no longer has the plugin, while another here still
+* does: what they share stays then, and is recorded as the other's. With none left it is the uninstall's
+* to do (uninstall.ts). As that does, it looks twice, `recheckMs` apart: an update has the plugin's folder
+* gone for a moment.
+*/
+async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
+	const look = async () => {
+		const entry = (await otherAgents(claudeDir)).codex;
+		const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
+		const has = [];
+		const gone = [];
+		for (const one of homes.values()) if (await hasPlugin(one)) has.push(one);
+		else gone.push(one.home);
+		return has.length ? {
+			entry,
+			has,
+			gone
+		} : {
+			entry,
+			has,
+			gone: []
+		};
+	};
+	const before = (await look()).gone;
+	if (!before.length) return [];
+	await new Promise((r) => setTimeout(r, recheckMs));
+	const { entry, has, gone } = await look();
+	const still = gone.filter((home) => before.includes(home));
+	if (entry && still.includes(entry.home)) await underInstallLock(claudeDir, () => recordAgent(claudeDir, "codex", has[0]));
+	return takeOutOfEach(claudeDir, still);
+}
+//#endregion
+//#region src/codex/install/as-connected.ts
+const ANSWER_MS = 15e3;
+/** Puts Isoplan's hooks and footer in Codex's files; says what it did, and what it couldn't. */
+async function putInAsConnected(claudeDir) {
+	const setUp = (await otherAgents(claudeDir)).codex;
+	if (!setUp) return [];
+	const { changes, problems } = await putOwnPartsIn(claudeDir, setUp);
+	return [...changes, ...problems];
+}
+/** What Codex says of Isoplan's hooks now, for a session opened next; null when it can't be asked. */
+async function hooksInCodex(claudeDir) {
+	const [setUp, codex] = [(await otherAgents(claudeDir)).codex, await readCodexRecord(claudeDir)];
+	if (!setUp || codex?.home !== setUp.home) return null;
+	const hooks = await createListHooks({
+		command: async () => codex.command,
+		codexHome: codex.home,
+		timeoutMs: ANSWER_MS,
+		log: () => {}
+	})(codex.home);
+	return hooks && whatIs(hooks);
+}
+/** Whether the person has let Isoplan's hooks run in Codex already, so nothing is left for them to do. */
+const isCodexReady = async (claudeDir) => await hooksInCodex(claudeDir) === "approved";
+//#endregion
+//#region src/data-layer/config.ts
+async function loadConfig(io, defaultsPath, userPath) {
+	const config = await loadSettings(io, defaultsPath, userPath);
+	const asked = (await readJson(io, userPath, true)).server;
+	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$2.has(new URL(asked).hostname)) {
+		if (config.allowPlainWs) config.server = asked;
+		else config.plainRefused = asked;
+	}
+	return config;
+}
+/**
+* The offices to report to: each entry of `servers` with a ws:// or wss:// address (ws:// goes only
+* to this machine unless allowPlainWs; to another it is kept, to say why it isn't used), once per
+* address; with none, `server` alone, and with no `server` either, none. An entry without a label is
+* labelled by its host, and a label already taken gets -2, -3 and so on, so each names one office.
+*/
+function officesOf(config) {
+	const offices = [];
+	const add = (server, label, refused) => {
+		let unique = label;
+		for (let n = 2; offices.some((o) => o.label.toLowerCase() === unique.toLowerCase()); n++) unique = `${label}-${n}`;
+		offices.push({
+			label: unique,
+			server,
+			...refused && { plainRefused: true },
+			...server === config.server && { legacy: true }
+		});
+	};
+	for (const entry of config.servers) {
+		const { label, server } = entry ?? {};
+		if (typeof server !== "string" || !URL.canParse(server) || !["ws:", "wss:"].includes(new URL(server).protocol) || offices.some((o) => o.server === server)) continue;
+		add(server, typeof label === "string" && label.trim() || new URL(server).host, !config.allowPlainWs && !isWebSocketUrl(server));
+	}
+	const single = config.plainRefused ?? config.server;
+	if (!offices.length && URL.canParse(single)) add(single, new URL(single).host, !!config.plainRefused);
+	return offices;
+}
+/**
+* The same per-key override for any settings file of the mod's, such as the runner's runner.json. A
+* block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
+*/
+async function loadSettings(io, defaultsPath, userPath) {
+	return overridden(await readJson(io, defaultsPath), await readJson(io, userPath, true));
+}
+const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function overridden(defaults, user) {
+	const config = {};
+	for (const [key, fallback] of Object.entries(defaults)) if (isBlock(fallback)) config[key] = overridden(fallback, isBlock(user[key]) ? user[key] : {});
+	else config[key] = fits(key, user[key], fallback) ? atMostLongestWait(key, user[key]) : fallback;
+	return config;
+}
+const BYTE_KEYS = /* @__PURE__ */ new Set(["tailBytes"]);
+const FLOORS = /* @__PURE__ */ new Map([
+	["streamSeconds", .25],
+	["processRefreshSeconds", 1],
+	["trayRefreshSeconds", 1],
+	["namingMaxWords", 3]
+]);
+const ZERO_OFF = /* @__PURE__ */ new Set(["lightsOffHours", "updateCheckHours"]);
+function fits(key, value, fallback) {
+	if (key === "server") return typeof value === "string" && isWebSocketUrl(value);
+	if (typeof fallback === "number") {
+		if (BYTE_KEYS.has(key)) return Number.isSafeInteger(value) && value > 0;
+		if (ZERO_OFF.has(key) && value === 0) return true;
+		return typeof value === "number" && Number.isFinite(value) && value > 0 && value >= (FLOORS.get(key) ?? 0);
+	}
+	if (Array.isArray(fallback)) return Array.isArray(value);
+	return value != null && typeof value === typeof fallback;
+}
+const LONGEST_WAIT_MS = (2 ** 31 - 1) / 2;
+const UNIT_MS = {
+	Seconds: 1e3,
+	Minutes: 6e4
+};
+function atMostLongestWait(key, value) {
+	const unit = /(Seconds|Minutes)$/.exec(key)?.[1];
+	return unit && typeof value === "number" ? Math.min(value, Math.floor(LONGEST_WAIT_MS / UNIT_MS[unit])) : value;
+}
+const LOOPBACK$2 = /* @__PURE__ */ new Set([
+	"127.0.0.1",
+	"[::1]",
+	"localhost"
+]);
+function isWebSocketUrl(value) {
+	if (!URL.canParse(value)) return false;
+	const url = new URL(value);
+	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$2.has(url.hostname);
+}
+async function readJson(io, p, optional = false) {
+	if (optional && !await io.stat(p)) return {};
+	try {
+		const text = await io.read(p);
+		const value = JSON.parse(text.charCodeAt(0) === 65279 ? text.slice(1) : text);
+		return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+	} catch (err) {
+		if (optional) return {};
+		throw err;
+	}
+}
 //#endregion
 //#region src/data-layer/git.ts
 function isAbsolute(p) {

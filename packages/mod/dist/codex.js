@@ -7153,7 +7153,7 @@ const MultiplayerChoiceSchema = object$1({
 * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
 * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
 * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
-* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
 * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
 */
 const MultiplayerPointSchema = object$1({
@@ -7298,7 +7298,7 @@ const MultiplayerEndMessageSchema = object$1({
 });
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 const MultiplayerSaidSchema = object$1({
-	/** Its id in the transcript, so one that comes again is known. */
+	/** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
 	id: string().min(1).max(100),
 	from: _enum(["owner", "agent"]),
 	at: Time$1,
@@ -7341,13 +7341,33 @@ const MultiplayerHeardTakenMessageSchema = object$1({
 	multiplayer: MultiplayerIdSchema,
 	until: Time$1
 });
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+/**
+* The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+* without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+* open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+* Codex session is reported from its first prompt. Sent with `session` only to a server whose
+* `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+* `multiplayer-joined` there.
+*/
 const MultiplayerInvitationAnswerMessageSchema = object$1({
 	type: literal("multiplayer-invitation-answer"),
 	v: Version$1,
 	multiplayer: MultiplayerIdSchema,
 	answer: _enum(["accept", "decline"]),
-	place: MultiplayerPlaceSchema.optional()
+	place: MultiplayerPlaceSchema.optional(),
+	session: SessionId.optional()
+}).superRefine((m, context) => {
+	if (m.session === void 0) return;
+	if (m.answer !== "accept") context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "only an accept names the session joined in"
+	});
+	if (m.place !== void 0) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "a session that is open already has no place to open in"
+	});
 });
 /**
 * One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
@@ -7454,7 +7474,10 @@ const MultiplayerAnswerMessageSchema = object$1({
 /**
 * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
 * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
-* accept didn't start a session, in one plain sentence.
+* accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+* `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+* before it drops that field and opens a Claude Code session instead, so without it no invitation is
+* offered in a session that can only be joined in as it is.
 */
 const MultiplayerInvitationsMessageSchema = object$1({
 	type: literal("multiplayer-invitations"),
@@ -7468,15 +7491,17 @@ const MultiplayerInvitationsMessageSchema = object$1({
 		view: string().min(1).optional(),
 		page: string().min(1).optional(),
 		problem: string().min(1).optional()
-	})).max(20)
+	})).max(20),
+	joinsFromSession: literal(true).optional()
 });
 /**
 * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
-* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+* `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
 * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
 * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
 * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
-* when it is known. The runner picks the model and effort, from its own settings.
+* when it is known. The runner picks the model and effort of one it opens, from its own settings.
 */
 const MultiplayerStartSchema = object$1({
 	id: MultiplayerIdSchema,
@@ -7490,6 +7515,38 @@ const MultiplayerStartSchema = object$1({
 	brief: Brief,
 	briefAt: Time$1,
 	ownerBranch: string().min(1).max(500).optional()
+});
+/**
+* The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+* session is the colleague's from now on, with what its brief is written from. Only then does the
+* runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+* one plain sentence for the runner's person. The accept may come again for the session that has joined,
+* when its answer was lost with the connection: it is answered with the `start` again.
+*/
+const MultiplayerJoinedMessageSchema = object$1({
+	type: literal("multiplayer-joined"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	session: SessionId,
+	start: MultiplayerStartSchema.optional(),
+	problem: string().min(1).max(500).optional()
+}).superRefine((m, context) => {
+	if (m.start === void 0 === (m.problem === void 0)) context.addIssue({
+		code: "custom",
+		path: ["problem"],
+		message: "a problem, unless there is a start"
+	});
+	if (m.start === void 0) return;
+	if (m.start.id !== m.multiplayer) context.addIssue({
+		code: "custom",
+		path: ["start", "id"],
+		message: "the start is for the multiplayer session it answers"
+	});
+	if (m.start.session !== bareId(m.session)) context.addIssue({
+		code: "custom",
+		path: ["start", "session"],
+		message: "the start is for the session it answers"
+	});
 });
 const Version = literal(1);
 const Seq = number$1().int().nonnegative();
@@ -7712,6 +7769,10 @@ const HelloMessageSchema = object$1({
 * (a drive `start` with `multiplayer`) and show its person's invitations to one
 * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
 * beside `drive`.
+* `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+* its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+* it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+* only Codex can't be invited while their Isoplan is too old to say it.
 */
 const RunnerHelloMessageSchema = object$1({
 	type: literal("runner"),
@@ -7732,7 +7793,8 @@ const RunnerHelloMessageSchema = object$1({
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
-	multiplayer: literal(true).optional()
+	multiplayer: literal(true).optional(),
+	multiplayerInCodex: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object$1({
@@ -11681,6 +11743,7 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
 	MultiplayerInvitationsMessageSchema,
+	MultiplayerJoinedMessageSchema,
 	object$1({
 		type: literal("end-profile-offer"),
 		v: Version
@@ -13689,6 +13752,8 @@ const RUNNER_FILES = [
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
 	"prompts/note-nothing-left.md",
+	"prompts/note-goes-on.md",
+	"prompts/note-the-rest.md",
 	"prompts/hand-over-tool.md",
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",
@@ -15582,6 +15647,53 @@ function openAppOutsideCaller(app, claudeDir, options) {
 	return startProgramOutsideCaller(file, args, claudeDir, env, options);
 }
 //#endregion
+//#region src/texts-that-fit.ts
+/** What the agent is told at the end of a part, and before the next one. */
+const GOES_ON_PROMPT = "prompts/note-goes-on.md";
+const THE_REST_PROMPT = "prompts/note-the-rest.md";
+const BETWEEN = "\n\n";
+const bytes = (text) => Buffer.byteLength(text);
+/** As much of `texts` as goes in `maxBytes` of UTF-8. */
+function textsThatFit(texts, maxBytes, words) {
+	let context = "";
+	for (const [i, { text, heading }] of texts.entries()) {
+		const before = heading === void 0 || i > 0 && heading === texts[i - 1].heading ? "" : heading + BETWEEN;
+		const longer = `${context}${i ? BETWEEN : ""}${before}${text}`;
+		if (bytes(longer) <= maxBytes) context = longer;
+		else if (i) return {
+			context,
+			whole: i,
+			rest: null
+		};
+		else {
+			const after = BETWEEN + words.goesOn;
+			const [part, rest] = cut$1(text, maxBytes - bytes(before + after));
+			return {
+				context: before + part + after,
+				whole: 0,
+				rest: words.rest + BETWEEN + rest
+			};
+		}
+	}
+	return {
+		context,
+		whole: texts.length,
+		rest: null
+	};
+}
+/** `text` in two, the first at most `maxBytes` long: between two lines or words where there are any in its second half, and never inside a character. */
+function cut$1(text, maxBytes) {
+	const all = Buffer.from(text);
+	let end = Math.max(0, maxBytes);
+	while (end > 0 && (all[end] & 192) === 128) end--;
+	const start = all.subarray(0, end).toString("utf8") || [...text][0];
+	for (const between of ["\n", " "]) {
+		const at = start.lastIndexOf(between);
+		if (at > start.length / 2) return [text.slice(0, at), text.slice(at + 1)];
+	}
+	return [start, text.slice(start.length)];
+}
+//#endregion
 //#region src/codex/thread/shown.ts
 const nothingShown = () => ({
 	app: "connecting",
@@ -15740,37 +15852,37 @@ const STATES$1 = /* @__PURE__ */ new Set([
 	"thinking"
 ]);
 const object = (value) => isObject$1(value) ? value : {};
-const text$1 = (value) => typeof value === "string" && value ? value : null;
+const text$2 = (value) => typeof value === "string" && value ? value : null;
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 /** The snapshot in a read's `_meta`; null when there is none, or it names no thread. */
 function readSnapshot(meta) {
 	const sent = object(meta[SNAPSHOT_KEY]);
 	const thread = object(sent.thread);
-	const id = text$1(thread.id);
+	const id = text$2(thread.id);
 	if (!id) return null;
 	const model = object(thread.model);
 	const usage = object(thread.usage);
 	const context = object(usage.context);
 	const app = object(sent.app);
 	const items = object(sent.config).statusline_items;
-	const name = text$1(model.display_name);
+	const name = text$2(model.display_name);
 	const state = object(thread.agent).state;
 	return {
 		thread: id,
-		name: text$1(thread.name),
-		folder: text$1(object(thread.workspace).cwd),
+		name: text$2(thread.name),
+		folder: text$2(object(thread.workspace).cwd),
 		state: STATES$1.has(state) ? state : null,
 		model: name ? {
 			name,
-			reasoning: text$1(model.reasoning_level)
+			reasoning: text$2(model.reasoning_level)
 		} : null,
 		contextWindow: number(context.context_window_size),
 		contextUsedPercent: number(context.used_percentage),
 		isUsed: isObject$1(usage.total),
-		approvals: text$1(object(thread.approval).policy),
-		reviewer: text$1(object(thread.approval).reviewer),
+		approvals: text$2(object(thread.approval).policy),
+		reviewer: text$2(object(thread.approval).reviewer),
 		items: Array.isArray(items) ? items.filter((item) => typeof item === "string") : [],
-		codex: text$1(app.cli_version),
+		codex: text$2(app.cli_version),
 		elements: number(app.ui_extensions_version) ?? 1,
 		sent
 	};
@@ -15984,8 +16096,8 @@ const PARTED = {
 const ITEM_COLUMNS = 400;
 const NEVER_PARTED_COLUMNS = 24;
 const model = ({ thread }) => object(thread.model);
-const reasoning = (known) => text$1(model(known).reasoning_level) ?? "default";
-const tier = (known) => text$1(model(known).service_tier_display_name);
+const reasoning = (known) => text$2(model(known).reasoning_level) ?? "default";
+const tier = (known) => text$2(model(known).service_tier_display_name);
 const context = ({ thread }) => object(object(thread.usage).context);
 const cost = ({ thread }) => object(object(thread.usage).cost);
 const total = ({ thread }) => object(object(thread.usage).total);
@@ -16002,10 +16114,10 @@ const STATES = {
 	thinking: "Thinking"
 };
 const ITEMS = {
-	model: ["status-model", (k) => text$1(model(k).display_name)],
-	"model-with-reasoning": ["status-model", (k) => text$1(model(k).display_name) && [
-		text$1(model(k).display_name),
-		text$1(model(k).reasoning_level) ?? "default",
+	model: ["status-model", (k) => text$2(model(k).display_name)],
+	"model-with-reasoning": ["status-model", (k) => text$2(model(k).display_name) && [
+		text$2(model(k).display_name),
+		text$2(model(k).reasoning_level) ?? "default",
 		tier(k)?.toLowerCase()
 	].filter(Boolean).join(" ")],
 	reasoning: ["status-model", reasoning],
@@ -16028,14 +16140,14 @@ const ITEMS = {
 	"thread-id": ["status-metadata", ({ snapshot }) => snapshot.thread],
 	profile: ["status-metadata", ({ snapshot }) => labelled("profile", object(snapshot.sent.config).profile)],
 	provider: ["status-metadata", (k) => labelled("provider", model(k).provider)],
-	permissions: ["status-mode", ({ thread }) => text$1(object(thread.permissions).display_name)],
+	permissions: ["status-mode", ({ thread }) => text$2(object(thread.permissions).display_name)],
 	"approval-mode": ["status-mode", ({ snapshot: { approvals, reviewer } }) => approvals === "on-request" ? reviewer === "auto-review" ? "Approve for me" : "Ask for approval" : approvals],
 	"fast-mode": ["status-mode", (k) => tier(k) ?? "Standard"],
-	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$1(model(k).access_program) ?? "") ? "on" : "off"}`],
+	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$2(model(k).access_program) ?? "") ? "on" : "off"}`],
 	"raw-output": ["status-mode", ({ snapshot }) => object(snapshot.sent.app).display_mode === "raw" && "raw output"],
 	"thread-name": ["status-thread", ({ snapshot: { name } }) => name !== null && !isForIsoplan(name) && name],
 	"thread-title": ["status-thread", ({ snapshot: { name, thread } }) => name !== null && !isForIsoplan(name) ? name : thread],
-	"workspace-headline": ["status-thread", ({ snapshot }) => text$1(object(object(snapshot.sent.account).workspace).headline)]
+	"workspace-headline": ["status-thread", ({ snapshot }) => text$2(object(object(snapshot.sent.account).workspace).headline)]
 };
 /** The items as they are now, with what parts them. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
 function codexItems({ snapshot, folder }, folderInGit) {
@@ -16059,7 +16171,7 @@ function codexItems({ snapshot, folder }, folderInGit) {
 		}];
 	}).flatMap((item, i) => i ? [PARTED, item] : [item]);
 }
-const labelled = (label, value) => text$1(value) && `${label}: ${text$1(value)}`;
+const labelled = (label, value) => text$2(value) && `${label}: ${text$2(value)}`;
 /**
 * The home folder as Codex knows it: on Windows the one the system has for the person, whatever USERPROFILE
 * says, and elsewhere HOME's.
@@ -17044,30 +17156,87 @@ function onLines(stream, line) {
 	});
 }
 //#endregion
-//#region src/codex/footer/list-hooks.ts
-const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folder) => {
-	const [program, ...before] = await command() ?? [];
-	if (!program) return null;
+//#region src/codex/interface/calls.ts
+/** Codex ended, or took longer than it was given; whatever else goes wrong, it said itself. */
+var NoAnswer = class extends Error {};
+function createCalls(send, timeoutMs) {
+	const waiting = /* @__PURE__ */ new Map();
+	let isOpen = true;
+	let id = 0;
+	const say = (message) => send(JSON.stringify(message));
+	const call = async (method, params, ms = timeoutMs) => {
+		const asked = ++id;
+		let timer;
+		try {
+			return await new Promise((resolve, reject) => {
+				if (!isOpen) return reject(new NoAnswer(`${method}: the connection ended`));
+				waiting.set(asked, {
+					resolve,
+					reject: (err) => reject(err instanceof NoAnswer ? new NoAnswer(`${method}: ${err.message}`) : /* @__PURE__ */ new Error(`${method}: ${err.message}`))
+				});
+				if (ms !== null) timer = setTimeout(() => waiting.get(asked)?.reject(new NoAnswer("no answer in time")), ms);
+				say({
+					id: asked,
+					method,
+					params
+				});
+			});
+		} finally {
+			clearTimeout(timer);
+			waiting.delete(asked);
+		}
+	};
+	return {
+		call,
+		begin() {
+			const answered = call("initialize", {
+				clientInfo: {
+					name: "isoplan",
+					title: "Isoplan",
+					version: String(1)
+				},
+				capabilities: { experimentalApi: true }
+			});
+			say({ method: "initialized" });
+			return answered;
+		},
+		heard(text) {
+			const message = parsed(text);
+			if (typeof message.id !== "number" || message.method !== void 0) return;
+			const asked = waiting.get(message.id);
+			if (message.error) asked?.reject(new Error(typeof message.error === "string" ? message.error : JSON.stringify(message.error)));
+			else asked?.resolve(message.result);
+		},
+		ended() {
+			isOpen = false;
+			for (const { reject } of [...waiting.values()]) reject(new NoAnswer("the connection ended"));
+		},
+		isOpen: () => isOpen
+	};
+}
+function parsed(text) {
 	try {
-		return await ask$2([
-			program,
-			...before,
-			"-c",
-			"features.plugins=false",
-			"app-server"
-		], codexHome, folder, timeoutMs);
-	} catch (err) {
-		log(`Codex couldn't be asked whether Isoplan's hooks may run: ${err.message}`);
-		return null;
+		const message = JSON.parse(text);
+		return isObject$1(message) ? message : {};
+	} catch {
+		return {};
 	}
-};
-const LIST = 2;
-function ask$2([program, ...args], codexHome, folder, timeoutMs) {
-	const child = spawn(program, args, {
-		cwd: codexHome,
+}
+//#endregion
+//#region src/codex/interface/app-server.ts
+/** Started at once: what is asked of it meanwhile waits for it. */
+function openAppServer({ command, home }, timeoutMs) {
+	const [program, ...before] = command;
+	const child = spawn(program, [
+		...before,
+		"-c",
+		"features.plugins=false",
+		"app-server"
+	], {
+		cwd: home,
 		env: {
 			...process.env,
-			CODEX_HOME: codexHome,
+			CODEX_HOME: home,
 			CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1"
 		},
 		windowsHide: true,
@@ -17075,51 +17244,42 @@ function ask$2([program, ...args], codexHome, folder, timeoutMs) {
 			"pipe",
 			"pipe",
 			"ignore"
-		],
-		timeout: timeoutMs
+		]
 	});
-	const answered = new Promise((resolve, reject) => {
-		child.on("error", reject);
-		child.on("exit", () => reject(/* @__PURE__ */ new Error("it ended, or took too long")));
-		child.stdin.on("error", () => {});
-		onLines(child.stdout, (line) => {
-			const { id, result, error } = parsed(line);
-			if (error !== void 0) return reject(new Error(JSON.stringify(error)));
-			if (id !== LIST) return;
-			const [entry] = isObject$1(result) && Array.isArray(result.data) ? result.data : [];
-			if (!isObject$1(entry) || !Array.isArray(entry.hooks)) return reject(/* @__PURE__ */ new Error("it answered something else"));
-			resolve(entry.hooks.filter(isObject$1));
-		});
-	});
-	const say = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
-	say({
-		id: 1,
-		method: "initialize",
-		params: {
-			clientInfo: {
-				name: "isoplan",
-				title: "Isoplan",
-				version: "1"
-			},
-			capabilities: { experimentalApi: true }
-		}
-	});
-	say({ method: "initialized" });
-	say({
-		id: LIST,
-		method: "hooks/list",
-		params: { cwds: [folder] }
-	});
-	return answered.finally(() => child.kill());
+	const calls = createCalls((text) => void child.stdin.write(`${text}\n`), timeoutMs);
+	const gone = new Promise((resolve) => void child.on("error", () => resolve()).on("exit", () => resolve()));
+	child.on("error", calls.ended).on("close", calls.ended);
+	child.stdin.on("error", () => {});
+	onLines(child.stdout, calls.heard);
+	calls.begin().catch(() => {});
+	return {
+		call: calls.call,
+		isOpen: calls.isOpen,
+		close: () => (child.kill(), gone)
+	};
 }
-function parsed(line) {
+//#endregion
+//#region src/codex/footer/list-hooks.ts
+const createListHooks = ({ command, codexHome, timeoutMs, log }) => async (folder) => {
+	const known = await command();
+	if (!known?.length) return null;
+	let codex = null;
 	try {
-		const message = JSON.parse(line);
-		return isObject$1(message) ? message : {};
-	} catch {
-		return {};
+		codex = openAppServer({
+			command: known,
+			home: codexHome
+		}, timeoutMs);
+		const answer = await codex.call("hooks/list", { cwds: [folder] });
+		const [entry] = isObject$1(answer) && Array.isArray(answer.data) ? answer.data : [];
+		if (!isObject$1(entry) || !Array.isArray(entry.hooks)) throw new Error("it answered something else");
+		return entry.hooks.filter(isObject$1);
+	} catch (err) {
+		log(`Codex couldn't be asked whether Isoplan's hooks may run: ${err instanceof NoAnswer ? "it ended, or took too long" : err.message}`);
+		return null;
+	} finally {
+		await codex?.close();
 	}
-}
+};
 //#endregion
 //#region src/codex/prompt/chain.ts
 /** Offers `prompt` to each step in turn: what the first that took it made of it, or null when none did. A step that fails has taken it. */
@@ -17267,7 +17427,36 @@ function endOfTurn(thread, event) {
 	return {
 		...event,
 		event: "Interrupt",
-		data
+		data: {
+			...data,
+			usedUp: true
+		}
+	};
+}
+//#endregion
+//#region src/codex/hook-tool/with-origin.ts
+function withOrigin(originOf) {
+	const sessions = /* @__PURE__ */ new Map();
+	return async (event) => {
+		if (event.thread !== event.session || event.event === "Interrupt") return event;
+		let known = sessions.get(event.session);
+		if (!known) {
+			const saysFork = event.event === "SessionStart" && event.data.source === "fork";
+			sessions.set(event.session, known = {
+				origin: originOf(event.session, {
+					transcript: event.data.transcript_path,
+					saysFork
+				}),
+				isTold: false
+			});
+		}
+		const forkedFrom = await known.origin;
+		if (!forkedFrom || known.isTold) return event;
+		known.isTold = true;
+		return {
+			...event,
+			forkedFrom
+		};
 	};
 }
 //#endregion
@@ -17284,10 +17473,11 @@ const SHOWS_LINE = /* @__PURE__ */ new Set([
 	"Stop",
 	"UserPromptSubmit"
 ]);
-function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now = Date.now }) {
+function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, tell: tellApp, log, now = Date.now }) {
+	const addOrigin = withOrigin(originOf);
 	/** Tells the app, and answers with what it says and the lines that wait for the person. */
 	async function tell(thread, event) {
-		const answer = await tellApp(thread, event);
+		const answer = await tellApp(thread, await addOrigin(event));
 		if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
 		return {
 			...answer,
@@ -18717,6 +18907,194 @@ async function startApp({ paths, setUp, spawn, open }) {
 	return did === "started" || did === "running" || did === "held-off" ? did : "not-installed";
 }
 //#endregion
+//#region src/usage/codex/values.ts
+const fields = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
+const text$1 = (value) => typeof value === "string" && value !== "" ? value : null;
+function entryOf(line) {
+	const { type, payload, ordinal, timestamp } = fields(line);
+	return {
+		type: text$1(type) ?? "",
+		payload: fields(payload),
+		ordinal: typeof ordinal === "number" ? ordinal : null,
+		day: dayOf$1(timestamp)
+	};
+}
+/** The day in this computer's time zone of a time Codex wrote, which is in UTC. */
+function dayOf$1(time) {
+	const at = typeof time === "string" ? Date.parse(time) : NaN;
+	return Number.isNaN(at) ? null : localDay(at);
+}
+/** A file in a shape this reader doesn't know: its count would be a guess, so it isn't counted. */
+var UnknownShape = class extends Error {};
+//#endregion
+//#region src/usage/codex/session-head.ts
+function headOf({ type, payload }) {
+	const id = text$1(payload.id);
+	const started = dayOf$1(payload.timestamp);
+	if (type !== "session_meta" || !id || !started) throw new UnknownShape("no session_meta");
+	const spawned = fields(fields(fields(payload.source).subagent).thread_spawn);
+	const root = text$1(payload.session_id);
+	const forkedFrom = text$1(payload.forked_from_id);
+	const continues = payload.history_base !== void 0 && payload.history_base !== null;
+	return {
+		id,
+		kind: kindOf(payload.source, payload.thread_source),
+		root: root === id ? null : root,
+		parent: text$1(payload.parent_thread_id) ?? text$1(spawned.parent_thread_id),
+		byScript: payload.source === "exec" || payload.originator === "codex_exec",
+		started,
+		cwd: text$1(payload.cwd),
+		remote: text$1(fields(payload.git).repository_url),
+		continues,
+		forkedFrom,
+		mayCopy: !continues && forkedFrom !== null,
+		ownFrom: typeof payload.subagent_history_start_ordinal === "number" ? payload.subagent_history_start_ordinal : null
+	};
+}
+function kindOf(source, threadSource) {
+	const { subagent, internal } = fields(source);
+	if (threadSource !== void 0 && threadSource !== null && threadSource !== "user" && threadSource !== "subagent") return "helper";
+	if (internal !== void 0) return "helper";
+	if (subagent !== void 0) return fields(subagent).thread_spawn !== void 0 ? "subagent" : "helper";
+	if (threadSource === "subagent") return "subagent";
+	return source === "exec" ? "script" : "session";
+}
+//#endregion
+//#region src/codex/interface/origin.ts
+/** A session's first hook waits for this and then for Isoplan's app (`codexHookAnswerSeconds`), and Codex gives it ten seconds in all. */
+const WITHIN_MS = 1500;
+function createOriginOf(reader, { withinMs = WITHIN_MS } = {}) {
+	return async (session, { transcript, saysFork }) => {
+		const first = transcript === null ? null : await forkedFromBy(transcript);
+		if (!first && !saysFork) return null;
+		const sessions = first ? [first] : [];
+		/** Whether it came to a session that is no fork. */
+		const goBack = async () => {
+			for (;;) {
+				const read = await reader.forkedFrom(sessions[0] ?? session);
+				if ("problem" in read) return false;
+				if (read.from === null) return sessions.length > 0;
+				if (sessions.includes(read.from) || read.from === session) return true;
+				sessions.unshift(read.from);
+			}
+		};
+		let timer;
+		const isAll = await Promise.race([goBack().catch(() => false), new Promise((resolve) => timer = setTimeout(() => resolve(false), withinMs))]);
+		clearTimeout(timer);
+		return {
+			sessions: [...sessions],
+			isAll
+		};
+	};
+}
+/** The session that the one with this file was forked from, by the file's first line; null when it names none, or can't be read. */
+async function forkedFromBy(transcript) {
+	try {
+		return headOf(entryOf(JSON.parse(await firstLine(transcript)))).forkedFrom;
+	} catch {
+		return null;
+	}
+}
+/** It has Codex's instructions to the model in it, some tens of thousands of characters. */
+const PIECE = 2 ** 16;
+const LINE_MAX = 2 ** 23;
+async function firstLine(file) {
+	const handle = await fs$1.open(file, "r");
+	try {
+		const read = [];
+		for (let at = 0; at < LINE_MAX;) {
+			const { buffer, bytesRead } = await handle.read(Buffer.alloc(PIECE), 0, PIECE, at);
+			const end = buffer.subarray(0, bytesRead).indexOf("\n");
+			read.push(buffer.subarray(0, end < 0 ? bytesRead : end));
+			if (end >= 0 || !bytesRead) break;
+			at += bytesRead;
+		}
+		return Buffer.concat(read).toString("utf8");
+	} finally {
+		await handle.close();
+	}
+}
+//#endregion
+//#region src/codex/interface/session-reader.ts
+const TIMEOUT_MS = 1e4;
+const IDLE_MS = 3e4;
+function createSessionReader({ codex, timeoutMs = TIMEOUT_MS, idleMs = IDLE_MS }) {
+	let server = null;
+	let idle;
+	let asking = 0;
+	const stop = () => {
+		clearTimeout(idle);
+		server?.close();
+		server = null;
+	};
+	/** What `read` makes of the answer; undefined when it isn't in the form expected. */
+	async function ask(method, params, read) {
+		const record = await codex().catch(() => null);
+		if (!record) return { problem: "Isoplan doesn't know where Codex is on this computer" };
+		clearTimeout(idle);
+		asking++;
+		let used = null;
+		try {
+			if (!server?.isOpen()) server = openAppServer(record, timeoutMs);
+			used = server;
+			const answer = await used.call(method, params);
+			return (isObject$1(answer) ? read(answer) : void 0) ?? { problem: `${method}: Codex answered something else` };
+		} catch (err) {
+			if (err instanceof NoAnswer && used === server) stop();
+			return { problem: err.message };
+		} finally {
+			if (!--asking) idle = setTimeout(stop, idleMs).unref();
+		}
+	}
+	return {
+		forkedFrom: (session) => ask("thread/read", {
+			threadId: session,
+			includeTurns: false
+		}, ({ thread }) => {
+			const from = isObject$1(thread) ? thread.forkedFromId : void 0;
+			return from === null || typeof from === "string" && from ? { from } : void 0;
+		}),
+		newestTurns: (session, count) => ask("thread/turns/list", {
+			threadId: session,
+			limit: count,
+			sortDirection: "desc",
+			itemsView: "full"
+		}, ({ data, nextCursor }) => Array.isArray(data) ? {
+			turns: data.filter(isObject$1).map(turnOf).reverse(),
+			hasEarlier: typeof nextCursor === "string"
+		} : void 0),
+		stop
+	};
+}
+const turnOf = ({ id, items }) => ({
+	id: String(id),
+	said: (Array.isArray(items) ? items.filter(isObject$1) : []).flatMap(saidIn)
+});
+function saidIn(item) {
+	const by = item.type === "userMessage" ? "person" : item.type === "agentMessage" ? "agent" : null;
+	if (!by || typeof item.id !== "string") return [];
+	const text = by === "person" ? typedIn(item.content) : typeof item.text === "string" ? item.text : "";
+	const questions = by === "agent" ? questionsIn(item.questions) : [];
+	if (!text.trim() && !questions.length) return [];
+	const at = [item.completedAtMs, item.startedAtMs].find((time) => typeof time === "number") ?? null;
+	return [{
+		id: shortId(item.id),
+		by,
+		at,
+		text,
+		...questions.length && { questions }
+	}];
+}
+const questionsIn = (asked) => (Array.isArray(asked) ? asked.filter(isObject$1) : []).flatMap(({ title, options }) => typeof title === "string" && title ? [{
+	title,
+	options: Array.isArray(options) ? options.filter((option) => typeof option === "string") : []
+}] : []);
+/** A prompt's own words: a picture or a file named beside them isn't text. */
+const typedIn = (content) => (Array.isArray(content) ? content.filter(isObject$1) : []).flatMap(({ type, text }) => type === "text" && typeof text === "string" ? [text] : []).join("\n");
+const MAX_ID = 100;
+/** The agent's messages have the ids their model's provider gave them, of any length. */
+const shortId = (id) => id.length <= MAX_ID ? id : `sha256-${createHash("sha256").update(id).digest("hex")}`;
+//#endregion
 //#region src/codex/mcp/cut-answer.ts
 /** `text` in at most `maxBytes` of UTF-8, at a whole character, with a last line that says what is missing. */
 function cutAnswer(text, maxBytes) {
@@ -19996,6 +20374,32 @@ async function postAs(server, at, token, body) {
 /** What a request that wasn't answered as expected is told: the office's own words, or its status. */
 const refusedText = (answer) => `The office server says: ${typeof answer.body.error === "string" ? answer.body.error : `it answered ${answer.status}`}`;
 //#endregion
+//#region src/handoff/how-it-is-called.ts
+const AS_A_SCRIPT = {
+	handOverAgain: "run hand-over again",
+	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
+	missingId: "Missing --id: run prepare first.",
+	withTheOffice: "run this again with --office \"<label>\"",
+	inOffice: (label) => `use --office "${label}"`,
+	passOffice: (label) => `pass --office "${label}" to hand-over`,
+	pushAnyway: "--push-anyway",
+	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
+	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
+};
+const AS_A_TOOL = {
+	handOverAgain: "call hand_over again",
+	handOverAgainWithId: (id) => `call hand_over again with the id ${id}`,
+	missingId: "Give the handoff id that prepare_handover answered with as id: call it first.",
+	withTheOffice: "call this again with the one they pick as office",
+	inOffice: (label) => `call this again with "${label}" as office`,
+	passOffice: (label) => `give hand_over "${label}" as office`,
+	pushAnyway: "push_anyway",
+	pushAnywayTakes: "push_anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand_over gave it.",
+	pushTheseAnyway: (commits, keeping) => `ask your person, and only on their yes call hand_over again with ${JSON.stringify(commits)} as push_anyway${keeping ? ", keeping the ones you gave already" : ""}, to push those exact commits`
+};
+/** The same words at the start of a sentence. */
+const starting = (words) => words[0].toUpperCase() + words.slice(1);
+//#endregion
 //#region src/runner/expert-state.ts
 /** Writes `value` as JSON whole: a reader never sees half of it. */
 async function writeJson(file, value) {
@@ -20110,12 +20514,12 @@ function createColleagueSessions({ file, onlyReads, log }) {
 }
 //#endregion
 //#region src/multiplayer/office-of-session.ts
-/** `offices`: how many this computer reports to. */
-function createOfficeOfSession({ colleagues, owners, offices }) {
+/** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
+function createOfficeOfSession({ colleagues, owners, offices, mayBeACopy = () => false }) {
 	const wordsOnlyFor = (session) => {
 		const colleague = colleagues.get(session);
 		if (colleague) return [colleague.server];
-		return owners.servers(session) ?? (offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
+		return owners.servers(session) ?? (mayBeACopy(session) || offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
 	};
 	return {
 		wordsOnlyFor,
@@ -20153,6 +20557,7 @@ function createOwnerSessions({ file, onlyReads, log }) {
 	return {
 		load: record.load,
 		servers,
+		any: () => unwritten.size > 0 || record.any(),
 		isWhole: record.isWhole,
 		live(session, more) {
 			const all = [.../* @__PURE__ */ new Set([...servers(session) ?? [], ...more])];
@@ -20168,8 +20573,10 @@ function createOwnerSessions({ file, onlyReads, log }) {
 }
 //#endregion
 //#region src/multiplayer/handover-office.ts
-/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to. */
-async function whyNotHandedOver(session, office, offices, claudeDir) {
+/** Of a fork while it isn't known what it was made from (forks.ts). */
+const MAY_BE_A_COPY = "This session began as a copy of another one, and Isoplan can't tell now whether that one holds a colleague's conversation, so it isn't handed over. Try again in a minute. If that doesn't help, hand the work over from the session it was copied from.";
+/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to; `inOffice`: how the command is called again for one (handoff/how-it-is-called.ts). */
+async function whyNotHandedOver(session, office, offices, claudeDir, inOffice = AS_A_SCRIPT.inOffice) {
 	const beside = {
 		onlyReads: true,
 		log: () => {}
@@ -20193,32 +20600,8 @@ async function whyNotHandedOver(session, office, offices, claudeDir) {
 	const joined = owners.servers(session);
 	if (!joined) return `Isoplan can't tell now whether a colleague joined this session in another office, so it isn't handed over in ${office.label}. Try again in a moment. If that doesn't help, restart the Isoplan app and try once more.`;
 	const theirs = joined.length === 1 ? offices.find((o) => o.server === joined[0]) : void 0;
-	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: use --office "${theirs.label}".` : ""}`;
+	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: ${inOffice(theirs.label)}.` : ""}`;
 }
-//#endregion
-//#region src/handoff/how-it-is-called.ts
-const AS_A_SCRIPT = {
-	handOverAgain: "run hand-over again",
-	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
-	missingId: "Missing --id: run prepare first.",
-	withTheOffice: "run this again with --office \"<label>\"",
-	passOffice: (label) => `pass --office "${label}" to hand-over`,
-	pushAnyway: "--push-anyway",
-	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
-	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
-};
-const AS_A_TOOL = {
-	handOverAgain: "call hand_over again",
-	handOverAgainWithId: (id) => `call hand_over again with the id ${id}`,
-	missingId: "Give the handoff id that prepare_handover answered with as id: call it first.",
-	withTheOffice: "call this again with the one they pick as office",
-	passOffice: (label) => `give hand_over "${label}" as office`,
-	pushAnyway: "push_anyway",
-	pushAnywayTakes: "push_anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand_over gave it.",
-	pushTheseAnyway: (commits, keeping) => `ask your person, and only on their yes call hand_over again with ${JSON.stringify(commits)} as push_anyway${keeping ? ", keeping the ones you gave already" : ""}, to push those exact commits`
-};
-/** The same words at the start of a sentence. */
-const starting = (words) => words[0].toUpperCase() + words.slice(1);
 //#endregion
 //#region src/handoff/offices.ts
 async function findRoom(offices, hint, code, io, readAgain = listReadAgain("claude-code")) {
@@ -20307,7 +20690,7 @@ async function officeHere(call, name) {
 	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
 	const without = await notTaken(call, chosen.office);
 	if (without) stop(without);
-	const kept = call.source === "claude-code" ? await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir) : null;
+	const kept = call.mayBeACopy ? MAY_BE_A_COPY : await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir, call.called.inOffice);
 	if (kept) stop(kept);
 	return chosen;
 }
@@ -21161,7 +21544,7 @@ async function takeByKey(call, asked) {
 }
 //#endregion
 //#region src/handoff/coding-agent-call.ts
-async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, isUnpaired, env = process.env, run = createRunGit(env) }) {
+async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, isUnpaired, mayBeACopy, env = process.env, run = createRunGit(env) }) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(env, os.homedir());
 	const machineAccount = () => accountOf({
 		readText: (p) => fs$1.readFile(p, "utf8").catch(() => null),
@@ -21181,6 +21564,7 @@ async function codingAgentCall({ source, session, folder, editedFiles, modDir, o
 		run,
 		officeTakes,
 		isUnpaired,
+		mayBeACopy,
 		longestText: (await settingsOf({
 			claudeDir,
 			modDir
@@ -21222,7 +21606,7 @@ async function callForSession(parts, { session, folder: knownFolder, signal }, t
 	if (!about) return { not: NOT_REACHED };
 	const folder = about.folder ?? knownFolder;
 	if (!folder) return { not: NO_FOLDER };
-	const { officesTake, officesUnpaired, editedFiles, hasTurns } = about;
+	const { officesTake, officesUnpaired, editedFiles, hasTurns, mayBeACopy } = about;
 	return {
 		call: await codingAgentCall({
 			source: "codex",
@@ -21231,7 +21615,8 @@ async function callForSession(parts, { session, folder: knownFolder, signal }, t
 			editedFiles,
 			modDir: await defaultsDir(parts),
 			officeTakes: async (server) => officesTake[server] ?? null,
-			isUnpaired: (server) => !!officesUnpaired?.includes(server)
+			isUnpaired: (server) => !!officesUnpaired?.includes(server),
+			mayBeACopy
 		}),
 		hasTurns
 	};
@@ -22698,6 +23083,17 @@ const createAskApp = (find, silence) => async (message, answersWith, signal) => 
 	return answer ? { answer } : signal?.aborted ? "called-off" : "refused";
 };
 //#endregion
+//#region src/codex/hook-tool/context-limit.ts
+const BYTES_IN_TOKEN = 4;
+const DEFAULT_TOKENS = 2500;
+/** For what a later version of Codex may count differently. */
+const MARGIN = .9;
+const maxBytes = (event) => (HOOK_ENTRIES[event].additionalContextLimit ?? DEFAULT_TOKENS) * BYTES_IN_TOKEN * MARGIN;
+/** With a tool's answer. */
+const TOOL_CONTEXT_MAX_BYTES = maxBytes("PostToolUse");
+/** With a prompt's. */
+const PROMPT_CONTEXT_MAX_BYTES = maxBytes("UserPromptSubmit");
+//#endregion
 //#region src/codex/runner-link/fit-event.ts
 /** The most of an event's data sent whole, in characters: under a megabyte however they are written out. */
 const FITS = 15e4;
@@ -22786,8 +23182,8 @@ const AGAIN_MS$1 = 250;
 /** For an app that has stopped answering: more than one needs that is well again. */
 const SILENT_MS = 100;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref());
-/** What the agent is told with this event besides the app's own answer; only these can carry anything. */
-const carries = (event) => event.event === "PostToolUse" || event.event === "UserPromptSubmit";
+/** How much the agent can be told with this event, in bytes; only these can carry anything. */
+const room = ({ event }) => event === "PostToolUse" ? TOOL_CONTEXT_MAX_BYTES : event === "UserPromptSubmit" ? PROMPT_CONTEXT_MAX_BYTES : 0;
 /** The event as it is told once its hook has gone back. */
 const toldLate = (event) => event.event === "Stop" || event.event === "SubagentStop" ? {
 	...event,
@@ -22796,7 +23192,7 @@ const toldLate = (event) => event.event === "Stop" || event.event === "SubagentS
 		stop_hook_active: true
 	}
 } : event;
-function createEvents({ askApp, silence, connected, answerMs, retryMs, log }) {
+function createEvents({ askApp, silence, connected, parts, answerMs, retryMs, log }) {
 	const untold = createUntold({ log });
 	let isTelling = false;
 	let isWaitedFor = true;
@@ -22873,8 +23269,10 @@ function createEvents({ askApp, silence, connected, answerMs, retryMs, log }) {
 			tellAll();
 			pause(holdMs).then(() => letGo(item, {}));
 			const answer = await answered;
-			if (!carries(event) || !thread.owed.length) return answer;
-			const context = [...thread.owed.splice(0), ...answer.context ? [answer.context] : []].join("\n\n");
+			if (!room(event) || !thread.owed.length) return answer;
+			const owed = [...thread.owed.splice(0), ...answer.context ? [answer.context] : []];
+			const { context, whole, rest } = textsThatFit(owed.map((text) => ({ text })), room(event), parts);
+			thread.owed.unshift(...rest === null ? owed.slice(whole) : [rest, ...owed.slice(1)]);
 			return {
 				...answer,
 				context
@@ -24727,14 +25125,20 @@ const link = createLink({
 	},
 	say: log
 });
+const inParts = {
+	goesOn: plugin.text(GOES_ON_PROMPT).trim(),
+	rest: plugin.text(THE_REST_PROMPT).trim()
+};
 const events = createEvents({
 	askApp,
 	silence,
 	connected: link.connected,
+	parts: inParts,
 	answerMs: settings.codexHookAnswerSeconds * 1e3,
 	retryMs: settings.runnerRetrySeconds * 1e3,
 	log
 });
+const originOf = createOriginOf(createSessionReader({ codex: () => readCodexRecord(claudeDir) }));
 const footerRead = createFooterReads({
 	askApp,
 	everyMs: settings.codexFooterTellSeconds * 1e3
@@ -24802,6 +25206,7 @@ const server = createMcpServer({
 			steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))],
 			seen: hookSeen,
 			typedIn: windows.typedIn,
+			originOf,
 			tell: events.tell,
 			log
 		}),
