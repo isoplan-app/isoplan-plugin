@@ -26,6 +26,8 @@ export interface Spoken {
   text: string;
   /** In an answer to the agent's question dialog, the owner's own part: `text` may also repeat the question. What was picked comes first, then what was written beside it, on a line of its own. */
   own?: string;
+  /** Who sent it isn't known for sure, so it doesn't show what the owner wants (owner-said.ts). */
+  isUnproven?: true;
 }
 
 /** A session's conversation as far back as memory reaches. */

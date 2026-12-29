@@ -131,13 +131,14 @@ import { createExpertCreationSuggestions, type ExpertCreationSuggestions, type E
 import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type Driver, type DriveSettings } from "./session.js";
 import { watchSessions } from "./reporting.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
-import { createAgentSessionsHere } from "./agent-sessions.js";
+import { createAgentSessionsHere, type AgentSessionsHere } from "./agent-sessions.js";
 import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
 import { createOriginOf } from "../codex/interface/origin.js";
 import { createSessionReader } from "../codex/interface/session-reader.js";
+import { beganBy } from "../codex/prompt/typed-by.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
 import { codexProcesses, isWindow } from "../codex/window/codex-processes.js";
 import { createCodexTakeDelivery } from "./codex-take-delivery.js";
@@ -414,7 +415,9 @@ async function worker(): Promise<number> {
   let builderToolsOnceStarted: BuilderTools | null = null;
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
-  const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  // Codex's sessions have no hooks module to take what comes of it: their part here does (agent-sessions.ts), before their MCP server.
+  let tellingInCodex: AgentSessionsHere["telling"] = () => null;
+  const outbox = createOutbox({ hooked: (session) => tellingInCodex(session) ?? pipe?.hooked(session) ?? null, log });
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
   const titles = new Map<string, string>();
@@ -480,9 +483,10 @@ async function worker(): Promise<number> {
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
     patterns: errorPatterns,
-    multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks },
+    multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks, request: (request) => multiplayerRequests(request, false), said: { newestTurns: codexReader.newestTurns, beganBy } },
     log,
   });
+  tellingInCodex = codex.telling;
   /** The coding agent a session runs in, also once its window has closed. */
   const sourceOf = (session: string): Source => (codex.has(session) ? "codex" : (pipe?.hooked(session)?.source ?? "claude-code"));
   // Asked only once an office has said which handovers and invitations wait, after homeIo is made below.
@@ -571,7 +575,11 @@ async function worker(): Promise<number> {
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
-    multiplayer: multiplayerRequests,
+    multiplayer: async (request, keyed) => {
+      const told = await multiplayerRequests(request, keyed);
+      codex.askedMultiplayer(request.session, request.request, told);
+      return told;
+    },
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
     // A call of the employee builder's tools from an ordinary session (isoplan-app#456): to the first office that gives it them, as that session.

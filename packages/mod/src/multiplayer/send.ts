@@ -44,7 +44,7 @@ import type { Ends } from "./ends.js";
 import type { SessionsMultiplayer } from "./in-sessions.js";
 import type { Invitations } from "./invitations.js";
 import type { JoiningSession } from "./join-from-session.js";
-import type { MultiplayerRequest, PipeMultiplayer } from "./request.js";
+import type { AskedInSession, MultiplayerRequest } from "./request.js";
 
 const ANSWER_MS = 20000;
 
@@ -70,7 +70,7 @@ export interface MultiplayerRequestsOptions {
 }
 
 /** Carries out a request; `keyed`: it came with the key only the session's registered hooks module has. */
-export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (request: PipeMultiplayer, keyed: boolean) => Promise<Told> {
+export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (request: AskedInSession, keyed: boolean) => Promise<Told> {
   const send = o.exchange ?? exchange;
   return async ({ session, cwd, request }, keyed) => {
     const doing = request.do;

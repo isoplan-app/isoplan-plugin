@@ -11,7 +11,7 @@ import { candidatesOf, machineHomeIo } from "../data-layer/home.js";
 import { remoteAndClone } from "../handoff/fixture.js";
 import { connectedComputer, standInOffice } from "../handoff/office-fixture.js";
 import { createOutbox } from "../runner/outbox.js";
-import { ENDS_ONCE_REACHED } from "./answer-text.js";
+import { ENDS_ONCE_REACHED, heldEndRefusedText } from "./answer-text.js";
 import { createEnds } from "./ends.js";
 import { createSessionsMultiplayer } from "./in-sessions.js";
 import type { MultiplayerRequest } from "./request.js";
@@ -95,4 +95,9 @@ test("while it isn't known whether the office takes Codex's sessions, since it c
   await next.ends.resume();
   await expect.poll(() => office.heard, { timeout: 20_000 }).toMatchObject([{ type: "hello", session: `codex:${THREAD}` }, { type: "multiplayer-end", key: "k2" }]);
   await expect.poll(() => (JSON.parse(fs.readFileSync(file, "utf8")) as { ends: object[] }).ends, { timeout: 20_000 }).toEqual([]);
+});
+
+test("an end that waited here and was refused is said in the words of the agent it is in: how to try again there", () => {
+  expect(heldEndRefusedText("It isn't yours.")).toBe("Your multiplayer session hasn't ended. It isn't yours. To try again: /isoplan:multiplayer end, or end it on the Isoplan floor.");
+  expect(heldEndRefusedText("It isn't yours.", "codex")).toContain("To try again: $isoplan:multiplayer end,");
 });

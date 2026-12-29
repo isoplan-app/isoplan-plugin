@@ -109,7 +109,7 @@ export function createEnds(o: EndsOptions): Ends {
     // else means they are still being read, after they were told it would end.
     if (!("why" in answer) && answer.code === OVER_ALREADY) return state.held ? { text: "" } : { text: why, failed: true };
     o.sessions.ending(session, server, multiplayer, false);
-    return state.held ? { text: heldEndRefusedText(why), failed: true, forPerson: true } : { text: why, failed: true };
+    return state.held ? { text: heldEndRefusedText(why, source), failed: true, forPerson: true } : { text: why, failed: true };
   };
 
   return {

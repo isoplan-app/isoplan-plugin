@@ -56,6 +56,8 @@ export interface SessionsMultiplayer {
   shown(session: string, server: string, point: string, revision: number): boolean;
   /** Its person asked to end this one, so nothing more of the conversation is passed on, on either side; with `false`, the office refused, so it goes on, as they are told. Also before the session has connected. */
   ending(session: string, server: string, multiplayer: string, ending: boolean): void;
+  /** Whether its person asked that, and its office hasn't refused it. */
+  isEnding(session: string, server: string, multiplayer: string): boolean;
 }
 
 export interface SessionsMultiplayerOptions {
@@ -246,6 +248,7 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
       return !!s?.emit && !s.offices.has(server);
     },
     shown: (session, server, point, revision) => sessions.get(session)?.offices.get(server)?.send({ type: "multiplayer-point-shown", v: PROTOCOL_VERSION, point, revision }) ?? false,
+    isEnding: (session, server, multiplayer) => sessions.get(session)?.ending.has(keyOf(server, multiplayer)) ?? false,
     ending(session, server, multiplayer, ending) {
       const s = of(session);
       if (ending) s.ending.add(keyOf(server, multiplayer));

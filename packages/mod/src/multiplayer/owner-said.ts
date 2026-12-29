@@ -27,7 +27,7 @@ export function ownerSaid(said: readonly Spoken[], words: string, at: string): b
   const isShort = wanted.split(" ").length <= SHORT;
   const since = Date.parse(at) - BEFORE_MS;
   return said.some((s) => {
-    if (s.from !== "owner" || Date.parse(s.at) < since) return false;
+    if (s.from !== "owner" || s.isUnproven || Date.parse(s.at) < since) return false;
     // In the dialog, what was picked and what was written beside it are each an answer, a line of their own.
     const whole = s.own === undefined ? [s.text] : [s.own, ...s.own.split("\n")];
     return whole.some((text) => (bare(text) || plain(text)) === wanted) || (!isShort && holds(plain(s.own ?? s.text), wanted));
