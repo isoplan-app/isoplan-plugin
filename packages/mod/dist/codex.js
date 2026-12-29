@@ -19096,6 +19096,13 @@ const nowAsked = (thread, handovers) => void asked.set(thread, /* @__PURE__ */ n
 const notAsked = (thread, handovers) => handovers.filter(({ code }) => !asked.get(thread)?.has(code));
 //#endregion
 //#region src/codex/menus/as-forms.ts
+/**
+* How long an answered menu is gone before the next one comes. As a tool's menu opens in Codex, the Windows
+* console sends the terminal the whole screen again without its greys. Where the menu takes the place of
+* another at once, Codex has already drawn it, doesn't know that its greys are lost, and leaves it with holes
+* until the window is resized. After 60 ms that never happened. Codex's own menus (/model) don't have it.
+*/
+const BETWEEN_MENUS_MS = 100;
 /** The title, then what came of the last pick, as the person is waiting for it. */
 const messageOf = ({ title, said, detail, link }, before) => [
 	...before,
@@ -19130,6 +19137,7 @@ async function workAsForms(menu, prompt, before = []) {
 		const line = menu.line();
 		const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
 		if (answer.did === "unseen") return "unseen";
+		await new Promise((resolve) => setTimeout(resolve, BETWEEN_MENUS_MS));
 		first = [];
 		if (answer.did === "closed") {
 			if (line && !prompt.signal.aborted) menu.back();

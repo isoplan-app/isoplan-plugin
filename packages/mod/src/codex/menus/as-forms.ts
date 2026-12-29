@@ -9,6 +9,14 @@ import type { PersonsPrompt, Used } from "../prompt/step.js";
 import type { LineToType, OpenMenu } from "./open-menu.js";
 import { CHOOSE_TITLE } from "./text.js";
 
+/**
+ * How long an answered menu is gone before the next one comes. As a tool's menu opens in Codex, the Windows
+ * console sends the terminal the whole screen again without its greys. Where the menu takes the place of
+ * another at once, Codex has already drawn it, doesn't know that its greys are lost, and leaves it with holes
+ * until the window is resized. After 60 ms that never happened. Codex's own menus (/model) don't have it.
+ */
+const BETWEEN_MENUS_MS = 100;
+
 /** The title, then what came of the last pick, as the person is waiting for it. */
 const messageOf = ({ title, said, detail, link }: MenuScreen, before: readonly string[]) =>
   [...before, title, ...(said ? [[said.text, said.link].filter(Boolean).join(" ")] : []), ...detail, ...(link ? [link] : [])].map(oneLine).join("\n");
@@ -32,6 +40,8 @@ export async function workAsForms(menu: OpenMenu, prompt: PersonsPrompt, before:
     const line = menu.line();
     const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
     if (answer.did === "unseen") return "unseen";
+    // Here and not before the next one of this menu: a pick may open another menu, as the handover's does the settings.
+    await new Promise((resolve) => setTimeout(resolve, BETWEEN_MENUS_MS));
     first = [];
     if (answer.did === "closed") {
       if (line && !prompt.signal.aborted) menu.back();

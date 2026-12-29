@@ -46,6 +46,16 @@ test("Esc in a line to type goes back to the choices, Esc in the choices closes 
   expect(session.changes).toEqual([]);
 });
 
+test("the first menu comes at once, and each after it a moment after the last was answered", async () => {
+  const pick = picking("Invite someone", null, null);
+  const at: number[] = [];
+  const session = await testSession({ approvals: "on-request", arrows: (form) => (at.push(performance.now()), pick(form)) });
+  await session.type("$isoplan:people");
+  // On Windows a menu that takes the place of another at once is left with holes in its background (as-forms.ts).
+  expect(at).toHaveLength(3);
+  for (const [i, time] of at.slice(1).entries()) expect(time - at[i]!).toBeGreaterThanOrEqual(90);
+});
+
 test("where Codex shows none, the same menu goes on as a numbered list, at the choices it was at", async () => {
   // Codex's finer approvals, whose menus are off, say no to the first already.
   const session = await testSession({ approvals: "granular" });
