@@ -53,5 +53,8 @@ export function stateFrom(previous: unknown): CodexState {
   return { rules: RULES, homes: homesIn(homes), files: kept, checkouts: { ...(fields(checkouts) as CodexState["checkouts"]) } };
 }
 
+/** The names of the `files` of a state that have a count. */
+export const countedIn = (files: unknown): Set<string> => new Set(Object.entries(fields(files)).flatMap(([name, kept]) => (fields(kept).count ? name : [])));
+
 /** `homes` as a state has them; none in one from before it kept them. */
 export const homesIn = (homes: unknown): string[] => (Array.isArray(homes) ? homes.filter((home) => typeof home === "string") : []);

@@ -19,7 +19,7 @@ import { earlier, readFile } from "./read-file.js";
 import { sessionFiles, type SessionFile } from "./session-files.js";
 import { stateFrom, type CodexState, type FileCount, type KeptFile, type Problem } from "./state.js";
 import { Damaged, UnknownShape } from "./values.js";
-import { leavingOut, type CodexHome } from "./whose-codex.js";
+import { daysLeftOut, isLeftOut, leavingOut, type CodexHome } from "./whose-codex.js";
 
 export interface CodexReaderOptions extends Omit<EditedReposOptions, "remembered"> {
   /** Codex's own folders, given those of the last count. */
@@ -35,8 +35,7 @@ export function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...p
     const state = stateFrom(previous?.state);
     const repoOf = repoOfEdits({ ...places, remembered: state.checkouts });
     const homes = await homesToCount(state.homes);
-    const counted = homes.flatMap(({ path, leftOut }) => (leftOut === "all" ? [] : { path, leftOut }));
-    const files = await filesIn(counted.map((codexHome) => codexHome.path), state);
+    const files = await filesIn(homes, state);
     state.homes = homes.map((codexHome) => codexHome.path);
     let unopened = 0;
 
@@ -78,12 +77,14 @@ export function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...p
     if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 
     const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-    // Those of homes that leave out the same days are counted together: a session may be in one and its subagent in another.
-    const countsLeaving = (left: CodexHome["leftOut"]) => {
-      const homes = new Set(counted.flatMap(({ path, leftOut }) => (leftOut === left ? path : [])));
-      return Object.values(state.files).flatMap(({ home, count }) => (count && homes.has(home!) ? count : []));
-    };
-    const days = addedUp([...new Set(counted.map(({ leftOut }) => leftOut))].map((leftOut) => leavingOut(leftOut, daysOf(countsLeaving(leftOut)))));
+    // Those that leave out the same days are counted together: a session may be in one CODEX_HOME and its subagent in another.
+    const leaving = new Map<ReturnType<typeof daysLeftOut>, FileCount[]>();
+    for (const [name, { home, count }] of Object.entries(state.files)) {
+      if (!count) continue;
+      const leftOut = daysLeftOut(homes.find(({ path }) => path === home)!, name);
+      leaving.set(leftOut, leaving.get(leftOut) ?? []).get(leftOut)!.push(count);
+    }
+    const days = addedUp([...leaving].map(([leftOut, some]) => leavingOut(leftOut, daysOf(some))));
     const written = new Map(files.map((file) => [file.name, file.written]));
     const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({ from: count?.replies.days.at(-1) ?? dayInName(name), to: written.get(name)! }));
     const readable = Object.values(state.files).flatMap((kept) => (kept.problem ? [] : (kept.count?.replies.days ?? [])));
@@ -103,21 +104,23 @@ interface FoundFile extends SessionFile {
 
 /**
  * Every session file of `homes`, each session once. One may be in two after its folder was copied: then it is the
- * one last written, as the session may have gone on in either. What `state` has of a home that isn't counted here
- * any more goes from it.
+ * one last written, as the session may have gone on in either. What `state` has of one that isn't counted here any
+ * more goes from it.
  */
-async function filesIn(homes: string[], state: CodexState): Promise<FoundFile[]> {
+async function filesIn(homes: CodexHome[], state: CodexState): Promise<FoundFile[]> {
   const found = new Map<string, FoundFile>();
   for (const home of homes) {
-    for (const file of await sessionFiles(home)) {
+    if (isLeftOut(home)) continue;
+    for (const file of await sessionFiles(home.path)) {
       const other = found.get(file.name);
-      if (!other || file.writtenAt > other.writtenAt) found.set(file.name, { ...file, home });
+      if (daysLeftOut(home, file.name) !== "all" && (!other || file.writtenAt > other.writtenAt)) found.set(file.name, { ...file, home: home.path });
     }
   }
   for (const [name, kept] of Object.entries(state.files)) {
     // One counted before that was kept was in the only home there was then.
-    kept.home = found.get(name)?.home ?? kept.home ?? homes[0];
-    if (!kept.home || !homes.includes(kept.home)) delete state.files[name];
+    kept.home = found.get(name)?.home ?? kept.home ?? homes[0]?.path;
+    const home = homes.find(({ path }) => path === kept.home);
+    if (!home || daysLeftOut(home, name) === "all") delete state.files[name];
   }
   return [...found.values()];
 }

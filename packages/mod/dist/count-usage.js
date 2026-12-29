@@ -14743,6 +14743,8 @@ function stateFrom(previous) {
 		checkouts: { ...fields(checkouts) }
 	};
 }
+/** The names of the `files` of a state that have a count. */
+const countedIn = (files) => new Set(Object.entries(fields(files)).flatMap(([name, kept]) => fields(kept).count ? name : []));
 /** `homes` as a state has them; none in one from before it kept them. */
 const homesIn = (homes) => Array.isArray(homes) ? homes.filter((home) => typeof home === "string") : [];
 //#endregion
@@ -14853,22 +14855,33 @@ async function codexHomesOf(claudeDir, named) {
 }
 //#endregion
 //#region src/usage/codex/whose-codex.ts
+/** Whether nothing in it is counted here. */
+const isLeftOut = ({ leftOut }) => leftOut?.days === "all" && !leftOut.sessions;
+/** Which days are left out here of the session whose file is `name` in it. */
+const daysLeftOut = ({ leftOut }, name) => !leftOut?.sessions || leftOut.sessions.has(name) ? leftOut?.days : void 0;
 /** Every CODEX_HOME that the Isoplan of `claudeDir` knows, `counted` being those of its last count, each with what it leaves out there. */
 async function codexHomesToCount(claudeDir, home, env, counted) {
 	const [known, days] = await Promise.all([codexHomesOf(claudeDir, [codexHomeOf(env, home), ...counted]), codexDaysOfDefaultFolder(claudeDir, home)]);
 	if (days !== "all" && !days.size) return known.map((path) => ({ path }));
-	const theirs = await homesOfDefaultFolder(home);
-	return known.map((path) => theirs && !theirs.has(path) ? { path } : {
+	const theirs = await ofDefaultFolder(home);
+	return known.map((path) => ({
 		path,
-		leftOut: days
-	});
+		leftOut: {
+			days,
+			...theirs && !theirs.homes.has(path) && { sessions: theirs.sessions }
+		}
+	}));
 }
-/** Those that the Isoplan of `~/.claude` counts; null when it hasn't said, and any may be its. */
-async function homesOfDefaultFolder(home) {
+/** The CODEX_HOMEs that the Isoplan of `~/.claude` counts, and the names of the session files it counted; null when it hasn't said, and any may be its. */
+async function ofDefaultFolder(home) {
 	const byDefault = path.join(home, ".claude");
 	const history = await readWhole$1(profileFiles(profileDir(byDefault)).history).catch(() => void 0);
-	const counted = isHistory(history) ? homesIn(fields(history.agents.codex?.state).homes) : [];
-	return counted.length ? new Set(await codexHomesOf(byDefault, counted)) : null;
+	const { homes, files } = fields(isHistory(history) ? history.agents.codex?.state : null);
+	const counted = homesIn(homes);
+	return counted.length ? {
+		homes: new Set(await codexHomesOf(byDefault, counted)),
+		sessions: countedIn(files)
+	} : null;
 }
 const realOf = (folder) => fs$1.realpath(folder).catch(() => path.resolve(folder));
 /** The days of Codex's that `~/.claude` answers for, so `claudeDir` leaves them out: all while the Isoplan there counts, then those it sent, and none where `claudeDir` is that folder. */
@@ -14897,7 +14910,7 @@ async function sentCodexDays(folder) {
 	return new Set(Object.keys(days).filter((day) => held.has(day)));
 }
 /** `all` without `days`. */
-const leavingOut = (days, all) => days?.size ? Object.fromEntries(Object.entries(all).filter(([day]) => !days.has(day))) : all;
+const leavingOut = (days, all) => days === void 0 ? all : Object.fromEntries(Object.entries(all).filter(([day]) => days !== "all" && !days.has(day)));
 /** `countUsage` as that folder's own counter reads it; on when its settings can't be read, so nothing is counted twice meanwhile. */
 const isCountingOn = (app, claudeDir) => loadSettings(nodeIo({ run: null }), path.join(app, "config.json"), path.join(claudeDir, "isoplan", "config.json")).then((config) => config.countUsage, () => true);
 //#endregion
@@ -14910,11 +14923,7 @@ function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }
 			remembered: state.checkouts
 		});
 		const homes = await homesToCount(state.homes);
-		const counted = homes.flatMap(({ path, leftOut }) => leftOut === "all" ? [] : {
-			path,
-			leftOut
-		});
-		const files = await filesIn(counted.map((codexHome) => codexHome.path), state);
+		const files = await filesIn(homes, state);
 		state.homes = homes.map((codexHome) => codexHome.path);
 		let unopened = 0;
 		const read = async (file, kept) => {
@@ -14970,11 +14979,13 @@ function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }
 		if (damaged.length) log(`${damaged.length} of Codex's session files are damaged and left out`);
 		if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 		const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-		const countsLeaving = (left) => {
-			const homes = new Set(counted.flatMap(({ path, leftOut }) => leftOut === left ? path : []));
-			return Object.values(state.files).flatMap(({ home, count }) => count && homes.has(home) ? count : []);
-		};
-		const days = addedUp([...new Set(counted.map(({ leftOut }) => leftOut))].map((leftOut) => leavingOut(leftOut, daysOf(countsLeaving(leftOut)))));
+		const leaving = /* @__PURE__ */ new Map();
+		for (const [name, { home, count }] of Object.entries(state.files)) {
+			if (!count) continue;
+			const leftOut = daysLeftOut(homes.find(({ path }) => path === home), name);
+			leaving.set(leftOut, leaving.get(leftOut) ?? []).get(leftOut).push(count);
+		}
+		const days = addedUp([...leaving].map(([leftOut, some]) => leavingOut(leftOut, daysOf(some))));
 		const written = new Map(files.map((file) => [file.name, file.written]));
 		const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({
 			from: count?.replies.days.at(-1) ?? dayInName(name),
@@ -15004,21 +15015,25 @@ function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }
 }
 /**
 * Every session file of `homes`, each session once. One may be in two after its folder was copied: then it is the
-* one last written, as the session may have gone on in either. What `state` has of a home that isn't counted here
-* any more goes from it.
+* one last written, as the session may have gone on in either. What `state` has of one that isn't counted here any
+* more goes from it.
 */
 async function filesIn(homes, state) {
 	const found = /* @__PURE__ */ new Map();
-	for (const home of homes) for (const file of await sessionFiles(home)) {
-		const other = found.get(file.name);
-		if (!other || file.writtenAt > other.writtenAt) found.set(file.name, {
-			...file,
-			home
-		});
+	for (const home of homes) {
+		if (isLeftOut(home)) continue;
+		for (const file of await sessionFiles(home.path)) {
+			const other = found.get(file.name);
+			if (daysLeftOut(home, file.name) !== "all" && (!other || file.writtenAt > other.writtenAt)) found.set(file.name, {
+				...file,
+				home: home.path
+			});
+		}
 	}
 	for (const [name, kept] of Object.entries(state.files)) {
-		kept.home = found.get(name)?.home ?? kept.home ?? homes[0];
-		if (!kept.home || !homes.includes(kept.home)) delete state.files[name];
+		kept.home = found.get(name)?.home ?? kept.home ?? homes[0]?.path;
+		const home = homes.find(({ path }) => path === kept.home);
+		if (!home || daysLeftOut(home, name) === "all") delete state.files[name];
 	}
 	return [...found.values()];
 }

@@ -5,7 +5,8 @@
 // another folder's leaves those out and counts the rest.
 //
 // That holds for each CODEX_HOME by itself (homes.ts): one that the default folder's Isoplan doesn't know, as
-// where a person has a config folder and a CODEX_HOME for work, is counted by no other than this one.
+// where a person has a config folder and a CODEX_HOME for work, is counted by no other than this one. Where it
+// was copied from one the default folder's does know, the sessions copied with it are that one's all the same.
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -19,29 +20,37 @@ import { isThere, readWhole } from "../../profile/whole-file.js";
 import { isHistory } from "../files.js";
 import type { AgentUsage, Day } from "../types.js";
 import { codexHomesOf } from "./homes.js";
-import { homesIn } from "./state.js";
+import { countedIn, homesIn } from "./state.js";
 import { fields } from "./values.js";
 
-/** A CODEX_HOME, and which of its days another config folder's Isoplan answers for. */
+/** A CODEX_HOME, and what of it another config folder's Isoplan answers for. */
 export interface CodexHome {
   path: string;
-  leftOut?: "all" | ReadonlySet<Day>;
+  /** These days of every session in it, or of `sessions` alone, by the names of their files. */
+  leftOut?: { days: "all" | ReadonlySet<Day>; sessions?: ReadonlySet<string> };
 }
+
+/** Whether nothing in it is counted here. */
+export const isLeftOut = ({ leftOut }: CodexHome): boolean => leftOut?.days === "all" && !leftOut.sessions;
+
+/** Which days are left out here of the session whose file is `name` in it. */
+export const daysLeftOut = ({ leftOut }: CodexHome, name: string): "all" | ReadonlySet<Day> | undefined => (!leftOut?.sessions || leftOut.sessions.has(name) ? leftOut?.days : undefined);
 
 /** Every CODEX_HOME that the Isoplan of `claudeDir` knows, `counted` being those of its last count, each with what it leaves out there. */
 export async function codexHomesToCount(claudeDir: string, home: string, env: Record<string, string | undefined>, counted: readonly string[]): Promise<CodexHome[]> {
   const [known, days] = await Promise.all([codexHomesOf(claudeDir, [codexHomeOf(env, home), ...counted]), codexDaysOfDefaultFolder(claudeDir, home)]);
   if (days !== "all" && !days.size) return known.map((path) => ({ path }));
-  const theirs = await homesOfDefaultFolder(home);
-  return known.map((path) => (theirs && !theirs.has(path) ? { path } : { path, leftOut: days }));
+  const theirs = await ofDefaultFolder(home);
+  return known.map((path) => ({ path, leftOut: { days, ...(theirs && !theirs.homes.has(path) && { sessions: theirs.sessions }) } }));
 }
 
-/** Those that the Isoplan of `~/.claude` counts; null when it hasn't said, and any may be its. */
-async function homesOfDefaultFolder(home: string): Promise<ReadonlySet<string> | null> {
+/** The CODEX_HOMEs that the Isoplan of `~/.claude` counts, and the names of the session files it counted; null when it hasn't said, and any may be its. */
+async function ofDefaultFolder(home: string): Promise<{ homes: ReadonlySet<string>; sessions: ReadonlySet<string> } | null> {
   const byDefault = path.join(home, ".claude");
   const history = await readWhole(profileFiles(profileDir(byDefault)).history).catch(() => undefined);
-  const counted = isHistory(history) ? homesIn(fields(history.agents.codex?.state).homes) : [];
-  return counted.length ? new Set(await codexHomesOf(byDefault, counted)) : null;
+  const { homes, files } = fields(isHistory(history) ? history.agents.codex?.state : null);
+  const counted = homesIn(homes);
+  return counted.length ? { homes: new Set(await codexHomesOf(byDefault, counted)), sessions: countedIn(files) } : null;
 }
 
 const realOf = (folder: string) => fs.realpath(folder).catch(() => path.resolve(folder));
@@ -81,7 +90,8 @@ async function sentCodexDays(folder: string): Promise<"all" | ReadonlySet<Day>> 
 }
 
 /** `all` without `days`. */
-export const leavingOut = (days: ReadonlySet<Day> | undefined, all: AgentUsage["days"]): AgentUsage["days"] => (days?.size ? Object.fromEntries(Object.entries(all).filter(([day]) => !days.has(day))) : all);
+export const leavingOut = (days: "all" | ReadonlySet<Day> | undefined, all: AgentUsage["days"]): AgentUsage["days"] =>
+  days === undefined ? all : Object.fromEntries(Object.entries(all).filter(([day]) => days !== "all" && !days.has(day)));
 
 /** `countUsage` as that folder's own counter reads it; on when its settings can't be read, so nothing is counted twice meanwhile. */
 const isCountingOn = (app: string, claudeDir: string): Promise<boolean> =>

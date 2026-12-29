@@ -99,6 +99,20 @@ test("a CODEX_HOME for work, that only the config folder for work knows, is coun
   expect(await c.count("claude-work", "codex-work")).toEqual({});
 });
 
+test("a CODEX_HOME for work that was copied from the person's own: the sessions copied with it are counted by the default folder alone", async () => {
+  const c = computer();
+  const uninstall = c.installed();
+  for (const home of [".codex", "codex-work"]) c.session(home, uuid(0, 1));
+  c.session("codex-work", uuid(0, 2));
+  c.knows("claude-work", "codex-work");
+  expect(await c.count(".claude")).toEqual({ [DAY]: 1 });
+  expect(await c.count("claude-work", "codex-work")).toEqual({ [DAY]: 1 });
+
+  await c.sent(".claude", [DAY]);
+  uninstall();
+  expect(await c.count("claude-work", "codex-work")).toEqual({ [DAY]: 1 });
+});
+
 test("a session that went on in one of two copies of a CODEX_HOME is counted as it went on, whichever Codex started the app", async () => {
   const c = computer();
   const began = oneReply(uuid(0, 1), 0);
