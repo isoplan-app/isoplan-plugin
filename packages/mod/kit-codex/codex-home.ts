@@ -10,7 +10,7 @@ import { FOOTER_TOOL } from "../src/codex/footer/footer.js";
 import { openAppServer } from "./app-server.js";
 import type { Computer } from "./made-up-computer.js";
 import { runCodex } from "./run-codex.js";
-import { asGitRepo, stagePlugin } from "./stage-plugin.js";
+import { asGitRepo, releaseForCodex, stagePlugin, withoutCodexsOwn } from "./stage-plugin.js";
 import { buildConnect } from "./stand-in-dialog.js";
 
 /** When Codex asks the person: every way it can be set that changes what Isoplan may show. */
@@ -34,6 +34,8 @@ export interface CodexHomeOptions {
   footer?: boolean | "none";
   /** The marketplace is a git repo, as a person's is, which Codex itself looks for updates in; else a folder, which it leaves alone. */
   fromGit?: boolean | { answersInMs: number };
+  /** The plugin is installed from the marketplace as it was before Codex had a file of its own there, which main has by now. */
+  installedBefore?: boolean;
   /** Whether the person presses Connect in the window that asks to connect this computer, which a test never opens. */
   pressesConnect?: boolean;
   /** Lines for config.toml: before its tables, and after them. */
@@ -84,8 +86,10 @@ ${o.sandbox && o.sandbox !== "danger-full-access" ? SANDBOX : ""}${o.tables ?? "
   );
   const { marketplace, plugin } = stagePlugin(computer);
   await buildConnect(path.join(plugin, "dist", "connect.js"), computer, o.pressesConnect ?? false);
+  const change = o.installedBefore ? withoutCodexsOwn(marketplace) : releaseForCodex(marketplace);
   runCodex(computer, "plugin", "marketplace", "add", o.fromGit ? asGitRepo(computer, marketplace, typeof o.fromGit === "object" ? o.fromGit.answersInMs : undefined) : marketplace);
   runCodex(computer, "plugin", "add", "isoplan@isoplan");
+  change?.();
   if ((o.hooks ?? "trusted") !== "none") fs.writeFileSync(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: Object.fromEntries(Object.entries(HOOK_ENTRIES).map(([event, entry]) => [event, [{ hooks: [entry] }]])) }, null, 2));
   if ((o.hooks ?? "trusted") === "trusted") await trustHooks(computer);
   return { plugin };

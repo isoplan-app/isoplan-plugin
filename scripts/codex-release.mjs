@@ -65,7 +65,7 @@ export function wrongWithTheRelease(root) {
   const from = base(root);
   if (from && releasedBefore(root) === version) {
     const changed = lines(git(root, "diff", "--name-only", "-z", from, "--", RELEASED) + git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", RELEASED));
-    return changed.length ? `Version ${version} is released already, and this branch changes what people in Codex have of it: ${some(changed)}. Only a release does that (README, Release). Put it back: git checkout ${from.slice(0, 9)} -- ${RELEASED}` : null;
+    return changed.length ? `Version ${version} is released already, and this branch changes what people in Codex have of it: ${some(changed)}. Only a release does that (README, Release): put the folder back as it is on main.` : null;
   }
   const other = differing(root);
   return other.length ? `Version ${version} isn't in ${RELEASED}/ as it is in ${PLUGIN}/, so people in Codex wouldn't get it: ${some(other)}. Run: pnpm release-plugin ${version}` : null;
