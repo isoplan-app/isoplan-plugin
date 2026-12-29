@@ -130,7 +130,7 @@ test("the person of a session that took another's place in the window, or was fo
   o.office.say(state());
   await expect.poll(() => first.lines.map(({ type }) => type), soon).toContain("multiplayer-state");
   const footer = (session: string) => r.say({ type: "agent-footer", source: "codex", session, name: null, contextWindow: 1, used: true, at: Date.now() });
-  const left = { type: "multiplayer-left-behind", session: "s1", role: "owner", state: "live", other: "Adam" };
+  const left = { type: "multiplayer-left-behind", role: "owner", state: "live", other: "Adam" };
   const begins = async (session: string, source: string, transcript: string | null) => {
     const { lines } = await r.connect(session, o.repo, { multiplayer: true });
     const its = by(session, o.repo, { start: Date.now() - 5000 });

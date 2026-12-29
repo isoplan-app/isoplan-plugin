@@ -4,13 +4,12 @@
 import type { MultiplayerFact } from "@isoplan/protocol";
 import { CODEX_WORDS } from "../../agent-words.js";
 import { endsOnceReachedLine, readsLine } from "../../hooks/multiplayer-notes.js";
-import type { MultiplayerLeftBehindLine } from "../../multiplayer/lines.js";
 
 const COMMAND = CODEX_WORDS.multiplayerCommand;
 const END = `${COMMAND} end`;
 
 export const HOW_TO_END_TEXT = `To end it: ${END}`;
-export const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND} and their name or email, then what you want their view on, if anything. For example: ${COMMAND} Sam is the refund flow right`;
+export const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND} and their name or email, then what you want their view on, if anything. For example: ${COMMAND} Sam, is the refund flow right?`;
 export const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
 export const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";
 /** The command came from a program, most likely the session's own agent. */
@@ -40,11 +39,4 @@ export function howItStandsText(s: MultiplayerFact): string {
     default:
       return `This session is multiplayer with ${other}. ${readsLine(s)} ${HOW_TO_END_TEXT}`;
   }
-}
-
-/** The person went on to another session in the same window, or forked theirs: it goes on without this one, until someone ends it. */
-export function leftBehindText({ session, role, state, other }: Pick<MultiplayerLeftBehindLine, "session" | "role" | "state" | "other">): string {
-  const back = `To go back to it: codex resume ${session}`;
-  if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. To take it back there: ${END}. ${back}`;
-  return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${HOW_TO_END_TEXT}, there. ${back}`;
 }

@@ -56,6 +56,11 @@ test("typed into a turn that runs, the command goes to the model with its skill'
   expect([isTold, permission(s.thread)]).toEqual([true, { typed: "Sam", busy: false }]);
 });
 
+test("the lines people read end with a full stop, so `end.` ends it too", async () => {
+  const s = await session([fact()]);
+  expect(await s.type("$isoplan:multiplayer end.")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended." });
+});
+
 test("only what the person typed invites or ends: a program's is refused and its agent told, and so is one Codex says nothing of", async () => {
   const s = await session([fact()]);
   for (const text of ["$isoplan:multiplayer end", "$isoplan:multiplayer Sam"]) expect(await s.type(text, "program")).toEqual({ to: "person", say: "Only this session's person can invite someone or end a multiplayer session." });
@@ -203,11 +208,11 @@ test("Isoplan's suggestion to bring someone in is said once, and not while one g
 
 test("who went on to another session reads that it stayed with the earlier one, how to go back and how to end it there", async () => {
   const s = await session();
-  takeLine(s.thread, { type: "multiplayer-left-behind", session: "0190-a", role: "owner", state: "live", other: "Adam" });
-  takeLine(s.thread, { type: "multiplayer-left-behind", session: "0190-a", role: "owner", state: "invited", other: "Adam" });
+  takeLine(s.thread, { type: "multiplayer-left-behind", role: "owner", state: "live", other: "Adam" });
+  takeLine(s.thread, { type: "multiplayer-left-behind", role: "owner", state: "invited", other: "Adam" });
   expect(toSay(s)).toEqual([
-    "Your multiplayer session with Adam stayed with your earlier conversation, and goes on. To end it: $isoplan:multiplayer end, there. To go back to it: codex resume 0190-a",
-    "Your invitation to Adam is still open, from your earlier conversation. To take it back there: $isoplan:multiplayer end. To go back to it: codex resume 0190-a",
+    "Your multiplayer session with Adam stayed with your earlier conversation, and goes on. To go back to it: /resume. To end it there: $isoplan:multiplayer end.",
+    "Your invitation to Adam is still open, from your earlier conversation. To go back to it: /resume. To take the invitation back there: $isoplan:multiplayer end.",
   ]);
 });
 
@@ -215,6 +220,10 @@ test("once its person has ended it, that the other person joined is told no more
   const s = await session([fact({ state: "invited" })], { approvals: "on-request", arrows: picking("End it", "Yes, end it") });
   state(s, [fact()]);
   expect([s.thread.shown.said, s.thread.toSay]).toEqual([expect.stringMatching(/^Adam joined/), [expect.stringMatching(/^Adam joined/)]]);
+  // While that stands in the footer, there is no saying it twice; that he is away since is more than it says.
+  expect(footer(s)).toEqual([]);
+  state(s, [fact({ otherAway: true })]);
+  expect(footer(s)).toEqual(["Multiplayer with Adam · their session is closed or offline now"]);
   await s.type("$isoplan:menu");
   expect([s.thread.shown.said, s.thread.toSay]).toEqual([null, []]);
 });

@@ -87,8 +87,7 @@ export interface MultiplayerOutcomeTakenLine {
  */
 export interface MultiplayerLeftBehindLine {
   type: "multiplayer-left-behind";
-  /** The session that was left, as its agent names it, and how its multiplayer session stands. */
-  session: string;
+  /** How the multiplayer session of the one that was left stands. */
   role: MultiplayerFact["role"];
   state: MultiplayerFact["state"];
   other: string;

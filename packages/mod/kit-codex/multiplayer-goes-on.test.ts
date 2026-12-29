@@ -4,7 +4,7 @@
 
 import { expect, test } from "vitest";
 import { KEYS, sleep, type CodexKit } from "./kit.js";
-import { ownersSession } from "./owners-session.js";
+import { IS_LIVE, ownersSession } from "./owners-session.js";
 import type { Screen } from "./screen.js";
 
 const WINDOWS = [
@@ -30,7 +30,7 @@ test("Isoplan's app starting again changes nothing: what is said goes on from th
   await codex.type("two");
   await codex.until(/two[^]*Done\./, { ms: 40_000 });
   await kit.app.start();
-  await expect.poll(() => codex.footer(), soon).toMatch(/Multiplayer with Adam/);
+  await expect.poll(() => codex.footer(), soon).toMatch(IS_LIVE);
   // The office asks for what its colleague's agent doesn't have yet.
   adam.tell(kit.office, { passOn: { from: new Date().toISOString() } });
   await codex.type("three");
@@ -52,7 +52,7 @@ test.each(WINDOWS)("Codex closed and opened with `codex resume` is multiplayer s
   await sleep(3000);
   adam.sends(kit.office, { kind: "question", text: "Does it work for guests?" });
   const again = await kit.open({ args: ["resume", id] });
-  await expect.poll(() => again.footer(), soon).toMatch(/Multiplayer with Adam/);
+  await expect.poll(() => again.footer(), soon).toMatch(IS_LIVE);
   await again.type("two");
   await again.until(/Isoplan · This session is multiplayer with Adam/, { ms: 40_000 });
   await again.until(/Adam: A question\. Does it work for guests\?/, { ms: 40_000 });
@@ -66,7 +66,7 @@ test.each([
   ["/clear", "as Codex opens one by default", true],
   ["/clear", "in a window of its own", false],
 ])("after %s the new session isn't multiplayer, its person reads where that went, and nothing of theirs is passed on: a session %s", async (command, _, background) => {
-  const { kit, codex, adam, id } = await ownersSession({ background });
+  const { kit, codex, adam } = await ownersSession({ background });
   await codex.type("one");
   await expect.poll(() => adam.heard(kit.office), soon).toEqual(["owner: one", "agent: Done.", "--"]);
   await sleep(3000);
@@ -78,7 +78,7 @@ test.each([
   await expect.poll(() => kit.app.sessions().length, soon).toBe(2);
   await sleep(6000);
   await codex.type("and more");
-  await codex.until(new RegExp(`Your multiplayer session with Adam stayed with your earlier conversation[^]*codex resume\\s+${id}`), { ms: 40_000 });
+  await codex.until(/Your multiplayer session with Adam stayed with your earlier conversation[^]*To go back to it: \/resume\./, { ms: 40_000 });
   expect(codex.footer()).not.toContain("Multiplayer with");
   expect(adam.heard(kit.office)).toEqual(["owner: one", "agent: Done.", "--"]);
   await codex.type("$isoplan:multiplayer end");

@@ -40,7 +40,7 @@ export const multiplayerCommand =
     const stands = (s: InOffice) => (endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s));
     const by = await prompt.typedBy();
     if (by === "program") return onlyThePerson(thread);
-    const isEnd = /^end$/i.test(args);
+    const isEnd = /^end\.?$/i.test(args);
     const waits = heldInvitation(thread);
     if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
     if (isEnd && now.length) return answer(await endAll(parts, thread, now));

@@ -16,6 +16,9 @@ export interface OwnersSession {
   id: string;
 }
 
+/** The footer once Adam has joined: that he did, and after the next prompt with whom it is. */
+export const IS_LIVE = /Adam joined|multiplayer with Adam(?! ·)/i;
+
 const INVITE = isoplanToolStep("multiplayer_invite", { person: "adam", title: "Refund button", summary: "Adds a refund button to the orders page.", brief: "The orders page has no way to refund yet." });
 
 export async function ownersSession(o: Omit<KitOptions, "office"> = {}, scripts: Record<string, Step[]> = {}, { first }: { first?: string } = {}): Promise<OwnersSession> {
@@ -33,6 +36,6 @@ export async function ownersSession(o: Omit<KitOptions, "office"> = {}, scripts:
   // What was said in the second before he joined would count as said since.
   await sleep(2000);
   adam.joins(kit.office);
-  await expect.poll(() => codex.footer(), { timeout: 20_000 }).toMatch(/Multiplayer with Adam(?! ·)/);
+  await expect.poll(() => codex.footer(), { timeout: 20_000 }).toMatch(IS_LIVE);
   return { kit, codex, adam, id: adam.session()!.replace("codex:", "") };
 }

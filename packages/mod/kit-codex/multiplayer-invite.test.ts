@@ -6,6 +6,7 @@
 import { expect, test } from "vitest";
 import { codexKit, isoplanToolStep, shellStep, sleep } from "./kit.js";
 import { invitedOffice, MULTIPLAYER } from "./multiplayer-office.js";
+import { IS_LIVE } from "./owners-session.js";
 import { hex, queueScript } from "./queue-script.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
 import { choose } from "./work-menus.js";
@@ -34,11 +35,12 @@ test.each(WINDOWS)("the command invites one person, once, as a session's first p
   adam.tell(kit.office, { state: "starting" });
   await codex.until(/Multiplayer with Adam · opening/);
   adam.joins(kit.office);
-  await expect.poll(() => codex.footer(), long).toMatch(/Multiplayer with Adam(?! ·)/);
+  await expect.poll(() => codex.footer(), long).toMatch(IS_LIVE);
   await codex.type("and what now?");
   await codex.until(/Isoplan · Adam joined[^]*\$isoplan:multiplayer end/, { ms: 40_000 });
   await sleep(1500);
   expect(codex.text(true).match(/Adam joined/g)).toHaveLength(1);
+  expect(codex.footer()).toMatch(/^Isoplan\s+Multiplayer with Adam/);
 });
 
 test("a prompt that a program sends invites nobody and ends nothing, and the agent is told that it never can", async () => {
@@ -74,7 +76,7 @@ test("the bare command says how it stands and `end` ends it, with no turn of the
   await codex.type("$isoplan:multiplayer adam");
   await codex.until(/Invited\./, { ms: 40_000 });
   adam.joins(kit.office);
-  await expect.poll(() => codex.footer(), long).toMatch(/Multiplayer with Adam/);
+  await expect.poll(() => codex.footer(), long).toMatch(IS_LIVE);
   const then = kit.model.requests.length;
   await codex.type("$isoplan:multiplayer eve");
   await codex.until(/multiplayer with Adam already/);

@@ -28,7 +28,7 @@ export function createLeftBehind<Times>({ open, tookPlaceOf, send }: LeftBehindO
     if (told.get(session) === left) return;
     told.set(session, left);
     const one = open(left).find(({ role, state }) => state === "live" || role === "owner");
-    if (one) send(session, { type: "multiplayer-left-behind", session: left, role: one.role, state: one.state, other: one.other });
+    if (one) send(session, { type: "multiplayer-left-behind", role: one.role, state: one.state, other: one.other });
   }
   return {
     heard(event) {

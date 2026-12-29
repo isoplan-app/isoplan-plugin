@@ -19,6 +19,9 @@ export function tellPerson({ shown, toSay }: Told, text: string, multiplayer?: s
   lines.set(multiplayer, new Set([...(lines.get(multiplayer) ?? []), text]));
 }
 
+/** Whether what the footer tells them now is of this one. */
+export const isToldOf = ({ shown, toSay }: Told, multiplayer: string): boolean => shown.said !== null && !!about.get(toSay)?.get(multiplayer)?.has(shown.said);
+
 /** Its person has just ended this one: what else there was to say of it is over with it. */
 export function tellNoMoreOf({ shown, toSay }: Told, multiplayer: string): void {
   const lines = about.get(toSay)?.get(multiplayer);
