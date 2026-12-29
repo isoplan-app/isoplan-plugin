@@ -22940,6 +22940,7 @@ async function relay(o) {
 	while (o.goOn()) {
 		const info = await readInfo(o.claudeDir);
 		let superseded = false;
+		let isLeft = false;
 		const socket = info && await openPipe(info, (value) => {
 			const line = value;
 			if (!line || typeof line !== "object" || typeof line.type !== "string") return;
@@ -22961,9 +22962,11 @@ async function relay(o) {
 					token: info.token,
 					...o.hello
 				});
+				o.through?.(info, () => (isLeft = true, socket.destroy()));
 			});
 			if (superseded) return "superseded";
 			if (!o.goOn()) break;
+			if (isLeft) continue;
 		}
 		if (!down) o.out({
 			type: "runner",
@@ -23112,6 +23115,7 @@ function createLink(o) {
 	const linked = /* @__PURE__ */ new Set();
 	const waiting = /* @__PURE__ */ new Map();
 	const askBack = /* @__PURE__ */ new Map();
+	const through = /* @__PURE__ */ new Map();
 	let isStopped = false;
 	async function run(thread) {
 		const since = Date.now();
@@ -23168,7 +23172,11 @@ function createLink(o) {
 				say: o.say,
 				retryMs: o.retryMs,
 				readInfo,
-				sleep
+				sleep,
+				through: ({ token }, leave) => void through.set(thread.id, {
+					token,
+					leave
+				})
 			}) === "stopped") return;
 			await Promise.race([sleep(SUPERSEDED_RECHECK_MS), new Promise((resolve) => askBack.set(thread.id, resolve))]);
 			askBack.delete(thread.id);
@@ -23187,6 +23195,16 @@ function createLink(o) {
 			if (askBack.has(thread.id)) {
 				thread.shown.app = "connecting";
 				askBack.get(thread.id)();
+			}
+			const app = await o.findApp();
+			const now = through.get(thread.id);
+			if (thread.shown.app === "up" && now && app && app !== "too-old" && app.token !== now.token) {
+				through.delete(thread.id);
+				takeLine(thread, {
+					type: "runner",
+					state: "up"
+				});
+				now.leave();
 			}
 			const until = AbortSignal.timeout(ms);
 			while (has(thread) === null && !until.aborted) await new Promise((resolve) => {

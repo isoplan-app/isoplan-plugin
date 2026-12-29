@@ -76,17 +76,18 @@ test("updated by hand while sessions are open: they go on and say how to get it,
   await hasUpdated(kit, 2);
 });
 
-test("a new version comes while a session is open and nobody types: its app reports the session as soon as the one from before has let go of it", { timeout: 300_000 }, async () => {
+test("a new version comes while a session is open and nobody types: the session is reported from its app without another prompt", { timeout: 300_000 }, async () => {
   const kit = await codexKit({ installs: true, background: true, fromGit: true });
-  // The app from before runs on beside the new version's, and holds the session until it sees that its link has gone.
+  // The app from before runs on beside the new version's. Where it reports the session by the time Codex has
+  // fetched that, as it nearly always does, it holds it until it sees that its link has gone.
   await kit.app.start();
   publish(kit);
   const codex = await kit.open();
   await codex.type("hello");
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
-  const reports = () => fs.readFileSync(path.join(kit.computer.claudeDir, "isoplan", "logs", `${kit.app.sessions()[0]}.log`), "utf8");
-  await expect.poll(reports, { timeout: 60_000 }).toContain("already reports this session");
-  await codex.until(/Isoplan\s+Acme ready/, { ms: 10_000 });
+  await expect.poll(() => appsVersion(kit), { timeout: 60_000 }).toBe(NEW);
+  // By then the new version's app has asked for the session, and been refused it or not.
+  await new Promise((r) => setTimeout(r, 5000));
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 30_000 });
   expect(kit.model.requests).toHaveLength(1);
 });

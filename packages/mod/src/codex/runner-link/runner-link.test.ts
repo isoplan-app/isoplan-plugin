@@ -104,6 +104,24 @@ test("an app that starts again is given the session back, and loses no edit", as
   await expect.poll(() => app.events.map((e) => (e.data as { tool_use_id?: string }).tool_use_id)).toEqual(["1", "2"]);
 });
 
+test("a new version's app is told of a prompt at once, though the one from before is still ending and has the session's link", async () => {
+  const before = appHere();
+  await before.start();
+  closing.push(before.stop);
+  const s = server(before.claudeDir);
+  const thread = lead(s.threads);
+  s.link.connect(thread);
+  expect(await s.link.connected(thread, 5000)).toBe(true);
+  const next = appHere(before.claudeDir);
+  await next.start();
+  closing.push(next.stop);
+  // Codex ends this server for the new version's within a second or two, and with it what it has told nobody.
+  await s.events.tell(thread, event("UserPromptSubmit", { prompt: "fix the login" }));
+  expect(next.events.map((e) => e.event)).toEqual(["UserPromptSubmit"]);
+  expect(before.server!.hooked("t1")).toBeNull();
+  expect(thread.shown.app).toBe("up");
+});
+
 test("the app starting is waited for by the first hook, so a session that has just opened is told of from its first prompt", async () => {
   const app = appHere();
   const s = server(app.claudeDir, { startApp: async () => (app.server ?? (await app.start()), null) });

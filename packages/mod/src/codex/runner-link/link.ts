@@ -6,6 +6,9 @@
 // - Only a session's lead has one: a subagent's hooks come to a server of its own, which sends them under
 //   its lead's session, and would take the session from its lead by saying hello for it.
 // - With no office on this computer it waits for one before anything else (pipe/office-wait.ts).
+// - As a new version comes, the app from before may still be ending, with the session's link, while the new
+//   one is asked and told everything else. The link is moved as soon as that shows, since Codex may end this
+//   process for the new version's a moment later, and what the app hasn't been told by then is lost.
 // - It ends with the process: Codex says nothing when a session ends.
 
 import { SUPERSEDED_RECHECK_MS, type DataLayerLine } from "../../lines.js";
@@ -52,6 +55,8 @@ export function createLink(o: LinkOptions): Link {
   const waiting = new Map<string, Set<() => void>>();
   // Ends a session's wait before it asks for itself back from another window, by its id.
   const askBack = new Map<string, () => void>();
+  // The app each session's link is with, by its token.
+  const through = new Map<string, { token: string; leave: () => void }>();
   let isStopped = false;
 
   async function run(thread: Thread): Promise<void> {
@@ -87,6 +92,7 @@ export function createLink(o: LinkOptions): Link {
         retryMs: o.retryMs,
         readInfo,
         sleep,
+        through: ({ token }, leave) => void through.set(thread.id, { token, leave }),
       });
       if (ended === "stopped") return;
       await Promise.race([sleep(SUPERSEDED_RECHECK_MS), new Promise<void>((resolve) => askBack.set(thread.id, resolve))]);
@@ -109,6 +115,13 @@ export function createLink(o: LinkOptions): Link {
       if (askBack.has(thread.id)) {
         thread.shown.app = "connecting";
         askBack.get(thread.id)!();
+      }
+      const app = await o.findApp();
+      const now = through.get(thread.id);
+      if (thread.shown.app === "up" && now && app && app !== "too-old" && app.token !== now.token) {
+        through.delete(thread.id);
+        takeLine(thread, { type: "runner", state: "up" });
+        now.leave();
       }
       const until = AbortSignal.timeout(ms);
       while (has(thread) === null && !until.aborted)

@@ -14363,6 +14363,7 @@ async function relay(o) {
 	while (o.goOn()) {
 		const info = await readInfo(o.claudeDir);
 		let superseded = false;
+		let isLeft = false;
 		const socket = info && await openPipe(info, (value) => {
 			const line = value;
 			if (!line || typeof line !== "object" || typeof line.type !== "string") return;
@@ -14384,9 +14385,11 @@ async function relay(o) {
 					token: info.token,
 					...o.hello
 				});
+				o.through?.(info, () => (isLeft = true, socket.destroy()));
 			});
 			if (superseded) return "superseded";
 			if (!o.goOn()) break;
+			if (isLeft) continue;
 		}
 		if (!down) o.out({
 			type: "runner",
