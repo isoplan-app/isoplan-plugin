@@ -236,9 +236,9 @@ export const ConflictStandingSchema = z.object({
 /**
  * The file as the later side has it, in numbers: `now`, the hash of the whole of it; and for some earlier
  * versions, newest first, the places it changed since, as `git diff -U0` gives them, with the hash of the
- * lines each `holds` now (conflictLinesText of that one place). Git has several ways to compare two files,
- * and a computer may be set to any: a place that only some of them find is there too, so places may lie
- * over one another. The same place with the same hash on both sides is one change that git merges.
+ * lines each `holds` now (conflictLinesText of that one place). Git's merges compare two files one way
+ * today (`histogram`) and did it another before (`myers`): a place that only one of them finds is there
+ * too, so places may lie over one another. The same place with the same hash on both sides is one change that git merges.
  *
  * `history`: which commits of its branch changed the file, so the other side knows which version git would
  * merge the two from. The newest version both have needn't be it: a cherry-pick gives two branches the
