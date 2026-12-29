@@ -1,0 +1,185 @@
+// Two agents changed one file, on two computers or in two folders, and nothing need be pushed: what each
+// computer's Isoplan app does to find out whether git could merge the two, and to agree on the lines where
+// it couldn't (isoplan-app#490). The messages, and who sends which, are in the protocol's
+// conflict-between-agents.ts. This has the work behind them: each function looks at the file as it is now.
+//
+// 1. The later side's app: `numbers`, for a `conflict-check`.
+// 2. The other side's app: `compare`, which answers it, with its own lines where the two touch.
+// 3. The later side's again: `marked` puts those lines beside its own. When git finds no conflict in them,
+//    nothing is said of one.
+// 4. Whoever proposes: `linesNow` has the lines of its own file where they touch. Whoever is to agree:
+//    `marked`, for the proposal's lines, and `holds`, whether its own file has them yet.
+//
+// The rule that holds for all of it: `same` and `clean` are said only when git would merge the two as they
+// are now. Anything in doubt is `cannot-tell`, with why for this computer's log.
+
+import { ConflictLinesSchema, MAX_CONFLICT_CHANGES, MAX_CONFLICT_UNSEALED_BYTES, type ConflictCheckMessage, type ConflictLines, type ConflictPlace } from "@isoplan/protocol";
+import type { RunGit } from "../handoff/git.js";
+import { cantTell, type CannotTell } from "./cant-tell.js";
+import { changesSince, WAYS, type Changes } from "./changed-lines.js";
+import { createFileHistories, type FileHistory } from "./file-history.js";
+import { withGitApart, type GitApart } from "./git-apart.js";
+import { inGitsForm, isFileMode, textOf, type FileInGit } from "./git-form.js";
+import { linesHash, nowHash, versionHash } from "./hashes.js";
+import { linesAt, linesOf, withLinesAt } from "./lines-at-places.js";
+import { gapsOf, placeAt, touch, whereTheyTouch, type HeldPlace } from "./lines-touch.js";
+import { markedLines } from "./marked-lines.js";
+import { historySaid, versionToMergeFrom } from "./merge-from.js";
+import { createRepoSecrets } from "./repo-secret.js";
+import { versionsToTell } from "./versions-to-tell.js";
+
+/** The later side's change in numbers, as a `conflict-check` has it. */
+export type Numbers = Required<Pick<ConflictCheckMessage, "now" | "versions" | "history">>;
+/** How the two changes compare. `touches` has this side's lines where they do, to be sealed (seal.ts). */
+export type Compared = { result: "same" | "clean" } | { result: "touches"; lines: ConflictLines } | CannotTell;
+/** The lines this side's own file has at some places of a version, and their hash. */
+export interface LinesNow {
+  result: "lines";
+  lines: ConflictLines;
+  holds: string;
+}
+
+export interface Comparisons {
+  /** The secret of the repo `file` is in, for its hashes and its seal; null when it has none, so no conflict may be opened (repo-secret.ts). */
+  secretOf(file: string): Promise<string | null>;
+  numbers(file: string): Promise<{ result: "numbers"; numbers: Numbers } | CannotTell>;
+  /** Answers the other side's `conflict-check` about `file`. */
+  compare(file: string, theirs: Pick<ConflictCheckMessage, "now" | "versions" | "history">): Promise<Compared>;
+  /** The other side's lines beside this side's, as marked blocks an agent can read, theirs named `theirName`; none when git merges the two. */
+  marked(file: string, theirs: ConflictLines, theirName: string): Promise<{ result: "marked"; blocks: string[] } | CannotTell>;
+  /** What this side's file has now at `places`, the other side's or an earlier proposal's: what its agent proposes. A place grows over this side's own changes that touch it. */
+  linesNow(file: string, places: Pick<ConflictLines, "version" | "places">): Promise<LinesNow | CannotTell>;
+  /** Whether this side's file has the proposed lines, with nothing else changed right beside them, and the hash of what it does have. */
+  holds(file: string, proposed: ConflictLines): Promise<{ result: "holds"; theSame: boolean; holds: string } | CannotTell>;
+}
+
+interface Looked {
+  git: GitApart;
+  secret: string;
+  file: FileInGit;
+  history: FileHistory;
+}
+
+/** One for as long as the app runs, since it keeps what doesn't change. Every `file` is an absolute path. `linesMax`: the most lines one side sends the other. */
+export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; timeoutMs: number; linesMax: number }): Comparisons {
+  const secrets = createRepoSecrets(run);
+  const histories = createFileHistories();
+
+  const lookedAt = <T>(at: string, work: (looked: Looked) => Promise<T>): Promise<T | CannotTell> =>
+    withGitApart(at, { run, timeoutMs }, async (git) => {
+      // The history of the file by the name it was given, which is nearly always how git spells it.
+      const early = histories(git, git.file);
+      early.catch(() => {});
+      const [secret, file] = await Promise.all([secrets.of(git, git.left()), inGitsForm(git)]);
+      if (!secret) cantTell("the repo's first commit isn't in this clone");
+      return work({ git, secret, file, history: file.path === git.file ? await early : await histories(git, file.path) });
+    });
+
+  /** The version the other side means, by its hash. */
+  const named = ({ secret, history }: Looked, version: string) =>
+    history.find((c) => c.version && isFileMode(c.version.mode) && versionHash(secret, c.version.id) === version)?.version?.id ?? cantTell("this branch doesn't have the version the lines are for");
+
+  const changesTo = async ({ git, file }: Looked, version: string) => (await changesSince(git, [version], file.id)).get(version) ?? cantTell("this clone doesn't have the version's contents");
+
+  const linesHeld = async (looked: Looked, { version, places }: Pick<ConflictLines, "version" | "places">): Promise<LinesNow> => {
+    const id = named(looked, version);
+    const lines = { version, places: linesAt(await textOf(looked.git, id), (await changesTo(looked, id)).histogram, places) };
+    return { result: "lines", lines, holds: linesHash(looked.secret, lines) };
+  };
+
+  return {
+    async secretOf(at) {
+      const found = await withGitApart(at, { run, timeoutMs }, (git) => secrets.of(git, git.left()));
+      return typeof found === "string" ? found : null;
+    },
+
+    numbers: (at) =>
+      lookedAt(at, async ({ git, secret, file, history }) => {
+        const versions = await versionsToTell(git, history, file.path);
+        const changes = await changesSince(git, versions, file.id);
+        const told = versions.flatMap((id) => {
+          const version = versionHash(secret, id);
+          const changed = changes.has(id) ? heldPlaces(secret, version, changes.get(id)!).map(({ from, count, holds }) => ({ from, count, holds })) : null;
+          return changed && changed.length <= MAX_CONFLICT_CHANGES ? [{ version, changed }] : [];
+        });
+        return { result: "numbers", numbers: { now: nowHash(secret, file), versions: told, history: historySaid(history, file.path, secret) } };
+      }),
+
+    compare: (at, theirs) =>
+      lookedAt<Compared>(at, async (looked) => {
+        const { git, secret, file, history } = looked;
+        if (theirs.now === nowHash(secret, file)) return { result: "same" };
+        const base = versionToMergeFrom(history, file.path, secret, theirs.history ?? cantTell("the other side didn't say which commits it has"));
+        if (!isFileMode(base.mode)) cantTell("the two branches have it in common as something other than a file");
+        const version = versionHash(secret, base.id);
+        const theirChanges = theirs.versions.find((v) => v.version === version)?.changed ?? cantTell("the other side didn't say what it changed since the version the two have in common");
+        // Git takes the version from its base as it is, so it has to be text there too.
+        await textOf(git, base.id);
+        const mine = await changesTo(looked, base.id);
+        if (!whereTheyTouch(heldPlaces(secret, version, mine), theirChanges).length) return { result: "clean" };
+        const lines = { version, places: whereTheyTouch(held(secret, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
+        if (!lines.places.length) cantTell("only some of git's ways to compare find that the two touch");
+        return { result: "touches", lines: sendable(lines) };
+      }),
+
+    marked: (at, theirs, theirName) =>
+      lookedAt(at, async (looked) => {
+        const version = await textOf(looked.git, named(looked, theirs.version));
+        const theirFile = withLinesAt(version, theirs.places) ?? cantTell("the other side's lines don't fit the version they are for");
+        return { result: "marked", blocks: await markedLines(looked.git, { version, mine: looked.file.text, theirs: theirFile, theirName }) };
+      }),
+
+    linesNow: (at, places) =>
+      lookedAt(at, async (looked) => {
+        const now = await linesHeld(looked, places);
+        sendable(now.lines);
+        return now;
+      }),
+
+    holds: (at, proposed) =>
+      lookedAt(at, async (looked) => {
+        const now = await linesHeld(looked, proposed);
+        const wanted = linesHash(looked.secret, proposed);
+        if (now.holds === wanted || (await differsElsewhere(looked, proposed))) return { result: "holds", theSame: true, holds: wanted };
+        return { result: "holds", theSame: false, holds: now.holds };
+      }),
+  };
+
+  /** The lines, when they aren't more than one side sends the other. */
+  function sendable(lines: ConflictLines): ConflictLines {
+    const long = lines.places.reduce((sum, place) => sum + linesOf(place.lines).length, 0);
+    if (long > linesMax) cantTell(`the lines where the two touch are ${long}, too many to send`);
+    if (!ConflictLinesSchema.safeParse(lines).success || Buffer.byteLength(JSON.stringify(lines)) > MAX_CONFLICT_UNSEALED_BYTES) cantTell("the lines where the two touch are too many to send");
+    return lines;
+  }
+
+  /**
+   * Whether the file differs from the version with the proposed lines in it only away from them. It asks
+   * git once more, since between equal lines git may place the same change elsewhere, going by what else
+   * changed in the file.
+   */
+  async function differsElsewhere(looked: Looked, proposed: ConflictLines): Promise<boolean> {
+    const { git } = looked;
+    const agreed = withLinesAt(await textOf(git, named(looked, proposed.version)), proposed.places);
+    if (agreed === null) return false;
+    const id = (await git.ask("store the proposed lines", ["hash-object", "-w", "--no-filters", "--stdin"], { input: agreed })).trim();
+    const mine = (await changesTo(looked, id)).histogram;
+    let moved = 0;
+    return proposed.places.every((place) => {
+      const [first] = gapsOf(place);
+      const count = linesOf(place.lines).length;
+      const there = placeAt(first + moved, first + moved + count);
+      moved += count - place.count;
+      return !mine.some((change) => touch(change, there));
+    });
+  }
+}
+
+/** Each place with the hash of the lines it has now. */
+const held = (secret: string, version: string, places: readonly ConflictPlace[]): (ConflictPlace & HeldPlace)[] => places.map((place) => ({ ...place, holds: linesHash(secret, { version, places: [place] }) }));
+
+/** The places of every way git compares, each once. */
+function heldPlaces(secret: string, version: string, changes: Changes): HeldPlace[] {
+  const all = WAYS.flatMap((way) => held(secret, version, changes[way]));
+  return [...new Map(all.map((place) => [`${place.from} ${place.count} ${place.holds}`, place])).values()];
+}
