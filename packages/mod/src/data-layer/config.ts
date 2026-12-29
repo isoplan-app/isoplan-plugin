@@ -40,6 +40,12 @@ export interface Config {
   agentGoneSeconds: number;
   /** It has ended too once its footer, which its agent draws about once a second while the session is open, hasn't been for this long. */
   footerQuietSeconds: number;
+  /** A session whose footer hasn't been read for this long isn't on a screen now: longer than between two reads, about a second. */
+  footerSilentSeconds: number;
+  /** How long before its window ended a session's footer may have been read last, for that window to be the one that showed it (runner/closed-windows.ts). */
+  windowEndSeconds: number;
+  /** How soon after one session's footer was read last another's is first read, where the other took its place in the same window (runner/left-for-another.ts). */
+  sameWindowSeconds: number;
   /** An agent of it whose model call failed has ended its turn once nothing has followed for this long (agent-events/turns.ts). Codex makes the call again within seconds, unless it has no network or its server asks for a longer wait. */
   failedCallSeconds: number;
   /** The session is open on a screen now when its footer was drawn, or its agent did something, within this long. */
@@ -72,7 +78,7 @@ export interface Config {
   handoverAskableDays: number;
   /** How long a hook of Codex's is held for Isoplan's app to answer it; Codex itself gives most of them 10 s. */
   codexHookAnswerSeconds: number;
-  /** How often Isoplan's app is told that a Codex session is still on a screen: more often than `footerFreshSeconds`. */
+  /** At most how often Isoplan's app is told that a Codex session is still on a screen: less than a second, so that it is with each read of the footer (`footerSilentSeconds`). */
   codexFooterTellSeconds: number;
   /**
    * The room Isoplan's part of Codex's footer keeps to, for all but what the person must see whole: Codex

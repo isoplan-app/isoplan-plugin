@@ -43,6 +43,7 @@ async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions>
     isOfficeAway: () => false,
     isOfficeUnpaired: () => false,
     onPaired: () => {},
+    windows: async () => null,
     queue: async (_session, line) => (queued.push(line), true),
     replyRead: async (reply) => void read.push(reply),
     shared: undefined,

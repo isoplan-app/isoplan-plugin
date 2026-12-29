@@ -24,10 +24,11 @@ async function watched(claudeDir?: string) {
   const reports: HookFedToReport[] = [];
   let failNext: Error | null = null;
   const logged: string[] = [];
+  let gone: string | null = null;
   const reporting = watchHookFedSessions({
     sessions: store.sessions,
     connection: (id) => connections.get(id) ?? null,
-    config: async () => ({ agentGoneSeconds: 10, footerQuietSeconds: 30, streamSeconds: 1, idleMinutes: 30, failedCallSeconds: 45 }),
+    config: async () => ({ agentGoneSeconds: 10, footerQuietSeconds: 30, footerSilentSeconds: 1.5, sameWindowSeconds: 3, windowEndSeconds: 5, streamSeconds: 1, idleMinutes: 30, failedCallSeconds: 45 }),
     async report(session) {
       reports.push(session);
       started.push(`${session.sessionId} in ${session.cwd}`);
@@ -42,6 +43,7 @@ async function watched(claudeDir?: string) {
     },
     log: (text) => void logged.push(text),
     patterns: async () => [],
+    gone: () => gone,
   });
   watching = reporting;
   store.sessions.onChange(reporting.rehook);
@@ -55,6 +57,7 @@ async function watched(claudeDir?: string) {
     logged,
     s,
     fail: (err: Error) => void (failNext = err),
+    gone: (why: string | null) => void (gone = why),
     connect: async (id = "s1") => (connections.set(id, {}), reporting.rehook(id), settle()),
     disconnect: async (id = "s1") => (connections.delete(id), reporting.rehook(id), settle()),
     take: async (...events: Parameters<typeof store.sessions.take>[0][]) => {
@@ -142,6 +145,41 @@ test("one at work stays though another session is open in its window, until it i
   await w.take(w.s.prompt("Again"), w.s.model({ input: 0, output: 0 }, { status: "failed", token_usage: null }));
   await w.footer();
   await w.pass(50);
+  expect(w.ended).toHaveLength(3);
+});
+
+test("one whose window closed ends at once, with its connection or without; one at work there goes on until its turn ends", async () => {
+  const w = await watched();
+  await w.connect();
+  await w.take(w.s.prompt("Fix the cart"), w.s.stop());
+  await w.footer();
+  w.gone("its window was closed");
+  // Who asks for it needn't wait for the next look.
+  await w.reporting.settled();
+  expect(w.ended).toEqual(["its window was closed"]);
+  await w.pass(5);
+  expect(w.started).toHaveLength(1);
+  // Opened again: from the first time its footer is read, with no new prompt.
+  w.gone(null);
+  await w.footer();
+  await w.pass(1);
+  expect(w.started).toHaveLength(2);
+
+  await w.take(w.s.prompt("Run every test"));
+  w.gone("its window was closed");
+  await w.pass(60);
+  expect(w.ended).toHaveLength(1);
+  await w.take(w.s.stop());
+  await w.pass(1);
+  expect(w.ended).toHaveLength(2);
+
+  w.gone(null);
+  await w.footer();
+  await w.take(w.s.prompt("Again"));
+  expect(w.started).toHaveLength(3);
+  w.gone("its window was closed");
+  await w.disconnect();
+  await w.pass(1);
   expect(w.ended).toHaveLength(3);
 });
 

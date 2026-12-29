@@ -18290,7 +18290,7 @@ const CWD_HELPER = [
 	"return \"\";",
 	"} }"
 ].join(" ");
-const WINDOWS_SCRIPT = [
+const WINDOWS_SCRIPT$1 = [
 	"[Console]::OutputEncoding = [Text.Encoding]::UTF8",
 	`Add-Type -TypeDefinition '${CWD_HELPER}'`,
 	"$s = (Get-CimInstance Win32_Process -Filter \"ProcessId = $PID\").SessionId",
@@ -18304,7 +18304,7 @@ function listCommands(platform, uid) {
 		"-NoProfile",
 		"-NonInteractive",
 		"-Command",
-		WINDOWS_SCRIPT
+		WINDOWS_SCRIPT$1
 	] };
 	const user = String(uid);
 	return {
@@ -30141,14 +30141,14 @@ function matchSpawns(state) {
 const READ = 2e3;
 const COMPARED = 200;
 const REQUEST = "## My request for Codex:";
-const LINE = String.raw`(?<=^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?=[ \t])[ \t>]*)*)`;
+const LINE$1 = String.raw`(?<=^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])(?=[ \t])[ \t>]*)*)`;
 const END$1 = String.raw`(?![\s\S])`;
 const either = (...ways) => new RegExp(ways.join("|"), "gimu");
-const HTML = either(String.raw`${LINE}<!--[\s\S]*?(?:-->[^\n]*|${END$1})`, String.raw`${LINE}<(?:script|pre|style|textarea)\b[\s\S]*?(?:<\/(?:script|pre|style|textarea)>[^\n]*|${END$1})`, String.raw`${LINE}<[/?!a-z][\s\S]*?(?=\n[ \t>]*\n|${END$1})`);
+const HTML = either(String.raw`${LINE$1}<!--[\s\S]*?(?:-->[^\n]*|${END$1})`, String.raw`${LINE$1}<(?:script|pre|style|textarea)\b[\s\S]*?(?:<\/(?:script|pre|style|textarea)>[^\n]*|${END$1})`, String.raw`${LINE$1}<[/?!a-z][\s\S]*?(?=\n[ \t>]*\n|${END$1})`);
 const BRACKETS = String.raw`\((?:\\.|[^\s()\\]|\((?:\\.|[^\s()\\])*\))*\)`;
 const TITLE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`;
 const ADDRESS = String.raw`\(\s*(?:<[^<>\n]*>|(?:\\.|[^\s()\\]|${BRACKETS})*)(?:\s+${TITLE})?\s*\)`;
-const LEFT_OUT = either(String.raw`<!--[\s\S]*?-->`, String.raw`<\?[\s\S]*?\?>`, String.raw`<![a-z][^>]*>`, String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, String.raw`<\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, String.raw`(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$`, String.raw`${LINE}\d{1,9}[.)](?=\s|$)`, String.raw`(?<=\])${ADDRESS}`, String.raw`(?<=\])\[(?:\\.|[^\[\]\\])*\]`, String.raw`${LINE}\[(?:\\.|[^\[\]\\])+\]:\s*(?:<[^<>\n]*>|${ADDRESS}|\S)*`, String.raw`(?<=\]:\s*\S+\s+)${TITLE}[ \t]*$`, String.raw`&(?:amp|lt|gt|quot|apos|nbsp|#39);`);
+const LEFT_OUT = either(String.raw`<!--[\s\S]*?-->`, String.raw`<\?[\s\S]*?\?>`, String.raw`<![a-z][^>]*>`, String.raw`<!\[CDATA\[[\s\S]*?\]\]>`, String.raw`<\/?[a-z](?:"[^"]*"|'[^']*'|[^<>"'])*>`, String.raw`(?:\x60{3,}[^\x60\n]*|~{3,}[^\n]*)$`, String.raw`${LINE$1}\d{1,9}[.)](?=\s|$)`, String.raw`(?<=\])${ADDRESS}`, String.raw`(?<=\])\[(?:\\.|[^\[\]\\])*\]`, String.raw`${LINE$1}\[(?:\\.|[^\[\]\\])+\]:\s*(?:<[^<>\n]*>|${ADDRESS}|\S)*`, String.raw`(?<=\]:\s*\S+\s+)${TITLE}[ \t]*$`, String.raw`&(?:amp|lt|gt|quot|apos|nbsp|#39);`);
 const LETTER = /&(?!(?:amp|lt|gt|quot|apos|nbsp|#39);)#?[a-z\d]{2,31};/i;
 const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 /** The starts of `prompt` that Codex may name a session by: of all of it, and of what was asked after an editor's context. None when it holds no letter or digit. */
@@ -30921,6 +30921,97 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, replyRead, now
 	};
 }
 //#endregion
+//#region src/runner/closed-windows.ts
+const FORGET_MS$1 = 864e5;
+function createClosedWindows({ list, isAlive = alive, now = Date.now }) {
+	const sessions = /* @__PURE__ */ new Map();
+	const windows = /* @__PURE__ */ new Map();
+	let waiting = /* @__PURE__ */ new Set();
+	let isListing = false;
+	async function note() {
+		isListing = true;
+		while (waiting.size) {
+			const asking = waiting;
+			waiting = /* @__PURE__ */ new Set();
+			const running = await list().catch(() => null);
+			if (!running) continue;
+			for (const { pid, key } of running) if (!windows.has(key)) windows.set(key, {
+				pid,
+				key,
+				endedAt: null,
+				isDecided: false
+			});
+			const keys = new Set(running.map(({ key }) => key));
+			for (const window of windows.values()) if (!keys.has(window.key)) window.endedAt ??= now();
+			for (const session of asking) {
+				const shown = sessions.get(session);
+				if (shown) shown.by = keys;
+			}
+			for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS$1) sessions.delete(id);
+			const noted = new Set([...sessions.values()].flatMap(({ by }) => [...by ?? []]));
+			for (const key of windows.keys()) if (!noted.has(key)) windows.delete(key);
+		}
+		isListing = false;
+	}
+	/** The time a footer has to be read again after a window's end, if another still shows it. */
+	const silentMs = ({ footerSilentSeconds }) => footerSilentSeconds * 1e3;
+	/** Finds the windows that have ended, and the session each showed. */
+	function look(times) {
+		for (const window of windows.values()) if (window.endedAt === null && !isAlive(window.pid)) window.endedAt = now();
+		for (const window of [...windows.values()].sort((a, b) => a.endedAt - b.endedAt)) {
+			const { key, endedAt } = window;
+			if (window.isDecided || endedAt === null || now() - endedAt < silentMs(times)) continue;
+			const may = [...sessions.values()].filter((s) => s.by?.has(key) && s.closedAt === null && s.readAt <= endedAt && s.readAt >= endedAt - times.windowEndSeconds * 1e3);
+			if (may.length > 1 && now() - endedAt < times.windowEndSeconds * 1e3) continue;
+			window.isDecided = true;
+			const last = may.sort((a, b) => b.readAt - a.readAt)[0];
+			if (last) last.closedAt = endedAt;
+		}
+	}
+	/** When the last of the windows that may show it ended; null while one runs. */
+	const allEndedAt = ({ by }) => {
+		if (!by?.size) return null;
+		const ends = [...by].map((key) => windows.get(key)?.endedAt ?? null);
+		return ends.includes(null) ? null : Math.max(...ends);
+	};
+	return {
+		read(session, at, times) {
+			const shown = sessions.get(session);
+			if (shown && at <= shown.readAt) return;
+			look(times);
+			const longMs = times.windowEndSeconds * 1e3;
+			const isBack = !shown || at - shown.readAt > longMs || allEndedAt(shown) !== null && now() - shown.askedAt > longMs;
+			if (shown) Object.assign(shown, {
+				readAt: at,
+				closedAt: null
+			});
+			else sessions.set(session, {
+				readAt: at,
+				askedAt: 0,
+				by: null,
+				closedAt: null
+			});
+			if (!isBack) return;
+			sessions.get(session).askedAt = now();
+			waiting.add(session);
+			if (!isListing) note();
+		},
+		isClosed(session, times) {
+			const shown = sessions.get(session);
+			if (!shown) return false;
+			look(times);
+			if (shown.closedAt !== null) return true;
+			const at = allEndedAt(shown);
+			return at !== null && shown.readAt <= at && now() - at >= silentMs(times);
+		},
+		undecidedFor(times) {
+			look(times);
+			const left = [...windows.values()].flatMap(({ endedAt, isDecided }) => endedAt === null || isDecided ? [] : [endedAt + silentMs(times) - now()]);
+			return left.length ? Math.max(100, ...left) : 0;
+		}
+	};
+}
+//#endregion
 //#region src/runner/conflict-settled-by-subagent.ts
 const TOOL$1 = `mcp__isoplan__${CONFLICT_TOOL}`;
 /** Null for any other event, the lead's own report, and one the tool refused. */
@@ -30940,30 +31031,33 @@ function watchHookFedSessions(o) {
 	let stopped = false;
 	/** Why the session isn't there any more; null while it is, or can't be told yet. */
 	const endedWhy = (id, s, limits) => {
-		if (!s.connection) return now() - s.since > limits.agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null;
+		const gone = o.gone?.(id, limits) ?? null;
+		if (!s.connection) return gone ?? (now() - s.since > limits.agentGoneSeconds * 1e3 ? "its agent's link to the runner closed" : null);
 		const footerAt = sessions.footerAt(id);
 		if (footerAt === null || footerAt < s.since) return null;
 		const state = sessions.state(id);
 		if (state && isAtWork(state, now(), limits)) return null;
+		if (gone) return gone;
 		return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1e3 ? "its agent stopped showing it, and nothing has come from it since" : null;
 	};
 	const start = (id, s, cwd) => {
 		let stop = (_why) => {};
 		const closed = new Promise((resolve) => stop = resolve);
-		let wasStopped = false;
-		s.running = {
+		const running = {
 			cwd,
-			stop: (why) => (wasStopped = true, stop(why)),
+			stop: (why) => (running.isStopped = true, stop(why)),
 			done: o.report({
 				sessionId: id,
 				cwd,
 				closed
 			}).then(() => {}, async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).then(() => {
 				s.running = null;
-				if (!wasStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
+				if (!running.isStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
 				else look();
-			})
+			}),
+			isStopped: false
 		};
+		s.running = running;
 	};
 	const consider = (id, limits) => {
 		const connection = o.connection(id);
@@ -31029,6 +31123,10 @@ function watchHookFedSessions(o) {
 			await done;
 		},
 		look,
+		async settled() {
+			await look();
+			await Promise.all([...seen.values()].map(({ running }) => running?.isStopped && running.done));
+		},
 		rehook: (id) => {
 			o.config().then((limits) => !stopped && consider(id, limits), () => {});
 		},
@@ -31040,6 +31138,57 @@ function watchHookFedSessions(o) {
 			let timeout;
 			await Promise.race([Promise.all(running.map((r) => r.done)), new Promise((r) => timeout = setTimeout(r, stopWaitMs))]);
 			clearTimeout(timeout);
+		}
+	};
+}
+//#endregion
+//#region src/runner/left-for-another.ts
+/** What SessionStart says of a session that takes the place of the one on the screen. */
+const TAKES_ITS_PLACE = /* @__PURE__ */ new Set([
+	"startup",
+	"clear",
+	"resume"
+]);
+const FORGET_MS = 864e5;
+function createLeftForAnother({ now = Date.now } = {}) {
+	const sessions = /* @__PURE__ */ new Map();
+	/** Those that began, whose footer was read before. */
+	const begun = /* @__PURE__ */ new Set();
+	function look({ footerSilentSeconds, sameWindowSeconds }) {
+		for (const session of begun) {
+			const { since } = sessions.get(session);
+			if (now() - since < footerSilentSeconds * 1e3) continue;
+			begun.delete(session);
+			const last = [...sessions].filter(([id, s]) => id !== session && s.readAt <= since && s.readAt >= since - sameWindowSeconds * 1e3).map(([, s]) => s).sort((a, b) => b.readAt - a.readAt)[0];
+			if (last) last.isLeft = true;
+		}
+	}
+	return {
+		read(session, at, { footerSilentSeconds }) {
+			const shown = sessions.get(session);
+			if (!shown) return void sessions.set(session, {
+				since: at,
+				readAt: at,
+				isLeft: false
+			});
+			if (at <= shown.readAt) return;
+			if (at - shown.readAt > footerSilentSeconds * 1e3) shown.since = at;
+			Object.assign(shown, {
+				readAt: at,
+				isLeft: false
+			});
+		},
+		began(session, source) {
+			for (const [id, { readAt }] of sessions) if (now() - readAt > FORGET_MS && id !== session && !begun.has(id)) sessions.delete(id);
+			if (TAKES_ITS_PLACE.has(source) && sessions.has(session)) begun.add(session);
+		},
+		isLeft(session, times) {
+			look(times);
+			return sessions.get(session)?.isLeft ?? false;
+		},
+		undecidedFor(times) {
+			look(times);
+			return begun.size ? Math.max(100, ...[...begun].map((session) => sessions.get(session).since + times.footerSilentSeconds * 1e3 - now())) : 0;
 		}
 	};
 }
@@ -31097,6 +31246,8 @@ function createOfficesBeforeFirstPrompt({ source, cwd, approved, takes, isAway, 
 const NOTE_MAX = 1e3;
 /** What follows each conflict note, as prompts/conflict.md does for Claude Code: here Isoplan's check_conflict tool runs git (handoff/check-conflict.ts), since the agent's own shell may not reach the remote or write to the repo. */
 const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
+/** The longest a question about a session waits for others to be known to have ended. The one who asks takes Isoplan's app to be busy after four seconds (codex/main.ts). */
+const SETTLE_MS = 2500;
 /** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
 const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
 /** How it is told that a question to the earlier session has a late reply. */
@@ -31157,8 +31308,14 @@ function createAgentSessionsHere(o) {
 		});
 		askIfOpen(session);
 	};
+	const closedWindows = createClosedWindows({ list: o.windows });
+	const leftForAnother = createLeftForAnother();
 	const reporting = watchHookFedSessions({
 		sessions,
+		gone(session, times) {
+			if (closedWindows.isClosed(session, times)) return "its window was closed";
+			return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;
+		},
 		connection,
 		config,
 		patterns: o.patterns,
@@ -31241,6 +31398,17 @@ function createAgentSessionsHere(o) {
 		}
 	};
 	const has = (session) => connected.has(session) || sessions.state(session) !== null;
+	async function settled() {
+		const until = Date.now() + SETTLE_MS;
+		const pause = (ms) => new Promise((resolve) => void setTimeout(resolve, ms).unref());
+		for (;;) {
+			const times = await config();
+			const left = Math.max(closedWindows.undecidedFor(times), leftForAnother.undecidedFor(times));
+			if (!left || Date.now() + left > until) break;
+			await pause(left);
+		}
+		await Promise.race([reporting.settled(), pause(Math.max(0, until - Date.now()))]);
+	}
 	return {
 		reporting,
 		has,
@@ -31250,6 +31418,7 @@ function createAgentSessionsHere(o) {
 				type: "conflict-settled",
 				report: settled
 			});
+			if (event.event === "SessionStart" && event.thread === event.session) leftForAnother.began(event.session, event.data.source);
 			const answer = await notes.answer(event);
 			await sessions.take(event, { goesOn: answer.hold !== void 0 });
 			askIfOpen(event.session);
@@ -31263,13 +31432,17 @@ function createAgentSessionsHere(o) {
 			};
 		},
 		async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
+			const readAt = Math.min(at, Date.now());
+			const times = await config();
+			closedWindows.read(session, readAt, times);
+			leftForAnother.read(session, readAt, times);
 			await sessions.footer(session, {
 				name,
 				contextWindow,
 				used,
 				ready,
 				promptAt,
-				at: Math.min(at, Date.now())
+				at: readAt
 			});
 			if (sessions.notes(session).waiting.length) wake(session, sessions.footerAt(session));
 			return {};
@@ -31295,6 +31468,7 @@ function createAgentSessionsHere(o) {
 			}).catch((err) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
 		},
 		async about(session) {
+			await settled();
 			const servers = officesOf(await config()).map(({ server }) => server);
 			return {
 				folder: sessions.state(session)?.folder ?? null,
@@ -31304,6 +31478,7 @@ function createAgentSessionsHere(o) {
 				officesUnpaired: servers.filter(o.isOfficeUnpaired)
 			};
 		},
+		settled,
 		rehooked(session) {
 			const now = connection(session);
 			if (now) connected.add(session);
@@ -31907,6 +32082,55 @@ function openWaitingPopups({ codex, notices, isKnown, config, log, connect = ope
 		if (timer) clearTimeout(timer);
 		server?.close();
 	};
+}
+//#endregion
+//#region src/codex/window/codex-processes.ts
+/** Those Isoplan or Codex itself starts, which show nobody anything. Any other is taken for a window. */
+const SHOWS_NOTHING = /* @__PURE__ */ new Set([
+	"app-server",
+	"exec",
+	"e",
+	"queue",
+	"mcp-server"
+]);
+const isWindow = ({ subcommand }) => !SHOWS_NOTHING.has(subcommand);
+const WINDOWS_SCRIPT = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'codex.exe'\" | Where-Object { $_.CommandLine -and $_.CreationDate } | ForEach-Object { \"$($_.ProcessId) $($_.CreationDate.Ticks) $($_.CommandLine -replace '\\s+', ' ')\" }";
+const listCommand = (platform, uid) => platform === "win32" ? [
+	"powershell.exe",
+	"-NoProfile",
+	"-NonInteractive",
+	"-Command",
+	WINDOWS_SCRIPT
+] : [
+	"ps",
+	"-x",
+	"-ww",
+	"-U",
+	String(uid),
+	"-o",
+	"pid=,lstart=,command="
+];
+const LINE = /^\s*(\d+)\s+(\d{10,}|\S+\s+\S+\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/;
+const PROGRAM = /^"?(?:[^"]*?[\\/])?codex(?:\.exe)?"?(?:\s+(.*))?$/i;
+/** Settings given for that one run, before what it is to do. */
+const SETTINGS = /^(?:(?:-c|--config)[\s=](?:"[^"]*"|\S+)\s*)+/;
+function parseCodexProcesses(stdout) {
+	return stdout.split(/\r?\n/).flatMap((line) => {
+		const [, pid, started, command] = LINE.exec(line) ?? [];
+		const program = command === void 0 ? null : PROGRAM.exec(command);
+		if (!program) return [];
+		const [word = ""] = (program[1] ?? "").replace(SETTINGS, "").split(/\s/);
+		return [{
+			pid: Number(pid),
+			key: `${pid} ${started}`,
+			subcommand: word.startsWith("-") ? "" : word
+		}];
+	});
+}
+/** Null when the system couldn't be asked. */
+async function codexProcesses({ platform = process.platform, uid = process.getuid?.() ?? -1, run = runHidden$1 } = {}) {
+	const out = await run(listCommand(platform, uid));
+	return out === null ? null : parseCodexProcesses(out);
 }
 //#endregion
 //#region src/runner/codex-take-delivery.ts
@@ -48121,6 +48345,7 @@ async function worker() {
 		isOfficeAway: sourcesOfficesTake.isAway,
 		isOfficeUnpaired: sourcesOfficesTake.isUnpaired,
 		onPaired: () => lookAtLinks(),
+		windows: async () => (await codexProcesses())?.filter(isWindow) ?? null,
 		queue: async (session, line) => {
 			const why = await queueInCodex(session, line);
 			if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
@@ -48177,6 +48402,7 @@ async function worker() {
 		},
 		uncommitted: async (cwd, code, session) => {
 			const repos = sharing.reposOf(code);
+			await codex.settled();
 			if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
 			return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
 		},

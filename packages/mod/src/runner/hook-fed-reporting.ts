@@ -7,6 +7,8 @@
 // reported for as long as it is there: no hook says that a session has ended, so it has once
 // - its agent's connection to the runner is gone and hasn't come back within `agentGoneSeconds` (its
 //   MCP server ends with it, and also starts again under a session that goes on); or
+// - the window that showed it has closed, or its person went on to another session there, which is known
+//   sooner (`gone`: closed-windows.ts, left-for-another.ts); or
 // - its footer, which had been read about once a second, hasn't been for `footerQuietSeconds`, and
 //   nothing has come from its hooks since: the connection can outlast the agent. One that is at work may
 //   be out of sight while its person has another session open in the same window, where its footer isn't
@@ -32,8 +34,10 @@ export interface HookFedReportingOptions {
   sessions: Pick<AgentSessions, "state" | "footerAt" | "folders">;
   /** The session's connection to the runner, or null; a new one each time it connects. */
   connection: (sessionId: string) => object | null;
-  config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "idleMinutes" | "failedCallSeconds" | "streamSeconds">>;
+  config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "footerSilentSeconds" | "sameWindowSeconds" | "windowEndSeconds" | "idleMinutes" | "failedCallSeconds" | "streamSeconds">>;
   report: (session: HookFedToReport) => Promise<Ended>;
+  /** Why no window shows the session any more, where that is known; null while one may. */
+  gone?: (sessionId: string, times: Pick<Config, "footerSilentSeconds" | "sameWindowSeconds" | "windowEndSeconds">) => string | null;
   log: (text: string) => void;
   /** The secret patterns a report's error is checked against before `log` says it (scan.ts errorText). */
   patterns: () => Promise<Pattern[] | null>;
@@ -45,12 +49,17 @@ interface Seen {
   connection: object | null;
   /** When this connection was made, or the last one went. */
   since: number;
-  running: { cwd: string; stop: (why: string) => void; done: Promise<void> } | null;
+  running: { cwd: string; stop: (why: string) => void; done: Promise<void>; isStopped: boolean } | null;
   /** When the session was last heard of as its report ended by itself, or was ended from here. */
   leftAt: number | null;
 }
 
-export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
+export interface HookFedReporting extends Reporting {
+  /** Settles once every session known to have ended by now is reported no more, and has let go of its folder. */
+  settled(): Promise<void>;
+}
+
+export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporting {
   const { sessions, now = Date.now, stopWaitMs = STOP_WAIT_MS } = o;
   const seen = new Map<string, Seen>();
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -60,19 +69,20 @@ export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
 
   /** Why the session isn't there any more; null while it is, or can't be told yet. */
   const endedWhy = (id: string, s: Seen, limits: Limits): string | null => {
-    if (!s.connection) return now() - s.since > limits.agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null;
+    const gone = o.gone?.(id, limits) ?? null;
+    if (!s.connection) return gone ?? (now() - s.since > limits.agentGoneSeconds * 1000 ? "its agent's link to the runner closed" : null);
     const footerAt = sessions.footerAt(id);
     // Only a footer read over this connection says that reads were coming.
     if (footerAt === null || footerAt < s.since) return null;
     const state = sessions.state(id);
     if (state && isAtWork(state, now(), limits)) return null;
+    if (gone) return gone;
     return now() - Math.max(footerAt, state?.lastAt ?? 0) > limits.footerQuietSeconds * 1000 ? "its agent stopped showing it, and nothing has come from it since" : null;
   };
 
   const start = (id: string, s: Seen, cwd: string) => {
     let stop = (_why: string) => {};
     const closed = new Promise<string>((resolve) => (stop = resolve));
-    let wasStopped = false;
     const done = o
       .report({ sessionId: id, cwd, closed })
       .then(
@@ -81,11 +91,12 @@ export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
       )
       .then(() => {
         s.running = null;
-        if (!wasStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
+        if (!running.isStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
         // Stopped for a move to another folder: reported from there at once.
         else void look();
       });
-    s.running = { cwd, stop: (why) => ((wasStopped = true), stop(why)), done };
+    const running = { cwd, stop: (why: string) => ((running.isStopped = true), stop(why)), done, isStopped: false };
+    s.running = running;
   };
 
   const consider = (id: string, limits: Limits) => {
@@ -145,6 +156,10 @@ export function watchHookFedSessions(o: HookFedReportingOptions): Reporting {
       await done;
     },
     look,
+    async settled() {
+      await look();
+      await Promise.all([...seen.values()].map(({ running }) => running?.isStopped && running.done));
+    },
     rehook: (id) => {
       void o.config().then(
         (limits) => !stopped && consider(id, limits),

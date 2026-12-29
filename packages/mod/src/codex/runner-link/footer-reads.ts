@@ -1,6 +1,6 @@
 // What Codex shows of a session, told to Isoplan's app as an `agent-footer`: at once when it says
-// something new, and otherwise every few seconds, which is how the app knows that the session is still
-// open on a screen. It counts one as shown now for `footerFreshSeconds`, so it must hear more often.
+// something new, and otherwise with each read, about once a second, which is how the app knows that the
+// session is still open on a screen, and soon when it isn't any more (runner/closed-windows.ts).
 //
 // Codex names a session with the person's first words. Where those were for Isoplan ("1", to take a
 // handover), the name says nothing about the work, so it isn't passed on.

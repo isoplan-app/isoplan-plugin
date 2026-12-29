@@ -24,8 +24,10 @@ import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.j
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { createAgentNotes } from "./agent-notes.js";
+import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
+import { createLeftForAnother } from "./left-for-another.js";
 import { createOfficesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
 import type { PairLinks } from "./pair-links.js";
 import { fill } from "./prompts.js";
@@ -36,6 +38,8 @@ import { errorText, type Pattern } from "./scan.js";
 const NOTE_MAX = 1000;
 /** What follows each conflict note, as prompts/conflict.md does for Claude Code: here Isoplan's check_conflict tool runs git (handoff/check-conflict.ts), since the agent's own shell may not reach the remote or write to the repo. */
 export const CONFLICT_CHECK_PROMPT = "prompts/conflict-check-tool.md";
+/** The longest a question about a session waits for others to be known to have ended. The one who asks takes Isoplan's app to be busy after four seconds (codex/main.ts). */
+const SETTLE_MS = 2500;
 /** How the agent is told of a conflict note where the person sees it, with {{file}} filled in. */
 export const CONFLICT_LINE_PROMPT = "prompts/conflict-line.md";
 /** How it is told that a question to the earlier session has a late reply. */
@@ -59,6 +63,8 @@ export interface AgentSessionsHereOptions {
   isOfficeUnpaired: (server: string) => boolean;
   /** This computer is paired with it again. */
   onPaired: (server: string) => void;
+  /** The agent's windows open on this computer now; null when the system wouldn't say. */
+  windows: () => Promise<AgentWindow[] | null>;
   /** Queues a line as the session's next prompt; false when it couldn't be. */
   queue: (session: string, line: string) => Promise<boolean>;
   /** Tells an office that the session's agent has the reply to its question (ask/machine.ts). */
@@ -87,6 +93,8 @@ export interface AgentSessionsHere {
   rejected(session: string, rejection: HandoverRejectedLine): void;
   /** What is known of a session, for the tools its agent hands over with. */
   about(session: string): Promise<AboutAgentSession>;
+  /** Settles once the sessions whose person closed or left them just now count as working in their folders no more, or that takes too long. */
+  settled(): Promise<void>;
   /** A session's connection changed or went. Returns whether the session is this agent's. */
   rehooked(session: string): boolean;
 }
@@ -143,8 +151,14 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     askIfOpen(session);
   };
 
+  const closedWindows = createClosedWindows({ list: o.windows });
+  const leftForAnother = createLeftForAnother();
   const reporting = watchHookFedSessions({
     sessions,
+    gone(session, times) {
+      if (closedWindows.isClosed(session, times)) return "its window was closed";
+      return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;
+    },
     connection,
     config,
     patterns: o.patterns,
@@ -223,12 +237,25 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   };
   const has = (session: string) => connected.has(session) || sessions.state(session) !== null;
 
+  async function settled(): Promise<void> {
+    const until = Date.now() + SETTLE_MS;
+    const pause = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms).unref());
+    for (;;) {
+      const times = await config();
+      const left = Math.max(closedWindows.undecidedFor(times), leftForAnother.undecidedFor(times));
+      if (!left || Date.now() + left > until) break;
+      await pause(left);
+    }
+    await Promise.race([reporting.settled(), pause(Math.max(0, until - Date.now()))]);
+  }
+
   return {
     reporting,
     has,
     async event(event) {
       const settled = settledBySubagent(event);
       if (settled) connection(event.session)?.send({ type: "conflict-settled", report: settled });
+      if (event.event === "SessionStart" && event.thread === event.session) leftForAnother.began(event.session, event.data.source);
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
       askIfOpen(event.session);
@@ -243,7 +270,11 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       };
     },
     async footer({ session, name, contextWindow, used, ready, promptAt, at }) {
-      await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: Math.min(at, Date.now()) });
+      const readAt = Math.min(at, Date.now());
+      const times = await config();
+      closedWindows.read(session, readAt, times);
+      leftForAnother.read(session, readAt, times);
+      await sessions.footer(session, { name, contextWindow, used, ready, promptAt, at: readAt });
       if (sessions.notes(session).waiting.length) wake(session, sessions.footerAt(session)!);
       return {};
     },
@@ -261,6 +292,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
     async about(session) {
+      // Whether another session works in its folder is looked at next, where it takes a handover.
+      await settled();
       const servers = officesOf(await config()).map(({ server }) => server);
       return {
         folder: sessions.state(session)?.folder ?? null,
@@ -270,6 +303,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         officesUnpaired: servers.filter(o.isOfficeUnpaired),
       };
     },
+    settled,
     rehooked(session) {
       const now = connection(session);
       if (now) connected.add(session);

@@ -134,6 +134,7 @@ import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
+import { codexProcesses, isWindow } from "../codex/window/codex-processes.js";
 import { createCodexTakeDelivery } from "./codex-take-delivery.js";
 import { joinReporting } from "./joined-reporting.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
@@ -424,6 +425,7 @@ async function worker(): Promise<number> {
     isOfficeAway: sourcesOfficesTake.isAway,
     isOfficeUnpaired: sourcesOfficesTake.isUnpaired,
     onPaired: () => lookAtLinks(),
+    windows: async () => (await codexProcesses())?.filter(isWindow) ?? null,
     queue: async (session, line) => {
       const why = await queueInCodex(session, line);
       if (why) log(`couldn't tell the agent of session ${session} of a note now: ${why}. It gets it with its next turn`);
@@ -476,6 +478,7 @@ async function worker(): Promise<number> {
     uncommitted: async (cwd, code, session) => {
       // An office that doesn't say which repos it checks out: the folder's own repo.
       const repos = sharing.reposOf(code);
+      await codex.settled();
       // Another session works in the folder's repo: the take works in a worktree beside it, so nothing here changes (isoplan-app#526).
       if (await sharedTree(git, claudeDir, session, cwd, repos, lockFreshMs(await config().catch(() => first)), await gitMs())) return null;
       return repos ? uncommittedFor(git, cwd, repos, await gitMs()) : uncommittedHere(git, cwd, await gitMs());
