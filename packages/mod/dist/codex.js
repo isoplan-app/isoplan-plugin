@@ -22893,13 +22893,17 @@ function createFooterReads({ askApp, everyMs, now = Date.now }) {
 	const telling = /* @__PURE__ */ new Set();
 	return async (thread) => {
 		const { snapshot, readAt } = thread;
-		if (!snapshot || readAt === null || !isLead(thread) || thread.shown.app !== "up" || telling.has(thread.id)) return;
-		const read = {
+		if (!snapshot || readAt === null || isLead(thread) && thread.shown.app !== "up" || telling.has(thread.id)) return;
+		const read = isLead(thread) ? {
 			name: snapshot.name !== null && isForIsoplan(snapshot.name) ? null : snapshot.name,
 			contextWindow: snapshot.contextWindow,
 			used: snapshot.isUsed,
 			...snapshot.state && { ready: snapshot.state === "ready" },
 			...thread.promptAt !== null && { promptAt: thread.promptAt }
+		} : {
+			name: null,
+			contextWindow: null,
+			used: true
 		};
 		const said = JSON.stringify(read);
 		const last = told.get(thread.id);

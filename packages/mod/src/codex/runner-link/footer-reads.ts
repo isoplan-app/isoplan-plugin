@@ -2,6 +2,9 @@
 // something new, and otherwise with each read, about once a second, which is how the app knows that the
 // session is still open on a screen, and soon when it isn't any more (runner/closed-windows.ts).
 //
+// Its person may look at a subagent of it instead, for as long as they like, and Codex then reads the
+// subagent's footer alone. The session is on the screen all the same, and that is all that is said of it.
+//
 // Codex names a session with the person's first words. Where those were for Isoplan ("1", to take a
 // handover), the name says nothing about the work, so it isn't passed on.
 
@@ -22,14 +25,17 @@ export function createFooterReads({ askApp, everyMs, now = Date.now }: FooterRea
   const telling = new Set<string>();
   return async (thread) => {
     const { snapshot, readAt } = thread;
-    if (!snapshot || readAt === null || !isLead(thread) || thread.shown.app !== "up" || telling.has(thread.id)) return;
-    const read = {
-      name: snapshot.name !== null && isForIsoplan(snapshot.name) ? null : snapshot.name,
-      contextWindow: snapshot.contextWindow,
-      used: snapshot.isUsed,
-      ...(snapshot.state && { ready: snapshot.state === "ready" }),
-      ...(thread.promptAt !== null && { promptAt: thread.promptAt }),
-    };
+    // Only a session's lead has a link to the app, which says whether that is up (link.ts).
+    if (!snapshot || readAt === null || (isLead(thread) && thread.shown.app !== "up") || telling.has(thread.id)) return;
+    const read = isLead(thread)
+      ? {
+          name: snapshot.name !== null && isForIsoplan(snapshot.name) ? null : snapshot.name,
+          contextWindow: snapshot.contextWindow,
+          used: snapshot.isUsed,
+          ...(snapshot.state && { ready: snapshot.state === "ready" }),
+          ...(thread.promptAt !== null && { promptAt: thread.promptAt }),
+        }
+      : { name: null, contextWindow: null, used: true };
     const said = JSON.stringify(read);
     const last = told.get(thread.id);
     if (last?.said === said && now() - last.at < everyMs) return;

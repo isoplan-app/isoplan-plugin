@@ -199,7 +199,7 @@ test("with no office on this computer nothing is started, and it goes on once th
   await expect.poll(() => app.events.length).toBe(1);
 });
 
-test("the app hears of a footer read when it says something new, and otherwise only now and then; not of a subagent's", async () => {
+test("the app hears of a footer read when it says something new, and otherwise only now and then; of a subagent's, that its lead's session is on a screen, and nothing else", async () => {
   const app = appHere();
   await app.start();
   closing.push(app.stop);
@@ -222,8 +222,10 @@ test("the app hears of a footer read when it says something new, and otherwise o
   await read("t1", { name: "Fix the login", agent: { state: "working" }, usage: { total: {}, context: { context_window_size: 200000 } } });
   expect(app.footers).toHaveLength(3);
   s.threads.of("t2").session = "t1";
-  await read("t2", { name: "Helper", agent: { state: "ready" } });
-  expect(app.footers).toHaveLength(3);
+  await read("t2", { name: "Helper", agent: { state: "ready" }, usage: { context: { context_window_size: 100 } } });
+  expect(app.footers).toHaveLength(4);
+  expect(app.footers.at(-1)).toMatchObject({ session: "t1", name: null, contextWindow: null, used: true, at: now });
+  expect(app.footers.at(-1)).not.toHaveProperty("ready");
   // A prompt Isoplan used is told at the next read, as the app hears of it in no other way.
   thread.promptAt = now;
   await read("t1", { name: "Fix the login", agent: { state: "working" }, usage: { total: {}, context: { context_window_size: 200000 } } });
