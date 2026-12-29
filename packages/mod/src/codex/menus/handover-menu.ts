@@ -8,6 +8,7 @@ import { menuTitle } from "../../band/handover-menu-text.js";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { MenuItem } from "../../band/menu-screen.js";
 import { SETTINGS_TITLE } from "../../settings/menu/text.js";
+import { waitsForPairing } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
 import type { PersonsPrompt, Used } from "../prompt/step.js";
 import { takeCommand } from "../take/take-command.js";
@@ -17,7 +18,7 @@ import { redrawList } from "./as-list.js";
 import { rejectHandover, remindLater } from "./handover-actions.js";
 import type { OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
-import { HANDOVER_LEFT_TEXT, handoverTitle, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
+import { HANDOVER_LEFT_TEXT, handoverTitle, pairFirstText, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
 
 /** The first ones in the footer's order (footer/offered-handover.ts). */
 const FIRST = ["take", "later", "reject"];
@@ -36,7 +37,9 @@ export interface HandoverMenuOptions {
 
 export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, take }: HandoverMenuOptions = {}): OpenMenu {
   const { shown } = thread;
-  const model = createHandoverMenu(() => ({ waiting: waitingHandovers(shown), fresh: isFresh(thread), rejected: shown.rejected, remindChoices: shown.remindChoices, taking: new Set(), rejecting: new Set() }));
+  // One whose office ended this computer's pairing can be read about, and that is all: the office takes nothing from here.
+  const asItCanBe = (handover: WaitingHandover): WaitingHandover => (waitsForPairing(shown, handover) ? { ...handover, here: false, rejectable: undefined } : handover);
+  const model = createHandoverMenu(() => ({ waiting: waitingHandovers(shown).map(asItCanBe), fresh: isFresh(thread), rejected: shown.rejected, remindChoices: shown.remindChoices, taking: new Set(), rejecting: new Set() }));
   const kept: string[] = [];
   const toSettings: MenuItem = { label: SETTINGS_TITLE, settingChange: null };
   // As it was drawn last: what waits may change meanwhile, and the choices with it.
@@ -46,9 +49,11 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, 
     const screen = handoverScreen(now, shown.rejected);
     // A question's choices are in an order of their own.
     if (now.view !== "actions") return screen;
-    const items = inOrder(screen.items);
+    const isUnpaired = now.handover !== undefined && waitsForPairing(shown, now.handover);
+    const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
+    const detail = isUnpaired ? [pairFirstText(shown.pairings.get(now.handover!.server)?.url), ...screen.detail.slice(1)] : screen.detail;
     const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover!)) : screen.title;
-    return { ...screen, title, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
+    return { ...screen, title, detail, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
   };
   const redraw = () => redrawList(thread, menu);
   const menu: OpenMenu = {

@@ -65,6 +65,15 @@ test("a handover in an office that waits for this computer to be paired says tha
   // The link comes a moment after the office's word.
   pairings.clear();
   expect(isoplansWords(thread)).toBe("Isoplan  Handover from Sam: to take it, pair this computer first  Acme waiting for this machine to be paired");
+  // No new session could take it either, so none is sent to one.
+  thread.isPrompted = true;
+  expect(isoplansWords(thread)).toMatch(/^Isoplan  Handover from Sam: to take it, pair this computer first  Acme/);
+  thread.shown.waiting = new Map([[OFFICE, [handover({ here: false, repo: "shop" }), handover({ id: "h2" })]]]);
+  expect(isoplansWords(thread)).toMatch(/^Isoplan  2 handovers waiting: to take one, pair this computer first  Acme/);
+  // Another office's can be taken all the same.
+  const other = "wss://other.example/data-layer";
+  thread.shown.waiting.set(other, [handover({ id: "h3", from: "Kim", server: other })]);
+  expect(isoplansWords(thread)).toMatch(/^Isoplan  2 handovers waiting: to take one, pair this computer first  Handover from Kim waiting: start a new session in app to take it/);
 });
 
 test("a waiting handover is offered with a number for each thing that can be done with it", () => {

@@ -138,6 +138,28 @@ test("Esc stops the waiting, while the window goes on by itself", async () => {
   expect(await said).toContain("hasn't been answered yet");
 });
 
+test("with an office that ended the pairing, with no link it says so and how to pair again; the link itself is for the person alone", async () => {
+  const c = await codexHere();
+  const server = "wss://office.team.com/data-layer";
+  c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server }] }));
+  const { shown } = c.thread;
+  const status = (how: Partial<ConnectFromCodex> = {}) => c.connect({ link: null, ...how });
+  // Never paired: nothing has ended.
+  expect(await status()).toMatch(/^This computer isn't connected to an Isoplan office yet\./);
+  shown.offices.set(server, { type: "status", server, label: "Team", state: "pairing", ended: true });
+  expect(await status()).toBe("This computer's pairing with Team has ended. Isoplan shows a link to pair it again, under the prompt or with your next one.");
+  shown.pairings.set(server, { type: "pair", server, label: "Team", url: "https://office.team.com/pair/k1", expires: "2027-01-01T00:00:00.000Z" });
+  expect(await status()).toBe("This computer's pairing with Team has ended. Open this link and approve it in the browser to pair it again: https://office.team.com/pair/k1");
+  const { text } = await connectOffice(c.parts).run({}, { thread: "t1", signal: new AbortController().signal } as never);
+  expect(text).toBe("This computer's pairing with Team has ended. Isoplan shows your person a link to pair it again, under the prompt or with their next one.");
+  // Another office goes on.
+  const other = "wss://other.team.com/data-layer";
+  c.write(path.join(c.isoplan, "config.json"), JSON.stringify({ servers: [{ label: "Team", server }, { label: "Other", server: other }] }));
+  c.write(path.join(c.isoplan, "pairing.json"), JSON.stringify({ accounts: {}, offices: { [other]: { any: { server: other, credential: "cred" } } } }));
+  shown.hooks = "approved";
+  expect(await status()).toMatch(/^This computer is connected to Isoplan at Other \(other\.team\.com\)\. This computer's pairing with Team has ended\. Open this link[^]*k1$/);
+});
+
 test("with no office connected, with no link it says both ways to one", async () => {
   const c = await codexHere();
   const status = () => c.connect({ link: null });

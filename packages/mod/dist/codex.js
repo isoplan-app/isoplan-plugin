@@ -16308,6 +16308,8 @@ const HANDOVER_NUMBERS = {
 const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
 const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
 const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
+/** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
+const waitsForPairing = (shown, { server }) => shown.offices.get(server)?.state === "pairing";
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
 const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
 /** Those it could take once their office is updated, or this computer paired with it. */
@@ -16350,15 +16352,23 @@ const whatItIs = (w) => {
 		isMust: true
 	} : { text: repo };
 };
-/** The handovers that wait for something of their office's first, which is why nothing is offered: for this computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who can do that isn't at this computer. */
-const heldUpPieces = (thread) => heldUpHandovers(thread).map((handover) => {
-	const office = thread.shown.offices.get(handover.server);
-	const first = office?.state === "pairing" ? "to take it, pair this computer first" : `${theirs(office?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`;
-	return {
-		text: `${fromText(handover)}: ${first}`,
+/**
+* The handovers that wait for something of their office's first, which is why nothing is offered: for this
+* computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who
+* can do that isn't at this computer. The first holds for a new session too, so it is said wherever they
+* can be taken once it is done.
+*/
+function heldUpPieces(thread) {
+	const { shown } = thread;
+	const unpaired = waitingHandovers(shown).filter((handover) => waitsForPairing(shown, handover));
+	const [first] = unpaired;
+	const pairFirst = unpaired.length > 1 ? `${unpaired.length} handovers waiting: to take one, pair this computer first` : first && `${fromText(first)}: to take it, pair this computer first`;
+	const outdated = heldUpHandovers(thread).filter((handover) => !waitsForPairing(shown, handover));
+	return [...pairFirst ? [pairFirst] : [], ...outdated.map((handover) => `${fromText(handover)}: ${theirs(shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`)].map((text) => ({
+		text,
 		isMust: true
-	};
-});
+	}));
+}
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 function takePieces(thread) {
 	const offered = offeredHandover(thread);
@@ -16400,8 +16410,8 @@ function takePieces(thread) {
 */
 function elsewherePieces(thread) {
 	const { shown } = thread;
-	const waiting = waitingHandovers(shown);
-	const isAllThereIs = !takeableHandovers(thread).length && !heldUpHandovers(thread).length;
+	const waiting = waitingHandovers(shown).filter((handover) => !waitsForPairing(shown, handover));
+	const isAllThereIs = !takeableHandovers(thread).length && !heldUpPieces(thread).length;
 	const canOpenMenu = shown.hooks === "approved";
 	return bandRows({
 		known: true,
@@ -18448,8 +18458,14 @@ const STARTS_MS = 3e4;
 const GUIDE = `The steps are at ${CODEX_WORDS.connectGuideUrl}.`;
 const HOOK_IS_OFF = "One of Isoplan's hooks is turned off in Codex, so Isoplan doesn't get all of a session: turn it on in /hooks.";
 const OPENED_BEFORE = `This session was open before Isoplan's hooks could run in it: ${CODEX_WORDS.reload}.`;
+/** An office that ended this computer's pairing, and how to have it back. `url`: the link that does it, which comes a moment later than that. */
+function pairAgainSentence(label, url, isForModel) {
+	const ended = `This computer's pairing with ${label} has ended.`;
+	if (isForModel) return `${ended} Isoplan shows your person a link to pair it again, under the prompt or with their next one.`;
+	return url ? `${ended} Open this link and approve it in the browser to pair it again: ${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
+}
 /** Connects this computer, or says how it is connected: a sentence or two for the person. */
-async function connectFromCodex(parts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }) {
+async function connectFromCodex(parts, { link, thread, isForModel = false, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }) {
 	const { claudeDir, codexHome, plugin, config } = parts;
 	if (thread.shown.codexTooOld) return `Isoplan needs Codex ${OLDEST_CODEX} or newer, and this is ${thread.shown.codexTooOld}: update Codex, then open it again.`;
 	const isProfile = link !== null && isProfileLink(link);
@@ -18469,16 +18485,22 @@ async function connectFromCodex(parts, { link, thread, signal, start = startOuts
 	};
 	if (!link) {
 		const offices = await officesHere(claudeDir, claudePaths(process.env, os.homedir()).json, await config());
-		const said = statusSentence(offices, words);
 		if (!offices.length) return [
-			said,
+			statusSentence(offices, words),
 			GUIDE,
 			await profileOffer(parts)
 		].filter(Boolean).join(" ");
-		if (!offices.some((o) => o.connected)) return said;
+		const hasEnded = ({ server }) => {
+			const line = thread.shown.offices.get(server);
+			return line?.state === "pairing" && line.ended === true;
+		};
+		const ended = offices.filter(hasEnded).map(({ label, server }) => pairAgainSentence(label, thread.shown.pairings.get(server)?.url, isForModel));
+		const others = offices.filter((o) => !hasEnded(o));
+		if (!others.some((o) => o.connected)) return ended.join(" ") || statusSentence(others, words);
 		const problems = await putHooksIn();
 		return [
-			said,
+			statusSentence(others, words),
+			...ended,
 			await leftToDo(),
 			...problems
 		].filter(Boolean).join(" ");
@@ -19154,6 +19176,8 @@ const PERSON_LABELS = {
 };
 /** The handover menu's title, before its `X/Y`. */
 const handoverTitle = ({ from, title, repo }) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
+/** In place of what can be done with a handover, while its office has ended this computer's pairing. `url`: the link that pairs it again, a moment later than that. */
+const pairFirstText = (url) => `To take it, pair this computer first${url ? `: ${url}` : ""}`;
 /** Under a numbered list. */
 const TYPE_A_NUMBER_TEXT = "Type a number, then Enter.";
 /** The same, where a line can be typed too. */
@@ -21501,8 +21525,13 @@ const WAYS_OUT = [
 const inOrder = (items) => [...FIRST.flatMap((value) => items.filter((item) => item.value === value)), ...items.filter((item) => !FIRST.includes(item.value))];
 function handoverMenu(parts, thread, { at, settings, take } = {}) {
 	const { shown } = thread;
+	const asItCanBe = (handover) => waitsForPairing(shown, handover) ? {
+		...handover,
+		here: false,
+		rejectable: void 0
+	} : handover;
 	const model = createHandoverMenu(() => ({
-		waiting: waitingHandovers(shown),
+		waiting: waitingHandovers(shown).map(asItCanBe),
 		fresh: isFresh(thread),
 		rejected: shown.rejected,
 		remindChoices: shown.remindChoices,
@@ -21519,11 +21548,14 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		if (!now) return null;
 		const screen = handoverScreen(now, shown.rejected);
 		if (now.view !== "actions") return screen;
-		const items = inOrder(screen.items);
+		const isUnpaired = now.handover !== void 0 && waitsForPairing(shown, now.handover);
+		const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
+		const detail = isUnpaired ? [pairFirstText(shown.pairings.get(now.handover.server)?.url), ...screen.detail.slice(1)] : screen.detail;
 		const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover)) : screen.title;
 		return {
 			...screen,
 			title,
+			detail,
 			items: settings ? [
 				...items.slice(0, -1),
 				toSettings,
@@ -23790,6 +23822,7 @@ const connectOffice = (parts) => ({
 	run: async ({ link }, { thread, signal }) => ({ text: await connectFromCodex(parts, {
 		link: typeof link === "string" && link.trim() ? link.trim() : null,
 		thread: parts.threads.of(thread ?? ""),
+		isForModel: true,
 		signal
 	}) })
 });

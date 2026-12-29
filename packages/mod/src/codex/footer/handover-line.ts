@@ -8,7 +8,7 @@ import type { Shown } from "../thread/shown.js";
 import { waitingHandovers } from "../thread/shown.js";
 import { isFresh, type Thread } from "../thread/thread.js";
 import { theirs, together, type Piece } from "./flow.js";
-import { HANDOVER_NUMBERS, heldUpHandovers, offeredHandover, takeableHandovers } from "./offered-handover.js";
+import { HANDOVER_NUMBERS, heldUpHandovers, offeredHandover, takeableHandovers, waitsForPairing } from "./offered-handover.js";
 
 // More than an office lets a title have, and than a name or a repo has: only what was made to take the footer over is cut here.
 const NAME_COLUMNS = 40;
@@ -25,13 +25,20 @@ const whatItIs = (w: WaitingHandover): Piece => {
   return title ? { text: `${title} · ${repo}`, shorter: title, isMust: true } : { text: repo };
 };
 
-/** The handovers that wait for something of their office's first, which is why nothing is offered: for this computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who can do that isn't at this computer. */
-export const heldUpPieces = (thread: Thread): Piece[] =>
-  heldUpHandovers(thread).map((handover) => {
-    const office = thread.shown.offices.get(handover.server);
-    const first = office?.state === "pairing" ? "to take it, pair this computer first" : `${theirs(office?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`;
-    return { text: `${fromText(handover)}: ${first}`, isMust: true };
-  });
+/**
+ * The handovers that wait for something of their office's first, which is why nothing is offered: for this
+ * computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who
+ * can do that isn't at this computer. The first holds for a new session too, so it is said wherever they
+ * can be taken once it is done.
+ */
+export function heldUpPieces(thread: Thread): Piece[] {
+  const { shown } = thread;
+  const unpaired = waitingHandovers(shown).filter((handover) => waitsForPairing(shown, handover));
+  const [first] = unpaired;
+  const pairFirst = unpaired.length > 1 ? `${unpaired.length} handovers waiting: to take one, pair this computer first` : first && `${fromText(first)}: to take it, pair this computer first`;
+  const outdated = heldUpHandovers(thread).filter((handover) => !waitsForPairing(shown, handover));
+  return [...(pairFirst ? [pairFirst] : []), ...outdated.map((handover) => `${fromText(handover)}: ${theirs(shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`)].map((text) => ({ text, isMust: true }));
+}
 
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 export function takePieces(thread: Thread): Piece[] {
@@ -64,8 +71,8 @@ export function takePieces(thread: Thread): Piece[] {
  */
 export function elsewherePieces(thread: Thread): Piece[] {
   const { shown } = thread;
-  const waiting = waitingHandovers(shown);
-  const isAllThereIs = !takeableHandovers(thread).length && !heldUpHandovers(thread).length;
+  const waiting = waitingHandovers(shown).filter((handover) => !waitsForPairing(shown, handover));
+  const isAllThereIs = !takeableHandovers(thread).length && !heldUpPieces(thread).length;
   // The command comes through one of the hooks.
   const canOpenMenu = shown.hooks === "approved";
   return bandRows({ known: true, held: false, turned: !isFresh(thread), waiting, rejected: [] })

@@ -26,6 +26,9 @@ export const PERSON_LABELS = { revoke: "Revoke · can't sign in until they use a
 /** The handover menu's title, before its `X/Y`. */
 export const handoverTitle = ({ from, title, repo }: Pick<WaitingHandover, "from" | "title" | "repo">) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
 
+/** In place of what can be done with a handover, while its office has ended this computer's pairing. `url`: the link that pairs it again, a moment later than that. */
+export const pairFirstText = (url: string | undefined) => `To take it, pair this computer first${url ? `: ${url}` : ""}`;
+
 /** Under a numbered list. */
 export const TYPE_A_NUMBER_TEXT = "Type a number, then Enter.";
 /** The same, where a line can be typed too. */

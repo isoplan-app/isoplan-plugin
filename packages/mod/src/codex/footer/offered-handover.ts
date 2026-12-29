@@ -27,6 +27,9 @@ const handoversHere = (thread: Thread): WaitingHandover[] => (isLead(thread) && 
 const NOTHING_IS_SENT = new Set<string | undefined>(["source-not-taken", "pairing"]);
 const isHeldUp = (shown: Shown, { server }: WaitingHandover) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
 
+/** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
+export const waitsForPairing = (shown: Shown, { server }: WaitingHandover): boolean => shown.offices.get(server)?.state === "pairing";
+
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
 export const takeableHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
 /** Those it could take once their office is updated, or this computer paired with it. */

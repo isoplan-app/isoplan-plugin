@@ -22,7 +22,7 @@ import { parseLink } from "../../connect/link.js";
 import { officesHere } from "../../connect/offices-here.js";
 import { isProfileLink, parseProfileLink } from "../../connect/profile-link.js";
 import { notAProfileLink, profileResultIn, profileResultOf } from "../../connect/profile-status.js";
-import { resultOf, resultSentence, statusSentence, waitFor } from "../../connect/status.js";
+import { resultOf, resultSentence, statusSentence, waitFor, type OfficeState } from "../../connect/status.js";
 import { connectWords } from "../../connect/words.js";
 import { claudePaths } from "../../data-layer/claude-paths.js";
 import { agentsToName, codexSetUp } from "../../install/agents-set-up.js";
@@ -50,6 +50,8 @@ export interface ConnectFromCodex {
   link: string | null;
   /** The session it is asked in. */
   thread: Thread;
+  /** The model asked, and reads the answer: it is told of a link to pair this computer, and never given one. */
+  isForModel?: boolean;
   /** The person pressed Esc: nothing more is waited for. What they were asked in the window stays open. */
   signal: AbortSignal;
   /** For tests. */
@@ -58,8 +60,15 @@ export interface ConnectFromCodex {
   hooks?: typeof hooksInCodex;
 }
 
+/** An office that ended this computer's pairing, and how to have it back. `url`: the link that does it, which comes a moment later than that. */
+function pairAgainSentence(label: string, url: string | undefined, isForModel: boolean): string {
+  const ended = `This computer's pairing with ${label} has ended.`;
+  if (isForModel) return `${ended} Isoplan shows your person a link to pair it again, under the prompt or with their next one.`;
+  return url ? `${ended} Open this link and approve it in the browser to pair it again: ${url}` : `${ended} Isoplan shows a link to pair it again, under the prompt or with your next one.`;
+}
+
 /** Connects this computer, or says how it is connected: a sentence or two for the person. */
-export async function connectFromCodex(parts: CodexParts, { link, thread, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }: ConnectFromCodex): Promise<string> {
+export async function connectFromCodex(parts: CodexParts, { link, thread, isForModel = false, signal, start = startOutsideCaller, isGitHere = hasGit, hooks = hooksInCodex }: ConnectFromCodex): Promise<string> {
   const { claudeDir, codexHome, plugin, config } = parts;
   if (thread.shown.codexTooOld) return `Isoplan needs Codex ${OLDEST_CODEX} or newer, and this is ${thread.shown.codexTooOld}: update Codex, then open it again.`;
   const isProfile = link !== null && isProfileLink(link);
@@ -81,11 +90,18 @@ export async function connectFromCodex(parts: CodexParts, { link, thread, signal
 
   if (!link) {
     const offices = await officesHere(claudeDir, claudePaths(process.env, os.homedir()).json, await config());
-    const said = statusSentence(offices, words);
-    if (!offices.length) return [said, GUIDE, await profileOffer(parts)].filter(Boolean).join(" ");
-    if (!offices.some((o) => o.connected)) return said;
+    if (!offices.length) return [statusSentence(offices, words), GUIDE, await profileOffer(parts)].filter(Boolean).join(" ");
+    const hasEnded = ({ server }: OfficeState) => {
+      const line = thread.shown.offices.get(server);
+      return line?.state === "pairing" && line.ended === true;
+    };
+    const ended = offices.filter(hasEnded).map(({ label, server }) => pairAgainSentence(label, thread.shown.pairings.get(server)?.url, isForModel));
+    const others = offices.filter((o) => !hasEnded(o));
+    const isConnected = others.some((o) => o.connected);
+    // Not connected "yet" is said only where it never was.
+    if (!isConnected) return ended.join(" ") || statusSentence(others, words);
     const problems = await putHooksIn();
-    return [said, await leftToDo(), ...problems].filter(Boolean).join(" ");
+    return [statusSentence(others, words), ...ended, await leftToDo(), ...problems].filter(Boolean).join(" ");
   }
   const profile = isProfile ? parseProfileLink(link) : null;
   if (typeof profile === "string") return notAProfileLink(profile);

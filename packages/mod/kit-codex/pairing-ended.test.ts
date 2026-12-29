@@ -94,14 +94,27 @@ test("a handover that waits there is offered again once this computer is paired,
   const office = handoverOffice();
   const kit = await codexKit({ background: true, office: office.options });
   office.wait(kit.office, { title: "Refund button", brief: "Goal: the refund button.", repos: [{ path: ".", remote: "https://github.com/team/app.git", branch: HANDOVER_BRANCH, commit: kit.computer.git("rev-parse", "HEAD") }] });
+  const worked = await kit.open();
+  await worked.type("hello");
+  await worked.until(/Handover from Kim waiting: [^]*start a new\s+session\s+in app/, { ms: 30_000 });
   const codex = await kit.open();
   await codex.until(/1 Take it/, { ms: 30_000 });
   kit.office.endPairing();
-  await codex.until(ENDED, SOON);
-  await expect.poll(() => codex.footer().replace(/\s+/g, " "), { timeout: SOON.ms }).toMatch(/Handover from Kim: to take it, pair this computer first/);
-  expect(codex.footer()).not.toMatch(/1 Take it/);
+  for (const window of [codex, worked]) {
+    await window.until(ENDED, SOON);
+    await expect.poll(() => window.footer().replace(/\s+/g, " "), { timeout: SOON.ms }).toMatch(/Handover from Kim: to take it, pair this computer first/);
+    expect(window.footer()).not.toMatch(/1 Take it|start a new\s+session/);
+    await window.type("$isoplan:menu");
+    await expect.poll(() => window.text().replace(/\s+/g, ""), { timeout: SOON.ms }).toMatch(new RegExp(`Totakeit,pairthiscomputerfirst:${pairPage(1)}(?!\\d)[^]*0\\.Close1\\.Opensummary2\\.Settings`));
+    expect(window.text()).not.toMatch(/\d\. (?:Take it|Remind me later|Reject)/);
+    await window.type("0");
+    await window.until(/The handover still waits for you/, SOON);
+    await window.type("$isoplan:connect");
+    await expect.poll(() => window.text().replace(/\s+/g, ""), { timeout: SOON.ms }).toMatch(new RegExp(`Thiscomputer'spairingwithAcmehasended\\.Openthislinkandapproveitinthebrowsertopairitagain:${pairPage(1)}(?!\\d)`));
+  }
   await codex.type(`$isoplan:take ${CODE}`);
   await codex.until(/This computer needs pairing with the office first/);
   await kit.office.openPairLink();
   await codex.until(/1 Take it/, SOON);
+  await worked.until(/Handover from Kim waiting: [^]*start a new\s+session\s+in app/, SOON);
 });

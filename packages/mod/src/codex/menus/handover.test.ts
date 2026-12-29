@@ -103,6 +103,26 @@ test("what the menu says beside its choices is above the prompt: the footer has 
   expect(session.thread.shown.list!.screen.title).toBe("Handover from Sam · app · 1/2");
 });
 
+test("with the pairing with its office ended, the menu says that pairing comes first and offers nothing that would fail", async () => {
+  const labels = (session: TestSession) => session.thread.shown.list!.screen.items.map(({ label }) => label);
+  for (const isPrompted of [false, true]) {
+    const session = await withHandover();
+    const { shown } = session.thread;
+    session.thread.isPrompted = isPrompted;
+    shown.offices.set(HANDOVER.server, { type: "status", server: HANDOVER.server, label: "Acme", state: "pairing", ended: true });
+    shown.pairings.set(HANDOVER.server, { type: "pair", server: HANDOVER.server, label: "Acme", url: "https://acme.example/pair/k1", expires: "2027-01-01T00:00:00.000Z" });
+    const used = await session.type("$isoplan:menu");
+    expect(labels(session)).toEqual(["Open summary", "Settings", "Close"]);
+    expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^To take it, pair this computer first: https:\/\/acme\.example\/pair\/k1\n/) });
+    // Paired again while the menu is open.
+    shown.offices.set(HANDOVER.server, { type: "status", server: HANDOVER.server, label: "Acme", state: "waiting" });
+    shown.pairings.clear();
+    await session.type("0");
+    await session.type("$isoplan:menu");
+    expect(labels(session)).toEqual([...(isPrompted ? [] : ["Take it"]), "Remind me later", "Reject", "Open summary", "Settings", "Close"]);
+  }
+});
+
 test("0 leaves a question about the handover without doing anything, and closes the menu from its choices", async () => {
   const session = await withHandover();
   await session.type("$isoplan:menu");
