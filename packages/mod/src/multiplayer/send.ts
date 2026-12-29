@@ -39,7 +39,7 @@ import { notTaken } from "../handoff/offices-here.js";
 import type { Told } from "../pipe/pipe.js";
 import type { Outbox, Sent } from "../runner/outbox.js";
 import { HELD_FOR_ITS_PERSON, type HeldKind } from "../task/text.js";
-import { notSentText, OFFICE_NEEDS_UPDATING, OWNER_DIDNT_SAY, PERSON_ONLY, POINT_NOT_HERE, secretText, takenText, unreachableText } from "./answer-text.js";
+import { notSentText, OFFICE_NEEDS_UPDATING, OWNER_DIDNT_SAY, personOnlyText, POINT_NOT_HERE, secretText, takenText, unreachableText } from "./answer-text.js";
 import type { Ends } from "./ends.js";
 import type { SessionsMultiplayer } from "./in-sessions.js";
 import type { Invitations } from "./invitations.js";
@@ -76,7 +76,7 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
     const doing = request.do;
     // Known now: a request held for its office may outlast the session's window.
     const source = o.sourceOf?.(session) ?? "claude-code";
-    if ((doing === "invite" || doing === "end" || doing === "answer-invitation") && !keyed) return { text: PERSON_ONLY, failed: true };
+    if ((doing === "invite" || doing === "end" || doing === "answer-invitation") && !keyed) return { text: personOnlyText(source), failed: true };
     if (doing === "invite" && !request.servers?.length) return { text: OFFICE_NEEDS_UPDATING, failed: true };
     for (const [field, text] of stringsOf(request)) {
       const pattern = await o.scan(text);

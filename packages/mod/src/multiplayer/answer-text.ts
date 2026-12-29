@@ -36,7 +36,10 @@ const NAMES: Record<Doing, string> = {
 const said = (doing: Doing, text: string) => (forItsPerson(doing) ? text : `Isoplan: ${text}`);
 
 export const OFFICE_NEEDS_UPDATING = "Your office needs updating before a session can be multiplayer.";
-export const PERSON_ONLY = "Only this session's person can do that, with /isoplan:multiplayer or in the Isoplan band above the prompt. If they want it, ask them to.";
+export function personOnlyText(source: Source = "claude-code"): string {
+  const { multiplayerCommand, menuPlace } = agentWords(source);
+  return `Only this session's person can do that, with ${multiplayerCommand} or ${menuPlace}. If they want it, ask them to.`;
+}
 export const INVITATION_GONE = "This invitation isn't open any more.";
 export const INVITATION_UNREACHABLE = "Isoplan can't reach the office right now. Try again in a moment, or answer it on the floor.";
 export const ENDS_ONCE_REACHED = "Isoplan can't reach the office right now, so nothing is passed on. It ends as soon as the office can be reached.";

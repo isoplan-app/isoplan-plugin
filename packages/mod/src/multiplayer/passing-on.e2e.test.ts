@@ -17,7 +17,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { modDir, tempRoot } from "../data-layer/fixture.js";
 import type { DataLayerLine } from "../lines.js";
 import { relay } from "../pipe/client.js";
-import { PERSON_ONLY } from "./answer-text.js";
+import { personOnlyText } from "./answer-text.js";
 import { runMultiplayer } from "./main.js";
 import type { MultiplayerRequest } from "./request.js";
 
@@ -197,7 +197,7 @@ test("one runner passes an owner's conversation on, hands a colleague's session 
   o.send("runner", { type: "multiplayer-invitations", waiting: [{ id: "mp-2", from: "Sam", project: "github.com/team/app", title: "Login", summary: "Adds a login." }] });
   await waitFor(() => owner.of("multiplayer-invitations").length > 0 && colleague.of("multiplayer-invitations").length > 0, "the invitation in both sessions");
   const join = (personKey: string) => ask("owner", { do: "answer-invitation", server: o.url, personKey, multiplayer: "mp-2", answer: "decline" });
-  for (const wrong of ["", colleague.of("settings-key")[0]!.key]) expect(await join(wrong)).toEqual({ text: PERSON_ONLY, code: 2 });
+  for (const wrong of ["", colleague.of("settings-key")[0]!.key]) expect(await join(wrong)).toEqual({ text: personOnlyText(), code: 2 });
   expect(o.all("multiplayer-invitation-answer")).toEqual([]);
   expect(await join(owner.of("settings-key")[0]!.key)).toMatchObject({ code: 0 });
   await waitFor(() => o.all("multiplayer-invitation-answer").length > 0, "the answer on the runner's link");
