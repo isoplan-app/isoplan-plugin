@@ -30,7 +30,7 @@ async function handoverWaiting({ handoff = {} as object, refuses = undefined as 
   const project = (await candidatesOf(clone, machineHomeIo(12))).projects[0]!.id;
   const office = await standInOffice({
     room: () => ({ project, repos: [{ path: ".", remote }] }),
-    answers: { take: () => ({ type: "handoff", handoff: { id: "h9", title: "Refund button", brief: "Goal: the refund button.", repos: [{ path: ".", remote, branch: "isoplan/handoff/h9", commit: git(giver, "rev-parse", "HEAD") }], ...handoff } }) },
+    answers: { take: () => ({ type: "handoff", handoff: { id: "h9", brief: "Goal: the refund button.", repos: [{ path: ".", remote, branch: "isoplan/handoff/h9", commit: git(giver, "rev-parse", "HEAD") }], ...handoff } }) },
     ...(refuses && { refuses }),
   });
   closers.push(office.close);
@@ -44,7 +44,7 @@ async function handoverWaiting({ handoff = {} as object, refuses = undefined as 
 
 test("one key takes the handover: a line for the person, and for their agent the brief, told that the key was no message", async () => {
   const s = await handoverWaiting();
-  const taken = await s.take();
+  const taken = await s.take({ title: "Refund button" });
   expect(taken).toEqual({ taken: true, handoff: "h9", line: "Took over Sam's handover · Refund button", brief: expect.stringContaining("The brief:\n\nGoal: the refund button.") });
   const { brief } = taken as Extract<typeof taken, { taken: true }>;
   expect(brief.startsWith(fs.readFileSync(path.join(modDir, "prompts", "taken-by-key.md"), "utf8").replaceAll("\r\n", "\n").trim())).toBe(true);
@@ -53,10 +53,10 @@ test("one key takes the handover: a line for the person, and for their agent the
 }, 60000);
 
 test("the line says it is their own handover, or a new task, and holds nothing a terminal would act on", async () => {
-  const own = await handoverWaiting({ handoff: { title: undefined } });
+  const own = await handoverWaiting();
   expect(await own.take({ from: null })).toMatchObject({ line: "Took over your own handover" });
-  const task = await handoverWaiting({ handoff: { task: "Build the export.", title: "Export\u001b[31m page" } });
-  expect(await task.take({ from: "Sam\n\u202Eeve" })).toMatchObject({ line: "Started the new task in Sam eve's handover · Export [31m page", brief: expect.stringContaining("Your task:\n\nBuild the export.") });
+  const task = await handoverWaiting({ handoff: { task: "Build the export." } });
+  expect(await task.take({ from: "Sam\n\u202Eeve", title: "Export\u001b[31m page" })).toMatchObject({ line: "Started the new task in Sam eve's handover · Export [31m page", brief: expect.stringContaining("Your task:\n\nBuild the export.") });
 }, 60000);
 
 test("a handover that isn't waiting any more, or a session that has had a turn or may have, asks the office nothing", async () => {

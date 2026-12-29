@@ -15,18 +15,20 @@ export interface AskedTake {
   office: string | null;
   /** Who handed it over; "" when that isn't known. */
   from: string;
+  /** What it is called, where that is known. */
+  title?: string;
   /** They typed the take command, which they may in any session: a key takes only in one with no turn yet. */
   isCommand: boolean;
 }
 
-export async function takeForPerson(parts: CodexParts, { thread, folder, signal }: Pick<PersonsPrompt, "thread" | "folder" | "signal">, { code, office, from, isCommand }: AskedTake): Promise<Used> {
+export async function takeForPerson(parts: CodexParts, { thread, folder, signal }: Pick<PersonsPrompt, "thread" | "folder" | "signal">, { code, office, from, title, isCommand }: AskedTake): Promise<Used> {
   const { shown } = thread;
   shown.doing = `Taking ${from ? `${from}'s` : "the"} handover…`;
   try {
     const made = await callForSession(parts, { session: thread.session, folder, signal });
     if ("not" in made) return { to: "person", say: made.not };
     await readOldLists(made.call, parts.log);
-    const taken = await takeByKey(made.call, { code, office, from, waiting: true, hadTurns: !isCommand && made.hasTurns, signal });
+    const taken = await takeByKey(made.call, { code, office, from, title, waiting: true, hadTurns: !isCommand && made.hasTurns, signal });
     if (!taken.taken) return { to: "person", say: taken.line };
     if (!signal.aborted) return { to: "model", context: taken.brief, say: taken.line };
     briefForLater(parts, thread, taken.brief);

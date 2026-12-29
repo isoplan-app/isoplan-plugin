@@ -15,5 +15,5 @@ export const waitingHandoverStep =
     if (numberIn(prompt.text) !== HANDOVER_NUMBERS.take || !offeredHandover(prompt.thread) || (await prompt.typedBy()) === "program") return null;
     // Asked again, as it may have gone, or be on its way, by now.
     const handover = offeredHandover(prompt.thread)?.handover;
-    return handover ? takeForPerson(parts, prompt, { code: handover.code, office: handover.server, from: handover.from, isCommand: false }) : null;
+    return handover ? takeForPerson(parts, prompt, { code: handover.code, office: handover.server, from: handover.from, title: handover.title, isCommand: false }) : null;
   };

@@ -24,6 +24,8 @@ export interface TakeByKeyAsked {
   office?: string | null;
   /** Who handed it over, by name; null for a handover the person made to themselves. The handoff itself doesn't say. */
   from: string | null;
+  /** What it is called, where that is known: an office gives a title with the handovers that wait, and not with the one taken. */
+  title?: string | null;
   /** Whether an office says the handover waits for this person (runner/session-sharing.ts isWaiting). */
   waiting: boolean;
   /**
@@ -51,10 +53,10 @@ const PAIR_FIRST = "This computer needs pairing with the office first: Isoplan s
 /** One line, with nothing in it that a terminal would act on. */
 const plain = (text: string) => text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
 
-function lineOf({ handoff, shared, dir, failures }: TakenHere, from: string | null): string {
+function lineOf({ handoff, shared, dir, failures }: TakenHere, { from, title = handoff.title }: Pick<TakeByKeyAsked, "from" | "title">): string {
   const whose = from === null ? "your own handover" : `${plain(from) || "someone"}'s handover`;
   const said = [`${handoff.task ? "Started the new task in" : "Took over"} ${whose}`];
-  if (handoff.title) said.push(plain(handoff.title));
+  if (title) said.push(plain(title));
   if (shared !== null) said.push(`another session works in this folder, so the work is in ${dir}`);
   if (failures.length) said.push(`couldn't check out ${failures.map((f) => f.repo).join(", ")}`);
   return said.join(" · ");
@@ -74,7 +76,7 @@ export async function takeByKey(call: HandoverCall, asked: TakeByKeyAsked): Prom
     // Read before the code is used: an update of the plugin may take its folder away meanwhile, and nothing after the take may lose the brief.
     const opening = (await fs.readFile(path.join(call.modDir, "prompts", "taken-by-key.md"), "utf8")).trim();
     const taken = await takeHere(waited, { code: asked.code, office: asked.office ?? null, beforeCodeIsUsed });
-    return { taken: true, line: lineOf(taken, asked.from), brief: await takenText(call, taken, opening), handoff: taken.handoff.id };
+    return { taken: true, line: lineOf(taken, asked), brief: await takenText(call, taken, opening), handoff: taken.handoff.id };
   } catch (err) {
     return { taken: false, line: err instanceof Stop ? err.message : `The handover couldn't be taken: ${(err as Error)?.message ?? String(err)}` };
   }

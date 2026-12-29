@@ -41,7 +41,8 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   const project = (await candidatesOf(clone, machineHomeIo(12))).projects[0]!.id;
   type Answers = NonNullable<NonNullable<Parameters<typeof standInOffice>[0]>["answers"]>;
   const answers: Answers = {
-    take: () => ({ type: "handoff", handoff: { id: "h9", title: "Refund button", brief: "Goal: the refund button.", repos: [{ path: ".", remote, branch: "isoplan/handoff/h9", commit: git(giver, "rev-parse", "HEAD") }], ...handoff } }),
+    // As the office answers it: its title comes only with the handovers that wait.
+    take: () => ({ type: "handoff", handoff: { id: "h9", brief: "Goal: the refund button.", repos: [{ path: ".", remote, branch: "isoplan/handoff/h9", commit: git(giver, "rev-parse", "HEAD") }], ...handoff } }),
     "hand-over-check": (m) => ({ type: "hand-over-ready", handoff: m.handoff, to: { id: "claude:sam", name: "Sam" } }),
     "hand-over": (m) => ({ type: "handed-over", handoff: (m.handoff as { id: string }).id, to: { id: "claude:sam", name: "Sam" }, code: "WXYZ-2345" }),
   };

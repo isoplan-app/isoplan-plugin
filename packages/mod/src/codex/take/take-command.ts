@@ -27,7 +27,7 @@ export const takeCommand =
     if (!args) return { to: "person", say: MISSING };
     const asked = takeAsked(args);
     if (!asked) return { to: "person", say: NOT_ONE };
-    // Whose it is is known only of one that waits for this person; the office's answer doesn't say.
+    // Whose it is, and what it is called, is known only of one that waits for this person; the office's answer doesn't say.
     const known = waitingHandovers(prompt.thread.shown).find((w) => same(w.code, asked.code));
-    return takeForPerson(parts, prompt, { code: asked.code, office: asked.office ?? known?.server ?? null, from: known?.from ?? "", isCommand: true });
+    return takeForPerson(parts, prompt, { code: asked.code, office: asked.office ?? known?.server ?? null, from: known?.from ?? "", title: known?.title, isCommand: true });
   };

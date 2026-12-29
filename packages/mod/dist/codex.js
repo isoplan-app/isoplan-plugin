@@ -20845,10 +20845,10 @@ const GIVEN_UP = "The handover wasn't taken: it still waits for you.";
 const PAIR_FIRST = "This computer needs pairing with the office first: Isoplan shows a link to pair it, under the prompt or with your next one. Open it, approve it in the browser, then take the handover again.";
 /** One line, with nothing in it that a terminal would act on. */
 const plain = (text) => text.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
-function lineOf({ handoff, shared, dir, failures }, from) {
+function lineOf({ handoff, shared, dir, failures }, { from, title = handoff.title }) {
 	const whose = from === null ? "your own handover" : `${plain(from) || "someone"}'s handover`;
 	const said = [`${handoff.task ? "Started the new task in" : "Took over"} ${whose}`];
-	if (handoff.title) said.push(plain(handoff.title));
+	if (title) said.push(plain(title));
 	if (shared !== null) said.push(`another session works in this folder, so the work is in ${dir}`);
 	if (failures.length) said.push(`couldn't check out ${failures.map((f) => f.repo).join(", ")}`);
 	return said.join(" · ");
@@ -20879,7 +20879,7 @@ async function takeByKey(call, asked) {
 		});
 		return {
 			taken: true,
-			line: lineOf(taken, asked.from),
+			line: lineOf(taken, asked),
 			brief: await takenText(call, taken, opening),
 			handoff: taken.handoff.id
 		};
@@ -21074,7 +21074,7 @@ async function readOldLists(call, log) {
 }
 //#endregion
 //#region src/codex/take/take-for-person.ts
-async function takeForPerson(parts, { thread, folder, signal }, { code, office, from, isCommand }) {
+async function takeForPerson(parts, { thread, folder, signal }, { code, office, from, title, isCommand }) {
 	const { shown } = thread;
 	shown.doing = `Taking ${from ? `${from}'s` : "the"} handover…`;
 	try {
@@ -21092,6 +21092,7 @@ async function takeForPerson(parts, { thread, folder, signal }, { code, office, 
 			code,
 			office,
 			from,
+			title,
 			waiting: true,
 			hadTurns: !isCommand && made.hasTurns,
 			signal
@@ -21144,6 +21145,7 @@ const takeCommand = (parts) => async (prompt, args) => {
 		code: asked.code,
 		office: asked.office ?? known?.server ?? null,
 		from: known?.from ?? "",
+		title: known?.title,
 		isCommand: true
 	});
 };
@@ -22889,6 +22891,7 @@ const waitingHandoverStep = (parts) => async (prompt) => {
 		code: handover.code,
 		office: handover.server,
 		from: handover.from,
+		title: handover.title,
 		isCommand: false
 	}) : null;
 };

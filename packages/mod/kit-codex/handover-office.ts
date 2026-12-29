@@ -41,7 +41,8 @@ export function handoverOffice(answer = "For the audit."): HandoverOffice {
   const reply: Record<string, (message: Message) => Message | undefined> = {
     "hand-over-check": ({ handoff }) => ({ type: "hand-over-ready", handoff, to: { id: "claude:acc-2", name: "Kim" } }),
     "hand-over": ({ handoff }) => ({ type: "handed-over", handoff: (handoff as { id: string }).id, to: { id: "claude:acc-2", name: "Kim" }, code: GIVEN_CODE }),
-    take: (message) => (waiting && message.code === code ? { type: "handoff", handoff: { id: ID, ...waiting } } : { type: "error", code: "no-such-handoff", message: "no handoff waits under that code" }),
+    // Without its title, which goes only with the handovers that wait.
+    take: (message) => (waiting && message.code === code ? { type: "handoff", handoff: { id: ID, brief: waiting.brief, repos: waiting.repos } } : { type: "error", code: "no-such-handoff", message: "no handoff waits under that code" }),
     "ask-room": ({ question, key }) => ({ type: "asked", question: "q1", text: question, state: "answered", answer, owner: "Kim", ...(key ? { key } : {}) }),
   };
   let session: unknown;
