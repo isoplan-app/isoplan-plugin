@@ -22,9 +22,9 @@ function session({ by = {} as Record<string, TypedBy> } = {}) {
     asked.push(count);
     return problem ? { problem } : { turns: structuredClone(turns.slice(-count)), hasEarlier: turns.length > count };
   };
-  const conversation = createCodexConversation({ session: "s1", newestTurns, beganBy: async (_transcript, turn) => by[turn] ?? "person", log: (text) => void log.push(text) });
+  const conversation = createCodexConversation({ session: "s1", transcript: () => "/t", newestTurns, beganBy: async (_transcript, turn) => by[turn] ?? "person", log: (text) => void log.push(text) });
   let n = 0;
-  const event = (name: AgentEvent["event"], turn: string, more: object = {}) => conversation.heard({ source: "codex", session: "s1", thread: "s1", event: name, at: Date.now(), data: { turn_id: turn, transcript_path: "/t", ...more } } as unknown as AgentEvent);
+  const event = (name: AgentEvent["event"], turn: string, more: object = {}) => conversation.heard({ source: "codex", session: "s1", thread: "s1", event: name, at: Date.now(), data: { turn_id: turn, ...more } } as unknown as AgentEvent);
   return {
     conversation,
     asked,

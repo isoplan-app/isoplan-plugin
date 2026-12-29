@@ -39,3 +39,6 @@ export interface PipeMultiplayer {
   cwd: string;
   request: MultiplayerRequest;
 }
+
+/** One as it is carried out: also one that the runner makes itself, for a session of a coding agent it keeps the notes of. */
+export type AskedInSession = Pick<PipeMultiplayer, "session" | "cwd" | "request"> & Partial<PipeMultiplayer>;

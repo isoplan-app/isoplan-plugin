@@ -34,6 +34,8 @@ export interface CodexConversation {
 export interface CodexConversationOptions {
   /** The session's bare id. */
   session: string;
+  /** Codex's own file of the session, as its hooks last named it; null while none did, or for one that keeps none. */
+  transcript(): string | null;
   newestTurns: SessionReader["newestTurns"];
   /** Who began a turn, by Codex's own transcript of the session (codex/prompt/typed-by.ts). */
   beganBy(transcript: string, turn: string): Promise<TypedBy>;
@@ -61,12 +63,11 @@ const isSame = (a: Pick<Said, "by" | "text">, b: Pick<Said, "by" | "text">) => a
 /** What Isoplan queues begins so, whether or not Codex says that a program sent it. */
 const ISOPLANS = /^\s*Isoplan:/;
 
-export function createCodexConversation({ session, newestTurns, beganBy, log }: CodexConversationOptions): CodexConversation {
+export function createCodexConversation({ session, transcript: transcriptNow, newestTurns, beganBy, log }: CodexConversationOptions): CodexConversation {
   let turns: Read[] = []; // oldest first
   let known: { said: Spoken[]; missingUntil: number | null } = { said: [], missingUntil: null };
   let missingUntil: number | null = null;
   let told: Told[] = [];
-  let transcript: string | null = null;
   const began = new Map<string, TypedBy>();
   const triedFor = new Set<string>();
   /** The id each message that stood in went out with, by Codex's. */
@@ -160,6 +161,7 @@ export function createCodexConversation({ session, newestTurns, beganBy, log }: 
 
   /** Who sent the first prompt of each turn, where that isn't known; of the newest it may only not be written yet. */
   async function askWho(): Promise<void> {
+    const transcript = transcriptNow();
     if (transcript === null) return;
     for (const { id, said } of turns) {
       const asked = `${transcript}\n${id}`;
@@ -197,8 +199,7 @@ export function createCodexConversation({ session, newestTurns, beganBy, log }: 
   return {
     heard(event) {
       if (event.session !== session || event.thread !== session) return;
-      const { at, data } = event;
-      transcript = data.transcript_path ?? transcript;
+      const { at } = event;
       isWanted = true;
       onceMoreAt = Date.now() + ONCE_MORE_MS;
       if (event.event === "UserPromptSubmit") told.push({ turn: event.data.turn_id, by: "person", text: event.data.prompt, at });

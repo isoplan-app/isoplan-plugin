@@ -22,7 +22,7 @@ import { createPairLinks } from "./pair-links.js";
 export const closing: (() => unknown)[] = [];
 
 /** The parts of a runner that Codex's sessions go through, on this computer's files; made again, a runner that started again. `offices`: how many the computer reports to; `originOf`: what Codex says of a fork it is asked about again. */
-export async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions> = {}, { offices = 1, originOf = async (): Promise<ForkedFrom | null> => null, retryMs = 300 } = {}) {
+export async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions> = {}, { offices = 1, originOf = async (): Promise<ForkedFrom | null> => null, retryMs = 300, multiplayer = {} as Partial<AgentSessionsHereOptions["multiplayer"]> } = {}) {
   const log: string[] = [];
   const queued: string[] = [];
   const read: object[] = [];
@@ -56,7 +56,7 @@ export async function runner(claudeDir: string, over: Partial<AgentSessionsHereO
     pairLinks: createPairLinks(),
     titled: () => {},
     patterns: async () => [],
-    multiplayer: { sessions: inMultiplayer, colleagues, office, forks },
+    multiplayer: { sessions: inMultiplayer, colleagues, office, forks, request: async () => ({ text: "" }), said: { newestTurns: async () => ({ problem: "there is no Codex here" }), beganBy: async () => "person" }, ...multiplayer },
     log: (t) => void log.push(t),
     ...over,
   });
