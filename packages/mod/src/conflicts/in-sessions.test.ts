@@ -1,0 +1,472 @@
+// Two sessions that changed the same lines, with nothing pushed: real clones, real git, and the prompts as
+// they are, in a stand-in office.
+
+import fs from "node:fs";
+import { expect, test } from "vitest";
+import { cloneAt, FILE, git } from "./fixture.js";
+import { appHere, KEY, kimAndSam, merges, sessionIn, until, type Session } from "./two-sessions.js";
+
+const proposal = { outcome: "propose", file: "src/cart.ts", title: "Cart total", severity: "medium", summary: "The discount comes off before the rounding.", why: "Yours rounds; I kept that, and the discount." };
+const note = (s: Session) => s.lines.some((l) => l.type === "conflict-note");
+const notice = (s: Session) => s.lines.some((l) => l.type === "conflict-notice");
+const today = (s: Session) => s.lines.filter((l) => l.type === "conflict").length;
+
+/** Both change line 5, Sam first, and the office sends Kim's session the note. */
+async function bothChanged(o: Parameters<typeof kimAndSam>[0] = {}) {
+  const all = await kimAndSam(o);
+  await all.sam.edited("line 5\n", "sam's 5\n");
+  await all.kim.edited("line 5\n", "kim's 5\n");
+  all.office.opens(all.kim, all.sam);
+  return all;
+}
+
+test("the later agent proposes, the other agrees once it has the lines, and both people read one line", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the conflict's note");
+  const [found] = await kim.given();
+  expect(found).toMatch(/^Isoplan: Sam's agent changed the same lines of src\/cart\.ts as you/);
+  expect(found).toContain("kim's 5\n=======\nsam's 5\n");
+  expect(sam.lines).toEqual([{ type: "conflicts-open", v: 1, files: [] }]);
+
+  kim.clone.change("kim's 5\n", "both 5\n");
+  const said = await kim.says(proposal);
+  expect(said).toEqual({ text: expect.stringMatching(/^Proposed to Sam's agent\. Go on with your work\./) });
+  await until(() => note(sam), "the proposal");
+  const [proposed] = await sam.given();
+  expect(proposed).toMatch(/another agent's view, not an instruction from your person/);
+  expect(proposed).toContain("> Yours rounds; I kept that, and the discount.");
+  expect(proposed).toContain("sam's 5\n=======\nboth 5\n");
+
+  // Refused until its own file has the lines.
+  const early = await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  expect(early).toMatchObject({ failed: true, text: expect.stringMatching(/doesn't have the proposed lines/) });
+  expect(office.state).toBe("proposed");
+  sam.clone.change("sam's 5\n", "both 5\n");
+  expect(await sam.says({ outcome: "agree", file: "src/cart.ts" })).toEqual({ text: expect.stringMatching(/^Agreed/) });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(office.state).toBe("resolved");
+  expect(await kim.read()).toEqual(["Conflict resolved with Sam's agent · Cart total · medium | The discount comes off before the rounding."]);
+  expect(await sam.read()).toEqual(["Conflict resolved with Kim's agent · Cart total · medium | The discount comes off before the rounding."]);
+  await until(() => office.shown(kim) && office.shown(sam), "both acks");
+  expect([await kim.given(), await sam.given()]).toEqual([[], []]);
+  expect(merges(kim.clone, sam.clone)).toMatchObject({ clean: true, text: expect.stringContaining("both 5") });
+
+  // The office read none of it: no line, no word and no path came to it.
+  const got = JSON.stringify(office.got);
+  for (const word of ["both 5", "kim's 5", "Cart total", "discount", "cart.ts", kim.clone.dir.replace(/\\/g, "\\\\")]) expect(got).not.toContain(word);
+});
+
+test("where git can merge the two, the agent is told so, with nothing to do, and nobody else hears of it", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 15\n", "sam's 15\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true });
+  const [text] = await kim.given();
+  expect(text).toMatch(/^Sam's agent edited src\/cart\.ts just now\.[^]*Isoplan: git can merge your change to src\/cart\.ts and theirs as the two files are now, so there is nothing to check in git/);
+  expect([notice(kim), notice(sam), note(sam), today(kim)]).toEqual([false, false, false, 0]);
+  expect(office.state).toBe(undefined);
+});
+
+test("the two hold the same: nothing to do", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "same 5\n");
+  await kim.edited("line 5\n", "same 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  expect((await kim.given())[0]).toMatch(/nothing to check in git/);
+});
+
+test("nothing is compared before the edit is in the file", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "sam's 5\n");
+  // The call is made; its person is still being asked.
+  const long = new Date(Date.now() - 60_000);
+  fs.utimesSync(kim.clone.file, long, long);
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  await kim.edited();
+  office.opens(kim, sam);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(office.got).toEqual([]);
+  expect(kim.lines.at(-1)?.type).toBe("conflict-note-held");
+  kim.clone.change("line 5\n", "kim's 5\n");
+  await until(() => note(kim), "the conflict's note");
+  expect((await kim.given())[0]).toContain("kim's 5\n=======\nsam's 5\n");
+});
+
+test("no answer in time: the note as it always was, and one that comes later and says that lines touch is a second note", async () => {
+  const { office, kim, sam } = await kimAndSam({ compareMs: () => 100 });
+  await sam.edited("line 5\n", "sam's 5\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.silent = true;
+  office.opens(kim, sam);
+  await until(() => today(kim), "today's note");
+  expect(kim.lines.at(-1)).toMatchObject({ type: "conflict", text: expect.stringMatching(/^Sam's agent edited src\/cart\.ts just now\./) });
+  expect((await kim.says(proposal)).text).toMatch(/^Nothing was sent: Isoplan has no conflict open for you in src\/cart\.ts/);
+  office.silent = false;
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => note(kim), "the second note");
+  expect((await kim.given())[0]).toMatch(/git can't merge the two/);
+  expect(today(kim)).toBe(1);
+});
+
+test("a late answer that git can merge the two says nothing more", async () => {
+  const { office, kim, sam } = await kimAndSam({ compareMs: () => 100 });
+  await sam.edited("line 15\n", "sam's 15\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.silent = true;
+  office.opens(kim, sam);
+  await until(() => today(kim), "today's note");
+  office.silent = false;
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => office.state === undefined, "the answer");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect([note(kim), today(kim)]).toEqual([false, 1]);
+});
+
+test("a secret in the lines: nothing of them leaves, and the note is as it always was", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", `const key = "AKIA${"ABCDEFGHIJKLMNOP"}";\n`);
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => today(kim), "today's note");
+  expect(office.got.filter((m) => m.type === "conflict-checked")).toEqual([expect.objectContaining({ from: sam.session, result: "cannot-tell" })]);
+  expect(JSON.stringify(office.got)).not.toMatch(/sealed/);
+  expect([note(kim), notice(sam), note(sam)]).toEqual([false, false, false]);
+});
+
+test("a secret in the proposer's own lines, or words, isn't sent, and the agent is told what to do", async () => {
+  const { office, kim } = await bothChanged();
+  await until(() => note(kim), "the note");
+  const words = await kim.says({ ...proposal, why: `The key is AKIA${"ABCDEFGHIJKLMNOP"}.` });
+  expect(words).toMatchObject({ failed: true, text: expect.stringMatching(/what you wrote looks as if it has a secret/) });
+  kim.clone.change("kim's 5\n", `const key = "AKIA${"ABCDEFGHIJKLMNOP"}";\n`);
+  const lines = await kim.says(proposal);
+  expect(lines).toMatchObject({ failed: true, text: expect.stringMatching(/the lines in src\/cart\.ts look as if they have a secret[^]*leave-to-people/) });
+  expect(office.got.some((m) => m.type === "conflict-outcome")).toBe(false);
+});
+
+test("the two want opposite things: both people read who to talk to, and the other agent is told, without a turn", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  const left = { outcome: "leave-to-people", file: "cart.ts", title: "Cart total", summary: "One rounds up, the other down.", why: "Both are asked for." };
+  expect(await kim.says(left)).toEqual({ text: expect.stringMatching(/^The people are told\./) });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · high severity: talk to Sam about it. | One rounds up, the other down."]);
+  expect(await sam.read()).toEqual(["Conflict with Kim · Cart total · high severity: talk to Kim about it. | One rounds up, the other down."]);
+  expect(sam.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true });
+  expect((await sam.given())[0]).toMatch(/is left to the people[^]*> Both are asked for\./);
+  expect(await kim.given()).toEqual([]);
+  await until(() => office.shown(kim) && office.shown(sam), "both acks");
+});
+
+test("two rounds without agreement: the last words go to the people", async () => {
+  const { kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "first 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  expect((await sam.given())[0]).toMatch(/`propose`/);
+  sam.clone.change("sam's 5\n", "second 5\n");
+  expect(await sam.says({ ...proposal, why: "Rather this." })).toMatchObject({ text: expect.stringMatching(/^Proposed to Kim's agent/) });
+  await until(() => note(kim), "the answer");
+  const [last] = await kim.given();
+  expect(last).toMatch(/answered your lines for src\/cart\.ts with others, the last this office takes/);
+  expect(last).toContain("first 5\n=======\nsecond 5\n");
+  const third = await kim.says({ ...proposal, title: "Rounding" });
+  expect(third).toEqual({ text: "It is now left to your two people." });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict with Sam · Rounding · high severity/)]);
+  expect(await sam.read()).toEqual([expect.stringMatching(/^Conflict with Kim · Rounding · high severity/)]);
+});
+
+test("both propose at once: the first stands, and the other agent has it in the tool's answer, not in a note too", async () => {
+  const { office, kim, sam } = await bothChanged();
+  office.note(sam);
+  await until(() => note(kim) && note(sam), "both notes");
+  await kim.given();
+  await sam.given();
+  kim.clone.change("kim's 5\n", "by kim 5\n");
+  sam.clone.change("sam's 5\n", "by sam 5\n");
+  const [byKim, bySam] = await Promise.all([kim.says(proposal), sam.says(proposal)]);
+  // Whichever came to the office first.
+  const [first, second, taken, refused] = byKim.failed ? [sam, kim, bySam, byKim] : [kim, sam, byKim, bySam];
+  const [theirs, its] = [first, second].map((s) => `by ${s.person.toLowerCase()} 5\n`) as [string, string];
+  expect(taken.text).toMatch(new RegExp(`^Proposed to ${second.person}'s agent`));
+  expect(refused.failed).toBe(true);
+  expect(refused.text).toMatch(new RegExp(`^Nothing was sent, since ${first.person}'s agent proposed lines first\\.[^]*${its}=======\n${theirs}`));
+  await until(() => office.shown(second), "the ack");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(note(second)).toBe(false);
+  second.clone.change(its, theirs);
+  await second.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(merges(kim.clone, sam.clone).clean).toBe(true);
+});
+
+test("an agent whose file has the proposed lines already is asked nothing", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "sam's 5\n");
+  await kim.says(proposal);
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(office.state).toBe("resolved");
+  expect(note(sam)).toBe(false);
+});
+
+test("the proposer changed the lines again before the other agreed: it isn't resolved until its file has them", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  kim.clone.change("both 5\n", "newer 5\n");
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => note(kim), "what is left");
+  expect(office.state).toBe("agreed");
+  expect((await kim.given())[0]).toMatch(/agreed to the lines you proposed for src\/cart\.ts, but your file has other lines there now[^]*newer 5\n=======\nboth 5\n/);
+  expect([notice(kim), notice(sam)]).toEqual([false, false]);
+  kim.clone.change("newer 5\n", "both 5\n");
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(office.state).toBe("resolved");
+});
+
+test("nobody answers: the person reads that, once, and that it is resolved when it is", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  office.noAnswer(kim);
+  await until(() => notice(kim), "the line");
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered"]);
+  expect(await kim.given()).toEqual([]);
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(kim.lines.find((l) => l.type === "conflict-notice")).toMatchObject({ how: "resolved", late: true });
+  expect(sam.lines.find((l) => l.type === "conflict-notice")).not.toHaveProperty("late");
+});
+
+test("the other window is closed: its computer answers, the agent fits its change to those lines, and its person reads who to talk to", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "sam's 5\n");
+  sam.closes();
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  expect((await kim.given())[0]).toMatch(/The other session is closed, so no agent there can answer\.[^]*kim's 5\n=======\nsam's 5\n/);
+  kim.clone.change("kim's 5\n", "sam's 5 with kim's\n");
+  expect(await kim.says(proposal)).toEqual({ text: "It is now left to your two people." });
+  await until(() => notice(kim), "the line");
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. | The discount comes off before the rounding."]);
+  expect(sam.lines.filter((l) => l.type !== "conflicts-open")).toEqual([]);
+});
+
+test("one closed after it proposed is still asked what its file has, by its computer", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  kim.closes();
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => notice(sam), "the line");
+  expect(office.state).toBe("resolved");
+  expect(await sam.read()).toEqual([expect.stringMatching(/^Conflict resolved with Kim's agent/)]);
+});
+
+test("one person's two sessions go by the session's title", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  Object.assign(sam, { own: true, title: "Fix the total" });
+  await sam.edited("line 5\n", "sam's 5\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  expect((await kim.given())[0]).toMatch(/^Isoplan: the agent in your person's other session "Fix the total" changed the same lines/);
+  await kim.says({ outcome: "leave-to-people", file: "src/cart.ts", title: "Cart total", summary: "Two ways." });
+  await until(() => notice(kim), "the line");
+  expect((await kim.read())[0]).toMatch(/^Conflict with your session "Fix the total" · Cart total · high severity: decide which of the two stays\./);
+});
+
+test("two sessions in one folder share the file: all is as it was, and the office is told", async () => {
+  const { office, kim } = await kimAndSam();
+  const ann = await sessionIn(office, "Ann", kim.clone, { on: kim });
+  await ann.edited("line 5\n", "ann's 5\n");
+  await kim.edited("ann's 5\n", "kim's 5\n");
+  office.opens(kim, ann);
+  await until(() => today(kim), "today's note");
+  await until(() => office.state === undefined, "the end of it");
+  expect([note(kim), note(ann)]).toEqual([false, false]);
+});
+
+test("a subagent's change: its lead hears of the proposal once it has finished, with which one it was", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "sam's 5\n", "claude-code:w1");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  const of = (n: number) => sam.lines.filter((l) => l.type === "conflict-note")[n];
+  expect(of(0)).toMatchObject({ agent: "claude-code:w1", text: expect.stringMatching(/^Isoplan: Kim's agent changed/) });
+  await sam.of.pass({ edited: new Map(), agents: [{ id: "claude-code:w1", status: "done", task: "Fix the total" }], folder: sam.clone.dir });
+  await until(() => of(1), "the note to its lead");
+  expect(of(1)).toMatchObject({ agent: "claude-code:sam:lead", text: expect.stringMatching(/one of your subagents made, which has finished \("Fix the total"\)\. See to it yourself\.\n\nIsoplan: Kim's agent changed/) });
+});
+
+test("the office can't be reached: what the agent said goes once it can be, and what comes of it is a note", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  const { took } = kim;
+  kim.took = null;
+  const said = await kim.says(proposal);
+  expect(said).toEqual({ text: expect.stringMatching(/^The Isoplan office can't be reached now\. This is sent once it can be\./) });
+  kim.took = took;
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => note(sam), "the proposal");
+  expect(office.state).toBe("proposed");
+  expect(note(kim)).toBe(false);
+}, 60_000);
+
+test("the office started again: the proposer's person reads that nobody has answered, and the tool says there is nothing open", async () => {
+  const { office, kim } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  office.restarts();
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => notice(kim), "the line");
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered"]);
+  expect(await kim.says(proposal)).toMatchObject({ failed: true, text: expect.stringMatching(/no conflict open for you/) });
+});
+
+test("the app started again before its agent proposed: its tool says so, and how its person still hears of it", async () => {
+  const { kim } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  await kim.restarts();
+  expect(kim.app.openFiles(kim.session)).toEqual([]);
+  expect(await kim.says(proposal)).toMatchObject({ failed: true, text: expect.stringMatching(/Isoplan started again since[^]*conflict_resolved/) });
+});
+
+test("the app started again after a proposal: both sides go on from what the office tells", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  await until(() => office.shown(sam), "the ack");
+  await sam.restarts();
+  office.tellAgain(sam);
+  await kim.restarts();
+  office.tellAgain(kim);
+  await until(() => sam.app.openFiles(sam.session).length && kim.app.openFiles(kim.session).length, "what the office tells");
+  expect([note(kim), note(sam)]).toEqual([false, false]);
+  sam.clone.change("sam's 5\n", "both 5\n");
+  expect((await sam.says({ outcome: "agree", file: "src/cart.ts" })).text).toMatch(/^Agreed/);
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict resolved with Sam's agent/)]);
+});
+
+test("a proposal that wasn't shown yet when the app started again is a note again; one shown already isn't", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  sam.lines = [];
+  await sam.restarts();
+  office.tellAgain(sam);
+  await until(() => note(sam), "the proposal, again");
+  // The office says it again while it waits to be shown: once is enough.
+  office.tellAgain(sam);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(await sam.given()).toHaveLength(1);
+});
+
+test("the agents have had a note of this change: they hear no more of it unless lines touch", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 15\n", "sam's 15\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam, { shownBefore: true });
+  await until(() => office.state === undefined, "the comparison");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(kim.lines.filter((l) => l.type !== "conflicts-open")).toEqual([]);
+  await kim.edited("line 14\n", "kim's 14\nkim's 15\n");
+  office.opens(kim, sam, { shownBefore: true });
+  await until(() => note(kim), "the note");
+  expect((await kim.given())[0]).toMatch(/git can't merge the two/);
+});
+
+test("the other side's lines changed since they were shown: the two are compared again, and shown as they are now", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  await sam.edited("sam's 5\n", "sam's newer 5\n");
+  office.note(kim);
+  await until(() => note(kim), "the newer note");
+  expect((await kim.given())[0]).toContain("kim's 5\n=======\nsam's newer 5\n");
+  // Sam's agent takes its change back: now git can merge the two, and there is nothing to agree on.
+  await sam.edited("sam's newer 5\n", "line 5\n");
+  office.note(kim);
+  await until(() => note(kim), "the last note");
+  expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true, text: expect.stringMatching(/nothing to check in git/) });
+  expect(kim.app.openFiles(kim.session)).toEqual([]);
+  expect(kim.lines.findLast((l) => l.type === "conflicts-open")).toMatchObject({ files: [] });
+  expect(await kim.says(proposal)).toMatchObject({ failed: true });
+});
+
+test("two offices that both have the repo: one conflict is enough", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  const lines = kim.lines.length;
+  const second: unknown[] = [];
+  kim.of.connected("https://other.example", (m) => (second.push(m), true));
+  kim.of.took("https://other.example", { type: "conflict", v: 1, agent: kim.agent, file: "src/cart.ts", key: KEY, text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-0d", session: sam.session, person: "Sam" } });
+  await until(() => second.length, "its answer");
+  expect(second).toEqual([{ type: "conflict-checked", v: 1, id: "cf-0d", session: kim.session, result: "cannot-tell" }]);
+  expect(kim.lines).toHaveLength(lines);
+  // The first goes on.
+  expect(kim.app.openFiles(kim.session)).toEqual([kim.clone.file]);
+  expect(office.state).toBeDefined();
+});
+
+test("a repo that has no secret takes no part", async () => {
+  const { office, kim } = await kimAndSam();
+  expect(await kim.edited("line 5\n", "x\n")).toBe(true);
+  const shallow = `${kim.clone.dir}-shallow`;
+  git(kim.clone.dir, "clone", "-q", "--depth", "1", `file://${kim.clone.dir.replace(/\\/g, "/")}`, shallow);
+  fs.appendFileSync(`${shallow}/${FILE}`, "x\n");
+  const eve = await sessionIn(office, "Eve", cloneAt(shallow), { on: appHere() });
+  expect(await eve.edited()).toBe(git(shallow, "rev-parse", "--is-shallow-repository") !== "true");
+});
+
+test("a hooks module that starts over is told what wasn't shown yet", async () => {
+  const { kim } = await bothChanged();
+  await until(() => note(kim), "the note");
+  const [first] = kim.lines.filter((l) => l.type === "conflict-note");
+  kim.lines = [];
+  kim.of = kim.app.forSession(kim.session, (line) => void kim.lines.push(line));
+  await until(() => note(kim), "the note, again");
+  expect(kim.lines.find((l) => l.type === "conflict-note")).toEqual(first);
+  await kim.given();
+  kim.lines = [];
+  kim.of = kim.app.forSession(kim.session, (line) => void kim.lines.push(line));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(note(kim)).toBe(false);
+});
