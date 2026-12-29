@@ -36,12 +36,28 @@ export function asGitRepo({ git }: Computer, marketplace: string, answersInMs = 
   const inIt = (...args: string[]) => git("-C", marketplace, ...args);
   inIt("init", "-q", "-b", "main");
   commitPlugin({ git }, marketplace);
-  const answer = path.join(marketplace, "..", "github.sh");
-  fs.writeFileSync(answer, `sleep ${answersInMs / 1000}\nexec git-upload-pack '${marketplace.replaceAll("\\", "/")}'\n`);
+  return onGitHub({ git }, marketplace, "isoplan-app/isoplan-plugin", answersInMs);
+}
+
+/** Has `folder`, a git repo beside others of the computer's, answer as github.com/<name>; gives `name` back. */
+export function onGitHub({ git }: Pick<Computer, "git">, folder: string, name: string, answersInMs = 0): string {
+  const answer = githubScript(folder);
+  fs.writeFileSync(answer, `sleep ${answersInMs / 1000}\nexec git-upload-pack '${folder.replaceAll("\\", "/")}'\n`);
   // Codex puts ".git" after the address, which is a second word that the script leaves alone.
   git("config", "--global", "protocol.ext.allow", "always");
-  git("config", "--global", `url.ext::sh ${answer.replaceAll("\\", "/").replaceAll(" ", "% ")} .insteadOf`, "https://github.com/isoplan-app/isoplan-plugin");
-  return "isoplan-app/isoplan-plugin";
+  git("config", "--global", `url.ext::sh ${answer.replaceAll("\\", "/").replaceAll(" ", "% ")} .insteadOf`, `https://github.com/${name}`);
+  return name;
+}
+
+/** What answers for the repo in `folder` that is on GitHub. */
+const githubScript = (folder: string) => `${folder}-on-github.sh`;
+
+/** GitHub can't be reached, as on a computer that is offline, until the function it gives back is called. */
+export function unreachable(folder: string): () => void {
+  const answer = githubScript(folder);
+  const text = fs.readFileSync(answer, "utf8");
+  fs.writeFileSync(answer, 'echo "fatal: Could not resolve host: github.com" >&2\nexit 128\n');
+  return () => fs.writeFileSync(answer, text);
 }
 
 /** What is in the marketplace's folder is what its repo has from now on. */
