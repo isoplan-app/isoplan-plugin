@@ -35,6 +35,7 @@ import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
 import { createLeftForAnother } from "./left-for-another.js";
+import { createColleaguesInCodex } from "./multiplayer/colleagues-in-codex.js";
 import { createLeftBehind } from "./multiplayer/left-behind.js";
 import { createOwnersInCodex, type OwnersInCodexOptions } from "./multiplayer/owners-in-codex.js";
 import { createSaidToSession, type SaidToSession } from "./multiplayer/said-to-session.js";
@@ -87,7 +88,7 @@ export interface AgentSessionsHereOptions {
   patterns: () => Promise<Pattern[] | null>;
   /** The multiplayer sessions its sessions are in, and whose words each holds: what may be sent of it follows from this computer's own records (src/multiplayer). */
   multiplayer: {
-    sessions: Pick<SessionsMultiplayer, "forSession" | "shown" | "isEnding">;
+    sessions: Pick<SessionsMultiplayer, "forSession" | "shown" | "isEnding" | "heardTaken">;
     colleagues: Pick<ColleagueSessions, "get" | "tell">;
     office: Pick<OfficeOfSession, "wordsOnlyFor">;
     forks: Forks;
@@ -189,6 +190,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     log,
   });
 
+  const colleaguesAgents = createColleaguesInCodex({ sessions, multiplayer: o.multiplayer.sessions, note: (session, about, had) => note(session, about, had), dropNotes: notes.drop, prompt, log });
   const leftForAnother = createLeftForAnother();
   const leftBehind = createLeftBehind<Config>({ open: owners.open, tookPlaceOf: leftForAnother.tookPlaceOf, send: (session, line) => (connection(session)?.multiplayer ? connection(session)!.send(line) : undefined) });
 
@@ -231,7 +233,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const toldOfMultiplayer = (line: DataLayerLine) => {
         said.took(line);
         owners.took(sessionId, line);
-        send(line);
+        colleaguesAgents.took(sessionId, line);
+        // The conversation is for the agent alone, and goes to it as notes.
+        if (line.type !== "multiplayer-heard") send(line);
       };
       const multiplayer = connection(sessionId)?.multiplayer ? o.multiplayer.sessions.forSession(sessionId, toldOfMultiplayer, source) : undefined;
       if (multiplayer) ofMultiplayer.set(sessionId, said);
@@ -386,6 +390,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     },
     askedMultiplayer(session, request, told) {
       owners.asked(session, request, told);
+      colleaguesAgents.asked(session, request, told);
       if (request.do === "give-outcome" && (!told.failed || told.settled) && !told.held) ofMultiplayer.get(session)?.settled(request.point);
     },
     telling(session) {
@@ -394,6 +399,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       return {
         send(line) {
           owners.took(session, line);
+          colleaguesAgents.took(session, line);
           to.send(line);
         },
       };

@@ -19,6 +19,7 @@
         "multiplayer_invite": { "approval_mode": "approve" },
         "multiplayer_write_brief": { "approval_mode": "approve" },
         "multiplayer_give_outcome": { "approval_mode": "approve" },
+        "multiplayer_send_point": { "approval_mode": "approve" },
         "connect_office": { "approval_mode": "approve" }
       }
     },

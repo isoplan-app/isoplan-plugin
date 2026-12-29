@@ -57,7 +57,7 @@ export interface Word {
 /** What stands between two commands: a pipe, a bracket, or anything else that ends one. */
 type Between = ";" | "|" | "(" | ")";
 /** `body`: a heredoc's, once it was read past. */
-type Op = { op: Between | "write" | "skip" | "here-string" } | { op: "heredoc"; body?: string };
+type Op = { op: Between | "write" | "read" | "skip" | "here-string" } | { op: "heredoc"; body?: string };
 type Token = Word | Op;
 
 interface Segment {
@@ -67,6 +67,8 @@ interface Segment {
   inner: string[];
   /** The heredoc or here-string it is given. */
   given?: string;
+  /** It reads a file as its input. */
+  isRead?: true;
 }
 
 export type Shell = "bash" | "powershell" | "cmd";
@@ -121,6 +123,8 @@ export interface ShellCommand {
   program: Word | null;
   /** The files its output goes to. */
   outputs: readonly Word[];
+  /** Its input is given with it: by a pipe, a file, a heredoc or a here-string. */
+  isFed: boolean;
   /** The folder of the Python virtual environment activated before it; null with none known. */
   environment: string | null;
   /** Whether this computer runs Windows, as far as is known. */
@@ -189,6 +193,7 @@ export function shellFiles(
         args,
         program,
         outputs,
+        isFed: piped || input !== undefined || !!s.isRead,
         environment,
         windows: win,
         runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place(w, d, win, home)),
@@ -725,10 +730,11 @@ function segments(toks: Token[]): (Segment | Between)[] {
       if (t.inner) cur.inner.push(...t.inner);
       if (after === "write") cur.writes.push(t);
       else if (after === "here-string") cur.given = t.text;
+      else if (after === "read") cur.isRead = true;
       else if (after !== "skip") cur.words.push(t);
       after = null;
     } else if (t.op === "heredoc") cur.given = t.body ?? "";
-    else if (t.op === "write" || t.op === "skip" || t.op === "here-string") after = t.op;
+    else if (t.op === "write" || t.op === "read" || t.op === "skip" || t.op === "here-string") after = t.op;
     else {
       end();
       // A line may end after a pipe and go on with its next part.
@@ -892,7 +898,7 @@ function tokens(src: string, shell: Shell, everyRedirect: boolean): Token[] {
         heredocs.push({ delim: d.text, strip, token });
         i = d.end;
       } else {
-        op(src[i + 1] === "<" ? "here-string" : "skip");
+        op(src[i + 1] === "<" ? "here-string" : "read");
         i += src[i + 1] === "<" ? 3 : 1;
       }
     } else if (ps && (ch === "{" || ch === "}")) {

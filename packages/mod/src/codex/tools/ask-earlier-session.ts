@@ -6,8 +6,11 @@
 //   waits a little for it.
 // - A subagent's own process hears nothing of its session's: it asks in the office the handover came
 //   from, which says whether it may.
+// - A colleague's session in a multiplayer session asks the owner's the same way, in the office it was
+//   joined in.
 
 import { takenOffice } from "../../handoff/taken-office.js";
+import { colleagueSessionsPath, createColleagueSessions } from "../../multiplayer/colleague-sessions.js";
 import type { PipeAnswer } from "../../pipe/pipe.js";
 import type { CodexParts } from "../parts.js";
 import { aboutSession } from "../runner-link/about-session.js";
@@ -24,10 +27,10 @@ const AGAIN_MS = 250;
 const GRANT_MS = 5000;
 
 /** The offices to ask in: none when the session may not ask. */
-async function officesToAsk({ claudeDir }: Pick<CodexParts, "claudeDir">, thread: Thread, session: string, signal: AbortSignal): Promise<string[]> {
+async function officesToAsk({ claudeDir, log }: Pick<CodexParts, "claudeDir" | "log">, thread: Thread, session: string, signal: AbortSignal): Promise<string[]> {
   const granted = () => [...thread.mayAsk].flatMap(([server, may]) => (may ? [server] : []));
   if (granted().length) return granted();
-  const from = await takenOffice(claudeDir, session);
+  const from = (await takenOffice(claudeDir, session)) ?? createColleagueSessions({ file: colleagueSessionsPath(claudeDir), onlyReads: true, log }).get(session)?.server ?? null;
   if (from === null) return [];
   if (thread.id !== session) return [from];
   for (const until = Date.now() + GRANT_MS; !thread.mayAsk.size && Date.now() < until && !signal.aborted; ) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));

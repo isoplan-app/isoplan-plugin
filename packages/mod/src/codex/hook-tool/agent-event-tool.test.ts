@@ -166,3 +166,18 @@ test("a prompt the app is told of once its hook has gone back is told as one tha
   expect(told[1]!.data).not.toHaveProperty("prompt");
   expect(threads.of("lead").isPrompted).toBe(true);
 });
+
+test("a call that a colleague's session is refused doesn't run, and the app isn't told of a file that wasn't changed", async () => {
+  const threads = createThreads();
+  const told: string[] = [];
+  const tool = agentEventTool({ threads, steps: [], seen: () => {}, readsOnly: async (thread, { data }) => (data.tool_name === "apply_patch" ? `Isoplan: not in ${thread.session}.` : null), tell: async (_thread, event) => (told.push(event.event), {}), log: () => {} });
+  const call = async (thread: string, name: string, over: object = {}) =>
+    JSON.parse((await tool.run({ session_id: "lead", hook_event_name: "PreToolUse", turn_id: "u1", cwd: "/repo", tool_name: name, tool_input: { command: "x" }, ...over }, { thread, signal: new AbortController().signal } as unknown as ToolCall)).text);
+  const denied = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Isoplan: not in lead." } };
+  expect(await call("lead", "apply_patch")).toEqual(denied);
+  expect(await call("subagent", "apply_patch")).toEqual(denied);
+  expect(told).toEqual([]);
+  expect(await call("lead", "Bash")).toEqual({});
+  expect(await call("lead", "apply_patch", { hook_event_name: "PostToolUse" })).toEqual({});
+  expect(told).toEqual(["PreToolUse", "PostToolUse"]);
+});

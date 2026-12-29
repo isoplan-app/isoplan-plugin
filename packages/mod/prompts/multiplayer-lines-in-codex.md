@@ -20,6 +20,10 @@ Isoplan: what to do about {{person}}'s message is decided. Read it and go on.
 
 Isoplan: {{person}}'s message needs a decision from the person here. Ask them.
 
+## outcome
+
+Isoplan: there is news of what you sent {{person}}. Read it and say what it is.
+
 ## refused
 
 Isoplan: your office refused what waited to be sent. Read why and put it right.

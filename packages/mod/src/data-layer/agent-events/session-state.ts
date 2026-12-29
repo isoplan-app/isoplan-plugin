@@ -132,6 +132,8 @@ export interface WaitingNote {
   fromItsPerson?: true;
   /** It has words that may not stay on this computer (ADR 0004): it is in no file, so whoever gave it gives it again once Isoplan's app has started again. */
   isNeverSaved?: true;
+  /** Its `key` isn't kept once it was told: there are too many of its kind to remember, and whoever gives them hears that they were told. */
+  mayComeAgain?: true;
   /** How the agent was asked to look, if it was: its turn was held at its end, or `line` was queued as its next prompt. */
   asked: "held" | "queued" | null;
 }

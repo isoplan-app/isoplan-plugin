@@ -15,8 +15,8 @@
 // And a message to the owner's agent is refused in a turn its person neither started nor spoke in, and once they
 // were asked and chose to leave it (multiplayer-tell-choice.ts).
 
-import type { MultiplayerPointKind } from "@isoplan/protocol";
 import { BRIEFED, briefIn, LIMITS, outcomeIn, said, wrong } from "../multiplayer/tool-arguments.js";
+import { pointIn } from "../multiplayer/point-arguments.js";
 import { MULTIPLAYER_TOOLS, type MultiplayerTool } from "../multiplayer/tool-schemas.js";
 import type { Host, ToolCallInput, ToolCallResult } from "./host.js";
 import { answeredLine, choseLine } from "./multiplayer-notes.js";
@@ -145,20 +145,14 @@ async function outcomeCalled($: Host, e: ToolCallInput, notes: AgentNotes): Prom
   return { result: sent.text || (sent.held ? `The office can't be reached now. ${fact.other} is told once it can. Carry on.` : `${fact.other} is told. Carry on.`) };
 }
 
-const KINDS: readonly string[] = ["heads-up", "blocker", "different-approach", "question"] satisfies MultiplayerPointKind[];
 
 async function pointCalled($: Host, e: ToolCallInput): Promise<ToolCallResult> {
   const fact = liveAs("colleague");
   if (!fact) return refused(`The multiplayer session${looksAtWorkOf() ? ` with ${looksAtWorkOf()}` : ""} isn't running now, so nothing can be sent. Tell your person so.`);
   if (!isPersonsTurn()) return refused("Ask your person first: this turn wasn't started by them. Put it to them with your question dialog, and send it only if they say yes.");
   if (choseNotToSend()) return refused("Nothing was sent: your person was asked, and chose to leave it. Carry on without sending it.");
-  if (!KINDS.includes(e.kind as string)) return refused(`Give one of these as \`kind\`: ${KINDS.join(", ")}.`);
-  const kind = e.kind as MultiplayerPointKind;
-  const problem = wrong(e, { text: { most: LIMITS.words, required: true }, reason: { most: LIMITS.words, required: kind === "blocker" || kind === "different-approach" } });
-  if (problem) return refused(problem);
-  const about = said(e.about);
-  if (about !== undefined && !/^mpp-[0-9a-f]+$/.test(about)) return refused("Nothing was sent. `about` is the id of a message of yours that was turned down: mpp- and letters. Leave it out for a new one.");
-  const reason = said(e.reason);
-  const sent = await sendRequest($, { do: "send-point", server: fact.server, key: e.tool_use_id, multiplayer: fact.id, kind, text: said(e.text)!, ...(reason && { reason }), ...(about && { about }) });
+  const point = pointIn(e);
+  if ("problem" in point) return refused(point.problem);
+  const sent = await sendRequest($, { do: "send-point", server: fact.server, key: e.tool_use_id, multiplayer: fact.id, ...point.request });
   return sent.ok ? { result: sent.text || `${fact.other}'s agent has it. Tell your person what you sent.` } : refused(sent.text);
 }

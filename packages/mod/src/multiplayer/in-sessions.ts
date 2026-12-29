@@ -54,6 +54,8 @@ export interface SessionsMultiplayer {
   awaitsOffice(session: string, server: string): boolean;
   /** The agent was shown the point: false when the office couldn't be told now. */
   shown(session: string, server: string, point: string, revision: number): boolean;
+  /** This app gave its agent what was heard, up to and with the message `said`: for a coding agent with no hooks module to say so. */
+  heardTaken(session: string, server: string, multiplayer: string, said: string): void;
   /** Its person asked to end this one, so nothing more of the conversation is passed on, on either side; with `false`, the office refused, so it goes on, as they are told. Also before the session has connected. */
   ending(session: string, server: string, multiplayer: string, ending: boolean): void;
   /** Whether its person asked that, and its office hasn't refused it. */
@@ -248,6 +250,14 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
       return !!s?.emit && !s.offices.has(server);
     },
     shown: (session, server, point, revision) => sessions.get(session)?.offices.get(server)?.send({ type: "multiplayer-point-shown", v: PROTOCOL_VERSION, point, revision }) ?? false,
+    heardTaken(session, server, multiplayer, said) {
+      const s = sessions.get(session);
+      const l = s?.listening.get(keyOf(server, multiplayer));
+      if (!s || !l) return;
+      l.until = l.heard.had(said) ?? l.until;
+      l.watch.taken();
+      tellTaken(s);
+    },
     isEnding: (session, server, multiplayer) => sessions.get(session)?.ending.has(keyOf(server, multiplayer)) ?? false,
     ending(session, server, multiplayer, ending) {
       const s = of(session);

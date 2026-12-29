@@ -11507,6 +11507,7 @@ const CLAUDE_CODE_WORDS = {
 	peopleCommand: "/isoplan:people",
 	reposCommand: "/isoplan:repos",
 	menuCommand: "/isoplan:menu",
+	multiplayerCommand: "/isoplan:multiplayer",
 	takeCommand: (code) => `/isoplan:take ${code}`,
 	menuPlace: "in the Isoplan band above the prompt",
 	settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",

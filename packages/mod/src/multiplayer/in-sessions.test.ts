@@ -325,3 +325,23 @@ test("once its person asked to end it, nothing more is passed on, on a link that
   await part.passed(said("a", "b", "c", "d"), []);
   expect(ids(second).at(-1)).toBe("d");
 });
+
+test("where this app gives the agent what was heard, the office is told as each message goes in, or once its link is back", () => {
+  const { hub, connect, link, events } = open();
+  const { part } = connect();
+  const [first, second] = [link(), link()];
+  part.took(OFFICE, state(fact()), first.send);
+  part.took(OFFICE, heard(1), first.send);
+  part.took(OFFICE, heard(2), first.send);
+  hub.heardTaken("s1", OFFICE.server, "mp-1", "s1");
+  expect(first.sent).toEqual([{ type: "multiplayer-heard-taken", v: 1, multiplayer: "mp-1", until: at(1) }]);
+  expect(events).toContain("taken");
+  part.closed(OFFICE.server, first.send);
+  hub.heardTaken("s1", OFFICE.server, "mp-1", "s2");
+  // Another multiplayer session, or none here.
+  hub.heardTaken("s1", OFFICE.server, "mp-2", "s2");
+  hub.heardTaken("s9", OFFICE.server, "mp-1", "s2");
+  expect(second.sent).toEqual([]);
+  part.took(OFFICE, state(fact()), second.send);
+  expect(second.sent).toMatchObject([{ until: at(2) }]);
+});
