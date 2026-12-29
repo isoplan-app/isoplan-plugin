@@ -46,6 +46,8 @@ export interface OwnersInCodex {
   passed(session: string, times: Pick<Config, "stalledMinutes" | "failedCallSeconds">): SessionConversation | undefined;
   /** The multiplayer sessions a session is in, on either side, that haven't ended and aren't about to. */
   open(session: string): MultiplayerFact[];
+  /** Whom the session's invitation is for that waits here until the office can be reached, as its person typed them; null when none does. */
+  invitationWaiting(session: string): string | null;
 }
 
 interface Owner {
@@ -55,6 +57,8 @@ interface Owner {
   failedCallSeconds: number;
   /** When each multiplayer session went live, on this computer's clock (relay.ts says why the earliest reckoning). */
   liveAt: Map<string, number>;
+  /** An invitation that waits for the office, until that took or refused it. */
+  waiting: { key: string; person: string } | null;
 }
 
 export function createOwnersInCodex(o: OwnersInCodexOptions): OwnersInCodex {
@@ -90,6 +94,7 @@ export function createOwnersInCodex(o: OwnersInCodexOptions): OwnersInCodex {
       transcript: null,
       failedCallSeconds: Infinity,
       liveAt: new Map(),
+      waiting: null,
     };
     return owner;
   }
@@ -101,10 +106,17 @@ export function createOwnersInCodex(o: OwnersInCodexOptions): OwnersInCodex {
     took(session, line) {
       const owner = of(session);
       if (line.type === "multiplayer-state") for (const { id, role, state, liveSeconds = 0 } of line.sessions) if (role === "owner" && state === "live") owner.liveAt.set(id, Math.min(owner.liveAt.get(id) ?? Infinity, Date.now() - liveSeconds * 1000));
+      if (line.type === "multiplayer-state" ? line.sessions.some(({ role, state }) => role === "owner" && state !== "ended") : line.type === "held-ended" && line.what === "invitation" && line.key === owner.waiting?.key) owner.waiting = null;
       owner.agent.took(line);
     },
     open: (session) => owners.get(session)?.agent.open() ?? [],
-    asked: (session, request, told) => owners.get(session)?.agent.asked(request, told),
+    invitationWaiting: (session) => owners.get(session)?.waiting?.person ?? null,
+    asked(session, request, told) {
+      const owner = owners.get(session);
+      if (!owner) return;
+      if (request.do === "invite") owner.waiting = told.held ? { key: request.key, person: request.person } : null;
+      owner.agent.asked(request, told);
+    },
     heard(event) {
       if (event.thread !== event.session) return;
       const owner = of(event.session);

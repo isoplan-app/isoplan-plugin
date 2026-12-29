@@ -3,7 +3,7 @@
 // agent, which the app gives them itself (runner/multiplayer/); so nothing is done with those here.
 
 import { CODEX_WORDS } from "../../agent-words.js";
-import { leftBehindLine } from "../../hooks/multiplayer-notes.js";
+import { invitationLeftBehindLine, leftBehindLine } from "../../hooks/multiplayer-notes.js";
 import { withCleanNames } from "../../hooks/multiplayer-names.js";
 import type { HeldEndedLine } from "../../lines.js";
 import type { MultiplayerLine } from "../../multiplayer/lines.js";
@@ -43,7 +43,7 @@ export function takeMultiplayerLine(thread: Thread, came: MultiplayerLine): void
       ownersPointCame(thread, line.point);
       break;
     case "multiplayer-left-behind":
-      tellPerson(thread, leftBehindLine(line, CODEX_WORDS.multiplayerCommand));
+      tellPerson(thread, line.state === "held" ? invitationLeftBehindLine(line.other) : leftBehindLine({ ...line, state: line.state }, CODEX_WORDS.multiplayerCommand));
       break;
   }
 }

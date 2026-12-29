@@ -31984,18 +31984,25 @@ function createColleaguesInCodex(o) {
 }
 //#endregion
 //#region src/runner/multiplayer/left-behind.ts
-function createLeftBehind({ open, tookPlaceOf, send }) {
+function createLeftBehind({ open, invitationWaiting, tookPlaceOf, send }) {
 	/** The one left that a session's person was told of last. */
 	const told = /* @__PURE__ */ new Map();
 	function tell(session, left) {
 		if (told.get(session) === left) return;
 		told.set(session, left);
 		const one = open(left).find(({ role, state }) => state === "live" || role === "owner");
+		const waitsFor = one ? null : invitationWaiting(left);
 		if (one) send(session, {
 			type: "multiplayer-left-behind",
 			role: one.role,
 			state: one.state,
 			other: one.other
+		});
+		else if (waitsFor !== null) send(session, {
+			type: "multiplayer-left-behind",
+			role: "owner",
+			state: "held",
+			other: waitsFor
 		});
 	}
 	return {
@@ -32643,7 +32650,8 @@ function createOwnersInCodex(o) {
 			conversation: null,
 			transcript: null,
 			failedCallSeconds: Infinity,
-			liveAt: /* @__PURE__ */ new Map()
+			liveAt: /* @__PURE__ */ new Map(),
+			waiting: null
 		};
 		return owner;
 	}
@@ -32655,10 +32663,20 @@ function createOwnersInCodex(o) {
 			if (line.type === "multiplayer-state") {
 				for (const { id, role, state, liveSeconds = 0 } of line.sessions) if (role === "owner" && state === "live") owner.liveAt.set(id, Math.min(owner.liveAt.get(id) ?? Infinity, Date.now() - liveSeconds * 1e3));
 			}
+			if (line.type === "multiplayer-state" ? line.sessions.some(({ role, state }) => role === "owner" && state !== "ended") : line.type === "held-ended" && line.what === "invitation" && line.key === owner.waiting?.key) owner.waiting = null;
 			owner.agent.took(line);
 		},
 		open: (session) => owners.get(session)?.agent.open() ?? [],
-		asked: (session, request, told) => owners.get(session)?.agent.asked(request, told),
+		invitationWaiting: (session) => owners.get(session)?.waiting?.person ?? null,
+		asked(session, request, told) {
+			const owner = owners.get(session);
+			if (!owner) return;
+			if (request.do === "invite") owner.waiting = told.held ? {
+				key: request.key,
+				person: request.person
+			} : null;
+			owner.agent.asked(request, told);
+		},
 		heard(event) {
 			if (event.thread !== event.session) return;
 			const owner = of(event.session);
@@ -32845,6 +32863,7 @@ function createAgentSessionsHere(o) {
 	const leftForAnother = createLeftForAnother();
 	const leftBehind = createLeftBehind({
 		open: owners.open,
+		invitationWaiting: owners.invitationWaiting,
 		tookPlaceOf: leftForAnother.tookPlaceOf,
 		send: (session, line) => connection(session)?.multiplayer ? connection(session).send(line) : void 0
 	});

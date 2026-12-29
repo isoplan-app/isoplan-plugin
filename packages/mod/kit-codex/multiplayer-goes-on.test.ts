@@ -65,7 +65,7 @@ test.each([
   ["/new", "in a window of its own", false],
   ["/clear", "as Codex opens one by default", true],
   ["/clear", "in a window of its own", false],
-])("after %s the new session isn't multiplayer, its person reads where that went, and nothing of theirs is passed on: a session %s", async (command, _, background) => {
+])("after %s the new session isn't multiplayer, its person reads where that went, and nothing of theirs is passed on until they go back to it: a session %s", async (command, _, background) => {
   const { kit, codex, adam } = await ownersSession({ background });
   await codex.type("one");
   await expect.poll(() => adam.heard(kit.office), soon).toEqual(["owner: one", "agent: Done.", "--"]);
@@ -84,6 +84,16 @@ test.each([
   expect(adam.heard(kit.office)).toEqual(["owner: one", "agent: Done.", "--"]);
   await codex.type("$isoplan:multiplayer end");
   await codex.until(/isn't multiplayer, so there is nothing to end/);
+  // The way back it names: Codex's list of sessions, with this one first and the one before it next.
+  await codex.type("/resume");
+  await codex.until(/Resume a previous session[^]*ago/);
+  await sleep(1000);
+  await codex.press(KEYS.down);
+  await sleep(500);
+  await codex.press(KEYS.enter);
+  await expect.poll(() => codex.footer(), soon).toMatch(IS_LIVE);
+  await codex.type("two");
+  await expect.poll(() => adam.heard(kit.office), soon).toEqual(["owner: one", "agent: Done.", "--", "owner: two", "agent: Done.", "--"]);
 });
 
 test.each(WINDOWS)("a /fork isn't multiplayer, and its person reads where that went: a session %s", async (_, background) => {

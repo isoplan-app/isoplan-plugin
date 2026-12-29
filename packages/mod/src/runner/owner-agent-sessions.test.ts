@@ -2,6 +2,7 @@
 // with a stand-in office: what its agent is told, what the colleague's side is sent, and what is left on
 // the computer.
 
+import type { MultiplayerFact } from "@isoplan/protocol";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -148,4 +149,41 @@ test("the person of a session that took another's place in the window, or was fo
   await footer("next");
   for (const e of [its.start("clear"), its.prompt("Something else")]) await r.event(e);
   await expect.poll(async () => (await footer("next"), next.lines), { ...soon, interval: 500 }).toContainEqual(left);
+});
+
+test("so is the person of one whose invitation still waits here for the office, until that has it or refused it", async () => {
+  const o = await owners();
+  const r = await o.run();
+  await r.connect("s1", o.repo, { multiplayer: true });
+  for (const e of [o.lead.start(), o.lead.prompt("Add a limit"), o.lead.stop()]) await r.event(e);
+  await expect.poll(() => o.of("hello").length, soon).toBe(1);
+  /** What a fork's person is told of the session it was made from. */
+  let forks = 0;
+  const forked = async () => {
+    const session = `f${++forks}`;
+    const { lines } = await r.connect(session, o.repo, { multiplayer: true });
+    const start = by(session, o.repo, { start: Date.now() - 5000 }).start("fork");
+    await r.event({ ...start, data: { ...start.data, transcript_path: "/t" }, forkedFrom: { sessions: ["s1"], isAll: true } } as typeof start);
+    return lines.filter(({ type }) => type === "multiplayer-left-behind");
+  };
+  const invites = (key: string, told: { text: string; held?: true }) => r.codex.askedMultiplayer("s1", { do: "invite", servers: [o.office.url], key, personKey: "p", person: "adam", title: "T", summary: "S", brief: "B" }, told);
+  const waits = [{ type: "multiplayer-left-behind", role: "owner", state: "held", other: "adam" }];
+  invites("k1", { text: "It waits.", held: true });
+  expect(await forked()).toEqual(waits);
+  const tell = (line: Parameters<NonNullable<ReturnType<typeof r.codex.telling>>["send"]>[0]) => r.codex.telling("s1")!.send(line);
+  // Another's end is nothing to this one.
+  tell({ type: "held-ended", what: "message", key: "k1", text: "No." });
+  expect(await forked()).toEqual(waits);
+  tell({ type: "held-ended", what: "invitation", key: "k1", text: "Nobody by that name." });
+  expect(await forked()).toEqual([]);
+
+  invites("k2", { text: "It waits.", held: true });
+  const stands = (sessions: MultiplayerFact[]) => tell({ type: "multiplayer-state", v: 1, sessions, server: o.office.url });
+  // A state from before the office had it says nothing of it.
+  stands([]);
+  expect(await forked()).toEqual(waits);
+  stands([{ id: "mp-1", role: "owner", other: "Adam", state: "invited", listening: false }]);
+  expect(await forked()).toEqual([{ ...waits[0], state: "invited", other: "Adam" }]);
+  stands([]);
+  expect(await forked()).toEqual([]);
 });

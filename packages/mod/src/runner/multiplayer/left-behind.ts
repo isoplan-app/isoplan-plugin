@@ -10,6 +10,8 @@ import type { DataLayerLine } from "../../lines.js";
 export interface LeftBehindOptions<Times> {
   /** The multiplayer sessions a session is in that haven't ended, as last heard, but for those whose person asked to end them. */
   open(session: string): Pick<MultiplayerFact, "role" | "state" | "other">[];
+  /** Whom a session's invitation is for that waits here until the office can be reached; null when none does. */
+  invitationWaiting(session: string): string | null;
   /** The session whose place this one took in its window; null for none, or while it isn't known. */
   tookPlaceOf(session: string, times: Times): string | null;
   send(session: string, line: DataLayerLine): void;
@@ -21,14 +23,16 @@ export interface LeftBehind<Times> {
   look(session: string, times: Times): void;
 }
 
-export function createLeftBehind<Times>({ open, tookPlaceOf, send }: LeftBehindOptions<Times>): LeftBehind<Times> {
+export function createLeftBehind<Times>({ open, invitationWaiting, tookPlaceOf, send }: LeftBehindOptions<Times>): LeftBehind<Times> {
   /** The one left that a session's person was told of last. */
   const told = new Map<string, string>();
   function tell(session: string, left: string): void {
     if (told.get(session) === left) return;
     told.set(session, left);
     const one = open(left).find(({ role, state }) => state === "live" || role === "owner");
+    const waitsFor = one ? null : invitationWaiting(left);
     if (one) send(session, { type: "multiplayer-left-behind", role: one.role, state: one.state, other: one.other });
+    else if (waitsFor !== null) send(session, { type: "multiplayer-left-behind", role: "owner", state: "held", other: waitsFor });
   }
   return {
     heard(event) {

@@ -89,7 +89,8 @@ export interface MultiplayerLeftBehindLine {
   type: "multiplayer-left-behind";
   /** How the multiplayer session of the one that was left stands. */
   role: MultiplayerFact["role"];
-  state: MultiplayerFact["state"];
+  /** `held`: an invitation that waits on this computer until the office can be reached, for `other` as its person typed them. */
+  state: MultiplayerFact["state"] | "held";
   other: string;
 }
 

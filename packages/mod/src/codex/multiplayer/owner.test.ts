@@ -213,9 +213,11 @@ test("who went on to another session reads that it stayed with the earlier one, 
   const s = await session();
   takeLine(s.thread, { type: "multiplayer-left-behind", role: "owner", state: "live", other: "Adam" });
   takeLine(s.thread, { type: "multiplayer-left-behind", role: "owner", state: "invited", other: "Adam" });
+  takeLine(s.thread, { type: "multiplayer-left-behind", role: "owner", state: "held", other: "adam" });
   expect(toSay(s)).toEqual([
     "Your multiplayer session with Adam stayed with your earlier conversation, and goes on. To go back to it: /resume. To end it there: $isoplan:multiplayer end.",
     "Your invitation to Adam is still open, from your earlier conversation. To go back to it: /resume. To take the invitation back there: $isoplan:multiplayer end.",
+    "Your invitation to adam stays with your earlier conversation, and goes to them once your office can be reached. To go back to it: /resume.",
   ]);
 });
 

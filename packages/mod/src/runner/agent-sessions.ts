@@ -192,7 +192,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
 
   const colleaguesAgents = createColleaguesInCodex({ sessions, multiplayer: o.multiplayer.sessions, note: (session, about, had) => note(session, about, had), dropNotes: notes.drop, prompt, log });
   const leftForAnother = createLeftForAnother();
-  const leftBehind = createLeftBehind<Config>({ open: owners.open, tookPlaceOf: leftForAnother.tookPlaceOf, send: (session, line) => (connection(session)?.multiplayer ? connection(session)!.send(line) : undefined) });
+  const leftBehind = createLeftBehind<Config>({ open: owners.open, invitationWaiting: owners.invitationWaiting, tookPlaceOf: leftForAnother.tookPlaceOf, send: (session, line) => (connection(session)?.multiplayer ? connection(session)!.send(line) : undefined) });
 
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));

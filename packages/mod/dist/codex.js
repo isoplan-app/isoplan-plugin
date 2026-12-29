@@ -17870,6 +17870,8 @@ const invitedLine = (other) => `You invited ${other}. Once they join, their agen
 const invitationHeldLine = (person) => `Your office can't be reached now. Once it can, your invitation goes to ${person}.`;
 /** The command, while it waits there. */
 const invitationWaitsLine = (person) => `Your invitation to ${person} waits until your office can be reached. Before that, you can't take it back or invite someone else.`;
+/** The process went on under a new session id while it waits. */
+const invitationLeftBehindLine = (person) => `Your invitation to ${person} stays with your earlier conversation, and goes to them once your office can be reached. To go back to it: /resume.`;
 /** A colleague's message, as it comes. */
 const pointLine = (p) => `${p.from}: ${KIND_WORDS[p.kind]}. ${onOneLine$1(p.text)}`;
 const onOneLine$1 = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
@@ -27957,7 +27959,10 @@ function takeMultiplayerLine(thread, came) {
 		case "multiplayer-point":
 			ownersPointCame(thread, line.point);
 			break;
-		case "multiplayer-left-behind": tellPerson(thread, leftBehindLine(line, CODEX_WORDS.multiplayerCommand));
+		case "multiplayer-left-behind": tellPerson(thread, line.state === "held" ? invitationLeftBehindLine(line.other) : leftBehindLine({
+			...line,
+			state: line.state
+		}, CODEX_WORDS.multiplayerCommand));
 	}
 }
 //#endregion
