@@ -78,7 +78,12 @@ export function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...p
     if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 
     const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-    const days = addedUp(counted.map(({ path, leftOut }) => leavingOut(leftOut, daysOf(Object.values(state.files).flatMap((kept) => (kept.home === path ? (kept.count ?? []) : []))))));
+    // Those of homes that leave out the same days are counted together: a session may be in one and its subagent in another.
+    const countsLeaving = (left: CodexHome["leftOut"]) => {
+      const homes = new Set(counted.flatMap(({ path, leftOut }) => (leftOut === left ? path : [])));
+      return Object.values(state.files).flatMap(({ home, count }) => (count && homes.has(home!) ? count : []));
+    };
+    const days = addedUp([...new Set(counted.map(({ leftOut }) => leftOut))].map((leftOut) => leavingOut(leftOut, daysOf(countsLeaving(leftOut)))));
     const written = new Map(files.map((file) => [file.name, file.written]));
     const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({ from: count?.replies.days.at(-1) ?? dayInName(name), to: written.get(name)! }));
     const readable = Object.values(state.files).flatMap((kept) => (kept.problem ? [] : (kept.count?.replies.days ?? [])));

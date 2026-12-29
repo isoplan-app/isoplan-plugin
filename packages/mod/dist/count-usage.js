@@ -14567,11 +14567,11 @@ function daysOf(counts) {
 	}
 	return Object.fromEntries(Object.entries(days).sort(([a], [b]) => a < b ? -1 : 1));
 }
-/** The days of several CODEX_HOMEs in one: a session is in one of them only. */
-function addedUp(homes) {
-	if (homes.length === 1) return homes[0];
+/** The days of several counts in one: a session is in one of them only. */
+function addedUp(counts) {
+	if (counts.length === 1) return counts[0];
 	const days = {};
-	for (const [day, { tokens, skills, repos, ...numbers }] of homes.flatMap((of) => Object.entries(of)).sort(([a], [b]) => a < b ? -1 : 1)) {
+	for (const [day, { tokens, skills, repos, ...numbers }] of counts.flatMap((of) => Object.entries(of)).sort(([a], [b]) => a < b ? -1 : 1)) {
 		const to = days[day] ??= {
 			started: 0,
 			active: 0,
@@ -14969,7 +14969,11 @@ function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }
 		if (damaged.length) log(`${damaged.length} of Codex's session files are damaged and left out`);
 		if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 		const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-		const days = addedUp(counted.map(({ path, leftOut }) => leavingOut(leftOut, daysOf(Object.values(state.files).flatMap((kept) => kept.home === path ? kept.count ?? [] : [])))));
+		const countsLeaving = (left) => {
+			const homes = new Set(counted.flatMap(({ path, leftOut }) => leftOut === left ? path : []));
+			return Object.values(state.files).flatMap(({ home, count }) => count && homes.has(home) ? count : []);
+		};
+		const days = addedUp([...new Set(counted.map(({ leftOut }) => leftOut))].map((leftOut) => leavingOut(leftOut, daysOf(countsLeaving(leftOut)))));
 		const written = new Map(files.map((file) => [file.name, file.written]));
 		const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({
 			from: count?.replies.days.at(-1) ?? dayInName(name),

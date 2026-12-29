@@ -34,11 +34,11 @@ export function daysOf(counts: FileCount[]): AgentUsage["days"] {
   return Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
-/** The days of several CODEX_HOMEs in one: a session is in one of them only. */
-export function addedUp(homes: AgentUsage["days"][]): AgentUsage["days"] {
-  if (homes.length === 1) return homes[0]!;
+/** The days of several counts in one: a session is in one of them only. */
+export function addedUp(counts: AgentUsage["days"][]): AgentUsage["days"] {
+  if (counts.length === 1) return counts[0]!;
   const days: AgentUsage["days"] = {};
-  for (const [day, { tokens, skills, repos, ...numbers }] of homes.flatMap((of) => Object.entries(of)).sort(([a], [b]) => (a < b ? -1 : 1))) {
+  for (const [day, { tokens, skills, repos, ...numbers }] of counts.flatMap((of) => Object.entries(of)).sort(([a], [b]) => (a < b ? -1 : 1))) {
     const to = (days[day] ??= { started: 0, active: 0, subagents: 0, tokens: {}, skills: {}, repos: {}, unplaced: 0, conflicts: 0 });
     for (const key of ["started", "active", "subagents", "unplaced", "conflicts"] as const) to[key] += numbers[key];
     for (const [model, used] of Object.entries(tokens)) addTokens(to.tokens, model, used);

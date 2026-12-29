@@ -10,7 +10,7 @@ import { profileDir } from "../../profile/folder.js";
 import { writeSent } from "../../profile/sent-file.js";
 import { readTotals } from "../files.js";
 import { countHere } from "../main.js";
-import { A_DAY, DAY, NEXT_DAY, oneReply, uuid } from "./fixture.js";
+import { A_DAY, DAY, type Line, NEXT_DAY, oneReply, subagentHead, uuid } from "./fixture.js";
 
 afterEach(() => void vi.unstubAllEnvs());
 
@@ -23,12 +23,12 @@ function computer() {
   };
   return {
     codexHome,
-    /** A session of one reply in a CODEX_HOME, on the day `minutes` after noon falls on. */
-    session(codex: string, id: string, minutes = 0) {
+    /** A session of one reply in a CODEX_HOME, on the day `minutes` after noon falls on, or of these `lines`. */
+    session(codex: string, id: string, minutes = 0, lines: Line[] = oneReply(id, minutes)) {
       const day = minutes < A_DAY ? DAY : NEXT_DAY;
       const file = path.join(codexHome(codex), "sessions", ...day.split("-"), `rollout-${day}T12-00-00-${id}.jsonl`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, oneReply(id, minutes).map((l) => JSON.stringify(l) + "\n").join(""));
+      fs.writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
     },
     /** The plugin was opened in the Codex of these homes, with this config folder. */
     knows(claude: string, ...codex: string[]) {
@@ -45,13 +45,13 @@ function computer() {
       fs.writeFileSync(counter, "");
       return () => fs.rmSync(counter);
     },
-    /** Counts for a config folder, whose app runs with CODEX_HOME `codex`: the Codex sessions it has, by day. */
-    async count(claude: string, codex = ".codex") {
+    /** Counts for a config folder, whose app runs with CODEX_HOME `codex`: the Codex sessions it has, by the day they `started`, or on each day they were `active`. */
+    async count(claude: string, codex = ".codex", as: "started" | "active" = "started") {
       vi.stubEnv("CODEX_HOME", codexHome(codex));
       const folder = profileDir(claudeDir(claude));
       expect(await countHere({ appDir: modDir, claudeDir: claudeDir(claude), home, folder, log: () => {} })).toBe("counted");
       const { days } = (await readTotals(folder, () => {}))!;
-      return Object.fromEntries(Object.entries(days).flatMap(([day, d]) => (d.agents.codex?.started ? [[day, d.agents.codex.started]] : [])));
+      return Object.fromEntries(Object.entries(days).flatMap(([day, d]) => (d.agents.codex?.[as] ? [[day, d.agents.codex[as]]] : [])));
     },
     sent: (claude: string, days: string[]) => writeSent(profileDir(claudeDir(claude)), { connection: "a", ticks: null, nextSeconds: 3600, days: Object.fromEntries(days.map((day) => [day, "x"])) }),
   };
@@ -95,4 +95,12 @@ test("a CODEX_HOME for work, that only the config folder for work knows, is coun
   c.knows(".claude", ".codex", "codex-work");
   expect(await c.count(".claude")).toEqual({ [DAY]: 2, [NEXT_DAY]: 2 });
   expect(await c.count("claude-work", "codex-work")).toEqual({});
+});
+
+test("a session whose subagent worked in a copy of its CODEX_HOME is one session that day", async () => {
+  const c = computer();
+  c.session(".codex", uuid(0, 1));
+  c.session("codex-work", uuid(5, 2), 5, [subagentHead(uuid(5, 2), 5, uuid(0, 1), uuid(0, 1)), ...oneReply(uuid(5, 2), 5).slice(1)]);
+  c.knows(".claude", ".codex", "codex-work");
+  expect(await c.count(".claude", ".codex", "active")).toEqual({ [DAY]: 1 });
 });
