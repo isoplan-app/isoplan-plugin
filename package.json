@@ -10,6 +10,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "release-plugin": "node scripts/release-plugin.mjs",
     "isoplan-install": "node packages/mod/dist/install.js",
     "isoplan-uninstall": "node packages/mod/dist/install.js --uninstall"
   },
