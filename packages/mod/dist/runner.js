@@ -31993,7 +31993,6 @@ function createLeftBehind({ open, tookPlaceOf, send }) {
 		const one = open(left).find(({ role, state }) => state === "live" || role === "owner");
 		if (one) send(session, {
 			type: "multiplayer-left-behind",
-			session: left,
 			role: one.role,
 			state: one.state,
 			other: one.other

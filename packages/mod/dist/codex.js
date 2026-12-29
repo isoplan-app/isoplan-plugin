@@ -17843,45 +17843,13 @@ function setEndedHere(shown, id, stands) {
 	if (stands) all.set(id, stands);
 	else all.delete(id);
 }
-//#endregion
-//#region src/codex/footer/multiplayer-line.ts
-const NO_CHANGES_TEXT = "your agent is told not to change the code here";
-const ENDS_LATER_TEXT = "ends once your office can be reached";
-const AWAY_TEXT$1 = "their session is closed or offline now";
-const withWhom = (name) => `Multiplayer with ${theirs(name, 40)}`;
-/** The colleague's part of the session, as its office last said; null when none said. */
-const colleaguesFact = ({ multiplayer }) => [...multiplayer.values()].flat().findLast(({ role }) => role === "colleague") ?? null;
-function multiplayerPieces({ shown }) {
-	const { colleagueOf, multiplayer } = shown;
-	if (colleagueOf === null) return [];
-	const fact = colleaguesFact(shown);
-	if (!fact) return [{
-		text: multiplayer.size ? `Copy of a multiplayer session with ${theirs(colleagueOf, 40)} · ${NO_CHANGES_TEXT}` : withWhom(colleagueOf),
-		isMust: true
-	}];
-	const what = withWhom(fact.other);
-	const stands = endedHere(shown, fact.id);
-	if (stands === "held") return [{
-		text: `${what} · ${ENDS_LATER_TEXT}`,
-		isMust: true
-	}];
-	if (fact.state === "ended" || stands === "ended") return [{
-		text: `${what} has ended · ${NO_CHANGES_TEXT}`,
-		isMust: true
-	}];
-	return [{
-		text: fact.otherAway ? `${what} · ${AWAY_TEXT$1}` : what,
-		shorter: what,
-		isMust: true
-	}];
-}
+const cut$1 = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
+/** `text` as quoted data: each line after "> ". */
+const quote = (text) => cut$1(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
 //#endregion
 //#region src/hooks/multiplayer-state.ts
 /** An invitation nobody has answered: taking it back ends nothing. */
 const unanswered = (s) => s.state === "writing" || s.state === "invited";
-const cut$1 = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
-/** `text` as quoted data: each line after "> ". */
-const quote = (text) => cut$1(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
 //#endregion
 //#region src/hooks/multiplayer-notes.ts
 /** Each kind of message, as people read it. */
@@ -17914,6 +17882,12 @@ const endedHereLine = (s) => unanswered(s) ? `The invitation to ${s.other} is ta
 const notEndedLine = (s, why) => unanswered(s) ? `The invitation to ${s.other} couldn't be taken back. ${why}` : `The multiplayer session with ${s.other} couldn't be ended. ${why}`;
 /** Their end of it waits on this computer until the office can be reached. */
 const endsOnceReachedLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back as soon as your office can be reached.` : `Your multiplayer session with ${s.other} ends as soon as your office can be reached. Nothing is passed on until then.`;
+/** The process went on under a new session id while this one took part: it goes on without this window, until someone ends it. */
+function leftBehindLine({ role, state, other }, command = "/isoplan:multiplayer") {
+	const back = "To go back to it: /resume.";
+	if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. ${back} To take the invitation back there: ${command} end.`;
+	return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${back} To end it there: ${command} end.`;
+}
 /** Whether the other person's agent and this one's read along in a live one, for whoever asks. */
 function readsLine({ role, other, listening, otherAway }) {
 	if (role === "colleague") return otherAway ? ownerAwayLine(other) : `Your agent reads what ${other} and their agent write to each other.`;
@@ -17928,6 +17902,49 @@ const choseLine = (other, choice, held = false) => held ? `Your office can't be 
 /** Isoplan's suggestion to bring someone in. */
 const suggestionLine = (s, command = "/isoplan:multiplayer") => `${onOneLine$1(s.text)} To bring ${s.person} in: ${command} ${s.person}`;
 //#endregion
+//#region src/codex/runner-link/ended-text.ts
+const STAYS_TEXT = "To change the code, open a new Codex session: your agent here is told not to.";
+/** What is true for either side of it, without the colleague's window that Claude Code's own line speaks of. */
+const ended = ({ other, ended: why }) => endedLine({
+	role: "owner",
+	other,
+	ended: why
+});
+const endedText = (fact) => fact.role === "colleague" ? `${ended(fact)} ${STAYS_TEXT}` : ended(fact);
+//#endregion
+//#region src/codex/footer/multiplayer-line.ts
+const NO_CHANGES_TEXT = "your agent is told not to change the code here";
+const ENDS_LATER_TEXT = "ends once your office can be reached";
+const AWAY_TEXT$1 = "their session is closed or offline now";
+const withWhom = (name) => `Multiplayer with ${theirs(name, 40)}`;
+/** The colleague's part of the session, as its office last said; null when none said. */
+const colleaguesFact = ({ multiplayer }) => [...multiplayer.values()].flat().findLast(({ role }) => role === "colleague") ?? null;
+function multiplayerPieces({ shown }) {
+	const { colleagueOf, multiplayer } = shown;
+	if (colleagueOf === null) return [];
+	const fact = colleaguesFact(shown);
+	if (!fact) return [{
+		text: multiplayer.size ? `Copy of a multiplayer session with ${theirs(colleagueOf, 40)} · ${NO_CHANGES_TEXT}` : withWhom(colleagueOf),
+		isMust: true
+	}];
+	const what = withWhom(fact.other);
+	if (shown.said !== null && shown.said === endedText(fact)) return [];
+	const stands = endedHere(shown, fact.id);
+	if (stands === "held") return [{
+		text: `${what} · ${ENDS_LATER_TEXT}`,
+		isMust: true
+	}];
+	if (fact.state === "ended" || stands === "ended") return [{
+		text: `${what} has ended · ${NO_CHANGES_TEXT}`,
+		isMust: true
+	}];
+	return [{
+		text: fact.otherAway ? `${what} · ${AWAY_TEXT$1}` : what,
+		shorter: what,
+		isMust: true
+	}];
+}
+//#endregion
 //#region src/codex/multiplayer/open-here.ts
 /** Either side's. */
 const openHere = (shown) => [...shown.multiplayer].flatMap(([server, facts]) => facts.filter((fact) => fact.state !== "ended" && endedHere(shown, fact.id) !== "ended").map((fact) => ({
@@ -17938,9 +17955,25 @@ const openHere = (shown) => [...shown.multiplayer].flatMap(([server, facts]) => 
 const ownersOpen = (shown) => openHere(shown).filter(({ role }) => role === "owner");
 //#endregion
 //#region src/codex/multiplayer/tell-person.ts
-function tellPerson({ shown, toSay }, text) {
+/** The lines about each multiplayer session, by its id. */
+const about = /* @__PURE__ */ new WeakMap();
+/** `multiplayer`: the one it is about, where that may end before they have read it. */
+function tellPerson({ shown, toSay }, text, multiplayer) {
 	shown.said = text;
 	if (!toSay.includes(text)) toSay.push(text);
+	if (multiplayer === void 0) return;
+	if (!about.has(toSay)) about.set(toSay, /* @__PURE__ */ new Map());
+	const lines = about.get(toSay);
+	lines.set(multiplayer, /* @__PURE__ */ new Set([...lines.get(multiplayer) ?? [], text]));
+}
+/** Whether what the footer tells them now is of this one. */
+const isToldOf = ({ shown, toSay }, multiplayer) => shown.said !== null && !!about.get(toSay)?.get(multiplayer)?.has(shown.said);
+/** Its person has just ended this one: what else there was to say of it is over with it. */
+function tellNoMoreOf({ shown, toSay }, multiplayer) {
+	const lines = about.get(toSay)?.get(multiplayer);
+	if (!lines) return;
+	if (shown.said !== null && lines.has(shown.said)) shown.said = null;
+	toSay.splice(0, toSay.length, ...toSay.filter((text) => !lines.has(text)));
 }
 //#endregion
 //#region src/codex/multiplayer/invitation.ts
@@ -17976,7 +18009,7 @@ async function invitationSent(thread, used, person) {
 	if (one.permission === used) one.permission = null;
 	for (const until = Date.now() + NAME_WAIT_MS; !invited(thread) && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS$5));
 	const fact = invited(thread);
-	if (fact?.state !== "live") tellPerson(thread, invitedLine(fact?.other ?? person));
+	if (fact?.state !== "live") tellPerson(thread, invitedLine(fact?.other ?? person), fact?.id);
 }
 /** It waits on this computer until the office can be reached. */
 function invitationHeld(thread, used, person, key) {
@@ -18005,7 +18038,7 @@ function invitedStateCame(thread) {
 	const fact = one.held && invited(thread);
 	if (!fact) return;
 	one.held = null;
-	if (fact.state !== "live") tellPerson(thread, invitedLine(fact.other));
+	if (fact.state !== "live") tellPerson(thread, invitedLine(fact.other), fact.id);
 }
 //#endregion
 //#region src/codex/footer/owner-line.ts
@@ -18023,16 +18056,17 @@ function ownerPieces(thread) {
 	const { shown } = thread;
 	if (shown.colleagueOf !== null) return [];
 	const waits = heldInvitation(thread);
-	const pieces = ownersOpen(shown).map((fact) => {
+	const pieces = ownersOpen(shown).flatMap((fact) => {
 		const what = `Multiplayer with ${theirs(fact.other, 40)}`;
 		const how = stands(shown, fact);
-		return {
+		if (isToldOf(thread, fact.id) && (fact.state === "invited" || fact.state === "live" && how === null)) return [];
+		return [{
 			text: how === null ? what : `${what} · ${how}`,
 			...fact.state === "live" && { shorter: what },
 			isMust: true
-		};
+		}];
 	});
-	return pieces.length || waits === null ? pieces : [{
+	return ownersOpen(shown).length || waits === null ? pieces : [{
 		text: `Your invitation to ${theirs(waits, 40)} waits until your office can be reached`,
 		isMust: true
 	}];
@@ -18806,10 +18840,12 @@ function turnSeen(thread, seen) {
 	if (event === "Interrupt") running.delete(thread);
 	else if (typeof turn === "string" && turn) running.set(thread, turn);
 }
+/** Whether the prompt that `event` tells of was added to a turn that runs. */
+const isAddedToTurn = (thread, { data }) => running.get(thread) === data.turn_id;
 /** The end to tell the app of, when the prompt `event`, used up, was added to a running turn; null when it had none. Once for each turn. */
 function endOfTurn(thread, event) {
 	const { prompt, ...data } = event.data;
-	if (running.get(thread) !== data.turn_id) return null;
+	if (!isAddedToTurn(thread, event)) return null;
 	running.delete(thread);
 	return {
 		...event,
@@ -18920,6 +18956,7 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 			folder: thread.folder ?? cwd,
 			signal: call.signal,
 			forms: call.forms,
+			isAddedToTurn: isAddedToTurn(thread, event),
 			typedBy: typed,
 			tellApp: tellNow
 		}, log);
@@ -23058,16 +23095,6 @@ function neverStop(log) {
 	console.log = console.info = console.debug = console.error;
 }
 //#endregion
-//#region src/codex/runner-link/ended-text.ts
-const STAYS_TEXT = "Your agent is still told not to change the code here: for changes of your own, open a new Codex session.";
-/** What is true for either side of it, without the colleague's window that Claude Code's own line speaks of. */
-const ended = ({ other, ended: why }) => endedLine({
-	role: "owner",
-	other,
-	ended: why
-});
-const endedText = (fact) => fact.role === "colleague" ? `${ended(fact)} ${STAYS_TEXT}` : ended(fact);
-//#endregion
 //#region src/codex/menus/multiplayer-news.ts
 const invitesText = ({ from, title, repo }) => `${theirs(from, Infinity)} invites you · ${theirs(title, Infinity)}: to join, open a new Codex session in ${theirs(repo, Infinity)} and type ${CODEX_WORDS.menuCommand} there`;
 function multiplayerNews({ thread, text }) {
@@ -25842,7 +25869,9 @@ async function joinedBrief({ template, run, checksMs }, start, folder, now = Dat
 //#region src/codex/join/join-for-person.ts
 const LATER_PROMPT = "prompts/joined-after-esc.md";
 const joiningText = (from) => `Joining ${from}…`;
-const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}. Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
+const fromNowOnText = (owner) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+/** First, where a narrow footer cuts the rest. */
 const BEGIN_TEXT = "Type anything to begin.";
 const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
 const hadTurnsText = ({ from, repo }) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
@@ -25867,12 +25896,13 @@ async function joinForPerson(parts, prompt, invitation) {
 		folder: about.folder ?? folder,
 		joined: askToJoin(parts, thread, about.folder ?? folder, invitation),
 		result: null,
-		prompt: null
+		prompt: null,
+		later: null
 	};
 	all.set(thread, joining);
 	joining.joined.then((result) => {
 		joining.result = result;
-		if (!joining.prompt) return later(parts, prompt, joining, result);
+		if (!joining.prompt) joining.later = later(parts, prompt, joining, result);
 	});
 	return await waitFor(parts, prompt, joining);
 }
@@ -25880,6 +25910,14 @@ async function joinForPerson(parts, prompt, invitation) {
 async function typedWhileJoining(parts, prompt) {
 	const joining = all.get(prompt.thread);
 	if (!joining) return null;
+	if (joining.later) {
+		const say = await joining.later;
+		prompt.thread.shown.said = null;
+		return {
+			to: "on",
+			say
+		};
+	}
 	const used = await waitFor(parts, prompt, joining);
 	return used.to === "person" && joining.result && "why" in joining.result ? {
 		to: "on",
@@ -25892,7 +25930,7 @@ async function waitFor(parts, prompt, joining) {
 	const result = await Promise.race([joining.joined, over(prompt.signal, codexJoinWaitSeconds * 1e3)]);
 	if (joining.prompt === prompt) joining.prompt = null;
 	if (result) return joined$1(parts, prompt, joining, result);
-	if (joining.result) later(parts, prompt, joining, joining.result);
+	if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
 	return {
 		to: "person",
 		say: slowText(joining.from)
@@ -25915,10 +25953,10 @@ async function joined$1(parts, prompt, joining, result) {
 			say: result.why
 		};
 	}
-	const { brief, say } = await begun(parts, prompt, joining, result.start);
+	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
 	if (signal.aborted) {
 		briefForLater(parts, thread, brief, LATER_PROMPT);
-		thread.shown.said = `${say} ${BEGIN_TEXT}`;
+		thread.shown.said = sayLater;
 		return {
 			to: "person",
 			say
@@ -25941,13 +25979,14 @@ async function later(parts, prompt, joining, result) {
 	if ("why" in result) {
 		done(thread);
 		thread.shown.said = result.why;
-		return;
+		return result.why;
 	}
-	const { brief, say } = await begun(parts, prompt, joining, result.start);
+	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
 	briefForLater(parts, thread, brief, LATER_PROMPT);
-	thread.shown.said = `${say} ${BEGIN_TEXT}`;
+	thread.shown.said = sayLater;
+	return say;
 }
-/** The session is a colleague's from here on. */
+/** The session is a colleague's from here on. `sayLater`: with nobody there, so in the footer. */
 async function begun(parts, { thread, tellApp }, { folder }, start) {
 	const { shown } = thread;
 	try {
@@ -25955,17 +25994,20 @@ async function begun(parts, { thread, tellApp }, { folder }, start) {
 		thread.isPrompted = true;
 		await tellApp?.();
 		const { codexJoinWaitSeconds } = await parts.config();
+		const brief = await joinedBrief({
+			template: parts.plugin.text(COLLEAGUE_PROMPT),
+			run: createRunGit(),
+			checksMs: codexJoinWaitSeconds * 1e3
+		}, start, folder);
+		const joinedNow = joinedText({
+			owner: shown.colleagueOf,
+			title: theirs(start.title, Infinity)
+		});
+		const fromNowOn = fromNowOnText(shown.colleagueOf);
 		return {
-			brief: await joinedBrief({
-				template: parts.plugin.text(COLLEAGUE_PROMPT),
-				run: createRunGit(),
-				checksMs: codexJoinWaitSeconds * 1e3
-			}, start, folder),
-			say: joinedText({
-				...start,
-				owner: shown.colleagueOf,
-				title: theirs(start.title, Infinity)
-			})
+			brief,
+			say: `${joinedNow} ${fromNowOn}`,
+			sayLater: `${joinedNow} ${BEGIN_TEXT} ${fromNowOn}`
 		};
 	} finally {
 		done(thread);
@@ -26018,7 +26060,7 @@ function remindOfInvitation(thread, invitation, choice, now = Date.now()) {
 const NEXT_LABEL = "Next invitation";
 const LEFT_TEXT$2 = "The invitation still waits for you.";
 const PAGE_OPENED_TEXT = "The invitation's summary is open in your browser.";
-const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which won't change the code";
+const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which is then told not to change the code here";
 const item$1 = (label, value) => ({
 	label,
 	settingChange: null,
@@ -26057,9 +26099,9 @@ function invitationMenu(parts, thread, { at = "actions", also = [] } = {}) {
 		const asks = invitation.view === void 0 ? [] : [`${from} asks: "${theirs(invitation.view, Infinity)}"`];
 		const where = canJoin ? JOIN_HERE_TEXT : `Open a new Codex session in ${theirs(invitation.repo, Infinity)} to join`;
 		return withAlso(screen(title, [
-			where,
 			theirs(invitation.summary, Infinity),
 			...asks,
+			where,
 			...invitation.problem === void 0 ? [] : [theirs(invitation.problem, Infinity)]
 		], [
 			...canJoin ? [item$1(JOIN_LABEL, "join")] : [],
@@ -26184,7 +26226,7 @@ async function askOffice(parts, { session, folder }, request, signal) {
 const COMMAND$1 = CODEX_WORDS.multiplayerCommand;
 const END = `${COMMAND$1} end`;
 const HOW_TO_END_TEXT = `To end it: ${END}`;
-const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND$1} and their name or email, then what you want their view on, if anything. For example: ${COMMAND$1} Sam is the refund flow right`;
+const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND$1} and their name or email, then what you want their view on, if anything. For example: ${COMMAND$1} Sam, is the refund flow right?`;
 const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
 const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";
 /** The command came from a program, most likely the session's own agent. */
@@ -26209,12 +26251,6 @@ function howItStandsText(s) {
 		default: return `This session is multiplayer with ${other}. ${readsLine(s)} ${HOW_TO_END_TEXT}`;
 	}
 }
-/** The person went on to another session in the same window, or forked theirs: it goes on without this one, until someone ends it. */
-function leftBehindText({ session, role, state, other }) {
-	const back = `To go back to it: codex resume ${session}`;
-	if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. To take it back there: ${END}. ${back}`;
-	return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${HOW_TO_END_TEXT}, there. ${back}`;
-}
 //#endregion
 //#region src/codex/multiplayer/end-one.ts
 const ENDING_TEXT = "Ending the multiplayer session…";
@@ -26238,6 +26274,7 @@ async function endOne(parts, thread, fact) {
 		setEndedHere(shown, fact.id, told.failed ? before === "held" ? before : null : told.held ? "held" : "ended");
 		const now = [...shown.multiplayer.values()].flat().find(({ id, state }) => id === fact.id && state !== "ended") ?? fact;
 		if (told.failed) return notEndedLine(now, told.text);
+		tellNoMoreOf(thread, fact.id);
 		if (told.held) return endsOnceReachedLine(now);
 		return unanswered(now) ? endedHereLine(now) : endedText({
 			role: now.role,
@@ -27312,10 +27349,16 @@ function waitingHandoverTool(parts, connect) {
 }
 //#endregion
 //#region src/codex/plugin-files.ts
+/** What `$isoplan:multiplayer` asks of the agent, for a command that Codex doesn't add it to (multiplayer/command.ts). */
+const MULTIPLAYER_SKILL = "codex/skills/multiplayer/SKILL.md";
 const MANIFEST = ".codex-plugin/plugin.json";
 function readPluginFiles(root) {
 	const texts = /* @__PURE__ */ new Map();
-	for (const file of [MANIFEST, ...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))]) try {
+	for (const file of [
+		MANIFEST,
+		MULTIPLAYER_SKILL,
+		...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))
+	]) try {
 		texts.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
 	} catch {}
 	const text = (file) => {
@@ -27866,7 +27909,7 @@ function ownersStateCame(thread, { sessions, suggestion }, before) {
 			setEndedHere(thread.shown, fact.id, "ended");
 			tellPerson(thread, endedText(fact));
 		}
-		if (fact.state === "live" && was?.state !== "live" && stands === null) tellPerson(thread, (before || was ? joinedLine : alreadyLine)(fact.other, HOW_TO_END));
+		if (fact.state === "live" && was?.state !== "live" && stands === null) tellPerson(thread, (before || was ? joinedLine : alreadyLine)(fact.other, HOW_TO_END), fact.id);
 	}
 	const { suggested } = of(thread);
 	if (!suggestion || thread.shown.colleagueOf !== null || openHere(thread.shown).length || suggested.has(suggestion.person + suggestion.text)) return;
@@ -27914,7 +27957,7 @@ function takeMultiplayerLine(thread, came) {
 		case "multiplayer-point":
 			ownersPointCame(thread, line.point);
 			break;
-		case "multiplayer-left-behind": tellPerson(thread, leftBehindText(line));
+		case "multiplayer-left-behind": tellPerson(thread, leftBehindLine(line, CODEX_WORDS.multiplayerCommand));
 	}
 }
 //#endregion
@@ -28159,6 +28202,7 @@ async function whyNot(thread, ms, signal) {
 //#region src/codex/multiplayer/command.ts
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3e3;
+const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
 const answer = (say) => ({
 	to: "person",
 	say
@@ -28170,7 +28214,7 @@ const multiplayerCommand = (parts) => async (prompt, args) => {
 	const stands = (s) => endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s);
 	const by = await prompt.typedBy();
 	if (by === "program") return onlyThePerson(thread);
-	const isEnd = /^end$/i.test(args);
+	const isEnd = /^end\.?$/i.test(args);
 	const waits = heldInvitation(thread);
 	if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
 	if (isEnd && now.length) return answer(await endAll(parts, thread, now));
@@ -28185,8 +28229,15 @@ const multiplayerCommand = (parts) => async (prompt, args) => {
 		if (why !== null) return answer(why);
 	}
 	allowInvitation(thread, args);
-	return null;
+	if (!prompt.isAddedToTurn) return null;
+	await prompt.tellApp?.();
+	return {
+		to: "model",
+		context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}`
+	};
 };
+/** The skill's text without the lines that name it. */
+const skillsText = ({ plugin }) => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
 /** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
 function onlyThePerson({ owed }) {
 	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
