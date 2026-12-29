@@ -7,6 +7,8 @@ export const JOIN_LABEL = "Join";
 export const DECLINE_LABEL = "Decline";
 export const KEEP_INVITATION_LABEL = "No, keep it";
 export const CONFIRM_DECLINE_LABEL = "Yes, decline";
+/** An invitation nobody has answered. */
+export const TAKE_BACK_LABEL = "Take it back";
 export const END_LABEL = "End it";
 export const KEEP_SESSION_LABEL = "No, keep it going";
 export const CONFIRM_END_LABEL = "Yes, end it";

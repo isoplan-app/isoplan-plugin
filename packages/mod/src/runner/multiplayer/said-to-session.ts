@@ -7,6 +7,8 @@ import type { MultiplayerPointLine, MultiplayerStateLine } from "../../multiplay
 
 export interface SaidToSession {
   took(line: DataLayerLine): void;
+  /** Its agent gave a message an outcome, which the office tells the colleague's session alone. */
+  settled(point: string): void;
   /** What a new connection of the session's is told, in order. */
   again(): DataLayerLine[];
 }
@@ -22,6 +24,7 @@ export function createSaidToSession(): SaidToSession {
         for (const [id, point] of points) if (isOver(point)) points.delete(id);
       } else if (line.type === "multiplayer-point") points.set(line.point.id, line);
     },
+    settled: (point) => void points.delete(point),
     // That one ended is news once.
     again: () => [...[...states.values()].map((line) => ({ ...line, sessions: line.sessions.map(({ news: _, ...fact }) => fact) })), ...points.values()],
   };

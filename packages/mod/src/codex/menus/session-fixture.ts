@@ -16,6 +16,7 @@ import { defaults, tempRoot } from "../../data-layer/fixture.js";
 import type { ChangeDone, SettingsChange } from "../../settings/office.js";
 import { waitingInvitationStep, whileJoiningStep } from "../join/waiting-invitation.js";
 import type { Form, FormAnswer, Forms } from "../mcp/forms.js";
+import { multiplayerCommand } from "../multiplayer/command.js";
 import type { CodexParts } from "../parts.js";
 import { runSteps } from "../prompt/chain.js";
 import { commandsStep } from "../prompt/commands.js";
@@ -110,7 +111,7 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
     openListStep(parts),
     waitingInvitationStep(parts),
     offerRepoStep(parts),
-    commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null }),
+    commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null, multiplayer: multiplayerCommand(parts) }),
   ];
   const shows: Forms = { ask: async (form) => (forms.push(form), arrows ? arrows(form) : { did: "unseen" }) };
 

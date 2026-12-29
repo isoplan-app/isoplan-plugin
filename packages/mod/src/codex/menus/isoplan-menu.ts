@@ -6,6 +6,7 @@
 
 import { SETTINGS_TITLE } from "../../settings/menu/text.js";
 import { waitingInvitations } from "../footer/offered-invitation.js";
+import { ownersOpen } from "../multiplayer/open-here.js";
 import type { CodexParts } from "../parts.js";
 import type { CommandDone } from "../prompt/commands.js";
 import type { PersonsPrompt, Used } from "../prompt/step.js";
@@ -16,6 +17,7 @@ import { colleagueMenu, colleaguesLive } from "./colleague-menu.js";
 import { handoverMenu } from "./handover-menu.js";
 import { invitationMenu } from "./invitation-menu.js";
 import type { OpenMenu } from "./open-menu.js";
+import { ownerMenu } from "./owner-menu.js";
 import { openSettings } from "./settings.js";
 import { showMenu } from "./show-menu.js";
 import { HANDOVER_LIST_TEXT } from "./text.js";
@@ -32,6 +34,7 @@ interface AboutWork {
 /** The first that is there opens, with those after it as choices. */
 const ABOUT_WORK: AboutWork[] = [
   { label: "", isThere: ({ shown }) => colleaguesLive(shown) !== null, menu: colleagueMenu },
+  { label: "", isThere: ({ shown }) => ownersOpen(shown).length > 0, menu: ownerMenu },
   { label: INVITATIONS_LABEL, isThere: (thread) => waitingInvitations(thread).length > 0, menu: (parts, thread, also) => invitationMenu(parts, thread, { also }) },
   { label: HANDOVERS_LABEL, isThere: ({ shown }) => waitingHandovers(shown).length > 0 || shown.rejected.length > 0, menu: (parts, thread, also) => handoverMenu(parts, thread, { also }) },
 ];

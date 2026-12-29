@@ -55,7 +55,8 @@ test("a colleague's message starts the owner's agent, its office hears that it h
   const r = await o.run();
   await r.connect("s1", o.repo, { multiplayer: true });
   for (const e of [o.lead.start(), o.lead.prompt("Add a limit"), o.lead.stop()]) await r.event(e);
-  await expect.poll(() => o.of("hello").length + o.of("facts").length, soon).toBeGreaterThan(0);
+  await expect.poll(() => o.of("hello").length, soon).toBeGreaterThan(0);
+  await aWhile();
   o.office.say(state());
   o.office.say(point());
   await startedWith(r, LINE);
@@ -117,4 +118,34 @@ test("what waited here for the office and was refused reaches the agent of a Cod
   const line = "Isoplan: your office refused what waited to be sent. Read why and put it right.";
   await startedWith(r, line);
   expect((await r.event(o.lead.prompt(line)))!.context).toBe("Isoplan: nobody by that name.");
+});
+
+test("the person of a session that took another's place in the window, or was forked from it, is told that the multiplayer session stayed there; a side chat's isn't", async () => {
+  const o = await owners();
+  const r = await o.run();
+  const first = await r.connect("s1", o.repo, { multiplayer: true });
+  for (const e of [o.lead.start(), o.lead.prompt("Add a limit"), o.lead.stop()]) await r.event(e);
+  await expect.poll(() => o.of("hello").length, soon).toBe(1);
+  await aWhile();
+  o.office.say(state());
+  await expect.poll(() => first.lines.map(({ type }) => type), soon).toContain("multiplayer-state");
+  const footer = (session: string) => r.say({ type: "agent-footer", source: "codex", session, name: null, contextWindow: 1, used: true, at: Date.now() });
+  const left = { type: "multiplayer-left-behind", session: "s1", role: "owner", state: "live", other: "Adam" };
+  const begins = async (session: string, source: string, transcript: string | null) => {
+    const { lines } = await r.connect(session, o.repo, { multiplayer: true });
+    const its = by(session, o.repo, { start: Date.now() - 5000 });
+    const start = its.start(source);
+    await r.event({ ...start, data: { ...start.data, transcript_path: transcript }, ...(source === "fork" && { forkedFrom: { sessions: ["s1"], isAll: true } }) } as typeof start);
+    return { lines, its };
+  };
+  expect((await begins("side", "fork", null)).lines).not.toContainEqual(left);
+  const { lines } = await begins("fork", "fork", "/t");
+  await expect.poll(() => lines, soon).toContainEqual(left);
+
+  for (let i = 0; i < 2; i++) await footer("s1");
+  const next = await r.connect("next", o.repo, { multiplayer: true });
+  const its = by("next", o.repo, { start: Date.now() - 5000 });
+  await footer("next");
+  for (const e of [its.start("clear"), its.prompt("Something else")]) await r.event(e);
+  await expect.poll(async () => (await footer("next"), next.lines), { ...soon, interval: 500 }).toContainEqual(left);
 });

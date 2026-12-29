@@ -54,8 +54,12 @@ export interface OwnerAgent {
   /** Once a second or so, while the session is reported. */
   passed(): void;
   /** Those that are its person's own, live, and not about to end. */
-  live(): (MultiplayerFact & { server: string })[];
+  live(): InOffice[];
+  /** Those of either side that haven't ended, and aren't about to. */
+  open(): InOffice[];
 }
+
+type InOffice = MultiplayerFact & { server: string };
 
 const briefKey = (id: string, asked: string | undefined) => `mp-brief:${id}:${asked ?? ""}`;
 const pointKey = (id: string, revision: number) => `mp-point:${id}:${revision}`;
@@ -67,9 +71,10 @@ export function createOwnerAgent(o: OwnerAgentOptions): OwnerAgent {
   let early: MultiplayerPointLine[] = [];
   let taking = Promise.resolve(); // the lines, one after another, since one may wait for a prompt file
 
-  const known = () => [...facts].flatMap(([server, all]) => all.map((fact) => ({ ...fact, server })));
+  const known = (): InOffice[] => [...facts].flatMap(([server, all]) => all.map((fact) => ({ ...fact, server })));
   const factOf = (id: string) => known().find((fact) => fact.id === id);
-  const live = () => known().filter((fact) => fact.role === "owner" && fact.state === "live" && !o.isEnding(fact.server, fact.id));
+  const open = () => known().filter((fact) => fact.state !== "ended" && !o.isEnding(fact.server, fact.id));
+  const live = () => open().filter((fact) => fact.role === "owner" && fact.state === "live");
   const inTurn = (work: () => void | Promise<void>): void => {
     taking = taking.then(work).catch((err: Error) => o.log(`something about its multiplayer session couldn't be told to its agent: ${err.message}`));
   };
@@ -209,5 +214,6 @@ export function createOwnerAgent(o: OwnerAgentOptions): OwnerAgent {
       unanswered.passed();
     },
     live,
+    open,
   };
 }

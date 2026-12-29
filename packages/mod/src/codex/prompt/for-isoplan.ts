@@ -2,7 +2,7 @@
 // with a handover) or one of its commands. Codex types a plugin's skill as `$isoplan:take`.
 
 /** Isoplan's commands in Codex: the plugin's skills (codex/skill-texts). */
-export const COMMANDS = ["handover", "take", "connect", "settings", "menu", "people", "repos"] as const;
+export const COMMANDS = ["handover", "take", "connect", "settings", "menu", "people", "repos", "multiplayer"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 export interface Command {

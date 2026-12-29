@@ -16,6 +16,9 @@
         "check_conflict": { "approval_mode": "approve" },
         "conflict_resolved": { "approval_mode": "approve" },
         "ask_earlier_session": { "approval_mode": "approve" },
+        "multiplayer_invite": { "approval_mode": "approve" },
+        "multiplayer_write_brief": { "approval_mode": "approve" },
+        "multiplayer_give_outcome": { "approval_mode": "approve" },
         "connect_office": { "approval_mode": "approve" }
       }
     },

@@ -38,11 +38,14 @@ export interface OwnersInCodexOptions {
 export interface OwnersInCodex {
   /** A line of the app's on its way to the session. */
   took(session: string, line: DataLayerLine): void;
+  /** What came of a request of the session's; nothing for one this has no part in, such as Claude Code's. */
   asked(session: string, request: MultiplayerRequest, told: Told): void;
   /** An event of the session's hooks, once it was taken in. */
   heard(event: AgentEvent): void;
   /** A pass of the session's report: what is said in it, while a colleague's agent reads that. */
   passed(session: string, times: Pick<Config, "stalledMinutes" | "failedCallSeconds">): SessionConversation | undefined;
+  /** The multiplayer sessions a session is in, on either side, that haven't ended and aren't about to. */
+  open(session: string): MultiplayerFact[];
 }
 
 interface Owner {
@@ -100,6 +103,7 @@ export function createOwnersInCodex(o: OwnersInCodexOptions): OwnersInCodex {
       if (line.type === "multiplayer-state") for (const { id, role, state, liveSeconds = 0 } of line.sessions) if (role === "owner" && state === "live") owner.liveAt.set(id, Math.min(owner.liveAt.get(id) ?? Infinity, Date.now() - liveSeconds * 1000));
       owner.agent.took(line);
     },
+    open: (session) => owners.get(session)?.agent.open() ?? [],
     asked: (session, request, told) => owners.get(session)?.agent.asked(request, told),
     heard(event) {
       if (event.thread !== event.session) return;

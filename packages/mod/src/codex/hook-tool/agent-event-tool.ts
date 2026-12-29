@@ -52,7 +52,10 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
   async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
     const answer = await tellApp(thread, await addOrigin(event));
     if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
-    return { ...answer, notice: [...thread.toSay.splice(0), answer.notice].filter(Boolean).join("\n") };
+    const lines = thread.toSay.splice(0);
+    // It stays in the conversation, so the footer lets go of it.
+    if (thread.shown.said !== null && lines.includes(thread.shown.said)) thread.shown.said = null;
+    return { ...answer, notice: [...lines, answer.notice].filter(Boolean).join("\n") };
   }
 
   async function answer(args: Record<string, unknown>, call: ToolCall): Promise<string> {

@@ -36,6 +36,7 @@ import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
 import { createLeftForAnother } from "./left-for-another.js";
 import { createColleaguesInCodex } from "./multiplayer/colleagues-in-codex.js";
+import { createLeftBehind } from "./multiplayer/left-behind.js";
 import { createOwnersInCodex, type OwnersInCodexOptions } from "./multiplayer/owners-in-codex.js";
 import { createSaidToSession, type SaidToSession } from "./multiplayer/said-to-session.js";
 import { createOfficesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
@@ -190,6 +191,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   });
 
   const colleaguesAgents = createColleaguesInCodex({ sessions, multiplayer: o.multiplayer.sessions, note: (session, about, had) => note(session, about, had), dropNotes: notes.drop, prompt, log });
+  const leftForAnother = createLeftForAnother();
+  const leftBehind = createLeftBehind<Config>({ open: owners.open, tookPlaceOf: leftForAnother.tookPlaceOf, send: (session, line) => (connection(session)?.multiplayer ? connection(session)!.send(line) : undefined) });
 
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
@@ -207,7 +210,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   };
 
   const closedWindows = createClosedWindows({ list: o.windows });
-  const leftForAnother = createLeftForAnother();
   const reporting = watchHookFedSessions({
     sessions,
     isHeld: async (session) => isHeld(lockPath(o.claudeDir, session), Date.now(), undefined, { freshMs: lockFreshMs(await config()) }),
@@ -241,6 +243,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const read: AgentSessions["read"] = async (input) => {
         const facts = await sessions.read(input);
         const conversation = multiplayer && owners.passed(sessionId, input.config);
+        leftBehind.look(sessionId, input.config);
         return conversation ? { ...facts, conversation } : facts;
       };
       try {
@@ -347,6 +350,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
       owners.heard(event);
+      leftBehind.heard(event);
       if (event.forkedFrom) {
         // Before its agent does anything: it goes on once this is answered.
         await forks.began(event.session);
@@ -385,9 +389,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
     askedMultiplayer(session, request, told) {
-      if (!connection(session)) return;
       owners.asked(session, request, told);
       colleaguesAgents.asked(session, request, told);
+      if (request.do === "give-outcome" && (!told.failed || told.settled) && !told.held) ofMultiplayer.get(session)?.settled(request.point);
     },
     telling(session) {
       const to = connection(session);
