@@ -2,7 +2,8 @@
 //
 // A prompt that names a script (`RUN:edit`) plays its steps, one for each request of that turn: the first
 // answers the prompt, the next the first step's result, and so on, on past a `say` when a hook doesn't let
-// the turn end; past the last, and for any other prompt, it says "Done.". Codex's own request for a title
+// the turn end; past the last, and for any other prompt, it says "Done.". A script can be named by some words
+// instead, for a prompt that isn't the test's own, such as a line of Isoplan's. Codex's own request for a title
 // for the session is told apart and never counts.
 
 import http from "node:http";
@@ -68,9 +69,10 @@ export async function startModel(scripts: Record<string, Step[]> = {}): Promise<
   let count = 0;
 
   const nextStep = (input: Item[]): Step | undefined => {
-    const at = input.findLastIndex((item) => isAsked(item) && /RUN:\w+/.test(JSON.stringify(item)));
+    const nameOf = (item: Item) => [...JSON.stringify(item).matchAll(/RUN:(\w+)/g)].at(-1)?.[1] ?? Object.keys(scripts).find((words) => words.includes(" ") && textOf(item.content).includes(words));
+    const at = input.findLastIndex((item) => isAsked(item) && nameOf(item) !== undefined);
     if (at < 0) return undefined;
-    const [, name = ""] = [...JSON.stringify(input[at]).matchAll(/RUN:(\w+)/g)].at(-1)!;
+    const name = nameOf(input[at]!)!;
     const since = input.slice(at + 1);
     // A later prompt; what Codex itself adds in the person's name is in a tag.
     if (since.some((item) => isAsked(item) && !textOf(item.content).startsWith("<"))) return undefined;
