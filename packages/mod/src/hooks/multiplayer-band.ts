@@ -13,7 +13,7 @@
 
 import { BACK_LABEL, CLOSE_LABEL, OPEN_SUMMARY_LABEL, REMIND_LATER_LABEL, type RemindLaterChoice } from "./band.js";
 import type { MultiplayerInvitationsLine } from "../multiplayer/lines.js";
-import { CONFIRM_DECLINE_LABEL, CONFIRM_END_LABEL, DECLINE_LABEL, declineQuestion, END_DETAIL, END_LABEL, endQuestion, KEEP_INVITATION_LABEL, KEEP_SESSION_LABEL, remindOfInvitationQuestion } from "../multiplayer/menu-words.js";
+import { CONFIRM_DECLINE_LABEL, CONFIRM_END_LABEL, DECLINE_LABEL, declineQuestion, END_DETAIL, END_LABEL, endQuestion, KEEP_INVITATION_LABEL, KEEP_SESSION_LABEL, remindOfInvitationQuestion, TAKE_BACK_LABEL } from "../multiplayer/menu-words.js";
 import type { Host } from "./host.js";
 import { endOne } from "./multiplayer-command.js";
 import { goingOn, toldOfEnd } from "./multiplayer-ending.js";
@@ -24,7 +24,6 @@ import type { SettingsDrawn, SettingsItem } from "./settings-menu.js";
 
 export const JOIN_TERMINAL_LABEL = "Join in a new terminal";
 export const JOIN_FLOOR_LABEL = "Join on the floor";
-export const TAKE_BACK_LABEL = "Take it back";
 export const HANDOVERS_LABEL = "Handovers";
 
 type Invitation = MultiplayerInvitationsLine["waiting"][number] & { server: string };
