@@ -4,8 +4,9 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { recordCodexFiles } from "../src/codex/install/files-record.js";
 import { footerIn } from "../src/codex/install/footer-text.js";
 import { hooksPath } from "../src/codex/install/own-parts.js";
@@ -14,6 +15,7 @@ import { addAnotherPlugin } from "./another-plugin.js";
 import { codexKit, sleep, type CodexKit } from "./kit.js";
 import type { Computer } from "./made-up-computer.js";
 import { appsVersion, hasUpdated, NEW, publish, UPDATE, used, versionsHere, WARNING } from "./new-version.js";
+import { processesHere } from "./processes.js";
 import { runCodex } from "./run-codex.js";
 import { onGitHub, unreachable } from "./stage-plugin.js";
 import { tellWhereCodexIs } from "./where-codex-is.js";
@@ -104,6 +106,27 @@ test("with no Codex open: it changes what Codex's own command changes and no mor
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
   expect(codex.text(true)).not.toMatch(/Hooks need review/);
   expect(codex.text()).not.toMatch(UPDATE);
+});
+
+test("a server that takes the connection and never answers: the check ends well before its five minutes, and none of its programs run on", { timeout: 300_000 }, async () => {
+  const connections = new Set<Socket>();
+  const server = createServer((socket) => void connections.add(socket.on("error", () => {})));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => {
+    for (const socket of connections) socket.destroy();
+    server.close();
+  });
+  const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}/plugin.git`;
+  const kit = await codexKit({ fromGit: { answersInMs: 0 }, app: false });
+  await hasBeenOpened(kit.computer);
+  const config = path.join(kit.computer.codexHome, "config.toml");
+  fs.writeFileSync(config, fs.readFileSync(config, "utf8").replace(/(\[marketplaces\.isoplan\][^[]*source = )"[^"]*"/, `$1"${address}"`));
+  checkOften(kit);
+  await kit.app.start();
+  await expect.poll(() => connections.size, NEXT_LOOK).toBeGreaterThan(0);
+  await expect.poll(() => checks(kit)[0], { timeout: 60_000 }).toMatch(/upgrade isoplan, for .*: failed with exit code 1: /);
+  await kit.app.stop();
+  await expect.poll(() => processesHere().filter(({ command }) => command.includes(address)), { timeout: 10_000 }).toEqual([]);
 });
 
 test("removed by the person while a check fetches, it stays removed: Isoplan goes from Codex, and the next one says nothing of it", { timeout: 400_000 }, async () => {

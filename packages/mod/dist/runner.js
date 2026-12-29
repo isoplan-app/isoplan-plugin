@@ -48015,6 +48015,23 @@ async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
 const CODEX_IS_STARTING = "codex-is-starting";
 const SAID_CHARS = 1e3;
 const SETTLE_MS = 1e3;
+const GIVE_UP = {
+	GIT_HTTP_LOW_SPEED_LIMIT: "1",
+	GIT_HTTP_LOW_SPEED_TIME: "20"
+};
+/**
+* What Codex runs with for `home`: as in a session, and with a git that gives up, and that looks for a repo no
+* higher than `home`. A CODEX_HOME may be in a project, whose git settings could name another address or
+* another key for GitHub.
+*/
+function envFor(home, env) {
+	const ceilings = [path.dirname(home), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(path.delimiter);
+	return {
+		...GIVE_UP,
+		...codexEnv(env, home),
+		GIT_CEILING_DIRECTORIES: ceilings
+	};
+}
 /** Null when its marketplace isn't one to look in for a newer version. */
 async function lookedAfter(setUp) {
 	const [, marketplace, name] = /[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/]?$/.exec(setUp.plugin) ?? [];
@@ -48081,7 +48098,7 @@ async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStarts = st
 		const said = [];
 		for (const one of all) {
 			const { home, id, marketplace } = one;
-			const ofCodex = codexEnv(env, home);
+			const ofCodex = envFor(home, env);
 			const run = async (args, why = "") => {
 				const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
 				said.push(`codex ${args.join(" ")}, for ${home}${why}: ${[failureOf(r), linesOf$1(r.output).join(" ").slice(0, SAID_CHARS)].filter(Boolean).join(": ")}`);

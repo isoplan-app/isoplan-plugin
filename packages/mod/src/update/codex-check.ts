@@ -23,6 +23,7 @@
 // updates by themselves, so that is kept to. updateCheckHours 0 turns these checks off for all.
 
 import fs from "node:fs/promises";
+import path from "node:path";
 import { configPath } from "../codex/install/own-parts.js";
 import { codexHomesIn } from "../codex/install/files-record.js";
 import { codexProcesses, startedAt } from "../codex/window/codex-processes.js";
@@ -42,6 +43,21 @@ export const CODEX_IS_STARTING = "codex-is-starting";
 // The most of what Codex printed that goes to the log.
 const SAID_CHARS = 1000;
 const SETTLE_MS = 1000;
+
+// Codex gives each git command 30 s and then ends git alone, not the program that git reaches the network
+// with: one whose server had stopped answering held Codex up until our own five minutes were over, and ran
+// on after that. So git is to give up by itself before then, on a server that has sent nothing for 20 s.
+const GIVE_UP = { GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "20" };
+
+/**
+ * What Codex runs with for `home`: as in a session, and with a git that gives up, and that looks for a repo no
+ * higher than `home`. A CODEX_HOME may be in a project, whose git settings could name another address or
+ * another key for GitHub.
+ */
+function envFor(home: string, env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const ceilings = [path.dirname(home), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(path.delimiter);
+  return { ...GIVE_UP, ...codexEnv(env, home), GIT_CEILING_DIRECTORIES: ceilings };
+}
 
 export interface CodexCheck {
   claudeDir: string;
@@ -111,8 +127,8 @@ export async function checkCodexPlugin({ claudeDir, gapMs, ownCheckMs, codexStar
     const said: string[] = [];
     for (const one of all) {
       const { home, id, marketplace } = one;
-      const ofCodex = codexEnv(env, home);
-      // In Codex's own folder, where no project's settings or git config are in effect.
+      const ofCodex = envFor(home, env);
+      // In Codex's own folder, so no project's settings are in effect.
       const run = async (args: string[], why = "") => {
         const r = await runHidden([...codex.command, ...args], home, { env: commandEnv(ofCodex, await gitChoices(home, ofCodex)) });
         // All of it in one line: why it failed isn't in the last.

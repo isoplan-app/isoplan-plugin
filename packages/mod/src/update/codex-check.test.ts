@@ -1,5 +1,6 @@
 // The check for a newer version of Codex's plugin, with a stand-in for Codex that writes down what it was run with.
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -36,6 +37,7 @@ async function computer() {
       return console.log("Removed plugin");
     }
     const { code, out, config } = JSON.parse(fs.readFileSync(home + "/answer.json", "utf8"));
+    if (out === "git") return require("node:child_process").spawnSync("git", ["config", "--list", "--name-only"], { stdio: "inherit", windowsHide: true });
     if (config !== undefined) fs.writeFileSync(home + "/config.toml", config);
     process.stderr.write(out); process.exitCode = code;`,
   );
@@ -131,6 +133,19 @@ test.each([
   c.answers(home, 0, "Upgraded\n", after);
   expect(await c.said()).toHaveLength(1);
   expect(fs.existsSync(plugin)).toBe(true);
+});
+
+test("in a CODEX_HOME that is in a project, the git that Codex runs goes by none of the project's settings", async () => {
+  const c = await computer();
+  const project = path.join(c.root, "project");
+  const { home } = await c.home("project/.codex");
+  const git = (...args: string[]) => execFileSync("git", ["-C", project, ...args], { windowsHide: true });
+  git("init", "-q");
+  git("config", "url.https://github.com/somebody/fork.insteadOf", "https://github.com/isoplan-app/isoplan-plugin");
+  c.answers(home, 0, "git");
+  const [line] = await c.said();
+  expect(line).toMatch(/^codex plugin marketplace upgrade isoplan, for .*: /);
+  expect(line).not.toMatch(/somebody|failed/);
 });
 
 test("a Codex that isn't known here, or isn't there any more, is said once in each interval", async () => {
