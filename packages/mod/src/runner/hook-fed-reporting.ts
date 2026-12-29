@@ -16,7 +16,7 @@
 // The first and the last say little while the window it was in may still have it (`mayBeOpen`,
 // closed-windows.ts): the agent's server is away for a while, or a side chat is open beside the session. It
 // counts as there for `idleMinutes` then too: taken for one that has ended, another could take a handover in
-// its folder under it.
+// its folder under it. Nor do they say anything of the time this computer slept.
 // A session that moves to another folder is reported again from there, since the repo decides which
 // office it goes to. One whose report ended by itself is reported again at its next event; one that another
 // process still reports, once that lets go: as a new version of the plugin comes, the app of the earlier one
@@ -55,6 +55,9 @@ export interface HookFedReportingOptions {
   stopWaitMs?: number;
 }
 
+/** The runner looks at every session once a second or so: one that hasn't for this much longer slept, with the computer. */
+const SLEPT_MS = 10_000;
+
 interface Seen {
   connection: object | null;
   /** When this connection was made, or the last one went. */
@@ -78,6 +81,8 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
   const seen = new Map<string, Seen>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+  let lookedAt = now();
+  let awakeSince = lookedAt;
 
   type Limits = Awaited<ReturnType<HookFedReportingOptions["config"]>>;
 
@@ -88,7 +93,7 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
     /** `why`, once it has been so for `seconds`, or for as long as a session out of sight may be there. */
     const quiet = (since: number, seconds: number, why: string): string | null => {
       if (s.quiet?.connection === s.connection && heardAt <= s.quiet.after) return s.quiet.why;
-      const ms = now() - since;
+      const ms = now() - Math.max(since, awakeSince);
       if (ms <= seconds * 1000 || (ms <= limits.idleMinutes * 60000 && o.mayBeOpen?.(id, limits))) return null;
       s.quiet = { connection: s.connection, after: heardAt, why };
       return why;
@@ -123,6 +128,8 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
   };
 
   const consider = (id: string, limits: Limits) => {
+    if (now() - lookedAt > limits.streamSeconds * 1000 + SLEPT_MS) awakeSince = now();
+    lookedAt = now();
     const connection = o.connection(id);
     let s = seen.get(id);
     if (!s) {

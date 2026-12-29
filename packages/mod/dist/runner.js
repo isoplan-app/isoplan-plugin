@@ -31073,11 +31073,15 @@ function settledBySubagent({ event, session, thread, data }) {
 }
 //#endregion
 //#region src/runner/hook-fed-reporting.ts
+/** The runner looks at every session once a second or so: one that hasn't for this much longer slept, with the computer. */
+const SLEPT_MS = 1e4;
 function watchHookFedSessions(o) {
 	const { sessions, now = Date.now, stopWaitMs = STOP_WAIT_MS } = o;
 	const seen = /* @__PURE__ */ new Map();
 	let timer = null;
 	let stopped = false;
+	let lookedAt = now();
+	let awakeSince = lookedAt;
 	/** Why the session isn't there any more; null while it is, or can't be told yet. */
 	const endedWhy = (id, s, limits) => {
 		const gone = o.gone?.(id, limits) ?? null;
@@ -31085,7 +31089,7 @@ function watchHookFedSessions(o) {
 		/** `why`, once it has been so for `seconds`, or for as long as a session out of sight may be there. */
 		const quiet = (since, seconds, why) => {
 			if (s.quiet?.connection === s.connection && heardAt <= s.quiet.after) return s.quiet.why;
-			const ms = now() - since;
+			const ms = now() - Math.max(since, awakeSince);
 			if (ms <= seconds * 1e3 || ms <= limits.idleMinutes * 6e4 && o.mayBeOpen?.(id, limits)) return null;
 			s.quiet = {
 				connection: s.connection,
@@ -31122,6 +31126,8 @@ function watchHookFedSessions(o) {
 		s.running = running;
 	};
 	const consider = (id, limits) => {
+		if (now() - lookedAt > limits.streamSeconds * 1e3 + SLEPT_MS) awakeSince = now();
+		lookedAt = now();
 		const connection = o.connection(id);
 		let s = seen.get(id);
 		if (!s) {

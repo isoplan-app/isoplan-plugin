@@ -224,6 +224,28 @@ test("one that isn't read goes on while a window may have it still, for half an 
   expect(w.ended).toHaveLength(3);
 });
 
+test("a computer that slept says nothing of who was there: a session goes on as it wakes, and ends if it stays quiet", async () => {
+  const w = await watched();
+  await w.connect();
+  await w.take(w.s.prompt("Fix the cart"), w.s.stop());
+  await w.footer();
+  vi.setSystemTime(Date.now() + 8 * 3600_000);
+  await w.pass(2);
+  await w.footer();
+  await w.pass(10);
+  expect([w.started.length, w.ended]).toEqual([1, []]);
+
+  await w.disconnect();
+  vi.setSystemTime(Date.now() + 8 * 3600_000);
+  await w.pass(5);
+  expect(w.ended).toEqual([]);
+  await w.connect();
+  await w.footer();
+  vi.setSystemTime(Date.now() + 8 * 3600_000);
+  await w.pass(33);
+  expect(w.ended).toHaveLength(1);
+});
+
 test("a session whose footer is never read, or hasn't been over this connection, isn't ended for that", async () => {
   const w = await watched();
   await w.connect();
