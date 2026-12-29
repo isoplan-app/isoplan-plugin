@@ -13,6 +13,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PROTOCOL_VERSION } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import type { Told } from "../pipe/pipe.js";
 import { writeJson } from "../runner/expert-state.js";
 import type { Outbox, Sent } from "../runner/outbox.js";
@@ -30,6 +31,8 @@ const ABOUT = "The multiplayer sessions you ended here that your office hasn't h
 export const heldEndsPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "runner", "multiplayer-held-ends.json");
 
 export interface End {
+  /** The coding agent the session runs in: Claude Code unless it says. */
+  source?: Source;
   /** The session it was asked in, the bare uuid, and its folder. */
   session: string;
   cwd: string;
@@ -87,13 +90,13 @@ export function createEnds(o: EndsOptions): Ends {
     return write;
   }
   const couldnt = (what: string) => (err: Error) => (o.log(`couldn't write ${what} ${o.file}: ${err.message}`), false);
-  const keep = ({ session, cwd, server, multiplayer, key }: End) => change(() => held.set(key, { session, cwd, server, multiplayer, key })).then(() => true, couldnt("an end of a multiplayer session into"));
+  const keep = ({ source, session, cwd, server, multiplayer, key }: End) => change(() => held.set(key, { ...(source && source !== "claude-code" && { source }), session, cwd, server, multiplayer, key })).then(() => true, couldnt("an end of a multiplayer session into"));
   // One left there is only sent once more, and the office says that it is over.
   const forget = (key: string) => change(() => held.delete(key)).then(() => true, couldnt("that an end of a multiplayer session went into"));
 
   const attempt = (end: End, state: { held: boolean; kept: boolean }) => async (): Promise<Sent> => {
-    const { session, cwd, server, multiplayer, key } = end;
-    const answer = await o.exchange({ server, session, cwd, appDir: o.appDir, message: { type: "multiplayer-end", v: PROTOCOL_VERSION, key, multiplayer }, key });
+    const { source, session, cwd, server, multiplayer, key } = end;
+    const answer = await o.exchange({ server, ...(source && { source }), session, cwd, appDir: o.appDir, message: { type: "multiplayer-end", v: PROTOCOL_VERSION, key, multiplayer }, key });
     if ("why" in answer && (state.held || answer.offline || answer.stale)) {
       state.held = true;
       state.kept ||= await keep(end);

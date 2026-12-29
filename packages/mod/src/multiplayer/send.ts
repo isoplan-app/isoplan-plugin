@@ -27,11 +27,14 @@ import {
   PROTOCOL_VERSION,
   type MultiplayerAnswerMessage,
 } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
+import { agentWords } from "../agent-words.js";
 import { askIn, CONNECT_MS, hello, machinePairing } from "../ask/machine.js";
 import { loadConfig } from "../data-layer/config.js";
 import { claudePaths } from "../data-layer/identity.js";
 import { nodeIo } from "../data-layer/io.js";
 import { openSideLink, type SideLink } from "../handoff/connection.js";
+import { notTaken } from "../handoff/offices-here.js";
 import type { Told } from "../pipe/pipe.js";
 import type { Outbox, Sent } from "../runner/outbox.js";
 import { HELD_FOR_ITS_PERSON, type HeldKind } from "../task/text.js";
@@ -58,6 +61,8 @@ export interface MultiplayerRequestsOptions {
   sessions: Pick<SessionsMultiplayer, "ownerSaid" | "shown" | "awaitsOffice">;
   ends: Pick<Ends, "end">;
   invitations: Pick<Invitations, "answer">;
+  /** The coding agent a session runs in, by its bare id: Claude Code's by default. */
+  sourceOf?(session: string): Source;
   /** Sends one message to one office as the session and gives its answer; by default on a link of its own. */
   exchange?: typeof exchange;
 }
@@ -67,6 +72,8 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
   const send = o.exchange ?? exchange;
   return async ({ session, cwd, request }, keyed) => {
     const doing = request.do;
+    // Known now: a request held for its office may outlast the session's window.
+    const source = o.sourceOf?.(session) ?? "claude-code";
     if ((doing === "invite" || doing === "end" || doing === "answer-invitation") && !keyed) return { text: PERSON_ONLY, failed: true };
     if (doing === "invite" && !request.servers?.length) return { text: OFFICE_NEEDS_UPDATING, failed: true };
     for (const [field, text] of stringsOf(request)) {
@@ -85,7 +92,7 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
       const really = await o.sessions.ownerSaid(session, request.server, request.point, request.ownerSaid!);
       if (really !== true) return { text: notSentText(doing, really === null ? POINT_NOT_HERE : OWNER_DIDNT_SAY), failed: true };
     }
-    if (doing === "end") return o.ends.end({ session, cwd, server: request.server, multiplayer: request.multiplayer, key: request.key });
+    if (doing === "end") return o.ends.end({ source, session, cwd, server: request.server, multiplayer: request.multiplayer, key: request.key });
     // The office tells an owner's session nothing of an outcome its own agent gave, so one that waited here is said to have arrived.
     let personDecides: string | undefined;
     let waited = false; // an earlier try couldn't reach the office
@@ -102,7 +109,7 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
       let last: Sent = { text: unreachableText(doing, "no office was named."), failed: true };
       for (const server of servers) {
         if (waited && doing === "invite" && o.sessions.awaitsOffice(session, server)) return { text: unreachableText(doing, "this session isn't connected to it yet."), failed: true, offline: true };
-        const answer = await send({ server, session, cwd, appDir: o.appDir, message: (checked as { message: Message }).message, key: (request as Keyed).key });
+        const answer = await send({ server, source, session, cwd, appDir: o.appDir, message: (checked as { message: Message }).message, key: (request as Keyed).key });
         if ("why" in answer) {
           waited ||= !!answer.offline;
           return { text: unreachableText(doing, answer.why), failed: true, ...(answer.offline && { offline: true as const }) };
@@ -183,6 +190,8 @@ const at = (value: unknown, path: readonly PropertyKey[]): unknown => path.reduc
 
 export interface Exchange {
   server: string;
+  /** The coding agent the session runs in: Claude Code unless it says. */
+  source?: Source;
   session: string;
   cwd: string;
   appDir: string;
@@ -190,19 +199,32 @@ export interface Exchange {
   key: string;
 }
 
-/** Sends `message` to `server` as the session, on a short link of its own: the office's answer, or why there is none. `stale`: this computer's copy of the office's list of repos is too old to send by, as after a while without the office. */
-export async function exchange({ server, session, cwd, appDir, message, key }: Exchange): Promise<MultiplayerAnswerMessage | { why: string; offline?: true; stale?: true }> {
+/** What the runner knows of its offices, for a session of a coding agent that not every office takes (runner/sources-offices-take.ts). */
+export interface OfficesTake {
+  officeTakes(server: string, source: Source): boolean | null;
+  isUnpaired(server: string): boolean;
+}
+
+/** Sends `message` to `server` as the session, on a short link of its own: the office's answer, or why there is none. `stale`: this computer's copy of the office's list of repos is too old to send by, as after a while without the office. Another agent's session than Claude Code's is sent nowhere but to an office that `offices` says takes it. */
+export async function exchange({ server, source = "claude-code", session, cwd, appDir, message, key }: Exchange, offices?: OfficesTake): Promise<MultiplayerAnswerMessage | { why: string; offline?: true; stale?: true }> {
   const { dir: claudeDir, json: claudeJson } = claudePaths(process.env, os.homedir());
   const io = nodeIo();
   const config = await loadConfig(io, path.join(appDir, "config.json"), path.join(claudeDir, "isoplan", "config.json"));
-  const found = await askIn(config, [server], session, cwd, claudeDir);
+  // An office that can't be reached says nothing of the agents it takes either: tried again like any other.
+  let isAway = false as boolean;
+  const officeTakes = async (at: string) => {
+    const takes = source === "claude-code" || (offices?.officeTakes(at, source) ?? null);
+    isAway = takes === null && !offices?.isUnpaired(at);
+    return takes;
+  };
+  const found = await askIn(config, [server], session, cwd, claudeDir, { source, notTaken: (office) => notTaken({ words: agentWords(source), officeTakes, isUnpaired: offices?.isUnpaired }, office) });
   if (!found) return { why: `${server} isn't one of the office servers in config.json` };
-  if ("refused" in found) return { why: found.refused, ...(found.stale && { stale: true as const }) };
+  if ("refused" in found) return { why: found.refused, ...(isAway && { offline: true as const }), ...(found.stale && { stale: true as const }) };
   const pairing = await machinePairing(found.office, config.allowPlainWs, claudeDir, claudeJson, io);
   try {
     for (let tries = 0; ; tries++) {
       const token = await pairing.token();
-      const link = await openSideLink(server, await hello(session, cwd, token, found.home, claudeJson, io), CONNECT_MS).catch((err: Error) => err);
+      const link = await openSideLink(server, await hello(session, cwd, token, found.home, claudeJson, io, source), CONNECT_MS).catch((err: Error) => err);
       if (link instanceof Error) return { why: link.message, offline: true };
       try {
         link.send(message);

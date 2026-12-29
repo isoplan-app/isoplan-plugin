@@ -18,6 +18,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PROTOCOL_VERSION, type MultiplayerFact, type MultiplayerHeardMessage, type MultiplayerHeardTakenMessage, type MultiplayerPointMessage, type MultiplayerPointShownMessage, type MultiplayerSaidMessage, type MultiplayerStateMessage } from "@isoplan/protocol";
+import { sessionId, type Source } from "@isoplan/protocol/session-id";
 import type { SessionConversation } from "../data-layer/claude-code.js";
 import type { Pattern } from "../runner/scan.js";
 import { createHeard, type Heard } from "./heard.js";
@@ -45,8 +46,8 @@ export interface SessionMultiplayer {
 }
 
 export interface SessionsMultiplayer {
-  /** The part of the session with the bare id `session`, whose hooks module `emit` sends to. */
-  forSession(session: string, emit: (line: MultiplayerLine) => void): SessionMultiplayer;
+  /** The part of the session with the bare id `session`, whose hooks module `emit` sends to; `source` is the coding agent it runs in, Claude Code unless it says. */
+  forSession(session: string, emit: (line: MultiplayerLine) => void, source?: Source): SessionMultiplayer;
   /** Whether the owner said `words` since the point came: null when this computer doesn't know the point. */
   ownerSaid(session: string, server: string, point: string, words: string): Promise<boolean | null>;
   /** Whether its hooks module is connected here and `server` hasn't sent its state on a link open now: an office that started again doesn't hold the session before then. */
@@ -66,7 +67,7 @@ export interface SessionsMultiplayerOptions {
   joined(session: string, server: string): void;
   /** One check of what was heard for each colleague's session. */
   watch(): Watch;
-  /** Whether a session (`claude-code:<uuid>`) is in a live multiplayer session, each time an office says. */
+  /** Whether a session (`<source>:<uuid>`) is in a live multiplayer session, each time an office says. */
   live(session: string, live: boolean): void;
   log(text: string): void;
   /** How long an owner's words are looked for: their line may still be on its way into the transcript, or into a pass. */
@@ -89,6 +90,8 @@ interface Listening {
 }
 
 interface Session {
+  /** The coding agent it runs in; Claude Code while it hasn't connected. */
+  source: Source;
   emit: ((line: MultiplayerLine) => void) | null;
   /** Its folder, made with the first thing it hears: what was heard is sent once the hooks module can write into it. */
   folder: "none" | "making" | "made";
@@ -112,7 +115,7 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
   const cleared = fs.rm(o.heardDir, { recursive: true, force: true }).catch(() => {});
   const of = (session: string): Session => {
     let s = sessions.get(session);
-    if (!s) sessions.set(session, (s = { emit: null, folder: "none", offices: new Map(), facts: new Map(), points: new Map(), listening: new Map(), ending: new Set(), conversation: null }));
+    if (!s) sessions.set(session, (s = { source: "claude-code", emit: null, folder: "none", offices: new Map(), facts: new Map(), points: new Map(), listening: new Map(), ending: new Set(), conversation: null }));
     return s;
   };
   const factOf = (s: Session, l: Listening) => s.facts.get(l.server)?.find((f) => f.id === l.multiplayer);
@@ -129,7 +132,7 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
     // What was heard for one that ended, or that this session is no longer in, waits for nobody.
     for (const [key, l] of s.listening) if (l.server === server && factOf(s, l)?.state !== "live") s.listening.delete(key);
     tellTaken(s);
-    o.live(`claude-code:${id}`, [...s.facts.values()].some((facts) => facts.some((f) => f.state === "live")));
+    o.live(sessionId(s.source, id), [...s.facts.values()].some((facts) => facts.some((f) => f.state === "live")));
   }
 
   // The office's state for the relay, without those that are ending.
@@ -179,7 +182,7 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
       const fact = factOf(s, l);
       if (!s.emit || !fact || isEnding(s, l)) continue;
       // Not waited for: a check takes minutes, and the session is reported meanwhile.
-      void l.watch.check({ session: `claude-code:${id}`, owner: fact.other, ...(fact.view && { view: fact.view }), waiting: [...l.heard.waiting()], conversation }, () => l.heard.waiting()).then((found) => {
+      void l.watch.check({ session: sessionId(s.source, id), owner: fact.other, ...(fact.view && { view: fact.view }), waiting: [...l.heard.waiting()], conversation }, () => l.heard.waiting()).then((found) => {
         if (found && s.listening.get(keyOf(l.server, l.multiplayer)) === l && !isEnding(s, l)) s.emit?.({ type: "multiplayer-tell", server: l.server, multiplayer: l.multiplayer, ...found });
       });
     }
@@ -187,8 +190,9 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
   }
 
   return {
-    forSession(id, emit) {
+    forSession(id, emit, source = "claude-code") {
       const s = of(id);
+      s.source = source;
       s.emit = emit;
       s.offices.clear();
       // One that connects again is sent all that waits.
