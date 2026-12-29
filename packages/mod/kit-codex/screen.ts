@@ -32,6 +32,9 @@ export interface Screen {
   quit(): Promise<boolean>;
 }
 
+/** How long Codex is given to show something, on a computer that is busy with other tests too. */
+const WAIT_MS = 20_000;
+
 const colorOf = (cell: Cell): string | number | null => (cell.isFgRGB() ? `#${cell.getFgColor().toString(16).padStart(6, "0")}` : cell.isFgPalette() ? cell.getFgColor() : null);
 
 export function openScreen({ env, repo }: Computer, args: string[], { cols = 130, rows = 42 } = {}): Screen {
@@ -69,7 +72,7 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
     if (!isGone) codexProcess.write(keys);
     await sleep(400);
   };
-  const until: Screen["until"] = async (pattern, { ms = 20_000, all = false } = {}) => {
+  const until: Screen["until"] = async (pattern, { ms = WAIT_MS, all = false } = {}) => {
     for (const end = Date.now() + ms; Date.now() < end && !isGone; await sleep(100)) if (pattern.test(text(all))) return;
     throw new Error(`${pattern} never came on the screen${isGone ? " (Codex ended)" : ""}, which shows:\n${brief()}`);
   };
@@ -101,7 +104,7 @@ export function openScreen({ env, repo }: Computer, args: string[], { cols = 130
       await press(prompt);
       // Enter that comes too soon after is taken for a pasted line break.
       await sleep(200);
-      for (const end = Date.now() + 5000; !isTyped(); await sleep(100)) if (Date.now() > end) throw new Error(`Codex didn't take what was typed:\n${brief()}`);
+      for (const end = Date.now() + WAIT_MS; !isTyped(); await sleep(100)) if (Date.now() > end) throw new Error(`Codex didn't take what was typed:\n${brief()}`);
       // One isn't always enough: with Codex's list of skills open under it, the first only picks from
       // that, and Codex takes none until it has opened its session.
       for (let i = 0; i < 20; i++) {
