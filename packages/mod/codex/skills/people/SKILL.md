@@ -1,6 +1,6 @@
 ---
 name: people
-description: "Open the office's people in Isoplan's settings, under the prompt: invite, revoke or remove someone"
+description: "Invite, revoke or remove someone in the office's people, for an admin"
 ---
 
 Isoplan does this itself, with no turn of yours, once this computer is connected to an office and Isoplan's hooks run in Codex. You are reading this because something is still missing, and Isoplan can tell what.

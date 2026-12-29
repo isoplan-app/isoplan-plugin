@@ -1,4 +1,4 @@
-{{description}}
+Connect this computer to Isoplan with a link from its page, or see what it's connected to
 ---
 Connect this computer to Isoplan, with the link I gave after `$isoplan:connect`, if any.
 

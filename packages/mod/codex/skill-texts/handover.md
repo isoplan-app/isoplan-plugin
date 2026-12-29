@@ -1,4 +1,4 @@
-{{description}}
+Hand this session's work over to someone in your office, or to a new session of yours
 ---
 Hand this session's work over, through Isoplan, to the person I named after `$isoplan:handover`, with any new task for it after a colon.
 
