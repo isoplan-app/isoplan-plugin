@@ -78,7 +78,7 @@ export const pairingPieces = ({ offices, pairings }: Shown): Piece[] =>
 // All is well: said only where there is nothing else to say.
 const IS_WELL = new Set<StatusLine["state"]>(["waiting", "connecting", "connected"]);
 
-/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one that a handover's line is about (heldUpPieces). */
+/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one from before Codex sessions that a handover's line is about (heldUpPieces). */
 export function officePieces(thread: Thread, { alone }: { alone: boolean }): Piece[] {
   const { shown } = thread;
   if (shown.app === "connecting") return alone ? [{ text: STARTING_TEXT }] : [];
@@ -87,7 +87,7 @@ export function officePieces(thread: Thread, { alone }: { alone: boolean }): Pie
   if (!offices.length) return alone ? [{ text: "ready" }] : [];
   const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
   const texts = offices
-    .filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
+    .filter((line) => !(line.state === "source-not-taken" && isSaid.has(line.server)) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state)))
     .flatMap((line) => officeText(line, undefined) ?? [])
     .map((text) => theirs(text, Infinity));
   // What to try is said on this computer once, so whole; but never beside anything the person has to see to, an office out of reach included.

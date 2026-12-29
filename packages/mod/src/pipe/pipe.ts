@@ -326,6 +326,8 @@ export interface AboutAgentSession {
   hasTurns: boolean;
   /** Each office's data-layer address, and whether it takes this agent's sessions: null while that isn't known, when nothing may be sent to it either (runner/sources-offices-take.ts). */
   officesTake: Record<string, boolean | null>;
+  /** The data-layer addresses of those this computer isn't paired with, or not any more. An app from before this says nothing of it. */
+  officesUnpaired?: string[];
 }
 
 /** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */

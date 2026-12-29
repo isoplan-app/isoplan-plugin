@@ -5,7 +5,7 @@
 //
 // It is offered only while a number would do something: in a session nothing was asked of yet, since later
 // it may be the person's answer to their agent, in the handover's own repo, with Isoplan's app there, in an
-// office that takes Codex sessions, and with Isoplan's hooks known to run, as a number comes through one of
+// office that takes Codex sessions and that this computer is paired with, and with Isoplan's hooks known to run, as a number comes through one of
 // them. And only where the footer has been read: a person with a footer of their own was offered no number.
 
 import type { WaitingHandover } from "../../band/handover-rows.js";
@@ -23,13 +23,14 @@ export interface OfferedHandover {
 
 /** The handovers for this session's repo, while nothing was asked of it yet. */
 const handoversHere = (thread: Thread): WaitingHandover[] => (isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : []);
-// Nothing of a Codex session is sent to an office from before them, so there is nothing to do with its handovers here.
-const isOfOldOffice = (shown: Shown, { server }: WaitingHandover) => shown.offices.get(server)?.state === "source-not-taken";
+// Nothing of a Codex session is sent to an office from before them, nor to one that ended this computer's pairing, so there is nothing to do with their handovers here.
+const NOTHING_IS_SENT = new Set<string | undefined>(["source-not-taken", "pairing"]);
+const isHeldUp = (shown: Shown, { server }: WaitingHandover) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
 
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
-export const takeableHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => !isOfOldOffice(thread.shown, handover));
-/** Those it could take once their office is updated. */
-export const heldUpHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => isOfOldOffice(thread.shown, handover));
+export const takeableHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
+/** Those it could take once their office is updated, or this computer paired with it. */
+export const heldUpHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
 
 /** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
 export function offeredHandover(thread: Thread): OfferedHandover | null {

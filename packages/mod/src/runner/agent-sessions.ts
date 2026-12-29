@@ -261,11 +261,13 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
     async about(session) {
+      const servers = officesOf(await config()).map(({ server }) => server);
       return {
         folder: sessions.state(session)?.folder ?? null,
         editedFiles: sessions.editedFiles(session),
         hasTurns: sessions.hasTurns(session),
-        officesTake: Object.fromEntries(officesOf(await config()).map(({ server }) => [server, o.officeTakes(server, source)])),
+        officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
+        officesUnpaired: servers.filter(o.isOfficeUnpaired),
       };
     },
     rehooked(session) {

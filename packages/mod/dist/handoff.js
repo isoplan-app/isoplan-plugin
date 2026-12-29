@@ -12992,6 +12992,7 @@ async function officeHere(call, name) {
 async function notTaken(call, office) {
 	const takes = await call.officeTakes(office.server);
 	if (takes) return null;
+	if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
 	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
 }
 /** Which repos under the session's folder a handoff may take: the office's alone, by this computer's fresh copy of its list. */

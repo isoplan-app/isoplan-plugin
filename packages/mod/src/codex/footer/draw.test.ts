@@ -55,6 +55,16 @@ test("an office that waits for this computer to be paired comes first, with an a
   expect(marksOf(drawn).links[0]).toEqual([url, url]);
 });
 
+test("a handover in an office that waits for this computer to be paired says that this comes first, and offers no number", () => {
+  const pairings = new Map([[OFFICE, { type: "pair", server: OFFICE, label: "Acme", url: "https://acme.example/pair/k1" } as never]]);
+  const thread = session({ ...waiting(handover()), offices: new Map([[OFFICE, status("pairing", { ended: true })]]), pairings });
+  expect(offeredHandover(thread)).toBeNull();
+  expect(isoplansWords(thread)).toBe("Isoplan  Acme: this computer's pairing has ended. Pair it again: https://acme.example/pair/k1  Handover from Sam: to take it, pair this computer first");
+  // The link comes a moment after the office's word.
+  pairings.clear();
+  expect(isoplansWords(thread)).toBe("Isoplan  Handover from Sam: to take it, pair this computer first  Acme waiting for this machine to be paired");
+});
+
 test("a waiting handover is offered with a number for each thing that can be done with it", () => {
   const offered = session(waiting(handover()));
   expect(wordsOf(draw(offered))).toBe("Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject  then Enter  See summary  Cart rounding · app  GPT-6 Sol medium · /work/app");

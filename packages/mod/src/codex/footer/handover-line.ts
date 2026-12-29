@@ -25,9 +25,13 @@ const whatItIs = (w: WaitingHandover): Piece => {
   return title ? { text: `${title} · ${repo}`, shorter: title, isMust: true } : { text: repo };
 };
 
-/** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
+/** The handovers that wait for something of their office's first, which is why nothing is offered: for this computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who can do that isn't at this computer. */
 export const heldUpPieces = (thread: Thread): Piece[] =>
-  heldUpHandovers(thread).map((handover) => ({ text: `${fromText(handover)}: ${theirs(thread.shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`, isMust: true }));
+  heldUpHandovers(thread).map((handover) => {
+    const office = thread.shown.offices.get(handover.server);
+    const first = office?.state === "pairing" ? "to take it, pair this computer first" : `${theirs(office?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`;
+    return { text: `${fromText(handover)}: ${first}`, isMust: true };
+  });
 
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 export function takePieces(thread: Thread): Piece[] {

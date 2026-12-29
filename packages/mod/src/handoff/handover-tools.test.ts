@@ -36,7 +36,7 @@ const SAYS_READY = {
 const projectOf = async (folder: string) => (await candidatesOf(folder, machineHomeIo(12))).projects[0]!.id;
 
 /** A clone with a change in it, on a computer connected to an office that takes it; `call` is a Codex session's in it. */
-async function codexSession(o: Parameters<typeof standInOffice>[0] = { answers: SAYS_READY }, { takes = true as boolean | null } = {}) {
+async function codexSession(o: Parameters<typeof standInOffice>[0] = { answers: SAYS_READY }, { takes = true as boolean | null, isUnpaired = false } = {}) {
   const root = tempRoot();
   const { remote, clone } = remoteAndClone(root);
   fs.writeFileSync(path.join(clone, "app.js"), "console.log(2);\n");
@@ -44,7 +44,7 @@ async function codexSession(o: Parameters<typeof standInOffice>[0] = { answers: 
   closers.push(office.close);
   const project = await projectOf(clone);
   const env = connectedComputer(root, [{ label: "Shop", server: office.server, repos: [project] }]);
-  const callWith = (more: Partial<Parameters<typeof codingAgentCall>[0]> = {}) => codingAgentCall({ source: "codex", session: THREAD, folder: clone, editedFiles: [], modDir, officeTakes: async () => takes, env, ...more });
+  const callWith = (more: Partial<Parameters<typeof codingAgentCall>[0]> = {}) => codingAgentCall({ source: "codex", session: THREAD, folder: clone, editedFiles: [], modDir, officeTakes: async () => takes, isUnpaired: () => isUnpaired, env, ...more });
   return { root, remote, clone, office, project, env, callWith, call: await callWith() };
 }
 
@@ -166,6 +166,16 @@ test("nothing of a Codex session goes to an office that doesn't take Codex's, or
     }
     expect([s.office.asked, s.office.heard]).toEqual([[], []]);
   }
+}, 60000);
+
+test("an office that ended this computer's pairing takes nothing either, and what is said is how to pair it, not to try again", async () => {
+  const s = await codexSession({ answers: SAYS_READY, room: () => ({ project: "x" }) }, { takes: null, isUnpaired: true });
+  for (const told of [await prepareHandoverTool(s.call, { to: "Sam" }), await handOverTool(s.call, { id: "h1", to: "Sam", ...WRITTEN }), await takeHandoverTool(s.call, { code: "ABCD-EFGH" })]) {
+    expect(told).toEqual({ text: expect.stringContaining("This computer needs pairing with the office"), failed: true });
+    expect(told.text).not.toMatch(/Try again in a moment/);
+    expect(told.text).not.toMatch(NOT_FOR_CODEX);
+  }
+  expect([s.office.asked, s.office.heard]).toEqual([[], []]);
 }, 60000);
 
 test("a computer that isn't connected, isn't paired, has an old list, or a repo no office takes or two do, is told what to do in Codex", async () => {

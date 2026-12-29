@@ -25,11 +25,12 @@ export interface CodingAgentSession {
   modDir: string;
   /** Whether an office takes this agent's sessions, as the runner knows it (runner/sources-offices-take.ts). */
   officeTakes: HandoverCall["officeTakes"];
+  isUnpaired?: HandoverCall["isUnpaired"];
   env?: NodeJS.ProcessEnv;
   run?: RunGit;
 }
 
-export async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, env = process.env, run = createRunGit(env) }: CodingAgentSession): Promise<HandoverCall> {
+export async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, isUnpaired, env = process.env, run = createRunGit(env) }: CodingAgentSession): Promise<HandoverCall> {
   const { dir: claudeDir, json: claudeJson } = claudePaths(env, os.homedir());
   // The session reports as the computer's own account, which the pairing is kept under, so its handovers are that person's too.
   const machineAccount = () => accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: nodeIo().run }, claudeJson, os.homedir());
@@ -46,6 +47,7 @@ export async function codingAgentCall({ source, session, folder, editedFiles, mo
     called: AS_A_TOOL,
     run,
     officeTakes,
+    isUnpaired,
     longestText: (await settingsOf({ claudeDir, modDir })).takenTextMaxBytes,
   };
 }

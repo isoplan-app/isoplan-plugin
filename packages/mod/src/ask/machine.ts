@@ -63,6 +63,8 @@ export interface MachineAsk {
   scan(text: string): Promise<string | null>;
   /** Whether an office takes the sessions of `source` (runner/sources-offices-take.ts): asked in only on true. Every office takes Claude Code's. */
   officeTakes?(server: string): boolean | null;
+  /** Whether this computer isn't paired with an office that takes nothing now. */
+  isUnpaired?(server: string): boolean;
 }
 
 const readText = (p: string) => fs.readFile(p, "utf8").catch(() => null);
@@ -86,7 +88,7 @@ export async function askFromMachine(a: MachineAsk): Promise<Told> {
   const words = agentWords(source);
   // Without word from the office, another agent's session isn't sent there.
   const officeTakes = async (server: string) => source === "claude-code" || (a.officeTakes?.(server) ?? null);
-  const found = await askIn(config, a.servers, session, cwd, claudeDir, { source, notTaken: (office) => notTaken({ words, officeTakes }, office) });
+  const found = await askIn(config, a.servers, session, cwd, claudeDir, { source, notTaken: (office) => notTaken({ words, officeTakes, isUnpaired: a.isUnpaired }, office) });
   if (!found) return { text: `The earlier session can't be asked: ${a.servers.join(", ")} isn't one of the office servers in config.json. Carry on without the answer.`, failed: true };
   if ("refused" in found) return { text: `The earlier session can't be asked: ${found.refused} Carry on without the answer.`, failed: true };
   const { office } = found;

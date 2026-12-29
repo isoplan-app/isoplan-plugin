@@ -539,7 +539,7 @@ async function worker(): Promise<number> {
         ? expertQuestionsOnceStarted.ack(request.session, request.ack)
         : request.lead || request.reply !== undefined || request.message
           ? outbox.send(request.message ? "message" : request.lead ? "question" : "answer", request.session, () => leadFromMachine({ ...request, appDir, scan: scanText }))
-          : askFromMachine({ ...request, source, multiplayer: colleagueSessions.get(request.session) !== null, appDir, scan: scanText, officeTakes: (server) => sourcesOfficesTake.takes(server, source) });
+          : askFromMachine({ ...request, source, multiplayer: colleagueSessions.get(request.session) !== null, appDir, scan: scanText, officeTakes: (server) => sourcesOfficesTake.takes(server, source), isUnpaired: sourcesOfficesTake.isUnpaired });
     },
     askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? { text: expertText("EXPERT_RUNNER_UNREACHABLE", { expert: request.expert, id: request.key, words: "Isoplan's runner is still starting; try again in a minute" }), failed: true, code: "EXPERT_RUNNER_UNREACHABLE" },
     // A lead's session for a task (isoplan-app#253): the office decides whether it may.

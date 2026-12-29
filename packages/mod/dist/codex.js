@@ -16294,11 +16294,12 @@ const HANDOVER_NUMBERS = {
 };
 /** The handovers for this session's repo, while nothing was asked of it yet. */
 const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
-const isOfOldOffice = (shown, { server }) => shown.offices.get(server)?.state === "source-not-taken";
+const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
+const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
 /** The handovers this session could take, were its hooks and Isoplan's app there. */
-const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isOfOldOffice(thread.shown, handover));
-/** Those it could take once their office is updated. */
-const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isOfOldOffice(thread.shown, handover));
+const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
+/** Those it could take once their office is updated, or this computer paired with it. */
+const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
 /** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
 function offeredHandover(thread) {
 	const { app, hooks, list, doing, remindChoices } = thread.shown;
@@ -16337,11 +16338,15 @@ const whatItIs = (w) => {
 		isMust: true
 	} : { text: repo };
 };
-/** The handovers that wait for their office to be updated: who can do that isn't at this computer, but it is why nothing is offered. */
-const heldUpPieces = (thread) => heldUpHandovers(thread).map((handover) => ({
-	text: `${fromText(handover)}: ${theirs(thread.shown.offices.get(handover.server)?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`,
-	isMust: true
-}));
+/** The handovers that wait for something of their office's first, which is why nothing is offered: for this computer to be paired with it, whose link is beside this (office-line.ts), or for an update, though who can do that isn't at this computer. */
+const heldUpPieces = (thread) => heldUpHandovers(thread).map((handover) => {
+	const office = thread.shown.offices.get(handover.server);
+	const first = office?.state === "pairing" ? "to take it, pair this computer first" : `${theirs(office?.label ?? handover.server, NAME_COLUMNS)} needs updating before Codex can take it`;
+	return {
+		text: `${fromText(handover)}: ${first}`,
+		isMust: true
+	};
+});
 /** The handover this session can take. Without the numbers while typing one would do nothing. */
 function takePieces(thread) {
 	const offered = offeredHandover(thread);
@@ -16679,14 +16684,14 @@ const IS_WELL = /* @__PURE__ */ new Set([
 	"connecting",
 	"connected"
 ]);
-/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one that a handover's line is about (heldUpPieces). */
+/** What the other offices say of the session, and with `alone` those too with nothing to tell but that all is well. One that doesn't take its repo says nothing, nor one from before Codex sessions that a handover's line is about (heldUpPieces). */
 function officePieces(thread, { alone }) {
 	const { shown } = thread;
 	if (shown.app === "connecting") return alone ? [{ text: STARTING_TEXT }] : [];
 	const offices = [...shown.offices.values()];
 	if (!offices.length) return alone ? [{ text: "ready" }] : [];
 	const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
-	const texts = offices.filter((line) => !isSaid.has(line.server) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => theirs(text, Infinity));
+	const texts = offices.filter((line) => !(line.state === "source-not-taken" && isSaid.has(line.server)) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => theirs(text, Infinity));
 	const introduces = alone && shown.isFirst && shown.app === "up" && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
 	return texts.map((text, i) => introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text });
 }
@@ -20073,6 +20078,7 @@ async function officeHere(call, name) {
 async function notTaken(call, office) {
 	const takes = await call.officeTakes(office.server);
 	if (takes) return null;
+	if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
 	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
 }
 /** Which repos under the session's folder a handoff may take: the office's alone, by this computer's fresh copy of its list. */
@@ -20915,7 +20921,7 @@ async function takeByKey(call, asked) {
 }
 //#endregion
 //#region src/handoff/coding-agent-call.ts
-async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, env = process.env, run = createRunGit(env) }) {
+async function codingAgentCall({ source, session, folder, editedFiles, modDir, officeTakes, isUnpaired, env = process.env, run = createRunGit(env) }) {
 	const { dir: claudeDir, json: claudeJson } = claudePaths(env, os.homedir());
 	const machineAccount = () => accountOf({
 		readText: (p) => fs$1.readFile(p, "utf8").catch(() => null),
@@ -20934,6 +20940,7 @@ async function codingAgentCall({ source, session, folder, editedFiles, modDir, o
 		called: AS_A_TOOL,
 		run,
 		officeTakes,
+		isUnpaired,
 		longestText: (await settingsOf({
 			claudeDir,
 			modDir
@@ -20975,7 +20982,7 @@ async function callForSession(parts, { session, folder: knownFolder, signal }, t
 	if (!about) return { not: NOT_REACHED };
 	const folder = about.folder ?? knownFolder;
 	if (!folder) return { not: NO_FOLDER };
-	const { officesTake, editedFiles, hasTurns } = about;
+	const { officesTake, officesUnpaired, editedFiles, hasTurns } = about;
 	return {
 		call: await codingAgentCall({
 			source: "codex",
@@ -20983,7 +20990,8 @@ async function callForSession(parts, { session, folder: knownFolder, signal }, t
 			folder,
 			editedFiles,
 			modDir: await defaultsDir(parts),
-			officeTakes: async (server) => officesTake[server] ?? null
+			officeTakes: async (server) => officesTake[server] ?? null,
+			isUnpaired: (server) => !!officesUnpaired?.includes(server)
 		}),
 		hasTurns
 	};

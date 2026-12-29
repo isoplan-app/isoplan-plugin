@@ -31295,11 +31295,13 @@ function createAgentSessionsHere(o) {
 			}).catch((err) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
 		},
 		async about(session) {
+			const servers = officesOf(await config()).map(({ server }) => server);
 			return {
 				folder: sessions.state(session)?.folder ?? null,
 				editedFiles: sessions.editedFiles(session),
 				hasTurns: sessions.hasTurns(session),
-				officesTake: Object.fromEntries(officesOf(await config()).map(({ server }) => [server, o.officeTakes(server, source)]))
+				officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
+				officesUnpaired: servers.filter(o.isOfficeUnpaired)
 			};
 		},
 		rehooked(session) {
@@ -32097,6 +32099,7 @@ nodeIo();
 async function notTaken(call, office) {
 	const takes = await call.officeTakes(office.server);
 	if (takes) return null;
+	if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
 	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
 }
 //#endregion
@@ -32216,7 +32219,8 @@ async function askFromMachine(a) {
 		source,
 		notTaken: (office) => notTaken({
 			words,
-			officeTakes
+			officeTakes,
+			isUnpaired: a.isUnpaired
 		}, office)
 	});
 	if (!found) return {
@@ -48264,7 +48268,8 @@ async function worker() {
 				multiplayer: colleagueSessions.get(request.session) !== null,
 				appDir,
 				scan: scanText,
-				officeTakes: (server) => sourcesOfficesTake.takes(server, source)
+				officeTakes: (server) => sourcesOfficesTake.takes(server, source),
+				isUnpaired: sourcesOfficesTake.isUnpaired
 			});
 		},
 		askExpert: async (request) => expertQuestionsOnceStarted?.ask(request) ?? {

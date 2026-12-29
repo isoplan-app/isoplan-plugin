@@ -44,6 +44,8 @@ export interface HandoverCall {
    * from before them, null when that isn't known now. Nothing is sent to it on either.
    */
   officeTakes(server: string): Promise<boolean | null>;
+  /** Whether that isn't known because this computer isn't paired with the office, or not any more: trying again then helps nobody. */
+  isUnpaired?(server: string): boolean;
   /** The most bytes a take may answer with before the end of a long brief goes in a file instead (taken-text.ts); without it the brief is always whole. */
   longestText?: number;
 }

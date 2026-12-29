@@ -68,9 +68,10 @@ export async function officeHere(call: HandoverCall, name: string | null): Promi
  * Why nothing of this session may go to `office` yet, or null when it may: the office doesn't take
  * this coding agent's sessions, or that isn't known now, which is never read as a yes (HandoverCall.officeTakes).
  */
-export async function notTaken(call: Pick<HandoverCall, "officeTakes" | "words">, office: Pick<Office, "server" | "label">): Promise<string | null> {
+export async function notTaken(call: Pick<HandoverCall, "officeTakes" | "isUnpaired" | "words">, office: Pick<Office, "server" | "label">): Promise<string | null> {
   const takes = await call.officeTakes(office.server);
   if (takes) return null;
+  if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
   return takes === false
     ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.`
     : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;

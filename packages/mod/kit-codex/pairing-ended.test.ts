@@ -3,6 +3,7 @@
 // with a prompt, one without and one opened after; and is there again once the person has said yes.
 
 import { expect, test } from "vitest";
+import { handoverOffice, CODE, HANDOVER_BRANCH } from "./handover-office.js";
 import { codexKit, sleep, type CodexKit } from "./kit.js";
 import { pairPage } from "./office.js";
 import type { Screen } from "./screen.js";
@@ -87,4 +88,20 @@ test("an Isoplan app that started again after the pairing ended still says so", 
   await kit.app.start();
   await codex.until(ENDED, { ms: 30_000 });
   await hasLink(codex, 2);
+});
+
+test("a handover that waits there is offered again once this computer is paired, and until then what is typed for it says what to do first", async () => {
+  const office = handoverOffice();
+  const kit = await codexKit({ background: true, office: office.options });
+  office.wait(kit.office, { title: "Refund button", brief: "Goal: the refund button.", repos: [{ path: ".", remote: "https://github.com/team/app.git", branch: HANDOVER_BRANCH, commit: kit.computer.git("rev-parse", "HEAD") }] });
+  const codex = await kit.open();
+  await codex.until(/1 Take it/, { ms: 30_000 });
+  kit.office.endPairing();
+  await codex.until(ENDED, SOON);
+  await expect.poll(() => codex.footer().replace(/\s+/g, " "), { timeout: SOON.ms }).toMatch(/Handover from Kim: to take it, pair this computer first/);
+  expect(codex.footer()).not.toMatch(/1 Take it/);
+  await codex.type(`$isoplan:take ${CODE}`);
+  await codex.until(/This computer needs pairing with the office first/);
+  await kit.office.openPairLink();
+  await codex.until(/1 Take it/, SOON);
 });
