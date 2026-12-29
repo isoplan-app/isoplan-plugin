@@ -4,6 +4,7 @@
 // didn't stop it themselves, so what waits for their agent may start it, as after any other turn.
 
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
+import { promptWent } from "../prompt/persons-turn.js";
 import type { Thread } from "../thread/thread.js";
 
 export const AGENT_STOPPED_TEXT = 'Your agent stopped for this: type "go on" when you want it to continue.';
@@ -12,17 +13,22 @@ export const AGENT_STOPPED_TEXT = 'Your agent stopped for this: type "go on" whe
 const running = new WeakMap<Thread, string>();
 
 /** A hook of the session's own thread, which goes on to the app. */
-export function turnSeen(thread: Thread, { event, data }: AgentEvent): void {
+export function turnSeen(thread: Thread, seen: AgentEvent): void {
+  const { event, data } = seen;
+  if (seen.event === "UserPromptSubmit") promptWent(thread, seen);
   const turn = "turn_id" in data ? data.turn_id : null;
   // Stopped with Esc, while Isoplan had the prompt: Codex says that end itself.
   if (event === "Interrupt") running.delete(thread);
   else if (typeof turn === "string" && turn) running.set(thread, turn);
 }
 
+/** Whether the prompt that `event` tells of was added to a turn that runs. */
+export const isAddedToTurn = (thread: Thread, { data }: Extract<AgentEvent, { event: "UserPromptSubmit" }>): boolean => running.get(thread) === data.turn_id;
+
 /** The end to tell the app of, when the prompt `event`, used up, was added to a running turn; null when it had none. Once for each turn. */
 export function endOfTurn(thread: Thread, event: Extract<AgentEvent, { event: "UserPromptSubmit" }>): AgentEvent | null {
   const { prompt, ...data } = event.data;
-  if (running.get(thread) !== data.turn_id) return null;
+  if (!isAddedToTurn(thread, event)) return null;
   running.delete(thread);
   return { ...event, event: "Interrupt", data: { ...data, usedUp: true } };
 }

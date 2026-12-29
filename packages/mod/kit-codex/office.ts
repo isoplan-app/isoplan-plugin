@@ -14,8 +14,8 @@ export interface OfficeOptions {
   sources?: string[] | undefined;
   /** Answers a request of the runner's or a tool's; undefined leaves it to the office's own answers. */
   answer?(request: { method: string; path: string; body: string }): { status?: number; body: unknown } | undefined;
-  /** What it answers a message of a session's or a tool's with, by the message's type. */
-  replies?: Record<string, (message: Message) => Message | undefined>;
+  /** What it answers a message of a session's or a tool's with, by the message's type; `session` is the one that sent it, and `say` the office's own. */
+  replies?: Record<string, (message: Message, session: string | undefined, say: Office["say"]) => Message | undefined>;
 }
 
 /** The page of the link that pairs this computer, the first one and those after it. */
@@ -38,8 +38,8 @@ export interface Office {
   agents(): Map<string, Record<string, unknown>>;
   /** Whether it was sent `text` anywhere. */
   heard(text: string): boolean;
-  /** Says something to the newest session. */
-  say(message: Message): void;
+  /** Says something to the newest session, or to `session` on the connection it has open all the time. */
+  say(message: Message, session?: string): void;
   /** Says something to Isoplan's app, on the computer's own link: once that is there, if it isn't yet. */
   sayToApp(message: Message): void;
   /** Someone saved its repos on the floor. */
@@ -51,7 +51,7 @@ export interface Office {
 
 export async function startOffice({ sources = ["claude-code", "codex"], answer, replies }: OfficeOptions = {}): Promise<Office> {
   const sent: Message[] = [];
-  const sessions = new Set<WebSocket>();
+  const sessions = new Map<WebSocket, string>();
   const all = new Set<WebSocket>();
   let computer: WebSocket | null = null;
   const untold: Message[] = [];
@@ -99,15 +99,20 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
         for (const waiting of untold.splice(0)) socket.send(JSON.stringify(waiting));
       }
       if (message.type === "hello") {
-        sessions.add(socket);
+        sessions.set(socket, String(message.session));
         socket.send(JSON.stringify({ type: "welcome", v, projects: ["github.com/team/app"], fileKeys: true }));
       }
-      const reply = replies?.[message.type]?.(message);
+      const reply = replies?.[message.type]?.(message, sessions.get(socket), say);
       if (reply) socket.send(JSON.stringify({ v, ...reply }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const say = (message: Message) => [...sessions].at(-1)?.send(JSON.stringify(message));
+  const say = (message: Message, session?: string) => {
+    // A tool of a session's asks on a link of its own, after the session's.
+    const links = [...sessions];
+    const link = session === undefined ? links.at(-1) : links.find(([, id]) => id === session);
+    link?.[0].send(JSON.stringify({ v, ...message }));
+  };
   return {
     url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/data-layer`,
     sent,
@@ -131,7 +136,7 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
     say,
     sayToApp: (message) => void (computer ? computer.send(JSON.stringify(message)) : untold.push(message)),
     reposSaved,
-    conflict: (agent, file, text) => say({ type: "conflict", v, agent, file, text }),
+    conflict: (agent, file, text) => say({ type: "conflict", agent, file, text }),
     close: () => new Promise((resolve) => (sockets.close(), server.closeAllConnections(), server.close(() => resolve()))),
   };
 }

@@ -131,13 +131,14 @@ import { createExpertCreationSuggestions, type ExpertCreationSuggestions, type E
 import { createDriver, transcriptHasTurns, transcriptOf, type DriveOffice, type Driver, type DriveSettings } from "./session.js";
 import { watchSessions } from "./reporting.js";
 import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
-import { createAgentSessionsHere } from "./agent-sessions.js";
+import { createAgentSessionsHere, type AgentSessionsHere } from "./agent-sessions.js";
 import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
 import { createOriginOf } from "../codex/interface/origin.js";
 import { createSessionReader } from "../codex/interface/session-reader.js";
+import { beganBy } from "../codex/prompt/typed-by.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
 import { codexProcesses, isWindow } from "../codex/window/codex-processes.js";
 import { createCodexTakeDelivery } from "./codex-take-delivery.js";
@@ -188,6 +189,7 @@ import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
 import { createForks } from "../multiplayer/forks.js";
 import { createInvitations } from "../multiplayer/invitations.js";
+import { createJoins, type JoiningSession } from "../multiplayer/join-from-session.js";
 import { createOfficeOfSession } from "../multiplayer/office-of-session.js";
 import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { createMultiplayerRequests, exchange } from "../multiplayer/send.js";
@@ -413,7 +415,9 @@ async function worker(): Promise<number> {
   let builderToolsOnceStarted: BuilderTools | null = null;
   const builderToolsOffered = createBuilderToolsOffered({ offices: answering.map((office) => office.server), offers: (server) => builderFamilyCarried(server), send: (session, line) => pipe?.hooked(session)?.send(line) });
   // What a task's session or its lead sends while the office can't be reached, held and sent again (outbox.ts, isoplan-app#356).
-  const outbox = createOutbox({ hooked: (session) => pipe?.hooked(session) ?? null, log });
+  // Codex's sessions have no hooks module to take what comes of it: their part here does (agent-sessions.ts), before their MCP server.
+  let tellingInCodex: AgentSessionsHere["telling"] = () => null;
+  const outbox = createOutbox({ hooked: (session) => tellingInCodex(session) ?? pipe?.hooked(session) ?? null, log });
   // Each session's title as its latest report pass worked out for the offices, by bare id, for the desktop app's
   // menu (status.ts sessionsSeen); in memory only.
   const titles = new Map<string, string>();
@@ -479,11 +483,14 @@ async function worker(): Promise<number> {
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
     patterns: errorPatterns,
-    multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks },
+    multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks, request: (request) => multiplayerRequests(request, false), said: { newestTurns: codexReader.newestTurns, beganBy } },
     log,
   });
+  tellingInCodex = codex.telling;
   /** The coding agent a session runs in, also once its window has closed. */
   const sourceOf = (session: string): Source => (codex.has(session) ? "codex" : (pipe?.hooked(session)?.source ?? "claude-code"));
+  // Asked only once an office has said which handovers and invitations wait, after homeIo is made below.
+  const projectsOf = async (cwd: string) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase());
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
@@ -498,8 +505,7 @@ async function worker(): Promise<number> {
           h.send(line);
         },
       })),
-    // Asked only once an office has said which handovers wait, after homeIo is made below.
-    projectsOf: async (cwd) => (await candidatesOf(cwd, homeIo)).projects.map((p) => p.id.toLowerCase()),
+    projectsOf,
     send: (server, message) => {
       const index = answering.findIndex((office) => office.server === server);
       return index >= 0 && live(index)(message);
@@ -535,18 +541,19 @@ async function worker(): Promise<number> {
   const leftInRegistry = await recordsLeftIn(registryPath(claudeDir));
   let processRecords = () => leftInRegistry;
   // The invitations waiting for its person, and what a session asks about either.
-  const invitations = createInvitations({
-    hooked: () => pipe?.all() ?? [],
-    send: (server, message) => {
-      const index = answering.findIndex((office) => office.server === server);
-      return index >= 0 && live(index)(message);
-    },
-  });
+  const answerInvitation: Parameters<typeof createInvitations>[0]["send"] = (server, message) => {
+    const index = answering.findIndex((office) => office.server === server);
+    return index >= 0 && live(index)(message);
+  };
+  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation, projectsOf });
   const exchangeAs: typeof exchange = (sent) => exchange(sent, { officeTakes: sourcesOfficesTake.takes, isUnpaired: sourcesOfficesTake.isUnpaired });
   // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
   const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange: exchangeAs, log });
   await ends.resume();
-  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations, sourceOf, exchange: exchangeAs });
+  // Those joined in a session its person has open, where nothing is opened for them.
+  const joins = createJoins({ send: answerInvitation, colleagues: colleagueSessions, hooked: (session) => pipe?.hooked(session) ?? null, end: (end) => void ends.end(end).catch((err: Error) => log(`couldn't end ${end.multiplayer} for session ${end.session}: ${err.message}`)), log });
+  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...from }) : invitations.answer(server, a)) };
+  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations: answers, sourceOf, exchange: exchangeAs });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
@@ -568,7 +575,11 @@ async function worker(): Promise<number> {
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
-    multiplayer: multiplayerRequests,
+    multiplayer: async (request, keyed) => {
+      const told = await multiplayerRequests(request, keyed);
+      codex.askedMultiplayer(request.session, request.request, told);
+      return told;
+    },
     close: (close, remove) => closeFor(close, remove),
     wake: (session, text, gone) => wakeFor(session, text, gone),
     // A call of the employee builder's tools from an ordinary session (isoplan-app#456): to the first office that gives it them, as that session.
@@ -1446,7 +1457,13 @@ async function worker(): Promise<number> {
           sharing.take(office.server, message);
         },
         // The rest is for sessions, on their own links.
-        onMultiplayer: (message) => (sourcesOfficesTake.heard(office.server, message), message.type === "multiplayer-invitations" && invitations.take(office.server, message)),
+        onMultiplayer: (message) => {
+          sourcesOfficesTake.heard(office.server, message);
+          if (message.type === "multiplayer-invitations") {
+            invitations.take(office.server, message);
+            joins.linked(office.server, message);
+          } else if (message.type === "multiplayer-joined") joins.joined(office.server, message);
+        },
         onEndProfileOffer: profileOffer.endedOnTheFloor,
         onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
@@ -1469,7 +1486,7 @@ async function worker(): Promise<number> {
           // The renewal before this hello kept the email the office named, if it did.
           void readPairing(pairingPath(claudeDir)).then((all) => status.email(office.server, pairingEntry(all, office.server, account.id)?.email));
         },
-        onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
+        onClose: () => (status.closed(office.server), sourcesOfficesTake.closed(office.server), invitations.unlinked(office.server), joins.unlinked(office.server), drive.unlinked(office.server), records.onClose(), learned.onClose(), employeeLink.onClose(), builderEmployeeLink.onClose(), builderToolsOffered.changed(), expertCreationSuggestions.linked(answering.indexOf(office))),
         onNotWanted: () => (status.stopped(office.server, "not-wanted"), sourcesOfficesTake.stopped(office.server), said.notWanted()),
         // A revoked or lapsed pairing closes this link: the sessions' links pair the machine again.
         onPairingEnded: () => (status.stopped(office.server, "unpaired"), sourcesOfficesTake.unpaired(office.server), said.unpaired()),
@@ -1495,6 +1512,8 @@ async function worker(): Promise<number> {
           sessionSharing: true,
           // It can open a colleague's session in a multiplayer session, and show its person's invitations (isoplan-app#530).
           multiplayer: true,
+          // And take them up in a Codex session they have open.
+          multiplayerInCodex: true,
         }),
       });
     },

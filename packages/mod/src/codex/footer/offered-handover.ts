@@ -11,6 +11,8 @@
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import { waitingHandovers, type Shown } from "../thread/shown.js";
 import { isFresh, isLead, type Thread } from "../thread/thread.js";
+import { isHeldUp } from "./held-up.js";
+import { offeredInvitation } from "./offered-invitation.js";
 
 /** What to type for each. They never change place: where one can't be done, its number is left out. */
 export const HANDOVER_NUMBERS = { take: 1, remindLater: 2, reject: 3 } as const;
@@ -23,9 +25,6 @@ export interface OfferedHandover {
 
 /** The handovers for this session's repo, while nothing was asked of it yet. */
 const handoversHere = (thread: Thread): WaitingHandover[] => (isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : []);
-// Nothing of a Codex session is sent to an office from before them, nor to one that ended this computer's pairing, so there is nothing to do with their handovers here.
-const NOTHING_IS_SENT = new Set<string | undefined>(["source-not-taken", "pairing"]);
-const isHeldUp = (shown: Shown, { server }: WaitingHandover) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
 
 /** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
 export const waitsForPairing = (shown: Shown, { server }: WaitingHandover): boolean => shown.offices.get(server)?.state === "pairing";
@@ -35,10 +34,10 @@ export const takeableHandovers = (thread: Thread): WaitingHandover[] => handover
 /** Those it could take once their office is updated, or this computer paired with it. */
 export const heldUpHandovers = (thread: Thread): WaitingHandover[] => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
 
-/** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
+/** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
 export function offeredHandover(thread: Thread): OfferedHandover | null {
   const { app, hooks, list, doing, remindChoices } = thread.shown;
-  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
   const [handover] = takeableHandovers(thread);
   if (!handover) return null;
   return { handover, canRemindLater: !!handover.id && remindChoices.length > 0, canReject: !!handover.id && !!handover.rejectable };

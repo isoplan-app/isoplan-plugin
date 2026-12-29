@@ -28,7 +28,8 @@ type MultiplayerRequestToItsOffice =
   // The agent was shown the point at this revision: nothing is printed.
   | { do: "point-shown"; point: string; revision: number }
   | { do: "end"; key: string; personKey: string; multiplayer: string }
-  | { do: "answer-invitation"; personKey: string; multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace };
+  // `here`: an accept that joins in the very session that asks, which its office opens no other for.
+  | { do: "answer-invitation"; personKey: string; multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace; here?: true };
 
 /** A MultiplayerRequest on the runner's pipe, from the hooks module of `session`. */
 export interface PipeMultiplayer {
@@ -39,3 +40,6 @@ export interface PipeMultiplayer {
   cwd: string;
   request: MultiplayerRequest;
 }
+
+/** One as it is carried out: also one that the runner makes itself, for a session of a coding agent it keeps the notes of. */
+export type AskedInSession = Pick<PipeMultiplayer, "session" | "cwd" | "request"> & Partial<PipeMultiplayer>;

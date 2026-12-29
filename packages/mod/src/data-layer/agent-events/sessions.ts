@@ -72,6 +72,8 @@ export interface AgentSessions {
   editedFiles(session: string): string[];
   /** Whether a prompt has gone to the model; true unless it is known that none has. */
   hasTurns(session: string): boolean;
+  /** Whether it is known to have had none: its agent shows no tokens used, or where nobody sees what it shows, it began as a session of its own. */
+  isNew(session: string): boolean;
   /** Each session's folder and when it was last heard of, newest first. */
   folders(): { session: string; cwd: string; at: number }[];
   /** What waits to be told to the session's agents. */
@@ -177,6 +179,10 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
     hasTurns(session) {
       const state = states.get(session);
       return !state || state.prompted || state.used !== false;
+    },
+    isNew(session) {
+      const state = states.get(session);
+      return !!state && !state.prompted && (state.used === null ? state.fromStart : !state.used);
     },
     folders: () =>
       [...states.values()]

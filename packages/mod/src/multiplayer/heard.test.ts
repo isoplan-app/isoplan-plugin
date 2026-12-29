@@ -68,3 +68,14 @@ test("past the most messages or characters the oldest go, and the agent is told 
   heard.came(heardMessage([say(900, "z".repeat(HELD_CHARS))]));
   expect(waiting()).toEqual(["s900"]);
 });
+
+test("where this app gives it to the agent itself, each message counts as it goes in, with no file between", async () => {
+  const { heard, waiting } = open();
+  heard.came(heardMessage([say(1), say(2), say(3)]));
+  expect(heard.had("s1")).toBe(at(1));
+  expect(waiting()).toEqual(["s2", "s3"]);
+  // Told again, and one that isn't held any more.
+  expect([heard.had("s1"), heard.had("gone")]).toEqual([null, null]);
+  expect(heard.had("s3")).toBe(at(3));
+  expect(waiting()).toEqual([]);
+});

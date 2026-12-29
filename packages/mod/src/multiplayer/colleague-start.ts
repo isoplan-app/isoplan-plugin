@@ -63,7 +63,7 @@ export const onALine = (text: string): string =>
 export const firstMessage = (owner: string, title: string, file: string): string => `${onALine(owner) || "Someone"} wants your view: ${onALine(title) || "their work"}. Isoplan's notes for the agent are in ${file}.`;
 
 // A branch name that can stand in a command the agent is told to run: git allows quotes, $ and ` in one, and it is someone else's.
-const PLAIN_BRANCH = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+#-]*$/u;
+export const PLAIN_BRANCH = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+#-]*$/u;
 
 /** How the code in a folder stands against a branch as its remote has it now: how many commits it lacks, or null when that couldn't be found out. */
 export type Behind = { branch: string; commits: number | null } | null;
@@ -84,14 +84,14 @@ export async function howFarBehind(run: RunGit, folder: string, branch: string |
   }
 }
 
-/** What the brief says of the code in the folder. */
-export function codeText(owner: string, behind: Behind): string {
+/** What the brief says of the code in the folder, as it was when `then`. */
+export function codeText(owner: string, behind: Behind, then = "this session opened"): string {
   const newest = `${owner}'s newest edits are never here: they are on ${owner}'s computer until they are pushed. When this code and the brief disagree, the brief is probably newer.`;
   if (!behind) return `Isoplan couldn't check how old the code in this folder is, since it doesn't know which branch ${owner} works on, or can't use its name. Say so when it matters. ${newest}`;
   const { branch, commits } = behind;
   if (commits === null) return `${owner} works on the branch ${branch}. Isoplan couldn't check whether the code in this folder is up to date with it: the branch may not be pushed, or the remote didn't answer. Say so when it matters. ${newest}`;
-  if (commits === 0) return `${owner} works on the branch ${branch}. When this session opened, this folder had every commit pushed to it. ${newest}`;
-  return `${owner} works on the branch ${branch}. This folder is ${commits} ${commits === 1 ? "commit" : "commits"} behind it, as it was pushed when this session opened. Read the newer code with \`git show origin/${branch}:<file>\`, and see what changed with \`git diff HEAD...origin/${branch}\`. ${newest}`;
+  if (commits === 0) return `${owner} works on the branch ${branch}. When ${then}, this folder had every commit pushed to it. ${newest}`;
+  return `${owner} works on the branch ${branch}. This folder is ${commits} ${commits === 1 ? "commit" : "commits"} behind it, as it was pushed when ${then}. Read the newer code with \`git show origin/${branch}:<file>\`, and see what changed with \`git diff HEAD...origin/${branch}\`. ${newest}`;
 }
 
 /** How long before `now` something was, in words. */
@@ -103,8 +103,8 @@ export function ago(ms: number): string {
   return minutes < 48 * 60 ? said(Math.floor(minutes / 60), "hour") : said(Math.floor(minutes / 1440), "day");
 }
 
-/** The brief for the agent, from prompts/multiplayer-colleague.md. */
-export function colleagueBrief(template: string, m: MultiplayerStart, behind: Behind, now: number): string {
+/** The brief for the agent, from prompts/multiplayer-colleague.md, or Codex's own. `then`: what happened just now. */
+export function colleagueBrief(template: string, m: MultiplayerStart, behind: Behind, now: number, then?: string): string {
   const owner = onALine(m.owner) || "The owner";
   return fill(template, {
     owner,
@@ -115,7 +115,7 @@ export function colleagueBrief(template: string, m: MultiplayerStart, behind: Be
     written: m.briefAt,
     age: ago(now - Date.parse(m.briefAt)),
     brief: quote(m.brief),
-    code: codeText(owner, behind),
+    code: codeText(owner, behind, then),
   }).trim();
 }
 

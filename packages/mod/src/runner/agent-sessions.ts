@@ -21,19 +21,24 @@ import { cachedRemoteNames } from "../data-layer/remote-names.js";
 import { lockFreshMs, reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
 import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.js";
-import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
+import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow, Told } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { GOES_ON_PROMPT, THE_REST_PROMPT } from "../texts-that-fit.js";
 import { reportedAs, type ColleagueSessions } from "../multiplayer/colleague-sessions.js";
 import type { Forks } from "../multiplayer/forks.js";
 import type { SessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import type { OfficeOfSession } from "../multiplayer/office-of-session.js";
+import type { AskedInSession, MultiplayerRequest } from "../multiplayer/request.js";
 import { isHeld, lockPath } from "../wake/lock.js";
 import { createAgentNotes, type AgentNotesOptions, type NoteToAdd } from "./agent-notes.js";
 import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
 import { watchHookFedSessions } from "./hook-fed-reporting.js";
 import { createLeftForAnother } from "./left-for-another.js";
+import { createColleaguesInCodex } from "./multiplayer/colleagues-in-codex.js";
+import { createLeftBehind } from "./multiplayer/left-behind.js";
+import { createOwnersInCodex, type OwnersInCodexOptions } from "./multiplayer/owners-in-codex.js";
+import { createSaidToSession, type SaidToSession } from "./multiplayer/said-to-session.js";
 import { createOfficesBeforeFirstPrompt } from "./offices-before-first-prompt.js";
 import type { PairLinks } from "./pair-links.js";
 import { fill } from "./prompts.js";
@@ -82,7 +87,16 @@ export interface AgentSessionsHereOptions {
   titled: (session: string, title: string) => void;
   patterns: () => Promise<Pattern[] | null>;
   /** The multiplayer sessions its sessions are in, and whose words each holds: what may be sent of it follows from this computer's own records (src/multiplayer). */
-  multiplayer: { sessions: Pick<SessionsMultiplayer, "forSession">; colleagues: Pick<ColleagueSessions, "get" | "tell">; office: Pick<OfficeOfSession, "wordsOnlyFor">; forks: Forks };
+  multiplayer: {
+    sessions: Pick<SessionsMultiplayer, "forSession" | "shown" | "isEnding" | "heardTaken">;
+    colleagues: Pick<ColleagueSessions, "get" | "tell">;
+    office: Pick<OfficeOfSession, "wordsOnlyFor">;
+    forks: Forks;
+    /** Sends an office something as a session's agent (multiplayer/send.ts). */
+    request: (request: AskedInSession) => Promise<Told>;
+    /** What is said in a session, and who began a turn in it, as the agent itself has it. */
+    said: Pick<OwnersInCodexOptions, "newestTurns" | "beganBy">;
+  };
   log: (text: string) => void;
   report?: typeof reportSession;
 }
@@ -105,6 +119,10 @@ export interface AgentSessionsHere {
   dropNotes(session: string, isIt: (key: string) => boolean): Promise<void>;
   /** A handover of the session's person's was rejected, and this session is the one that is told (session-sharing.ts): its agent is too. */
   rejected(session: string, rejection: HandoverRejectedLine): void;
+  /** What the session's agent or its person asked about a multiplayer session, and what came of it. */
+  askedMultiplayer(session: string, request: MultiplayerRequest, told: Told): void;
+  /** Sends a session a line that isn't its report's, of something that waited here for an office; null while it isn't connected. */
+  telling(session: string): { send(line: DataLayerLine): void } | null;
   /** What is known of a session, for the tools its agent hands over with. */
   about(session: string): Promise<AboutAgentSession>;
   /** Settles once the sessions whose person closed or left them just now count as working in their folders no more, or that takes too long. */
@@ -121,6 +139,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   /** Those reported now, and whether each is as one that can take part in a multiplayer session. */
   const takesPart = new Map<string, boolean>();
   const statuses = new Map<string, Map<string, StatusLine>>();
+  const ofMultiplayer = new Map<string, SaidToSession>();
   const connection = (session: string): Hooked | null => {
     const hooked = o.hooked(session);
     return hooked?.source === source ? hooked : null;
@@ -160,6 +179,21 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     askIfOpen(session);
   };
 
+  const owners = createOwnersInCodex({
+    sessions,
+    multiplayer: o.multiplayer.sessions,
+    note: (session, about, had) => note(session, about, had),
+    dropNotes: notes.drop,
+    request: (session, request) => o.multiplayer.request({ session, cwd: sessions.state(session)?.folder ?? connection(session)?.cwd ?? "", request }),
+    ...o.multiplayer.said,
+    prompt,
+    log,
+  });
+
+  const colleaguesAgents = createColleaguesInCodex({ sessions, multiplayer: o.multiplayer.sessions, note: (session, about, had) => note(session, about, had), dropNotes: notes.drop, prompt, log });
+  const leftForAnother = createLeftForAnother();
+  const leftBehind = createLeftBehind<Config>({ open: owners.open, tookPlaceOf: leftForAnother.tookPlaceOf, send: (session, line) => (connection(session)?.multiplayer ? connection(session)!.send(line) : undefined) });
+
   const noted = async (session: string, message: ConflictMessage) => {
     const instructions = await prompt(CONFLICT_CHECK_PROMPT).catch((err: Error) => (log(`${CONFLICT_CHECK_PROMPT} couldn't be read: ${err.message}`), undefined));
     const agent = parseSessionId(message.agent);
@@ -176,7 +210,6 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   };
 
   const closedWindows = createClosedWindows({ list: o.windows });
-  const leftForAnother = createLeftForAnother();
   const reporting = watchHookFedSessions({
     sessions,
     isHeld: async (session) => isHeld(lockPath(o.claudeDir, session), Date.now(), undefined, { freshMs: lockFreshMs(await config()) }),
@@ -190,14 +223,29 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
     patterns: o.patterns,
     log,
     async report({ sessionId, cwd, closed }) {
-      const said = sessionLog(o.claudeDir, sessionId);
-      said.say(`Isoplan reports this ${source} session, in ${cwd}`);
+      const own = sessionLog(o.claudeDir, sessionId);
+      own.say(`Isoplan reports this ${source} session, in ${cwd}`);
       const last = new Map<string, StatusLine>();
       statuses.set(sessionId, last);
       const send = (line: DataLayerLine) => connection(sessionId)?.send(line);
       const opened = colleagues.get(sessionId);
-      const multiplayer = connection(sessionId)?.multiplayer ? o.multiplayer.sessions.forSession(sessionId, send, source) : undefined;
+      const said = createSaidToSession();
+      const toldOfMultiplayer = (line: DataLayerLine) => {
+        said.took(line);
+        owners.took(sessionId, line);
+        colleaguesAgents.took(sessionId, line);
+        // The conversation is for the agent alone, and goes to it as notes.
+        if (line.type !== "multiplayer-heard") send(line);
+      };
+      const multiplayer = connection(sessionId)?.multiplayer ? o.multiplayer.sessions.forSession(sessionId, toldOfMultiplayer, source) : undefined;
+      if (multiplayer) ofMultiplayer.set(sessionId, said);
       takesPart.set(sessionId, multiplayer !== undefined);
+      const read: AgentSessions["read"] = async (input) => {
+        const facts = await sessions.read(input);
+        const conversation = multiplayer && owners.passed(sessionId, input.config);
+        leftBehind.look(sessionId, input.config);
+        return conversation ? { ...facts, conversation } : facts;
+      };
       try {
         return await report({
           sessionId,
@@ -205,14 +253,17 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           by: "hooks",
           appDir: o.appDir,
           env: connection(sessionId)?.env,
-          source: { source, read: sessions.read, officeTakes: (server) => o.officeTakes(server, source), isOfficeAway: o.isOfficeAway, isOfficeUnpaired: o.isOfficeUnpaired, onPaired: o.onPaired, isOnScreen: () => sessions.footerAt(sessionId) !== null },
+          source: { source, read, officeTakes: (server) => o.officeTakes(server, source), isOfficeAway: o.isOfficeAway, isOfficeUnpaired: o.isOfficeUnpaired, onPaired: o.onPaired, isOnScreen: () => sessions.footerAt(sessionId) !== null },
           // Its connection says that the agent has the plugin on.
           isOff: async () => false,
           emit(line) {
-            said.emit(line);
+            own.emit(line);
             const kept = line.type === "conflict" ? noted(sessionId, line) : line.type === "asked" ? replied(sessionId, line) : null;
-            if (kept) return void kept.catch((err: Error) => said.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
-            if (line.type === "status") last.set(line.server, line);
+            if (kept) return void kept.catch((err: Error) => own.say(`a note from the office couldn't be kept for the agent: ${err.message}`));
+            if (line.type === "status") {
+              last.set(line.server, line);
+              owners.took(sessionId, line);
+            }
             send(line);
             o.pairLinks.sent(sessionId, line, send);
           },
@@ -229,14 +280,15 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           wordsOnlyFor: () => o.multiplayer.office.wordsOnlyFor(sessionId),
         });
       } catch (err) {
-        said.say(`stopping: something went wrong: ${errorText(err, await o.patterns().catch(() => null))}`);
+        own.say(`stopping: something went wrong: ${errorText(err, await o.patterns().catch(() => null))}`);
         throw err;
       } finally {
         o.pairLinks.ended(sessionId, send);
         multiplayer?.ended();
         takesPart.delete(sessionId);
         if (statuses.get(sessionId) === last) statuses.delete(sessionId);
-        await said.flushed();
+        if (ofMultiplayer.get(sessionId) === said) ofMultiplayer.delete(sessionId);
+        await own.flushed();
       }
     },
   });
@@ -297,6 +349,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (event.event === "SessionStart" && event.thread === event.session) leftForAnother.began(event.session, event.data.source);
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
+      owners.heard(event);
+      leftBehind.heard(event);
       if (event.forkedFrom) {
         // Before its agent does anything: it goes on once this is answered.
         await forks.began(event.session);
@@ -334,6 +388,22 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       // All of it is for their person too, who is shown it in the footer. As in Claude Code, the agent isn't started for it.
       void notes.add(session, session, { line: said, text: said, key: `rejection:${rejection.id}`, starts: false }).catch((err: Error) => log(`a rejected handover couldn't be kept for the agent of session ${session}: ${err.message}`));
     },
+    askedMultiplayer(session, request, told) {
+      owners.asked(session, request, told);
+      colleaguesAgents.asked(session, request, told);
+      if (request.do === "give-outcome" && (!told.failed || told.settled) && !told.held) ofMultiplayer.get(session)?.settled(request.point);
+    },
+    telling(session) {
+      const to = connection(session);
+      if (!to) return null;
+      return {
+        send(line) {
+          owners.took(session, line);
+          colleaguesAgents.took(session, line);
+          to.send(line);
+        },
+      };
+    },
     async about(session) {
       // Whether another session works in its folder is looked at next, where it takes a handover.
       await settled();
@@ -345,6 +415,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         folder: sessions.state(session)?.folder ?? null,
         editedFiles: sessions.editedFiles(session),
         hasTurns: sessions.hasTurns(session),
+        isNew: sessions.isNew(session),
         officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
         officesUnpaired: servers.filter(o.isOfficeUnpaired),
         ...(mayBeACopy && { mayBeACopy }),
@@ -359,7 +430,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (now?.multiplayer && takesPart.get(session) === false) void reporting.end(session, "it can take part in a multiplayer session now, and is reported again as one that can");
       reporting.rehook(session);
       const last = statuses.get(session);
-      for (const line of last?.values() ?? []) now?.send(line);
+      for (const line of [...(last?.values() ?? []), ...(ofMultiplayer.get(session)?.again() ?? [])]) now?.send(line);
       if (now && !last) void tellOffices(session, now).catch((err: Error) => log(`couldn't tell session ${session} which offices take it: ${err.message}`));
       return true;
     },

@@ -38,7 +38,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
-import type { Outcome } from "@isoplan/protocol";
+import type { MultiplayerStart, Outcome } from "@isoplan/protocol";
 import type { Source } from "@isoplan/protocol/session-id";
 import type { ExpertTextCode } from "../ask/expert-text.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
@@ -329,6 +329,8 @@ export interface AboutAgentSession {
   editedFiles: string[];
   /** Whether a prompt of it has gone to the model; true too when that isn't known. */
   hasTurns: boolean;
+  /** Whether it is known that none has, also by how it began: a multiplayer session is joined only in such a one (codex/join). */
+  isNew: boolean;
   /** Each office's data-layer address, and whether it takes this agent's sessions: null while that isn't known, when nothing may be sent to it either (runner/sources-offices-take.ts). */
   officesTake: Record<string, boolean | null>;
   /** The data-layer addresses of those this computer isn't paired with, or not any more. An app from before this says nothing of it. */
@@ -396,6 +398,8 @@ export interface PipeAnswer {
   held?: true;
   /** A refused outcome of a multiplayer session's message that has one already, so none is owed any more (isoplan-app#530). */
   settled?: true;
+  /** What the session that asked has joined, from its office (multiplayer/join-from-session.ts). */
+  start?: MultiplayerStart;
   code?: ExpertTextCode;
   /** A wake that failed in a session the runner drives. */
   driven?: true;

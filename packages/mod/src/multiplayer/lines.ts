@@ -2,7 +2,7 @@
 // the office's own `multiplayer-state` and `multiplayer-point`, each passed on with the office it came
 // from (`server`). DataLayerLine (src/lines.ts) carries them.
 
-import type { MultiplayerInvitationsMessage, MultiplayerPointMessage, MultiplayerSaid, MultiplayerStateMessage } from "@isoplan/protocol";
+import type { MultiplayerFact, MultiplayerInvitationsMessage, MultiplayerPointMessage, MultiplayerSaid, MultiplayerStateMessage } from "@isoplan/protocol";
 
 /**
  * This session was opened as a colleague's in a multiplayer session, so it isn't to change the code,
@@ -58,12 +58,15 @@ export interface MultiplayerTellLine {
 
 /**
  * The invitations waiting for this session's person from one office, the whole list each time, for the
- * band above the prompt: sent to every session with a hooks module. `repo` is the repo's own name.
+ * band above the prompt: sent to every session with a hooks module. `repo` is the repo's own name;
+ * `here`, for a session that can only be joined in itself, whether its folder is in that repo.
  */
 export interface MultiplayerInvitationsLine {
   type: "multiplayer-invitations";
   server: string;
-  waiting: (MultiplayerInvitationsMessage["waiting"][number] & { repo: string })[];
+  waiting: (MultiplayerInvitationsMessage["waiting"][number] & { repo: string; here?: boolean })[];
+  /** They can be joined in a session its person has open (join-from-session.ts): without it, a session that can only be joined in offers none. */
+  joinsFromSession?: true;
 }
 
 /**
@@ -77,4 +80,20 @@ export interface MultiplayerOutcomeTakenLine {
   text?: string;
 }
 
-export type MultiplayerLine = MultiplayerColleagueSessionLine | MultiplayerStateLine | MultiplayerPointLine | MultiplayerHeardLine | MultiplayerTellLine | MultiplayerInvitationsLine | MultiplayerOutcomeTakenLine;
+/**
+ * This session took the place of another in its window, or began as a fork of it, and that one is in a
+ * multiplayer session, which goes on there. Sent once to a session of a coding agent whose own process
+ * doesn't know which session came before it (runner/multiplayer/left-behind.ts).
+ */
+export interface MultiplayerLeftBehindLine {
+  type: "multiplayer-left-behind";
+  /** How the multiplayer session of the one that was left stands. */
+  role: MultiplayerFact["role"];
+  state: MultiplayerFact["state"];
+  other: string;
+}
+
+const TYPES = new Set<string>(["multiplayer-colleague-session", "multiplayer-state", "multiplayer-point", "multiplayer-heard", "multiplayer-tell", "multiplayer-invitations", "multiplayer-outcome-taken", "multiplayer-left-behind"] satisfies MultiplayerLine["type"][]);
+export const isMultiplayerLine = (line: { type: string }): line is MultiplayerLine => TYPES.has(line.type);
+
+export type MultiplayerLine = MultiplayerColleagueSessionLine | MultiplayerStateLine | MultiplayerPointLine | MultiplayerHeardLine | MultiplayerTellLine | MultiplayerInvitationsLine | MultiplayerOutcomeTakenLine | MultiplayerLeftBehindLine;

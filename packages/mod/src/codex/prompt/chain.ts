@@ -1,10 +1,12 @@
 // The order in which a person's prompt is offered to Isoplan's parts, before it goes to the model:
 //
-// 1. an open list's: the number of a choice, or the code that confirms a change (menus/open-list.ts);
-// 2. a waiting handover's `1`, `2` or `3` (take/waiting-handover.ts);
-// 3. a command, `$isoplan:…` (commands.ts).
+// 1. a join that is on its way: whatever is typed meanwhile waits for it (join/waiting-invitation.ts);
+// 2. an open list's: the number of a choice, or the code that confirms a change (menus/open-list.ts);
+// 3. a waiting invitation's `1`, `2` or `3` (join/waiting-invitation.ts), or else a waiting handover's
+//    (take/waiting-handover.ts);
+// 4. a command, `$isoplan:…` (commands.ts).
 //
-// The list goes first since it is what the person is looking at. A prompt no step takes goes on to the
+// The list goes before the others since it is what the person is looking at. A prompt no step takes goes on to the
 // model, and only then is Isoplan's app told of it: told of one that was used up here, it would show a
 // turn that has begun and never ends.
 //

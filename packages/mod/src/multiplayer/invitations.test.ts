@@ -48,3 +48,34 @@ test("an answer goes only for an invitation that waits, and only on a connection
   expect(invitations.answer("ws://a", accept)).toEqual({ text: "Joining Adam. Your office is asked to open your session in a new terminal window." });
   expect(sent).toEqual([["ws://a", { type: "multiplayer-invitation-answer", v: 1, multiplayer: "mp-1", answer: "accept", place: "terminal" }]]);
 });
+
+test("whether the office takes a join from a session is said with its invitations, as it says it each time", () => {
+  const { invitations, lines, connected, hooks } = open();
+  invitations.take("ws://a", { ...message(), joinsFromSession: true });
+  connected.push(hooks("late", true));
+  invitations.rehooked("late");
+  invitations.take("ws://a", message());
+  expect(lines.new!.map((l) => l.joinsFromSession)).toEqual([true, undefined]);
+  expect(lines.late!.map((l) => l.joinsFromSession)).toEqual([true, undefined]);
+});
+
+test("a session that can only be joined in itself is told which are for the repo it is in, by the newest list", async () => {
+  const lines: MultiplayerInvitationsLine[] = [];
+  let answer = (_: string[]) => {};
+  const asked: string[] = [];
+  const codex = { session: "c", source: "codex" as const, cwd: "C:/shop", multiplayer: true, send: (line: MultiplayerInvitationsLine) => void lines.push(line) };
+  const invitations = createInvitations({ hooked: () => [codex], send: () => true, projectsOf: (cwd) => (asked.push(cwd), new Promise((resolve) => (answer = resolve))) });
+  const site = { ...waiting[0]!, id: "mp-2", project: "github.com/team/site" };
+  invitations.take("ws://a", message([...waiting, site]));
+  const late = answer;
+  invitations.take("ws://a", message([site]));
+  answer(["github.com/team/site"]);
+  await expect.poll(() => lines.length).toBe(1);
+  // What was looked up for the list before is of no use any more.
+  late(["github.com/team/shop"]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(lines.map((l) => l.waiting.map((w) => [w.id, w.here]))).toEqual([[["mp-2", true]]]);
+  invitations.take("ws://a", message([]));
+  await expect.poll(() => lines.length).toBe(2);
+  expect(asked).toEqual(["C:/shop", "C:/shop"]);
+});

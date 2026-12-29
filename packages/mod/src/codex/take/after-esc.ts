@@ -7,8 +7,9 @@ import type { Thread } from "../thread/thread.js";
 
 const OPENING = "prompts/taken-after-esc.md";
 
-export function briefForLater({ plugin }: Pick<CodexParts, "plugin">, thread: Thread, brief: string): void {
-  thread.owed.push(`${plugin.text(OPENING).trim()}\n\n${brief}`);
+/** `opening`: the prompt that says what happened, for a join (join/join-for-person.ts), which the person can stop in the same way. */
+export function briefForLater({ plugin }: Pick<CodexParts, "plugin">, thread: Thread, brief: string, opening = OPENING): void {
+  thread.owed.push(`${plugin.text(opening).trim()}\n\n${brief}`);
   // It has work in it now, so no other handover is offered or taken here by a key.
   thread.isPrompted = true;
 }

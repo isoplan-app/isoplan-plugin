@@ -8,16 +8,11 @@ import type { Shown } from "../thread/shown.js";
 import { waitingHandovers } from "../thread/shown.js";
 import { isFresh, type Thread } from "../thread/thread.js";
 import { theirs, together, type Piece } from "./flow.js";
+import { key, NAME_COLUMNS, thenEnter, TITLE_COLUMNS } from "./keys.js";
 import { HANDOVER_NUMBERS, heldUpHandovers, offeredHandover, takeableHandovers, waitsForPairing } from "./offered-handover.js";
 
-// More than an office lets a title have, and than a name or a repo has: only what was made to take the footer over is cut here.
-const NAME_COLUMNS = 40;
-const TITLE_COLUMNS = 60;
 const REASON_COLUMNS = 300;
-/** A prompt is sent with Enter, and a number too. */
-const THEN_ENTER_TEXT = "then Enter";
 
-const key = (number: number, label: string): Piece => ({ text: together(`${number} ${label}`), elements: [{ type: "text", props: { weight: "bold" }, children: [String(number)] }, together(` ${label}`)], isMust: true });
 export const fromText = (w: WaitingHandover) => `Handover from ${theirs(w.from, NAME_COLUMNS)}`;
 /** The repo is this session's own, so it goes first where there isn't room for all of it. */
 const whatItIs = (w: WaitingHandover): Piece => {
@@ -51,7 +46,7 @@ export function takePieces(thread: Thread): Piece[] {
         key(HANDOVER_NUMBERS.take, TAKE_LABEL),
         ...(offered.canRemindLater ? [key(HANDOVER_NUMBERS.remindLater, REMIND_LATER_LABEL)] : []),
         ...(offered.canReject ? [key(HANDOVER_NUMBERS.reject, REJECT_LABEL)] : []),
-        { text: together(THEN_ENTER_TEXT), isMust: true },
+        thenEnter(),
       ]
     : [];
   // Its page can take it too, in this session, so its link comes with the numbers, before what may be lost on a narrow window.

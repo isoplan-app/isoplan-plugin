@@ -21,7 +21,8 @@
 // opened. Only a footer read since the note came, and since the turn ended, shows that it is, so an idle
 // session is looked at as its footer is read; one whose footer isn't Isoplan's is asked whether its window
 // is open (agent-sessions.ts). After the person stops a turn it waits for them; not after one that ended
-// as they opened a menu of Isoplan's, or did anything else of Isoplan's, while the agent worked.
+// as they opened a menu of Isoplan's, or did anything else of Isoplan's, while the agent worked, nor for
+// what they did themselves since, on the office's floor (`fromItsPerson`).
 // A turn whose end was never told, since its last model call failed or its Stop was lost, is over once the
 // lead shows as idle, unless the footer says that it goes on.
 // An agent that was held and ended without looking hasn't had the note: it is started for it then, once,
@@ -51,7 +52,7 @@ export interface AgentNotesOptions {
 }
 
 /** What a note says and when (WaitingNote says each). */
-export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "isNeverSaved">;
+export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "fromItsPerson" | "isNeverSaved" | "mayComeAgain">;
 
 export interface AgentNotes {
   /**
@@ -98,7 +99,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     const { waiting, queued, told: before = [] } = sessions.notes(session);
     const ids = new Set(notes.map((n) => n.id));
     const keys = [...before];
-    for (const { key } of notes) if (key !== undefined) firstTime(keys, key);
+    for (const { key, mayComeAgain } of notes) if (key !== undefined && !mayComeAgain) firstTime(keys, key);
     // Asked to look once more for what is left.
     const left = waiting.filter((n) => !ids.has(n.id)).map((n) => (n.id === begun?.id ? { ...n, text: rest!, asked: null } : n));
     await sessions.keepNotes(session, { waiting: left, queued, ...(keys.length && { told: keys }) });
@@ -137,11 +138,12 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   /** What the lead would be started for, and since when it could be; null when nothing, or not now. */
   function toWakeFor(session: string, limits: Awaited<ReturnType<typeof config>>): { isAsked: WaitingNote[]; since: number } | null {
     const state = sessions.state(session);
-    const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id));
-    if (!state || !isAsked.length || queueing.has(session)) return null;
+    if (!state || queueing.has(session)) return null;
     const { turn } = leadOf(state);
-    const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy === "stop" || turn.closedBy === "isoplan";
-    return isOver ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
+    const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy !== null;
+    const isStopped = !turn.open && turn.closedBy === "interrupt";
+    const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !notQueued.has(n.id) && (!isStopped || n.fromItsPerson));
+    return isOver && isAsked.length ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
   }
 
   async function wake(session: string, seenAt: number): Promise<void> {

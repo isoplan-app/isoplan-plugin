@@ -14,6 +14,9 @@ export const NOTHING = "{}";
 /** The person's prompt is used up. */
 export const usedUp = (say: string): string => JSON.stringify({ decision: "block", reason: say });
 
+/** The agent's call isn't run. The model is told why, and Codex shows the person the same. */
+export const refusedCall = (why: string): string => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } });
+
 /** Each line with whose it is, but one that says so itself. */
 const named = (notice: string) => notice.split("\n").map((line) => (/^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`)).join("\n");
 

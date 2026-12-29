@@ -36,7 +36,7 @@ test("the first step that takes a prompt has it, and one that fails has taken it
 
 test("handover goes to the model; every other command is carried out here", async () => {
   const done = vi.fn(async (_p: PersonsPrompt, args: string) => ({ to: "person" as const, say: args }));
-  const step = commandsStep({ settings: done, menu: done, people: done, repos: done, take: done, connect: done } satisfies CommandsDoneHere);
+  const step = commandsStep({ settings: done, menu: done, people: done, repos: done, take: done, connect: done, multiplayer: done } satisfies CommandsDoneHere);
   expect(await step(prompt("$isoplan:handover Sam"))).toBeNull();
   expect(await step(prompt("hello"))).toBeNull();
   expect(await step(prompt("$isoplan:connect isoplan://connect?x"))).toEqual({ to: "person", say: "isoplan://connect?x" });
@@ -44,7 +44,7 @@ test("handover goes to the model; every other command is carried out here", asyn
 
 test("what to try next is said until the person hands over or opens the settings, by any of their names", async () => {
   const done = async () => null;
-  const step = commandsStep({ settings: done, menu: done, people: done, repos: done, take: done, connect: done });
+  const step = commandsStep({ settings: done, menu: done, people: done, repos: done, take: done, connect: done, multiplayer: done });
   const isStillSaid = async (text: string) => {
     const shown = { isFirst: true };
     await step(prompt(text, shown));

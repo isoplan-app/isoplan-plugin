@@ -616,6 +616,12 @@ async function stopRunner(claudeDir, { isAlive = alive, kill = (pid) => process.
 //#region ../protocol/src/session-id.ts
 /** The coding agents whose sessions an office shows (SourceSchema). */
 const SOURCES = ["claude-code", "codex"];
+const sourceOf = (text) => SOURCES.find((source) => text.startsWith(`${source}:`)) ?? null;
+/** `text` without its source: a session's bare id. One that names no source known here, such as an id that is bare already, stays as it is. */
+function bareId(text) {
+	const source = sourceOf(text);
+	return source ? text.slice(source.length + 1) : text;
+}
 //#endregion
 //#region src/codex/codex-home.ts
 function codexHomeOf(env, home) {
@@ -1616,6 +1622,7 @@ const WORDS = {
 		peopleCommand: "/isoplan:people",
 		reposCommand: "/isoplan:repos",
 		menuCommand: "/isoplan:menu",
+		multiplayerCommand: "/isoplan:multiplayer",
 		takeCommand: (code) => `/isoplan:take ${code}`,
 		menuPlace: "in the Isoplan band above the prompt",
 		settingsByThePersonAlone: "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.",
@@ -1645,6 +1652,7 @@ const WORDS = {
 		peopleCommand: "$isoplan:people",
 		reposCommand: "$isoplan:repos",
 		menuCommand: "$isoplan:menu",
+		multiplayerCommand: "$isoplan:multiplayer",
 		takeCommand: (code) => `$isoplan:take ${code}`,
 		menuPlace: "in Isoplan's footer under the prompt",
 		settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
@@ -2207,11 +2215,18 @@ const RUNNER_FILES = [
 	"prompts/employee-builder-from-suggestion.md",
 	"prompts/employee-builder-system.md",
 	"prompts/multiplayer-colleague.md",
+	"prompts/multiplayer-colleague-codex.md",
+	"prompts/joined-after-esc.md",
 	"prompts/multiplayer-watch.md",
+	"prompts/multiplayer-points.md",
+	"prompts/multiplayer-brief-in-codex.md",
+	"prompts/multiplayer-lines-in-codex.md",
 	"prompts/conflict-check-tool.md",
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
 	"prompts/note-nothing-left.md",
+	"prompts/note-goes-on.md",
+	"prompts/note-the-rest.md",
 	"prompts/hand-over-tool.md",
 	"prompts/taken-by-key.md",
 	"prompts/taken-after-esc.md",
@@ -9248,7 +9263,7 @@ const MultiplayerChoiceSchema = object({
 * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
 * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
 * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
-* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
 * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
 */
 const MultiplayerPointSchema = object({
@@ -9393,7 +9408,7 @@ const MultiplayerEndMessageSchema = object({
 });
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 const MultiplayerSaidSchema = object({
-	/** Its id in the transcript, so one that comes again is known. */
+	/** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
 	id: string().min(1).max(100),
 	from: _enum(["owner", "agent"]),
 	at: Time$1,
@@ -9436,13 +9451,33 @@ const MultiplayerHeardTakenMessageSchema = object({
 	multiplayer: MultiplayerIdSchema,
 	until: Time$1
 });
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+/**
+* The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+* without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+* open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+* Codex session is reported from its first prompt. Sent with `session` only to a server whose
+* `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+* `multiplayer-joined` there.
+*/
 const MultiplayerInvitationAnswerMessageSchema = object({
 	type: literal("multiplayer-invitation-answer"),
 	v: Version$1,
 	multiplayer: MultiplayerIdSchema,
 	answer: _enum(["accept", "decline"]),
-	place: MultiplayerPlaceSchema.optional()
+	place: MultiplayerPlaceSchema.optional(),
+	session: SessionId.optional()
+}).superRefine((m, context) => {
+	if (m.session === void 0) return;
+	if (m.answer !== "accept") context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "only an accept names the session joined in"
+	});
+	if (m.place !== void 0) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "a session that is open already has no place to open in"
+	});
 });
 /**
 * One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
@@ -9549,7 +9584,10 @@ const MultiplayerAnswerMessageSchema = object({
 /**
 * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
 * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
-* accept didn't start a session, in one plain sentence.
+* accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+* `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+* before it drops that field and opens a Claude Code session instead, so without it no invitation is
+* offered in a session that can only be joined in as it is.
 */
 const MultiplayerInvitationsMessageSchema = object({
 	type: literal("multiplayer-invitations"),
@@ -9563,15 +9601,17 @@ const MultiplayerInvitationsMessageSchema = object({
 		view: string().min(1).optional(),
 		page: string().min(1).optional(),
 		problem: string().min(1).optional()
-	})).max(20)
+	})).max(20),
+	joinsFromSession: literal(true).optional()
 });
 /**
 * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
-* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+* `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
 * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
 * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
 * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
-* when it is known. The runner picks the model and effort, from its own settings.
+* when it is known. The runner picks the model and effort of one it opens, from its own settings.
 */
 const MultiplayerStartSchema = object({
 	id: MultiplayerIdSchema,
@@ -9585,6 +9625,38 @@ const MultiplayerStartSchema = object({
 	brief: Brief,
 	briefAt: Time$1,
 	ownerBranch: string().min(1).max(500).optional()
+});
+/**
+* The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+* session is the colleague's from now on, with what its brief is written from. Only then does the
+* runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+* one plain sentence for the runner's person. The accept may come again for the session that has joined,
+* when its answer was lost with the connection: it is answered with the `start` again.
+*/
+const MultiplayerJoinedMessageSchema = object({
+	type: literal("multiplayer-joined"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	session: SessionId,
+	start: MultiplayerStartSchema.optional(),
+	problem: string().min(1).max(500).optional()
+}).superRefine((m, context) => {
+	if (m.start === void 0 === (m.problem === void 0)) context.addIssue({
+		code: "custom",
+		path: ["problem"],
+		message: "a problem, unless there is a start"
+	});
+	if (m.start === void 0) return;
+	if (m.start.id !== m.multiplayer) context.addIssue({
+		code: "custom",
+		path: ["start", "id"],
+		message: "the start is for the multiplayer session it answers"
+	});
+	if (m.start.session !== bareId(m.session)) context.addIssue({
+		code: "custom",
+		path: ["start", "session"],
+		message: "the start is for the session it answers"
+	});
 });
 const Version = literal(1);
 const Seq = number().int().nonnegative();
@@ -9805,6 +9877,10 @@ const HelloMessageSchema = object({
 * (a drive `start` with `multiplayer`) and show its person's invitations to one
 * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
 * beside `drive`.
+* `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+* its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+* it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+* only Codex can't be invited while their Isoplan is too old to say it.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -9825,7 +9901,8 @@ const RunnerHelloMessageSchema = object({
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
-	multiplayer: literal(true).optional()
+	multiplayer: literal(true).optional(),
+	multiplayerInCodex: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -13774,6 +13851,7 @@ discriminatedUnion("type", [
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
 	MultiplayerInvitationsMessageSchema,
+	MultiplayerJoinedMessageSchema,
 	object({
 		type: literal("end-profile-offer"),
 		v: Version

@@ -253,6 +253,19 @@ test("after the person stops a turn, or until the session is seen on a screen ag
   expect(queued).toEqual([LINE]);
 });
 
+test("what the person did themselves since, on the floor, starts the agent though they stopped its turn, and what else waits goes with it", async () => {
+  const { notes, said, shows, queued, lead } = await editing();
+  await said(lead.interrupt());
+  await notes.add("s1", "s1", REPLY);
+  await shows();
+  await shows();
+  expect(queued).toEqual([]);
+  await notes.add("s1", "s1", { line: "Isoplan: Adam's message is decided.", text: "They chose the table.", holds: false, fromItsPerson: true });
+  await shows();
+  expect(queued).toEqual(["Isoplan: Adam's message is decided."]);
+  expect(await said(lead.prompt(queued[0]!))).toEqual({ context: `${REPLY.text}\n\nThey chose the table.` });
+});
+
 test("a subagent's note never starts the session or holds its lead, and a subagent isn't held", async () => {
   const { notes, said, shows, queued, lead, sub } = await editing();
   await notes.add("s1", "t2", { line: LINE, text: NOTE });

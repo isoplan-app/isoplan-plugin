@@ -7,13 +7,16 @@ import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import type { MultiplayerStart } from "@isoplan/protocol";
 import { onTestFinished } from "vitest";
 import { remindLaterChoices } from "../../band/remind-later.js";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import { numberedChoices } from "../../band/numbered-list.js";
 import { defaults, tempRoot } from "../../data-layer/fixture.js";
 import type { ChangeDone, SettingsChange } from "../../settings/office.js";
+import { waitingInvitationStep, whileJoiningStep } from "../join/waiting-invitation.js";
 import type { Form, FormAnswer, Forms } from "../mcp/forms.js";
+import { multiplayerCommand } from "../multiplayer/command.js";
 import type { CodexParts } from "../parts.js";
 import { runSteps } from "../prompt/chain.js";
 import { commandsStep } from "../prompt/commands.js";
@@ -42,7 +45,7 @@ export interface SessionOptions {
   /** What the office made of a change. */
   change?: (change: SettingsChange) => ChangeDone;
   /** What Isoplan's app answers to anything else; without it, that it is done. */
-  app?: (message: ToApp) => { text: string; failed?: true };
+  app?: (message: ToApp) => { text: string; failed?: true; held?: true; start?: MultiplayerStart };
 }
 
 export interface TestSession {
@@ -104,9 +107,11 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
     log: () => {},
   };
   const steps: PromptStep[] = [
+    whileJoiningStep(parts),
     openListStep(parts),
+    waitingInvitationStep(parts),
     offerRepoStep(parts),
-    commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null }),
+    commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null, multiplayer: multiplayerCommand(parts) }),
   ];
   const shows: Forms = { ask: async (form) => (forms.push(form), arrows ? arrows(form) : { did: "unseen" }) };
 

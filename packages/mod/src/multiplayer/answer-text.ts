@@ -4,6 +4,8 @@
 // words here is made one plain line first (names.ts).
 
 import type { MultiplayerAnswerMessage, MultiplayerPlace, MultiplayerPointKind } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
+import { agentWords } from "../agent-words.js";
 import { cleanName } from "./names.js";
 import type { MultiplayerRequest } from "./request.js";
 
@@ -50,7 +52,7 @@ export const secretText = (doing: Doing, field: string, pattern: string) =>
   notSentText(doing, `There seems to be a secret in the ${field}: something there matches the secret pattern ${pattern}. ${forItsPerson(doing) ? "Take that out and try again." : "Write it again without that."}`);
 
 /** An end that was held while the office couldn't be reached, and then refused: for the session's person, who was told it would end. */
-export const heldEndRefusedText = (why: string) => `Your multiplayer session hasn't ended. ${why} To try again: /isoplan:multiplayer end, or end it on the Isoplan floor.`;
+export const heldEndRefusedText = (why: string, source: Source = "claude-code") => `Your multiplayer session hasn't ended. ${why} To try again: ${agentWords(source).multiplayerCommand} end, or end it on the Isoplan floor.`;
 
 export const POINT_NOT_HERE = "Isoplan on this computer hasn't had that message from the office since it started, so it can't check what your person said about it. Try again in a minute.";
 export const OWNER_DIDNT_SAY =

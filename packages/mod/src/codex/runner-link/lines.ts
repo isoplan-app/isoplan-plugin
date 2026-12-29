@@ -4,10 +4,14 @@
 
 import { remindLaterChoices } from "../../band/remind-later.js";
 import type { DataLayerLine, SessionNotice } from "../../lines.js";
+import { isMultiplayerLine } from "../../multiplayer/lines.js";
+import { heldInvitationLost, heldInvitationRefused } from "../multiplayer/invitation.js";
 import type { Thread } from "../thread/thread.js";
+import { heldEndRefused, takeMultiplayerLine } from "./multiplayer-lines.js";
 
 export function takeLine(thread: Thread, line: DataLayerLine): void {
   const { shown } = thread;
+  if (isMultiplayerLine(line)) return takeMultiplayerLine(thread, line);
   switch (line.type) {
     case "status":
       if (line.state !== "pairing") shown.pairings.delete(line.server);
@@ -52,12 +56,18 @@ export function takeLine(thread: Thread, line: DataLayerLine): void {
       shown.app = "elsewhere";
       if (line.reason === "newer") shown.hasNewerPlugin = true;
       break;
+    case "held-ended":
+      if (line.what === "end of the multiplayer session") heldEndRefused(thread, line);
+      else if (line.what === "invitation") heldInvitationRefused(thread, line.key);
+      break;
     case "runner":
       // Reached again, but it hasn't the session yet.
       shown.app = line.state === "up" ? "connecting" : (line.held ?? "down");
       // Said afresh once the app has the session again; what it said before may no longer hold.
       shown.offices.clear();
       shown.pairings.clear();
+      shown.invitations.clear();
+      if (line.state !== "up") heldInvitationLost(thread);
       thread.mayAsk.clear();
       thread.settingsKey = null;
       break;
