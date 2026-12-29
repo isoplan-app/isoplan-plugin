@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { CODEX_WORDS } from "../src/agent-words.js";
+import { NOT_BY_THE_PERSON_TEXT } from "../src/codex/menus/text.js";
 import { adminOffice } from "./admin-office.js";
 import { getCodex } from "./get-codex.js";
 import { codexKit, isoplanToolStep, shellStep, subagentStep, waitForSubagentsStep } from "./kit.js";
@@ -66,8 +67,10 @@ test("a prompt the agent sends its own session opens no menu, and picks and conf
   kit.model.scripts.queue = [send("$isoplan:settings", "1")];
   await codex.type("RUN:queue");
   // Both were stored, and came: the command is refused where the person reads it, and the number is for the model.
-  await expect.poll(() => codex.text(true).replace(/\s+/g, " "), { timeout: 60_000 }).toContain(CODEX_WORDS.settingsByThePersonAlone);
+  await expect.poll(() => codex.text(true).replace(/\s+/g, " "), { timeout: 60_000 }).toContain(NOT_BY_THE_PERSON_TEXT);
   await expect.poll(() => kit.model.requests.length, { timeout: 60_000 }).toBeGreaterThan(2);
+  expect(codex.text(true)).not.toMatch(/your person/);
+  expect(kit.model.wasTold(CODEX_WORDS.settingsByThePersonAlone)).toBe(true);
   expect(kit.model.toolOutputs().join()).toMatch(/\$isoplan:settings 0[^]*1 0/);
   expect(codex.text(true)).not.toMatch(/Type a number/);
 

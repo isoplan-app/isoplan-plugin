@@ -66,8 +66,15 @@ test("one a subagent settled in its own process is told to the session's person 
   expect(s.thread.shown.conflict).toMatchObject({ title: "Cart rounding" });
 });
 
+test("a conflict its people still have to agree on isn't said to be resolved, but what it is and whom to talk to", () => {
+  const line = (who: string) => resolvedLine({ with: who, title: "Rounding up or down", severity: "high", summary: "Kept rounding up.\nKim rounds down." });
+  const kims = "Conflict with Kim · Rounding up or down · high severity: talk to Kim about it. Kept rounding up. Kim rounds down.";
+  for (const who of ["Kim", "Kim's agent", "Kim’s session"]) expect(line(who)).toBe(kims);
+  expect(line('your session "Voucher codes"')).toBe('Conflict with your session "Voucher codes" · Rounding up or down · high severity: decide which of the two stays. Kept rounding up. Kim rounds down.');
+});
+
 test("the line names a session of the person's own as one, and stays one line", () => {
-  const line = (who: string, title = "Cart") => resolvedLine({ with: who, title, severity: "low" });
+  const line = (who: string, title = "Cart") => resolvedLine({ with: who, title, severity: "low", summary: "Kept both." });
   expect(line('your session "Voucher codes"')).toBe('Conflict resolved with your session "Voucher codes" · Cart · low');
   expect(line("Sam's agent")).toBe("Conflict resolved with Sam's agent · Cart · low");
   expect(line("Sam\n\u001b[31m", "Cart\nrounding")).toBe("Conflict resolved with Sam [31m's agent · Cart rounding · low");

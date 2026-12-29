@@ -119,7 +119,7 @@ export const CODEX_WORDS: AgentWords = {
   menuPlace: "in Isoplan's footer under the prompt",
   settingsByThePersonAlone: "Office settings change only in Isoplan's own menu, by the person's own keys: ask your person to open $isoplan:settings.",
   addRepoHint: "An admin can add it to the office from here: ask your person to open $isoplan:settings. For anyone else, it says which admins to ask.",
-  // Codex updates its plugins itself, each time it opens.
+  // Codex updates its plugins itself, as its background server starts.
   reload: "close Codex and open it again",
   runner: "the Isoplan app",
   runnerLog: "its log",

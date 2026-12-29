@@ -18938,6 +18938,8 @@ const NOT_LOADED_TEXT = "Couldn't read the office's settings: try again in a mom
 const OPENING_TEXT = "Opening settings…";
 /** The same, before a handover, for which nobody asked for settings. */
 const CHECKING_REPO_TEXT = "Checking whether an office takes this repo…";
+/** As a program asked for the settings, which are the person's alone. */
+const NOT_BY_THE_PERSON_TEXT = `Isoplan's settings weren't opened: your agent or another program asked for them, not you. To open them, type ${CODEX_WORDS.settingsCommand}.`;
 /** The arrow keys' title over the choices. */
 const CHOOSE_TITLE = "Choose";
 /** Under a numbered list. */
@@ -22157,20 +22159,25 @@ async function whileOpening({ thread }, work, doing = OPENING_TEXT) {
 		thread.shown.doing = null;
 	}
 }
-const onlyThePerson = {
-	to: "person",
-	say: CODEX_WORDS.settingsByThePersonAlone
-};
+/** What came of one that a program sent, most likely the session's own agent: the person reads that nothing was opened, and the agent what to do, with the next hook that carries text to it. */
+function onlyThePerson({ thread }) {
+	const told = `Isoplan: ${CODEX_WORDS.settingsByThePersonAlone}`;
+	if (!thread.owed.includes(told)) thread.owed.push(told);
+	return {
+		to: "person",
+		say: NOT_BY_THE_PERSON_TEXT
+	};
+}
 /** Opens the settings menu, at the part `section` names. */
 const openSettings = (parts, section) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson;
+	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
 	const { menu, settings } = settingsMenuFor(parts, prompt, async () => null);
 	await whileOpening(prompt, () => settings.open(section === "people" ? "people" : "home"));
 	return showMenu(parts, prompt, menu, { inFooter: LIST_OPENED_TEXT });
 };
 /** Checks now which offices take this repo, and opens the menu at the repos; where none does, an admin is offered to add it. */
 const checkRepos = (parts) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson;
+	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
 	const check = () => checked$1(parts, prompt.folder);
 	const { menu, settings } = settingsMenuFor(parts, prompt, check);
 	const offer = await whileOpening(prompt, () => settings.offerBefore({
@@ -22950,9 +22957,19 @@ const waitingHandoverStep = (parts) => async (prompt) => {
 //#region src/codex/tools/settled-conflict.ts
 /** One line, whatever the agent wrote. */
 const oneLine = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+const isOwn = (who) => /^your session\b/i.test(who);
+const OF_THEM = /['’]s (agent|session)$/i;
 /** Whose change it clashed with: a person's agent, or as the agent was told to say it for a session of the person's own. */
-const whose = (who) => /^your session\b|['’]s (agent|session)$/i.test(who) ? who : `${who}'s agent`;
-const resolvedLine = ({ with: who, title, severity }) => `Conflict resolved with ${whose(oneLine(who))} · ${oneLine(title)} · ${severity}`;
+const whose = (who) => isOwn(who) || OF_THEM.test(who) ? who : `${who}'s agent`;
+/** At high the two changes pull in opposing ways: the agents have only fitted them together, and the people have yet to agree. */
+function toAgreeOn(who, title, summary) {
+	const name = isOwn(who) ? who : who.replace(OF_THEM, "");
+	return `Conflict with ${name} · ${title} · high severity: ${isOwn(who) ? "decide which of the two stays" : `talk to ${name} about it`}. ${summary}`;
+}
+function resolvedLine({ with: by, title: what, severity, summary }) {
+	const [who, title] = [oneLine(by), oneLine(what)];
+	return severity === "high" ? toAgreeOn(who, title, oneLine(summary)) : `Conflict resolved with ${whose(who)} · ${title} · ${severity}`;
+}
 function settled(thread, report) {
 	thread.shown.conflict = report;
 	thread.toSay.push(resolvedLine(report));

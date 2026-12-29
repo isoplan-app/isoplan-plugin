@@ -99,7 +99,10 @@ test("0 leaves a change that waits for its code, and the list stays", async () =
 
 test("a prompt a program sent opens nothing, picks nothing, confirms nothing and closes nothing", async () => {
   const session = await testSession();
-  expect(await session.type("$isoplan:settings", "program")).toMatchObject({ to: "person", say: expect.stringMatching(/only|yourself|person/i) });
+  expect(await session.type("$isoplan:settings", "program")).toEqual({ to: "person", say: "Isoplan's settings weren't opened: your agent or another program asked for them, not you. To open them, type $isoplan:settings." });
+  // Its agent is told what to do about it, with the next hook that carries text to it.
+  await session.type("$isoplan:people", "program");
+  expect(session.thread.owed).toEqual([expect.stringContaining("ask your person to open $isoplan:settings")]);
   expect(session.thread.shown.list).toBeNull();
   const add = await atAddRepo(session);
   const before = session.thread.shown.list!.screen;

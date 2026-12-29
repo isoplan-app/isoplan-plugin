@@ -12,7 +12,7 @@ import type { PersonsPrompt, Used } from "../prompt/step.js";
 import { redrawList } from "./as-list.js";
 import { settingsMenu, type CodexSettingsMenu, type SettingsMenuOptions } from "./settings-menu.js";
 import { showMenu } from "./show-menu.js";
-import { LIST_OPENED_TEXT, OPENING_TEXT } from "./text.js";
+import { LIST_OPENED_TEXT, NOT_BY_THE_PERSON_TEXT, OPENING_TEXT } from "./text.js";
 import { within } from "./within.js";
 
 /** The settings menu for the session `prompt` was typed in, closed yet, drawn again in its list whenever that is open. */
@@ -31,13 +31,18 @@ export async function whileOpening<T>({ thread }: PersonsPrompt, work: () => Pro
   }
 }
 
-const onlyThePerson: Used = { to: "person", say: CODEX_WORDS.settingsByThePersonAlone };
+/** What came of one that a program sent, most likely the session's own agent: the person reads that nothing was opened, and the agent what to do, with the next hook that carries text to it. */
+function onlyThePerson({ thread }: PersonsPrompt): Used {
+  const told = `Isoplan: ${CODEX_WORDS.settingsByThePersonAlone}`;
+  if (!thread.owed.includes(told)) thread.owed.push(told);
+  return { to: "person", say: NOT_BY_THE_PERSON_TEXT };
+}
 
 /** Opens the settings menu, at the part `section` names. */
 export const openSettings =
   (parts: CodexParts, section: "settings" | "people"): CommandDone =>
   async (prompt) => {
-    if ((await prompt.typedBy()) === "program") return onlyThePerson;
+    if ((await prompt.typedBy()) === "program") return onlyThePerson(prompt);
     const { menu, settings } = settingsMenuFor(parts, prompt, async () => null);
     await whileOpening(prompt, () => settings.open(section === "people" ? "people" : "home"));
     return showMenu(parts, prompt, menu, { inFooter: LIST_OPENED_TEXT });
@@ -47,7 +52,7 @@ export const openSettings =
 export const checkRepos =
   (parts: CodexParts): CommandDone =>
   async (prompt) => {
-    if ((await prompt.typedBy()) === "program") return onlyThePerson;
+    if ((await prompt.typedBy()) === "program") return onlyThePerson(prompt);
     const check = () => checked(parts, prompt.folder);
     const { menu, settings } = settingsMenuFor(parts, prompt, check);
     const offer = await whileOpening(prompt, () => settings.offerBefore({ command: "isoplan:repos", args: "" }));

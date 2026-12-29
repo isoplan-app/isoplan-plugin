@@ -8,6 +8,8 @@ import { settingsOpenedText } from "../../settings/menu/text.js";
 export const OPENING_TEXT = "Opening settings…";
 /** The same, before a handover, for which nobody asked for settings. */
 export const CHECKING_REPO_TEXT = "Checking whether an office takes this repo…";
+/** As a program asked for the settings, which are the person's alone. */
+export const NOT_BY_THE_PERSON_TEXT = `Isoplan's settings weren't opened: your agent or another program asked for them, not you. To open them, type ${CODEX_WORDS.settingsCommand}.`;
 /** The arrow keys' title over the choices. */
 export const CHOOSE_TITLE = "Choose";
 
