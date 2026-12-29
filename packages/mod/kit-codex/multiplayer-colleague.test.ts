@@ -159,7 +159,7 @@ test("its person ends it in $isoplan:menu: the office hears, and what the owner 
   adam.says("JUST-BEFORE");
   await sleep(CAME_MS);
   await codex.type("1");
-  await codex.until(/Your multiplayer session with Adam ended\. Your agent is still told not to change the code here/, { ms: 40_000 });
+  await codex.until(/Your multiplayer session with Adam ended\. To change the code, open a new Codex session: your agent here is told not\s+to\./, { ms: 40_000 });
   expect(kit.office.sent.filter(({ type }) => type === "multiplayer-end")).toHaveLength(1);
   await sleep(CAME_MS);
   await ask(codex, "Thanks");

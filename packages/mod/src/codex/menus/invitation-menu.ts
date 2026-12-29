@@ -22,7 +22,7 @@ import { summaryNotOpenedText } from "./text.js";
 const NEXT_LABEL = "Next invitation";
 const LEFT_TEXT = "The invitation still waits for you.";
 const PAGE_OPENED_TEXT = "The invitation's summary is open in your browser.";
-const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which won't change the code";
+const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which is then told not to change the code here";
 
 type View = "actions" | "later" | "decline";
 type Value = "join" | "later" | "decline" | "open" | "next" | "close" | "back" | "keep" | "confirm" | RemindLaterChoice;
@@ -54,7 +54,7 @@ export function invitationMenu(parts: CodexParts, thread: Thread, { at = "action
     const asks = invitation.view === undefined ? [] : [`${from} asks: "${theirs(invitation.view, Infinity)}"`];
     const where = canJoin ? JOIN_HERE_TEXT : `Open a new Codex session in ${theirs(invitation.repo, Infinity)} to join`;
     return withAlso(
-      screen(title, [where, theirs(invitation.summary, Infinity), ...asks, ...(invitation.problem === undefined ? [] : [theirs(invitation.problem, Infinity)])], [
+      screen(title, [theirs(invitation.summary, Infinity), ...asks, where, ...(invitation.problem === undefined ? [] : [theirs(invitation.problem, Infinity)])], [
         ...(canJoin ? [item(JOIN_LABEL, "join")] : []),
         ...(shown.remindChoices.length ? [item(REMIND_LATER_LABEL, "later")] : []),
         item(DECLINE_LABEL, "decline"),

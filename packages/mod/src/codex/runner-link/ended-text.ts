@@ -4,7 +4,7 @@
 import type { MultiplayerFact } from "@isoplan/protocol";
 import { endedLine } from "../../hooks/multiplayer-notes.js";
 
-const STAYS_TEXT = "Your agent is still told not to change the code here: for changes of your own, open a new Codex session.";
+const STAYS_TEXT = "To change the code, open a new Codex session: your agent here is told not to.";
 
 /** What is true for either side of it, without the colleague's window that Claude Code's own line speaks of. */
 const ended = ({ other, ended: why }: Pick<MultiplayerFact, "other" | "ended">) => endedLine({ role: "owner", other, ended: why });

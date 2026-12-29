@@ -89,13 +89,15 @@ test("an end is told once with why, and after it the session goes on saying what
   const ended = fact({ state: "ended", ended: "Adam ended it.", listening: false, news: true });
   const thread = inOne(fact());
   takeLine(thread, { type: "multiplayer-state", v: 1, sessions: [ended], server: OFFICE });
-  expect(thread.shown.said).toBe("Your multiplayer session with Adam ended: Adam ended it. Your agent is still told not to change the code here: for changes of your own, open a new Codex session.");
-  expect(isoplansWords(thread)).toContain("Multiplayer with Adam has ended · your agent is told not to change the code here");
+  expect(thread.shown.said).toBe("Your multiplayer session with Adam ended: Adam ended it. To change the code, open a new Codex session: your agent here is told not to.");
+  // Not twice over.
+  expect(isoplansWords(thread)).toBe(`Isoplan  ${thread.shown.said}`);
   // On each connection after that, without the news.
   thread.shown.said = null;
   const { news: _, ...before } = ended;
   takeLine(thread, { type: "multiplayer-state", v: 1, sessions: [before], server: OFFICE });
   expect(thread.shown.said).toBeNull();
+  expect(isoplansWords(thread)).toBe("Isoplan  Multiplayer with Adam has ended · your agent is told not to change the code here");
   const copy = inOne();
   takeLine(copy, { type: "multiplayer-state", v: 1, sessions: [], server: OFFICE });
   expect(isoplansWords(copy)).toBe("Isoplan  Copy of a multiplayer session with Adam · your agent is told not to change the code here");

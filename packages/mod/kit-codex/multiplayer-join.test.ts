@@ -61,7 +61,7 @@ test.for<[Approvals, (codex: Screen) => Promise<void>]>([
   const all = await opened({ approvals });
   const { codex } = all;
   await codex.type("$isoplan:menu");
-  await codex.until(/Join to talk it through with your agent in this session, which won't change the code[^]*Is a limit of 100 right\?/, { ms: 40_000 });
+  await codex.until(/Is a limit of 100 right\?[^]*Join to talk it through with your agent in this session, which is then told not to change the code\s+here/, { ms: 40_000 });
   await codex.until(/Adam invites you: Refund button · app/);
   await join(codex);
   await isIn(all);

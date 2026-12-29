@@ -61,7 +61,7 @@ test("one that couldn't be declined still waits, and the person reads why", asyn
 test("with the arrow keys, all of it is in the one prompt, and Esc leaves the invitation waiting", async () => {
   const declines = await invited({ approvals: "on-request", arrows: picking("Decline", "Yes") });
   expect(await declines.type("$isoplan:menu")).toMatchObject({ to: "person", say: expect.stringContaining("Declined") });
-  expect(declines.forms[0]!.message).toBe('Adam invites you: Refund button · app\nJoin to talk it through with your agent in this session, which won\'t change the code\nAdam adds a refund button.\nAdam asks: "Is a refund ever partial?"');
+  expect(declines.forms[0]!.message).toBe('Adam invites you: Refund button · app\nAdam adds a refund button.\nAdam asks: "Is a refund ever partial?"\nJoin to talk it through with your agent in this session, which is then told not to change the code here');
   const kept = await invited({ approvals: "on-request", arrows: picking(null) });
   expect(await kept.type("3")).toEqual({ to: "person", say: "The invitation still waits for you." });
   expect(requests(kept)).toEqual([]);
@@ -110,7 +110,7 @@ test("in a multiplayer session the menu says how it stands, and ends it once the
   await session.type(numberOf(session.thread, "End it"));
   expect(session.thread.shown.list!.screen.title).toBe("End the multiplayer session with Adam?");
   expect(requests(session)).toEqual([]);
-  expect(await session.type(numberOf(session.thread, "Yes"))).toEqual({ to: "person", say: "Your multiplayer session with Adam ended. Your agent is still told not to change the code here: for changes of your own, open a new Codex session." });
+  expect(await session.type(numberOf(session.thread, "Yes"))).toEqual({ to: "person", say: "Your multiplayer session with Adam ended. To change the code, open a new Codex session: your agent here is told not to." });
   expect(requests(session)).toEqual([{ do: "end", key: expect.any(String), personKey: "key of lead", server: SERVER, multiplayer: "mp-1" }]);
   takeLine(session.thread, { type: "multiplayer-state", v: 1, sessions: [{ ...live, state: "ended", ended: "Noor ended it.", news: true }], server: SERVER });
   expect(session.thread.shown.said).toBeNull();
@@ -144,5 +144,5 @@ test("a person with a footer of their own reads once that an invitation waits an
   const ended = await joined({ footer: false });
   expect(await ended.type("What do you think?")).toBeNull();
   takeLine(ended.thread, { type: "multiplayer-state", v: 1, sessions: [{ ...live, state: "ended", ended: "Adam ended it.", news: true }], server: SERVER });
-  expect(await ended.type("Thanks")).toEqual({ to: "on", say: "Your multiplayer session with Adam ended: Adam ended it. Your agent is still told not to change the code here: for changes of your own, open a new Codex session." });
+  expect(await ended.type("Thanks")).toEqual({ to: "on", say: "Your multiplayer session with Adam ended: Adam ended it. To change the code, open a new Codex session: your agent here is told not to." });
 });

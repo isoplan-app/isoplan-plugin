@@ -30,7 +30,9 @@ import { COLLEAGUE_PROMPT, joinedBrief } from "./joined-brief.js";
 const LATER_PROMPT = "prompts/joined-after-esc.md";
 
 const joiningText = (from: string) => `Joining ${from}…`;
-const joinedText = ({ owner, title }: MultiplayerStart) => `Joined ${owner}${title ? ` · ${title}` : ""}. Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+const joinedText = ({ owner, title }: Pick<MultiplayerStart, "owner" | "title">) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
+const fromNowOnText = (owner: string) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+/** First, where a narrow footer cuts the rest. */
 const BEGIN_TEXT = "Type anything to begin.";
 const slowText = (from: string) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
 const hadTurnsText = ({ from, repo }: WaitingInvitation) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
@@ -108,10 +110,10 @@ async function joined(parts: CodexParts, prompt: Prompt, joining: Joining, resul
     done(thread);
     return { to: "person", say: result.why };
   }
-  const { brief, say } = await begun(parts, prompt, joining, result.start);
+  const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
   if (signal.aborted) {
     briefForLater(parts, thread, brief, LATER_PROMPT);
-    thread.shown.said = `${say} ${BEGIN_TEXT}`;
+    thread.shown.said = sayLater;
     return { to: "person", say };
   }
   // Whole but for a brief that is nearly all letters of three bytes: what is over goes with what the agent does next.
@@ -128,13 +130,13 @@ async function later(parts: CodexParts, prompt: Prompt, joining: Joining, result
     thread.shown.said = result.why;
     return;
   }
-  const { brief, say } = await begun(parts, prompt, joining, result.start);
+  const { brief, sayLater } = await begun(parts, prompt, joining, result.start);
   briefForLater(parts, thread, brief, LATER_PROMPT);
-  thread.shown.said = `${say} ${BEGIN_TEXT}`;
+  thread.shown.said = sayLater;
 }
 
-/** The session is a colleague's from here on. */
-async function begun(parts: CodexParts, { thread, tellApp }: Prompt, { folder }: Joining, start: MultiplayerStart): Promise<{ brief: string; say: string }> {
+/** The session is a colleague's from here on. `sayLater`: with nobody there, so in the footer. */
+async function begun(parts: CodexParts, { thread, tellApp }: Prompt, { folder }: Joining, start: MultiplayerStart): Promise<{ brief: string; say: string; sayLater: string }> {
   const { shown } = thread;
   try {
     // The app says it on the session's link too, a moment later or before.
@@ -143,7 +145,9 @@ async function begun(parts: CodexParts, { thread, tellApp }: Prompt, { folder }:
     await tellApp?.();
     const { codexJoinWaitSeconds } = await parts.config();
     const brief = await joinedBrief({ template: parts.plugin.text(COLLEAGUE_PROMPT), run: createRunGit(), checksMs: codexJoinWaitSeconds * 1000 }, start, folder);
-    return { brief, say: joinedText({ ...start, owner: shown.colleagueOf, title: theirs(start.title, Infinity) }) };
+    const joinedNow = joinedText({ owner: shown.colleagueOf, title: theirs(start.title, Infinity) });
+    const fromNowOn = fromNowOnText(shown.colleagueOf);
+    return { brief, say: `${joinedNow} ${fromNowOn}`, sayLater: `${joinedNow} ${BEGIN_TEXT} ${fromNowOn}` };
   } finally {
     done(thread);
   }

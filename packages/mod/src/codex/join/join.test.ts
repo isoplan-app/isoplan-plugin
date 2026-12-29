@@ -132,7 +132,7 @@ test("Esc leaves the join standing: the brief goes to the agent with the next me
   answer({ start: START });
   await expect.poll(() => s.thread.owed.length).toBe(1);
   expect(s.thread.owed[0]).toMatch(/^Isoplan: your person pressed Esc[^]*> The button calls refund\(\)\./);
-  expect(s.thread.shown).toMatchObject({ doing: null, colleagueOf: "Adam", said: `${JOINED} Type anything to begin.` });
+  expect(s.thread.shown).toMatchObject({ doing: null, colleagueOf: "Adam", said: JOINED.replace("Your agent", "Type anything to begin. Your agent") });
   expect([s.told, s.thread.isPrompted]).toEqual([["1"], true]);
 });
 

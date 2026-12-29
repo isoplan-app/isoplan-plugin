@@ -5,6 +5,7 @@
 
 import type { MultiplayerFact } from "@isoplan/protocol";
 import { endedHere } from "../ended-here.js";
+import { endedText } from "../runner-link/ended-text.js";
 import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
@@ -25,6 +26,8 @@ export function multiplayerPieces({ shown }: Pick<Thread, "shown">): Piece[] {
   const fact = colleaguesFact(shown);
   if (!fact) return [{ text: multiplayer.size ? `Copy of a multiplayer session with ${theirs(colleagueOf, NAME_COLUMNS)} · ${NO_CHANGES_TEXT}` : withWhom(colleagueOf), isMust: true }];
   const what = withWhom(fact.other);
+  // The footer says that it ended, and all of this, until the person's next prompt.
+  if (shown.said !== null && shown.said === endedText(fact)) return [];
   const stands = endedHere(shown, fact.id);
   if (stands === "held") return [{ text: `${what} · ${ENDS_LATER_TEXT}`, isMust: true }];
   if (fact.state === "ended" || stands === "ended") return [{ text: `${what} has ended · ${NO_CHANGES_TEXT}`, isMust: true }];
