@@ -5,7 +5,7 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 // 0014). As it sends a conflict note, the office server opens a conflict between two sessions about one
 // file. Their computers' Isoplan apps compare the two changes. Where git couldn't merge them, the two
 // agents agree on the lines, through the office, which keeps the rules and can read none of it:
-// versions and lines reach it as keyed hashes (ADR 0018) and line numbers, words and lines sealed.
+// versions, commits and lines reach it as keyed hashes (ADR 0018) and line numbers, words and lines sealed.
 //
 // With Kim's edit the later one, and Sam's the one before it:
 // 1. The office sends Kim's session `conflict` with `between`. Once her file is written, her app sends
@@ -55,8 +55,7 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 //   have agreed again, the next one with `noMoreRounds`.
 // - Two offices that both have the repo each open one: the later side's app goes on with one, and ends the
 //   other with a `cannot-tell` of its own. It does that too for two sessions in one folder, which share the
-//   file, for a repo whose root commit an office may know, and when git finds no conflict in the lines it
-//   was given.
+//   file, and when git finds no conflict in the lines it was given.
 //
 // Messages carry these, so this module imports nothing that imports messages.ts.
 
@@ -74,6 +73,8 @@ const Round = z.number().int().nonnegative();
 export const MAX_CONFLICT_VERSIONS = 10;
 /** The most changed places against one of them. */
 export const MAX_CONFLICT_CHANGES = 200;
+/** The most commits that changed the file named one by one in a check. */
+export const MAX_CONFLICT_COMMITS = 50;
 /** The most places one sealed text has lines for. */
 export const MAX_CONFLICT_PLACES = 50;
 /** The most that is sealed into one text, in bytes of its JSON as UTF-8. What agents are shown is shorter: that limit is the plugin's own. */
@@ -93,10 +94,17 @@ const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 export const ConflictIdSchema = z.string().max(64).regex(/^cf-[0-9a-f]+$/, "cf- and lower-case hex");
 
 /**
- * What a file or some of its lines hold, so two clones can tell that theirs are the same and the office
- * learns neither: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with the repo's
- * root commit SHA as the key, as a file's key has it (FileFactSchema). Of a version of a file, the
- * message is git's id for its contents; of lines, conflictLinesText.
+ * What a file or some of its lines hold, or a commit, so two clones can tell that theirs are the same and
+ * the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with
+ * the repo's secret as the key. The secret is the SHA-256, in lower-case hex, of the repo's root commit as
+ * git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
+ * (FileFactSchema). Every clone has it, and no message carries it. That commit's SHA, which keys a file's
+ * key, wouldn't do here: an office may know it, since a handover of a repo with one commit names it.
+ *
+ * What is hashed: of a version of the file, git's id for its contents; of the file as it is `now`, its
+ * mode in git, a space and that id; of lines, conflictLinesText; of a commit, its SHA, a space and the
+ * file's path from its repo's top, as git spells it; and of several commits at once, their SHAs, sorted,
+ * joined by line feeds.
  */
 export const ConflictHashSchema = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_KEY_LENGTH}}$`), `${FILE_KEY_LENGTH} lower-case hex characters`);
 
@@ -104,8 +112,7 @@ export const ConflictHashSchema = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_
  * Words and lines from one app to the other, which only a computer with a clone of the repo can open:
  * JSON (ConflictLinesSchema, ConflictProposalSchema or ConflictLeftToPeopleSchema), secret-checked
  * first, in AES-256-GCM. As base64: a fresh 12-byte nonce, the ciphertext, the 16-byte tag. The key is 32
- * bytes of HKDF-SHA256, from the repo's root commit SHA as a file's key has it, the conflict's id as the
- * salt and `isoplan-conflict` as the info. Its additional data is conflictSealedWith.
+ * bytes of HKDF-SHA256, from the repo's secret (ConflictHashSchema), the conflict's id as the salt and `isoplan-conflict` as the info. Its additional data is conflictSealedWith.
  */
 export const ConflictSealedSchema = z.base64().min(base64Length(SEAL_BYTES)).max(base64Length(SEAL_BYTES + MAX_CONFLICT_UNSEALED_BYTES));
 
@@ -227,10 +234,18 @@ export const ConflictStandingSchema = z.object({
 // ── From an app, for one of its sessions ──────────────────────────────────────────────────────────
 
 /**
- * The file as the later side has it, in numbers: `now`, the hash of the whole of it; and for each earlier
- * version it knows, newest first, the places it changed since, as `git diff -U0` gives them, with the hash
- * of the lines each `holds` now (conflictLinesText of that one place). The same place with the same hash
- * on both sides is one change that git merges. Answered `conflict-checked`.
+ * The file as the later side has it, in numbers: `now`, the hash of the whole of it; and for some earlier
+ * versions, newest first, the places it changed since, as `git diff -U0` gives them, with the hash of the
+ * lines each `holds` now (conflictLinesText of that one place). Git has several ways to compare two files,
+ * and a computer may be set to any: a place that only some of them find is there too, so places may lie
+ * over one another. The same place with the same hash on both sides is one change that git merges.
+ *
+ * `history`: which commits of its branch changed the file, so the other side knows which version git would
+ * merge the two from. The newest version both have needn't be it: a cherry-pick gives two branches the
+ * same one by two commits, and git goes by the commits they share. `commits`: those whose file isn't what
+ * every parent of theirs has, merges too, the newest first and each before its parents. `older`, when more
+ * of them are left than fit: one hash of all the rest, which the other side compares with its own. Without
+ * a history the answer is never `clean` or `touches`. Answered `conflict-checked`.
  */
 export const ConflictCheckMessageSchema = z.object({
   type: z.literal("conflict-check"),
@@ -238,15 +253,16 @@ export const ConflictCheckMessageSchema = z.object({
   id: ConflictIdSchema,
   now: ConflictHashSchema,
   versions: z.array(z.object({ version: ConflictHashSchema, changed: z.array(z.object({ ...Place, holds: ConflictHashSchema })).max(MAX_CONFLICT_CHANGES) })).max(MAX_CONFLICT_VERSIONS),
+  history: z.object({ commits: z.array(ConflictHashSchema).max(MAX_CONFLICT_COMMITS), older: ConflictHashSchema.optional() }).optional(),
 });
 
 /**
  * How the two changes compare, from the app of `session`, whose file it compared: `same`, both files are
- * the same now; `clean`, against every version both have, git can merge them; `touches`, with its lines
+ * the same now; `clean`, git can merge them, from the version it would take; `touches`, with its lines
  * where it can't; `cannot-tell`, anything in doubt. Anything but `touches` ends the conflict. The office
  * passes it on to the other side when that one asked, or answers the one that asked `cannot-tell` itself,
  * naming that one's own `session`. A side that asked may send one of itself, which is only ever
- * `cannot-tell`: it knows the other's lines against one version, and `clean` takes every one.
+ * `cannot-tell`: it has the other's lines only where the two touch, and `clean` takes them all.
  */
 export const ConflictCheckedMessageSchema = z
   .object({

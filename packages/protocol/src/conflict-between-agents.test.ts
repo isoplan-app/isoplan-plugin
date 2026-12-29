@@ -13,6 +13,7 @@ import {
   conflictOutcomeRound,
   conflictSealedWith,
   MAX_CONFLICT_CHANGES,
+  MAX_CONFLICT_COMMITS,
   MAX_CONFLICT_PLACES,
   MAX_CONFLICT_SUMMARY_LENGTH,
   MAX_CONFLICT_TITLE_LENGTH,
@@ -31,11 +32,12 @@ const sam = sessionId("claude-code", "0b5c4d3e-0000-4000-8000-000000000001");
 const samsAgent = leadId("claude-code", "0b5c4d3e-0000-4000-8000-000000000001");
 const hash = (digit: string) => digit.repeat(32);
 
-// As ConflictSealedSchema says a text is sealed and opened.
-const root = "9d2f0c4b7a16e385d0c1b2a3f4e5d6c7b8a90123";
+// As ConflictSealedSchema says a text is sealed and opened, with the secret ConflictHashSchema says a repo has.
 const utf8 = (text: string) => new TextEncoder().encode(text);
-const keyOf = async (conflict: string, rootCommit: string) =>
-  crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: utf8(conflict), info: utf8("isoplan-conflict") }, await crypto.subtle.importKey("raw", utf8(rootCommit), "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+const secretOf = async (rootCommit: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(rootCommit))), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const root = await secretOf("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Sam <sam@example.com> 1700000000 +0000\ncommitter Sam <sam@example.com> 1700000000 +0000\n\nThe shop\n");
+const keyOf = async (conflict: string, secret: string) =>
+  crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: utf8(conflict), info: utf8("isoplan-conflict") }, await crypto.subtle.importKey("raw", utf8(secret), "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 type SealedAs = Parameters<typeof conflictSealedWith>[0];
 const asKims: SealedAs = { id, by: kim, round: 1, what: "propose" };
 const seal = async (text: string, as = asKims) => {
@@ -43,9 +45,9 @@ const seal = async (text: string, as = asKims) => {
   const made = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: utf8(conflictSealedWith(as)) }, await keyOf(as.id, root), utf8(text));
   return btoa(Array.from([...nonce, ...new Uint8Array(made)], (byte) => String.fromCharCode(byte)).join(""));
 };
-const open = async (text: string, as: SealedAs, rootCommit = root) => {
+const open = async (text: string, as: SealedAs, secret = root) => {
   const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
-  const opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData: utf8(conflictSealedWith(as)) }, await keyOf(as.id, rootCommit), bytes.subarray(12));
+  const opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData: utf8(conflictSealedWith(as)) }, await keyOf(as.id, secret), bytes.subarray(12));
   return new TextDecoder().decode(opened);
 };
 /** What a computer sends of `bytes` bytes once they are sealed. */
@@ -55,7 +57,8 @@ const words = await sealed(300);
 const otherSide = { session: sam, person: "Sam" };
 const conflict = { type: "conflict", v, agent: leadId("codex", "01a2a9ba-c91e-7f31-bdf9-a258ab193c31"), file: "cart.ts", key: hash("a"), text: "Possible conflict: {file} was also edited 10m ago." };
 const versions = [{ version: hash("c"), changed: [{ from: 9, count: 1, holds: hash("d") }, { from: 12, count: 0, holds: hash("e") }] }, { version: hash("f"), changed: [] }];
-const check = { type: "conflict-check", v, id, now: hash("b"), versions };
+const history = { commits: [hash("1"), hash("2")], older: hash("3") };
+const check = { type: "conflict-check", v, id, now: hash("b"), versions, history };
 const standing = { id, session: sam, agent: samsAgent, fileKey: hash("a"), with: { session: kim, person: "Kim" }, revision: 1, state: "proposed", round: 1, said: { by: kim, round: 1, outcome: "propose", sealed: words } };
 const propose = { type: "conflict-outcome", v, id, key: "call_1", round: 1, outcome: "propose", holds: hash("d"), sealed: words };
 
@@ -112,9 +115,10 @@ describe("what the office can read", () => {
     for (const text of ["total += tax;\n".repeat(20), '{"title":"Cart total"}', "", words.slice(0, 36)]) expect(parseDataLayerMessage({ ...propose, sealed: text })).toMatchObject({ ok: false, kind: "invalid" });
   });
 
-  test("a changed place in a check has only numbers and a hash", () => {
-    const message = { ...check, versions: [{ ...versions[0], changed: [{ from: 9, count: 1, holds: hash("d"), lines: "total += tax;\n" }] }] };
+  test("a changed place in a check has only numbers and a hash, and a commit is only a hash", () => {
+    const message = { ...check, versions: [{ ...versions[0], changed: [{ from: 9, count: 1, holds: hash("d"), lines: "total += tax;\n" }] }], history: { ...history, message: "Count the tax" } };
     expect(passes(message, parseDataLayerMessage)).not.toContain("tax");
+    for (const commits of [["9d2f0c4b7a16e385d0c1b2a3f4e5d6c7b8a90123"], [{ commit: hash("1") }]]) expect(parseDataLayerMessage({ ...check, history: { commits } })).toMatchObject({ ok: false, kind: "invalid" });
   });
 });
 
@@ -135,6 +139,14 @@ describe("bounds", () => {
     expect(parseDataLayerMessage(full(1, MAX_CONFLICT_CHANGES + 1))).toMatchObject({ ok: false });
     // A file this side has no earlier version of: the other side can still see that both are the same now.
     expect(parseDataLayerMessage(full(0, 0))).toMatchObject({ ok: true });
+  });
+
+  test("a check names its most commits, none, or doesn't say", () => {
+    const named = (commits: number) => parseDataLayerMessage({ ...check, history: { commits: Array.from({ length: commits }, () => hash("1")) } });
+    expect(named(MAX_CONFLICT_COMMITS)).toMatchObject({ ok: true });
+    expect(named(0)).toMatchObject({ ok: true });
+    expect(named(MAX_CONFLICT_COMMITS + 1)).toMatchObject({ ok: false });
+    expect(parseDataLayerMessage(without(check, "history"))).toEqual({ ok: true, message: without(check, "history") });
   });
 
   test("a place starts at a line or before the first, with no lines or some", () => {
@@ -227,12 +239,12 @@ describe("what is sealed", () => {
   });
 
   // So an app that restarted, and holds nothing of the conflict, can go on.
-  test("a told conflict and the repo's root commit are all it takes to read what was said", async () => {
+  test("a told conflict and the repo's secret are all it takes to read what was said", async () => {
     const told = parseOfficeServerMessage({ type: "conflict-told", v, conflict: { ...standing, said: { ...standing.said, sealed: await seal(JSON.stringify(proposal)) } } });
     if (!told.ok || told.message.type !== "conflict-told") throw new Error("not told");
     const { said, ...conflict } = told.message.conflict;
     expect(ConflictProposalSchema.parse(JSON.parse(await open(said.sealed, { id: conflict.id, by: said.by, round: said.round, what: said.outcome })))).toEqual(proposal);
-    await expect(open(said.sealed, asKims, "0".repeat(40))).rejects.toThrow();
+    await expect(open(said.sealed, asKims, await secretOf("another root commit"))).rejects.toThrow();
   });
 
   test("a sealed text opens only as what it was sealed as: its conflict, its sender, its round and what it is", async () => {
