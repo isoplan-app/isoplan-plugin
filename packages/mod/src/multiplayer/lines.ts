@@ -2,7 +2,7 @@
 // the office's own `multiplayer-state` and `multiplayer-point`, each passed on with the office it came
 // from (`server`). DataLayerLine (src/lines.ts) carries them.
 
-import type { MultiplayerInvitationsMessage, MultiplayerPointMessage, MultiplayerSaid, MultiplayerStateMessage } from "@isoplan/protocol";
+import type { MultiplayerFact, MultiplayerInvitationsMessage, MultiplayerPointMessage, MultiplayerSaid, MultiplayerStateMessage } from "@isoplan/protocol";
 
 /**
  * This session was opened as a colleague's in a multiplayer session, so it isn't to change the code,
@@ -80,7 +80,21 @@ export interface MultiplayerOutcomeTakenLine {
   text?: string;
 }
 
-const TYPES = new Set<string>(["multiplayer-colleague-session", "multiplayer-state", "multiplayer-point", "multiplayer-heard", "multiplayer-tell", "multiplayer-invitations", "multiplayer-outcome-taken"] satisfies MultiplayerLine["type"][]);
+/**
+ * This session took the place of another in its window, or began as a fork of it, and that one is in a
+ * multiplayer session, which goes on there. Sent once to a session of a coding agent whose own process
+ * doesn't know which session came before it (runner/multiplayer/left-behind.ts).
+ */
+export interface MultiplayerLeftBehindLine {
+  type: "multiplayer-left-behind";
+  /** The session that was left, as its agent names it, and how its multiplayer session stands. */
+  session: string;
+  role: MultiplayerFact["role"];
+  state: MultiplayerFact["state"];
+  other: string;
+}
+
+const TYPES = new Set<string>(["multiplayer-colleague-session", "multiplayer-state", "multiplayer-point", "multiplayer-heard", "multiplayer-tell", "multiplayer-invitations", "multiplayer-outcome-taken", "multiplayer-left-behind"] satisfies MultiplayerLine["type"][]);
 export const isMultiplayerLine = (line: { type: string }): line is MultiplayerLine => TYPES.has(line.type);
 
-export type MultiplayerLine = MultiplayerColleagueSessionLine | MultiplayerStateLine | MultiplayerPointLine | MultiplayerHeardLine | MultiplayerTellLine | MultiplayerInvitationsLine | MultiplayerOutcomeTakenLine;
+export type MultiplayerLine = MultiplayerColleagueSessionLine | MultiplayerStateLine | MultiplayerPointLine | MultiplayerHeardLine | MultiplayerTellLine | MultiplayerInvitationsLine | MultiplayerOutcomeTakenLine | MultiplayerLeftBehindLine;

@@ -11,6 +11,7 @@ import { elsewherePieces, heldUpPieces, rejectedPieces, takePieces } from "./han
 import { invitationPieces } from "./invitation-line.js";
 import { drawList } from "./list-page.js";
 import { multiplayerPieces } from "./multiplayer-line.js";
+import { ownerPieces } from "./owner-line.js";
 import { inTheWay, officePieces, pairingPieces, updatedPiece } from "./office-line.js";
 import type { UiTree } from "./ui-tree.js";
 
@@ -29,7 +30,7 @@ function isoplanPieces(thread: Thread): Piece[] {
   const blocked = inTheWay(thread);
   if (blocked) return [...said, blocked];
   // What the person has to act on goes before a notice of what is done.
-  const toActOn = [...said, ...multiplayerPieces(thread), ...pairingPieces(shown), ...invitationPieces(thread), ...takePieces(thread), ...heldUpPieces(thread), ...elsewherePieces(thread), ...rejectedPieces(shown)];
+  const toActOn = [...said, ...multiplayerPieces(thread), ...ownerPieces(thread), ...pairingPieces(shown), ...invitationPieces(thread), ...takePieces(thread), ...heldUpPieces(thread), ...elsewherePieces(thread), ...rejectedPieces(shown)];
   const pieces = [...toActOn, ...(shown.conflict ? conflictPieces(shown.conflict, { alone: !toActOn.length }) : [])];
   const offices = officePieces(thread, { alone: !pieces.length });
   if (!pieces.length && !offices.length) return [];

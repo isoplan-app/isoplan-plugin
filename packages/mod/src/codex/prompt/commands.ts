@@ -1,5 +1,5 @@
 // The commands Isoplan carries out itself, with no turn of the model's, and who does each. One it doesn't
-// (`handover`) goes on to the model with its skill's text, which Codex adds (codex/skill-texts). One that the
+// (`handover`, and `multiplayer` with a name) goes on to the model with its skill's text, which Codex adds (codex/skill-texts). One that the
 // one-time introduction is about ends it, as in Claude Code: the person has found them.
 
 import { commandIn, type CommandName } from "./for-isoplan.js";

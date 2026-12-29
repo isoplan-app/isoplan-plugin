@@ -153,10 +153,10 @@ export function endedNoteText(fact: Pick<MultiplayerFact, "role" | "other" | "en
 
 const HOW_TO_END = "To end it: /isoplan:multiplayer end. While your agent works, press 0 twice at the empty prompt instead and choose End it, under Multiplayer session if a handover is listed first.";
 
-/** The other person joined just now. */
-export const joinedLine = (other: string) => `${other} joined. ${other}'s agent now reads what you and your agent write to each other, without tool output. ${HOW_TO_END}`;
+/** The other person joined just now. `howToEnd`: as its person does that in the agent the session runs in. */
+export const joinedLine = (other: string, howToEnd = HOW_TO_END) => `${other} joined. ${other}'s agent now reads what you and your agent write to each other, without tool output. ${howToEnd}`;
 /** The session was multiplayer already when this window came to know of it: its person is told that they are read, too. */
-export const alreadyLine = (other: string) => `This session is multiplayer with ${other}. ${other}'s agent reads what you and your agent write to each other, without tool output. ${HOW_TO_END}`;
+export const alreadyLine = (other: string, howToEnd = HOW_TO_END) => `This session is multiplayer with ${other}. ${other}'s agent reads what you and your agent write to each other, without tool output. ${howToEnd}`;
 export const invitedLine = (other: string) => `You invited ${other}. Once they join, their agent reads what you and your agent write to each other, without tool output. Either of you can end it at any time.`;
 /** Their invitation waits on this computer until the office can be reached. */
 export const invitationHeldLine = (person: string) => `Your office can't be reached now. Once it can, your invitation goes to ${person}.`;
@@ -197,4 +197,4 @@ export const answeredLine = (other: string, words: string, held = false) => (hel
 /** The owner decided on a colleague's message here: the choice they took, or their own words. `held` as for an answer. */
 export const choseLine = (other: string, choice: string, held = false) => (held ? `Your office can't be reached now. Once it can, ${other} is told you chose: ${onOneLine(choice)}` : `${other} is told you chose: ${onOneLine(choice)}`);
 /** Isoplan's suggestion to bring someone in. */
-export const suggestionLine = (s: { person: string; text: string }) => `${onOneLine(s.text)} To bring ${s.person} in: /isoplan:multiplayer ${s.person}`;
+export const suggestionLine = (s: { person: string; text: string }, command = "/isoplan:multiplayer") => `${onOneLine(s.text)} To bring ${s.person} in: ${command} ${s.person}`;

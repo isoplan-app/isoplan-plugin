@@ -122,8 +122,8 @@ test("in a multiplayer session the menu says how it stands, and ends it once the
 test("an end that waits for the office is said to, and one that it refuses then goes on", async () => {
   const session = await joined({ approvals: "on-request", arrows: picking("End it", "Yes"), app: says({ text: "held", held: true }) });
   expect(await session.type("$isoplan:menu")).toMatchObject({ say: "Your multiplayer session with Adam ends as soon as your office can be reached. Nothing is passed on until then." });
-  takeLine(session.thread, { type: "held-ended", what: "end of the multiplayer session", multiplayer: "mp-1", forPerson: true, text: "Your multiplayer session hasn't ended. No. To try again: /isoplan:multiplayer end, or end it on the Isoplan floor." });
-  expect(session.thread.shown.said).toBe("Your multiplayer session hasn't ended. No. To try again: $isoplan:menu, or end it on the Isoplan floor.");
+  takeLine(session.thread, { type: "held-ended", what: "end of the multiplayer session", multiplayer: "mp-1", forPerson: true, text: "Your multiplayer session hasn't ended. No. To try again: $isoplan:multiplayer end, or end it on the Isoplan floor." });
+  expect(session.thread.shown.said).toBe("Your multiplayer session hasn't ended. No. To try again: $isoplan:multiplayer end, or end it on the Isoplan floor.");
 });
 
 test("a program's number or command does nothing about an invitation", async () => {
