@@ -2,6 +2,7 @@
 // stopped waiting is Isoplan's app's to tell (runner/agent-sessions.ts).
 
 import { expect, test, vi } from "vitest";
+import { colleagueSessionsPath, createColleagueSessions } from "../../multiplayer/colleague-sessions.js";
 import { recordTakenOffice } from "../../handoff/taken-office.js";
 import { askEarlierSession } from "./ask-earlier-session.js";
 import { codexSession } from "./session-fixture.js";
@@ -31,6 +32,16 @@ test("a session that took no handover is told that asking is off, at once; one t
   setTimeout(() => s.thread.mayAsk.set(s.office.server, true), 300);
   expect(await askEarlierSession(s.parts).run(QUESTION, s.call())).toEqual({ text: "Answer" });
   // A subagent's process hears none of it: the office says whether it may.
+  expect(await askEarlierSession(s.parts).run(QUESTION, s.call({ thread: "a-subagent" }))).toEqual({ text: "Answer" });
+  expect(s.told.at(-1)).toMatchObject({ session: s.thread.id, servers: [s.office.server] });
+});
+
+test("a colleague's session in a multiplayer session asks the owner's in the office it joined in, its subagents too", async () => {
+  const s = await codexSession();
+  s.app.text = () => ({ text: "Answer" });
+  await createColleagueSessions({ file: colleagueSessionsPath(s.parts.claudeDir), log: () => {} }).add({ session: s.thread.id, server: s.office.server, owner: "Adam", at: "2026-12-29T10:00:00.000Z" });
+  setTimeout(() => s.thread.mayAsk.set(s.office.server, true), 300);
+  expect(await askEarlierSession(s.parts).run(QUESTION, s.call())).toEqual({ text: "Answer" });
   expect(await askEarlierSession(s.parts).run(QUESTION, s.call({ thread: "a-subagent" }))).toEqual({ text: "Answer" });
   expect(s.told.at(-1)).toMatchObject({ session: s.thread.id, servers: [s.office.server] });
 });
