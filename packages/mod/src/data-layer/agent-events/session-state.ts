@@ -128,6 +128,8 @@ export interface WaitingNote {
   starts?: false;
   /** False for one that a turn isn't held at its end for. */
   holds?: false;
+  /** What its person did themselves, on the office's floor: the agent is started for it also after they stopped its turn. */
+  fromItsPerson?: true;
   /** It has words that may not stay on this computer (ADR 0004): it is in no file, so whoever gave it gives it again once Isoplan's app has started again. */
   isNeverSaved?: true;
   /** How the agent was asked to look, if it was: its turn was held at its end, or `line` was queued as its next prompt. */
