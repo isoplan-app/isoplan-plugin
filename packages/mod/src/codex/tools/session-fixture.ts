@@ -59,7 +59,7 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   const app: AppAnswers = { about: { folder: clone, editedFiles: [], hasTurns: false }, notes: null, text: () => ({ text: "" }) };
   const told: ToApp[] = [];
   const answer = (message: ToApp): object => {
-    if (message.type === "agent-session") return app.about ? { about: { ...app.about, officesTake: { [office.server]: true } } } : { unregistered: true };
+    if (message.type === "agent-session") return app.about ? { about: { ...app.about, isNew: !app.about.hasTurns, officesTake: { [office.server]: true } } } : { unregistered: true };
     if (message.type === "agent-notes") return app.notes === null ? {} : { context: app.notes };
     return app.text(message);
   };

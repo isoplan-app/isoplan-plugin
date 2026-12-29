@@ -2,10 +2,20 @@
 // what is known of the thread. A message's outcome, and what the owner and their agent say, are for the
 // agent, which the app gives them itself (runner/multiplayer/); so nothing is done with those here.
 
+import { CODEX_WORDS } from "../../agent-words.js";
 import { withCleanNames } from "../../hooks/multiplayer-names.js";
+import type { HeldEndedLine } from "../../lines.js";
 import type { MultiplayerLine } from "../../multiplayer/lines.js";
+import { endedHere, setEndedHere } from "../ended-here.js";
 import type { Thread } from "../thread/thread.js";
 import { endedText } from "./ended-text.js";
+
+/** The office refused an end that waited here until it could be reached: it goes on. */
+export function heldEndRefused({ shown }: Pick<Thread, "shown">, { multiplayer, text }: Pick<HeldEndedLine, "multiplayer" | "text">): void {
+  if (multiplayer !== undefined) setEndedHere(shown, multiplayer, null);
+  // The app's words are Claude Code's.
+  shown.said = text.replace("/isoplan:multiplayer end", CODEX_WORDS.menuCommand);
+}
 
 export function takeMultiplayerLine({ shown }: Pick<Thread, "shown">, came: MultiplayerLine): void {
   const line = withCleanNames(came);
@@ -20,7 +30,8 @@ export function takeMultiplayerLine({ shown }: Pick<Thread, "shown">, came: Mult
     case "multiplayer-state": {
       shown.multiplayer.set(line.server, line.sessions);
       const ended = line.sessions.find((fact) => fact.role === "colleague" && fact.state === "ended" && fact.news);
-      if (ended) shown.said = endedText(ended);
+      // Its person ended it here: they were told.
+      if (ended && !endedHere(shown, ended.id)) shown.said = endedText(ended);
       break;
     }
   }

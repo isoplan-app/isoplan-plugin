@@ -345,6 +345,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         folder: sessions.state(session)?.folder ?? null,
         editedFiles: sessions.editedFiles(session),
         hasTurns: sessions.hasTurns(session),
+        isNew: sessions.isNew(session),
         officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
         officesUnpaired: servers.filter(o.isOfficeUnpaired),
         ...(mayBeACopy && { mayBeACopy }),

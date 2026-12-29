@@ -329,6 +329,8 @@ export interface AboutAgentSession {
   editedFiles: string[];
   /** Whether a prompt of it has gone to the model; true too when that isn't known. */
   hasTurns: boolean;
+  /** Whether it is known that none has, also by how it began: a multiplayer session is joined only in such a one (codex/join). */
+  isNew: boolean;
   /** Each office's data-layer address, and whether it takes this agent's sessions: null while that isn't known, when nothing may be sent to it either (runner/sources-offices-take.ts). */
   officesTake: Record<string, boolean | null>;
   /** The data-layer addresses of those this computer isn't paired with, or not any more. An app from before this says nothing of it. */

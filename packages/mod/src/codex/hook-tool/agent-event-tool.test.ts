@@ -148,3 +148,21 @@ test("no hook ever fails: one with nothing of a hook in it, and one Isoplan brea
   expect(told).toEqual([]);
   expect(await run("lead", prompt("hello"))).toEqual({});
 });
+
+test("a step can have the app told of the prompt before it answers: once, with what comes back kept for the agent's next hook", async () => {
+  const { told, run, threads } = hooks([async ({ tellApp }) => (await tellApp!(), { to: "model", context: "The brief.", say: "Joined." })], () => ({ context: "Kim changed login.ts." }));
+  expect(await run("lead", prompt("1"))).toEqual({ systemMessage: "Isoplan · Joined.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "The brief." } });
+  expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit"]);
+  expect(threads.of("lead")).toMatchObject({ isPrompted: true, owed: ["Kim changed login.ts."] });
+});
+
+test("a prompt the app is told of once its hook has gone back is told as one that is over", async () => {
+  let tellLater!: () => Promise<void>;
+  const { told, run, threads } = hooks([({ tellApp }) => ((tellLater = tellApp!), { to: "person", say: "Isoplan goes on trying." })]);
+  await run("lead", prompt("1"));
+  expect(told).toEqual([]);
+  await tellLater();
+  expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit", "Interrupt"]);
+  expect(told[1]!.data).not.toHaveProperty("prompt");
+  expect(threads.of("lead").isPrompted).toBe(true);
+});

@@ -43,6 +43,7 @@
   "codexMenuWaitSeconds": 60,
   "codexConfirmCodeSeconds": 120,
   "codexFirstPromptWaitSeconds": 3,
+  "codexJoinWaitSeconds": 20,
   "codexPopupLookSeconds": 4,
   "accounts": "https://accounts.isoplan.app",
   "countUsage": true,

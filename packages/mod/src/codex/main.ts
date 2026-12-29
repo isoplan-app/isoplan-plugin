@@ -56,6 +56,7 @@ import { createLink } from "./runner-link/link.js";
 import { isOlderInClaudeCode } from "./runner-link/older-in-claude-code.js";
 import { createFindApp } from "./runner-link/takes-codex.js";
 import { takeCommand } from "./take/take-command.js";
+import { waitingInvitationStep, whileJoiningStep } from "./join/waiting-invitation.js";
 import { waitingHandoverStep } from "./take/waiting-handover.js";
 import { createThreads, type Thread } from "./thread/thread.js";
 import { heardForTools } from "./tools/heard.js";
@@ -171,7 +172,9 @@ const footerSeen = (thread: Thread) => {
 };
 const draw = drawFooter({ size: { rows: settings.codexFooterRows, columns: settings.codexFooterColumns }, folderInGit: createFolderInGit(createGit({ ...io, run: null })) });
 const promptSteps = [
+  whileJoiningStep(parts),
   openListStep(parts),
+  waitingInvitationStep(parts),
   waitingHandoverStep(parts),
   offerRepoStep(parts),
   commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts) }),

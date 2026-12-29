@@ -37,7 +37,7 @@ export function appHere(claudeDir = tempRoot()): AppHere {
         agentEvent: async (event) => (app.events.push(event), await app.answer(event)),
         agentFooter: async (read) => (app.footers.push(read), {}),
         agentNotes: async ({ thread }) => (app.notes.has(thread) ? { context: app.notes.get(thread)! } : {}),
-        agentSession: async () => ({ folder: "/repo", editedFiles: [], hasTurns: false, officesTake: {} }),
+        agentSession: async () => ({ folder: "/repo", editedFiles: [], hasTurns: false, isNew: true, officesTake: {} }),
       });
     },
     async stop() {

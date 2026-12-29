@@ -21,6 +21,11 @@ export interface PersonsPrompt {
   forms: Forms;
   /** Who sent it (typed-by.ts): the agent can send its own session a prompt, as a program in its shell. */
   typedBy(): Promise<TypedBy>;
+  /**
+   * Tells Isoplan's app of the prompt now, for a step that has more to do before it answers: the session is
+   * at work from here on. Told once its hook has gone back, it is told as one that is over.
+   */
+  tellApp?(): Promise<void>;
 }
 
 /**

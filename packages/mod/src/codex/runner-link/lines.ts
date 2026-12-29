@@ -6,7 +6,7 @@ import { remindLaterChoices } from "../../band/remind-later.js";
 import type { DataLayerLine, SessionNotice } from "../../lines.js";
 import { isMultiplayerLine } from "../../multiplayer/lines.js";
 import type { Thread } from "../thread/thread.js";
-import { takeMultiplayerLine } from "./multiplayer-lines.js";
+import { heldEndRefused, takeMultiplayerLine } from "./multiplayer-lines.js";
 
 export function takeLine(thread: Thread, line: DataLayerLine): void {
   const { shown } = thread;
@@ -54,6 +54,9 @@ export function takeLine(thread: Thread, line: DataLayerLine): void {
     case "superseded":
       shown.app = "elsewhere";
       if (line.reason === "newer") shown.hasNewerPlugin = true;
+      break;
+    case "held-ended":
+      if (line.what === "end of the multiplayer session") heldEndRefused(thread, line);
       break;
     case "runner":
       // Reached again, but it hasn't the session yet.

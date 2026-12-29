@@ -6,14 +6,12 @@
 import { createHandoverMenu, handoverScreen, type HandoverMenuItem } from "../../band/handover-menu.js";
 import { menuTitle } from "../../band/handover-menu-text.js";
 import type { WaitingHandover } from "../../band/handover-rows.js";
-import type { MenuItem } from "../../band/menu-screen.js";
-import { SETTINGS_TITLE } from "../../settings/menu/text.js";
 import { waitsForPairing } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
-import type { PersonsPrompt, Used } from "../prompt/step.js";
 import { takeCommand } from "../take/take-command.js";
 import { waitingHandovers } from "../thread/shown.js";
 import { isFresh, type Thread } from "../thread/thread.js";
+import { isAlso, withAlso, type AlsoMenu } from "./also.js";
 import { redrawList } from "./as-list.js";
 import { rejectHandover, remindLater } from "./handover-actions.js";
 import type { OpenMenu } from "./open-menu.js";
@@ -29,19 +27,18 @@ const inOrder = (items: HandoverMenuItem[]) => [...FIRST.flatMap((value) => item
 export interface HandoverMenuOptions {
   /** Where it opens: at all its choices, or at what one of them asks. */
   at?: "later" | "reject";
-  /** Has the settings as one more choice, and opens them. */
-  settings?: (prompt: PersonsPrompt) => Promise<Used | null>;
+  /** Other menus of Isoplan's, each as one more choice. */
+  also?: readonly AlsoMenu[];
   /** Takes the handover picked to be taken, where no prompt is there to take it with. */
   take?: (handover: WaitingHandover) => void;
 }
 
-export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, take }: HandoverMenuOptions = {}): OpenMenu {
+export function handoverMenu(parts: CodexParts, thread: Thread, { at, also = [], take }: HandoverMenuOptions = {}): OpenMenu {
   const { shown } = thread;
   // One whose office ended this computer's pairing can be read about, and that is all: the office takes nothing from here.
   const asItCanBe = (handover: WaitingHandover): WaitingHandover => (waitsForPairing(shown, handover) ? { ...handover, here: false, rejectable: undefined } : handover);
   const model = createHandoverMenu(() => ({ waiting: waitingHandovers(shown).map(asItCanBe), fresh: isFresh(thread), rejected: shown.rejected, remindChoices: shown.remindChoices, taking: new Set(), rejecting: new Set() }));
   const kept: string[] = [];
-  const toSettings: MenuItem = { label: SETTINGS_TITLE, settingChange: null };
   // As it was drawn last: what waits may change meanwhile, and the choices with it.
   const draw = () => {
     const now = model.shown();
@@ -53,7 +50,7 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, 
     const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
     const detail = isUnpaired ? [...pairFirstLines(shown.pairings.get(now.handover!.server)?.url), ...screen.detail.slice(1)] : screen.detail;
     const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover!)) : screen.title;
-    return { ...screen, title, detail, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
+    return withAlso({ ...screen, title, detail, items }, also);
   };
   const redraw = () => redrawList(thread, menu);
   const menu: OpenMenu = {
@@ -61,16 +58,16 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, 
     screen: draw,
     line: () => null,
     fill: () => undefined,
-    isWayOut: (item) => item !== toSettings && WAYS_OUT.includes((item as HandoverMenuItem).value),
+    isWayOut: (item) => !isAlso(item, also) && WAYS_OUT.includes((item as HandoverMenuItem).value),
     back: () => menu.close(),
     close() {
       model.close();
       redraw();
     },
     async pick(item, prompt) {
-      if (item === toSettings) {
+      if (isAlso(item, also)) {
         menu.close();
-        return settings!(prompt);
+        return item.open(prompt);
       }
       const action = model.pick(item as HandoverMenuItem);
       redraw();
