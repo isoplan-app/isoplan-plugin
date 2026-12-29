@@ -84,7 +84,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION, type RefusalMessage, type ReplyMessage, type TakenMessage } from "@isoplan/protocol";
-import { bareId, sessionId as idOf } from "@isoplan/protocol/session-id";
+import { bareId, sessionId as idOf, type Source } from "@isoplan/protocol/session-id";
 import { builderToolUnreachableText, NO_OFFICE_GIVES_BUILDER_TOOLS } from "../builder-tool/text.js";
 import { loadConfig, loadSettings, officesOf, type Config, type Office } from "../data-layer/config.js";
 import { approvedHome, candidatesOf, machineHomeIo, takesFrom } from "../data-layer/home.js";
@@ -136,6 +136,8 @@ import { createCodexAnswerer } from "./codex-answerer.js";
 import { readCodexRecord } from "./codex-record.js";
 import { createCodexQueue } from "./codex-queue.js";
 import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
+import { createOriginOf } from "../codex/interface/origin.js";
+import { createSessionReader } from "../codex/interface/session-reader.js";
 import { openWaitingPopups } from "../codex/menus/popup/waiting-popup.js";
 import { codexProcesses, isWindow } from "../codex/window/codex-processes.js";
 import { createCodexTakeDelivery } from "./codex-take-delivery.js";
@@ -179,11 +181,12 @@ import { createPipeServer, notConnectedYetText, type Hooked } from "../pipe/serv
 import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
 import { startDir, startPlaces, startWhere, tidyStarts } from "./start-where.js";
-import { colleagueSessionsPath, colleagueTitle, createColleagueSessions, type ColleagueSession } from "../multiplayer/colleague-sessions.js";
+import { colleagueSessionsPath, createColleagueSessions, reportedAs } from "../multiplayer/colleague-sessions.js";
 import { createColleagueStarts, type ColleagueModel } from "../multiplayer/colleague-start.js";
 import { createEnds, heldEndsPath } from "../multiplayer/ends.js";
 import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
+import { createForks } from "../multiplayer/forks.js";
 import { createInvitations } from "../multiplayer/invitations.js";
 import { createOfficeOfSession } from "../multiplayer/office-of-session.js";
 import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
@@ -417,6 +420,36 @@ async function worker(): Promise<number> {
   // Codex's sessions, told of by its hooks (agent-sessions.ts, isoplan-app#489); what was known of each is read before the pipe opens to them.
   const codexSessions = createAgentSessions("codex", { ...io, claudeDir, windows: process.platform === "win32", log }, config);
   await codexSessions.load().catch((err: Error) => log(`couldn't read what was known of Codex's sessions: ${err.message}`));
+  // The sessions opened here as a colleague's in a multiplayer session, read before any session can register.
+  const colleagueSessions = createColleagueSessions({ file: colleagueSessionsPath(claudeDir), log });
+  // And its person's own sessions a colleague joined, whose words go to that office alone from then on.
+  const ownerSessions = createOwnerSessions({ file: ownerSessionsPath(claudeDir), log });
+  await Promise.all([colleagueSessions.load(), ownerSessions.load()]);
+  // Asks Codex itself of its sessions, which its hooks don't tell: here, what the first try couldn't read of whose copy a fork is.
+  const codexReader = createSessionReader({ codex: () => readCodexRecord(claudeDir) });
+  const originOf = createOriginOf(codexReader, { withinMs: 20_000 });
+  const codexForks = createForks({ sessions: codexSessions, colleagues: colleagueSessions, owners: ownerSessions, originOf: (session) => originOf(session, { transcript: null, saysFork: true }), log });
+  const officeOfSession = createOfficeOfSession({ colleagues: colleagueSessions, owners: ownerSessions, offices: answering.length, mayBeACopy: codexForks.mayBeACopy });
+  // The multiplayer sessions this computer's sessions are in (isoplan-app#530).
+  const sessionsMultiplayer = createSessionsMultiplayer({
+    heardDir: path.join(isoplanDir, "heard"),
+    recorded: (session) => [...(ownerSessions.servers(session) ?? []), ...(colleagueSessions.get(session) ? [colleagueSessions.get(session)!.server] : [])],
+    joined: (session, server) => ownerSessions.live(session, [server]),
+    watch: () =>
+      createWatch({
+        answerer: { lead: async (session) => (await watchForksOnceStarted?.answerer.lead(session)) ?? null, ask: (...about) => watchForksOnceStarted!.answerer.ask(...about) },
+        forks: { take: (max) => watchForksOnceStarted!.slots.take(max) },
+        settings: async () => {
+          const s = await settings();
+          return { ...s.multiplayer, maxForks: s.maxForks };
+        },
+        me: account.name,
+        prompt: () => fs.readFile(path.join(appDir, "prompts", "multiplayer-watch.md"), "utf8"),
+        log,
+      }),
+    live: (session, isLive) => multiplayerLiveFor(session, isLive),
+    log,
+  });
   let codexConnection = (_session: string): Hooked | null => null;
   let lookAtLinks = () => {};
   const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
@@ -446,8 +479,11 @@ async function worker(): Promise<number> {
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
     patterns: errorPatterns,
+    multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks },
     log,
   });
+  /** The coding agent a session runs in, also once its window has closed. */
+  const sourceOf = (session: string): Source => (codex.has(session) ? "codex" : (pipe?.hooked(session)?.source ?? "claude-code"));
   // The person's handovers each office tells of (isoplan-app#466, #469), for the band above a session's prompt and asks.
   const sharing = await openSessionSharing({
     remindersFile: path.join(isoplanDir, "runner", "reminders.json"),
@@ -493,37 +529,12 @@ async function worker(): Promise<number> {
     deliveries: { codex: createCodexTakeDelivery({ sessions: codexSessions, config, queue: queueInCodex }) },
     log,
   });
-  // The sessions opened here as a colleague's in a multiplayer session, read before any session can register.
-  const colleagueSessions = createColleagueSessions({ file: colleagueSessionsPath(claudeDir), log });
-  // And its person's own sessions a colleague joined, whose words go to that office alone from then on.
-  const ownerSessions = createOwnerSessions({ file: ownerSessionsPath(claudeDir), log });
-  await Promise.all([colleagueSessions.load(), ownerSessions.load()]);
-  const officeOfSession = createOfficeOfSession({ colleagues: colleagueSessions, owners: ownerSessions, offices: answering.length });
   // Left by sessions started outside the floor a while ago; while the record can't tell, any may be a colleague's.
   void tidyStarts(claudeDir, (session) => colleagueSessions.get(session) !== null || !colleagueSessions.isWhole());
   // What it runs from an office's floor, for which office may make a session multiplayer: as an earlier run left it, until the registry is made.
   const leftInRegistry = await recordsLeftIn(registryPath(claudeDir));
   let processRecords = () => leftInRegistry;
-  // The multiplayer sessions this computer's sessions are in, the invitations waiting for its person, and what a session asks about either (isoplan-app#530).
-  const sessionsMultiplayer = createSessionsMultiplayer({
-    heardDir: path.join(isoplanDir, "heard"),
-    recorded: (session) => [...(ownerSessions.servers(session) ?? []), ...(colleagueSessions.get(session) ? [colleagueSessions.get(session)!.server] : [])],
-    joined: (session, server) => ownerSessions.live(session, [server]),
-    watch: () =>
-      createWatch({
-        answerer: { lead: async (session) => (await watchForksOnceStarted?.answerer.lead(session)) ?? null, ask: (...about) => watchForksOnceStarted!.answerer.ask(...about) },
-        forks: { take: (max) => watchForksOnceStarted!.slots.take(max) },
-        settings: async () => {
-          const s = await settings();
-          return { ...s.multiplayer, maxForks: s.maxForks };
-        },
-        me: account.name,
-        prompt: () => fs.readFile(path.join(appDir, "prompts", "multiplayer-watch.md"), "utf8"),
-        log,
-      }),
-    live: (session, isLive) => multiplayerLiveFor(session, isLive),
-    log,
-  });
+  // The invitations waiting for its person, and what a session asks about either.
   const invitations = createInvitations({
     hooked: () => pipe?.all() ?? [],
     send: (server, message) => {
@@ -531,10 +542,11 @@ async function worker(): Promise<number> {
       return index >= 0 && live(index)(message);
     },
   });
+  const exchangeAs: typeof exchange = (sent) => exchange(sent, { officeTakes: sourcesOfficesTake.takes, isUnpaired: sourcesOfficesTake.isUnpaired });
   // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
-  const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange, log });
+  const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange: exchangeAs, log });
   await ends.resume();
-  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations });
+  const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations, sourceOf, exchange: exchangeAs });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,
     log,
@@ -631,14 +643,13 @@ async function worker(): Promise<number> {
       const titled = (title: string) => void titles.set(sessionId, title);
       // Read as the reporting starts: a colleague's session is recorded before it opens. One copied from it, in
       // Claude Code, is recorded once its transcript says so, and its hooks module told then that it is there to read, too.
-      const asColleague = (s: ColleagueSession) => ({ server: s.server, title: colleagueTitle(s.owner) });
       const opened = colleagueSessions.get(sessionId);
       const multiplayerRecord = {
-        ...(opened && { colleague: asColleague(opened) }),
+        ...(opened && { colleague: reportedAs(opened) }),
         copied: async (from: readonly string[]) => {
           const copy = await recordCopy(sessionId, from, { colleagues: colleagueSessions, owners: ownerSessions });
           if (copy) colleagueSessions.tell(sessionId, hooks);
-          return copy && asColleague(copy);
+          return copy && reportedAs(copy);
         },
         wordsOnlyFor: () => officeOfSession.wordsOnlyFor(sessionId),
         // An office that isn't configured any more gets nothing of it.

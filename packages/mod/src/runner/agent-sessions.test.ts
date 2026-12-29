@@ -5,96 +5,20 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../codex/hook-tool/context-limit.js";
 import { by } from "../data-layer/agent-events/sessions-fixture.js";
-import { createAgentSessions } from "../data-layer/agent-events/sessions.js";
-import type { AgentEvent } from "../data-layer/agent-events/event.js";
 import { defaults, modDir } from "../data-layer/fixture.js";
 import { computerWithRepo, standInOffice } from "../data-layer/hook-fed-fixture.js";
-import { nodeIo } from "../data-layer/io.js";
 import { CONFLICT_PROMPT } from "../hooks/conflict-notice.js";
-import { openPipe, readPipeInfo, writeLine } from "../pipe/pipe.js";
-import { createPipeServer, type PipeServer } from "../pipe/server.js";
-import { CONFLICT_CHECK_PROMPT, createAgentSessionsHere, type AgentSessionsHereOptions } from "./agent-sessions.js";
+import { CONFLICT_CHECK_PROMPT } from "./agent-sessions.js";
+import { closing, runner } from "./agent-sessions-fixture.js";
 import { createPairLinks } from "./pair-links.js";
 
 vi.setConfig({ testTimeout: 30000 });
 
-const closing: (() => unknown)[] = [];
 afterEach(async () => {
   for (const close of closing.splice(0).reverse()) await close();
   vi.unstubAllEnvs();
 });
-
-/** The parts of a runner that Codex's sessions go through, on this computer's files; made again, a runner that started again. */
-async function runner(claudeDir: string, over: Partial<AgentSessionsHereOptions> = {}) {
-  const log: string[] = [];
-  const queued: string[] = [];
-  const read: object[] = [];
-  const sessions = createAgentSessions("codex", { ...nodeIo(), claudeDir, windows: process.platform === "win32", log: (t) => void log.push(t) }, () => defaults);
-  await sessions.load();
-  let pipe: PipeServer | null = null;
-  const codex = createAgentSessionsHere({
-    source: "codex",
-    sessions,
-    claudeDir,
-    appDir: modDir,
-    config: async () => defaults,
-    hooked: (session) => pipe?.hooked(session) ?? null,
-    officeTakes: () => true,
-    isOfficeAway: () => false,
-    isOfficeUnpaired: () => false,
-    onPaired: () => {},
-    windows: async () => null,
-    queue: async (_session, line) => (queued.push(line), true),
-    noteMaxBytes: { tool: TOOL_CONTEXT_MAX_BYTES, prompt: PROMPT_CONTEXT_MAX_BYTES },
-    replyRead: async (reply) => void read.push(reply),
-    shared: undefined,
-    pairLinks: createPairLinks(),
-    titled: () => {},
-    patterns: async () => [],
-    log: (t) => void log.push(t),
-    ...over,
-  });
-  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentWindow: codex.windowOpen, agentNotes: ({ session, thread }) => codex.notesFor(session, thread) });
-  const server = pipe;
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    await codex.reporting.stop();
-    await server.close();
-  };
-  closing.push(stop);
-  const info = (await readPipeInfo(claudeDir))!;
-  /** One message on a connection of its own, and what came back on it. */
-  const say = async (message: object): Promise<Record<string, unknown>[]> => {
-    const got: Record<string, unknown>[] = [];
-    const socket = (await openPipe(info, (line) => void got.push(line as Record<string, unknown>)))!;
-    const closed = new Promise((resolve) => socket.on("close", resolve));
-    writeLine(socket, { v: 1, token: info.token, ...message });
-    await closed;
-    return got;
-  };
-  return {
-    codex,
-    sessions,
-    queued,
-    read,
-    log,
-    stop,
-    /** The session's own connection, and the lines that came down it. */
-    async connect(session: string, cwd: string) {
-      const lines: Record<string, unknown>[] = [];
-      const socket = (await openPipe(info, (line) => void lines.push(line as Record<string, unknown>)))!;
-      writeLine(socket, { v: 1, token: info.token, type: "hello", session, source: "codex", cwd, since: 1, messages: false, root: "/plugin", version: "1.0.0" });
-      await expect.poll(() => server.hooked(session)).not.toBeNull();
-      return { lines, close: () => void socket.destroy() };
-    },
-    event: async (event: AgentEvent) => (await say({ type: "agent-event", ...event }))[0],
-    say,
-  };
-}
 
 test("a conflict note reaches the subagent that made the edit, once, through a runner that starts again before it is told; its lead never has it", async () => {
   const o = await standInOffice();

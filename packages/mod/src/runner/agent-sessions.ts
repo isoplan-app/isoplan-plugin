@@ -24,6 +24,10 @@ import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.j
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
 import { GOES_ON_PROMPT, THE_REST_PROMPT } from "../texts-that-fit.js";
+import { reportedAs, type ColleagueSessions } from "../multiplayer/colleague-sessions.js";
+import type { Forks } from "../multiplayer/forks.js";
+import type { SessionsMultiplayer } from "../multiplayer/in-sessions.js";
+import type { OfficeOfSession } from "../multiplayer/office-of-session.js";
 import { isHeld, lockPath } from "../wake/lock.js";
 import { createAgentNotes, type AgentNotesOptions, type NoteToAdd } from "./agent-notes.js";
 import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
@@ -77,6 +81,8 @@ export interface AgentSessionsHereOptions {
   pairLinks: PairLinks;
   titled: (session: string, title: string) => void;
   patterns: () => Promise<Pattern[] | null>;
+  /** The multiplayer sessions its sessions are in, and whose words each holds: what may be sent of it follows from this computer's own records (src/multiplayer). */
+  multiplayer: { sessions: Pick<SessionsMultiplayer, "forSession">; colleagues: Pick<ColleagueSessions, "get" | "tell">; office: Pick<OfficeOfSession, "wordsOnlyFor">; forks: Forks };
   log: (text: string) => void;
   report?: typeof reportSession;
 }
@@ -109,8 +115,11 @@ export interface AgentSessionsHere {
 
 export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessionsHere {
   const { source, sessions, config, log, report = reportSession } = o;
+  const { colleagues, forks } = o.multiplayer;
   // Every one that connected, since one that did nothing yet is known by that alone.
   const connected = new Set<string>();
+  /** Those reported now, and whether each is as one that can take part in a multiplayer session. */
+  const takesPart = new Map<string, boolean>();
   const statuses = new Map<string, Map<string, StatusLine>>();
   const connection = (session: string): Hooked | null => {
     const hooked = o.hooked(session);
@@ -186,6 +195,9 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const last = new Map<string, StatusLine>();
       statuses.set(sessionId, last);
       const send = (line: DataLayerLine) => connection(sessionId)?.send(line);
+      const opened = colleagues.get(sessionId);
+      const multiplayer = connection(sessionId)?.multiplayer ? o.multiplayer.sessions.forSession(sessionId, send, source) : undefined;
+      takesPart.set(sessionId, multiplayer !== undefined);
       try {
         return await report({
           sessionId,
@@ -207,12 +219,22 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
           closed,
           shared: o.shared,
           titled: (title) => o.titled(sessionId, title),
+          multiplayer,
+          ...(opened && { colleague: reportedAs(opened) }),
+          async copied() {
+            const copy = await forks.copied(sessionId);
+            if (copy) colleagues.tell(sessionId, connection(sessionId));
+            return copy && reportedAs(copy);
+          },
+          wordsOnlyFor: () => o.multiplayer.office.wordsOnlyFor(sessionId),
         });
       } catch (err) {
         said.say(`stopping: something went wrong: ${errorText(err, await o.patterns().catch(() => null))}`);
         throw err;
       } finally {
         o.pairLinks.ended(sessionId, send);
+        multiplayer?.ended();
+        takesPart.delete(sessionId);
         if (statuses.get(sessionId) === last) statuses.delete(sessionId);
         await said.flushed();
       }
@@ -275,6 +297,11 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       if (event.event === "SessionStart" && event.thread === event.session) leftForAnother.began(event.session, event.data.source);
       const answer = await notes.answer(event);
       await sessions.take(event, { goesOn: answer.hold !== undefined });
+      if (event.forkedFrom) {
+        // Before its agent does anything: it goes on once this is answered.
+        await forks.began(event.session);
+        colleagues.tell(event.session, connection(event.session));
+      }
       askIfOpen(event.session);
       if (!answer.hold) return answer;
       return {
@@ -317,6 +344,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
         hasTurns: sessions.hasTurns(session),
         officesTake: Object.fromEntries(servers.map((server) => [server, o.officeTakes(server, source)])),
         officesUnpaired: servers.filter(o.isOfficeUnpaired),
+        ...(forks.mayBeACopy(session) && { mayBeACopy: true as const }),
       };
     },
     settled,
@@ -324,6 +352,8 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
       const now = connection(session);
       if (now) connected.add(session);
       if (!has(session)) return false;
+      // Opened again with a newer plugin while it was still reported: it is again from its next event on, as one that can.
+      if (now?.multiplayer && takesPart.get(session) === false) void reporting.end(session, "it can take part in a multiplayer session now, and is reported again as one that can");
       reporting.rehook(session);
       const last = statuses.get(session);
       for (const line of last?.values() ?? []) now?.send(line);

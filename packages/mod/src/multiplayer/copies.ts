@@ -3,10 +3,18 @@
 // holds the other person's words as the original does. The data layer finds which sessions a
 // transcript began as a copy of (data-layer/claude-code.ts), and asks here before it sends anything of
 // it: a copy of a session on one of this computer's records goes on the same record, with the same
-// office. It takes no part in the multiplayer session itself, which is the original's.
+// office. It takes no part in the multiplayer session itself, which is the original's. Codex's `/fork` makes
+// one too, which is found as it starts (forks.ts).
 
 import type { ColleagueSession, ColleagueSessions } from "./colleague-sessions.js";
 import type { OwnerSessions } from "./owner-sessions.js";
+
+/** Nothing of a session may be sent: it is a copy, and it isn't known of which, so it may be one of a colleague's. */
+export class MayBeACopy extends Error {
+  constructor() {
+    super("this session is a copy of another, and it isn't known of which, so nothing of it is sent: it may hold a colleague's conversation");
+  }
+}
 
 export interface CopiesOptions {
   colleagues: Pick<ColleagueSessions, "add" | "get">;

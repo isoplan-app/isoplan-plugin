@@ -107,6 +107,7 @@ import { readWakeRecord } from "../wake/wake.js";
 import { approvedPath, cachedRepos, createApproved, createSessionGate, type Approved, type Dormancy, type SessionGate } from "./approved.js";
 import { forOffice } from "./attribution.js";
 import { candidatesOf, inRepos } from "./home.js";
+import { MayBeACopy } from "../multiplayer/copies.js";
 import { withoutWords, wordsStayFrom } from "../multiplayer/without-words.js";
 import { createClaudeCode, type FileReading, type FirstMessage, type ReadInput, type SourceRead } from "./claude-code.js";
 import { createEmployeeBuilderSessionGate } from "./employee-builder-session-gate.js";
@@ -908,7 +909,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       try {
         colleague = (await o.copied(read.copiedFrom)) ?? undefined;
       } catch (err) {
-        const text = `this session is a copy of a colleague's in a multiplayer session, and that couldn't be written down, so nothing of it is sent: ${await c.message(err)}`;
+        const text = err instanceof MayBeACopy ? err.message : `this session is a copy of a colleague's in a multiplayer session, and that couldn't be written down, so nothing of it is sent: ${await c.message(err)}`;
         if (text !== reported) emit({ type: "log", text });
         reported = text;
         continue;

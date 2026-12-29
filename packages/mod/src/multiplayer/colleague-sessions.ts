@@ -38,6 +38,9 @@ export interface ColleagueSessions extends SessionRecord<ColleagueSession> {
 /** A colleague's session's title, on the floor and in Claude Code: nothing it does changes it. */
 export const colleagueTitle = (owner: string) => `Multiplayer with ${owner}`;
 
+/** What its report is told of it (data-layer/report-session.ts): the one office it goes to, and that title. */
+export const reportedAs = ({ server, owner }: ColleagueSession) => ({ server, title: colleagueTitle(owner) });
+
 const isEntry = (v: unknown): v is ColleagueSession => {
   const s = v as ColleagueSession | null;
   return !!s && typeof s === "object" && typeof s.session === "string" && typeof s.server === "string" && typeof s.owner === "string";

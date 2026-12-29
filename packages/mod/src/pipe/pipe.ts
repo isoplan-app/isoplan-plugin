@@ -333,6 +333,8 @@ export interface AboutAgentSession {
   officesTake: Record<string, boolean | null>;
   /** The data-layer addresses of those this computer isn't paired with, or not any more. An app from before this says nothing of it. */
   officesUnpaired?: string[];
+  /** It is a fork that may hold a colleague's conversation: it isn't known now what it was made from (multiplayer/forks.ts). */
+  mayBeACopy?: true;
 }
 
 /** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
