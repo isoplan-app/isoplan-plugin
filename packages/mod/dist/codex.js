@@ -19175,8 +19175,8 @@ const PERSON_LABELS = {
 };
 /** The handover menu's title, before its `X/Y`. */
 const handoverTitle = ({ from, title, repo }) => `Handover from ${from}${title ? `: ${title}` : ""} · ${repo}`;
-/** In place of what can be done with a handover, while its office has ended this computer's pairing. `url`: the link that pairs it again, a moment later than that. */
-const pairFirstText = (url) => `To take it, pair this computer first${url ? `: ${url}` : ""}`;
+/** In place of what can be done with a handover, while its office has ended this computer's pairing. `url`: the link that pairs it again, a moment later than that, on a line of its own, as Codex breaks an address in two where a line ends. */
+const pairFirstLines = (url) => url ? ["To take it, pair this computer first:", url] : ["To take it, pair this computer first"];
 /** Under a numbered list. */
 const TYPE_A_NUMBER_TEXT = "Type a number, then Enter.";
 /** The same, where a line can be typed too. */
@@ -21549,7 +21549,7 @@ function handoverMenu(parts, thread, { at, settings, take } = {}) {
 		if (now.view !== "actions") return screen;
 		const isUnpaired = now.handover !== void 0 && waitsForPairing(shown, now.handover);
 		const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
-		const detail = isUnpaired ? [pairFirstText(shown.pairings.get(now.handover.server)?.url), ...screen.detail.slice(1)] : screen.detail;
+		const detail = isUnpaired ? [...pairFirstLines(shown.pairings.get(now.handover.server)?.url), ...screen.detail.slice(1)] : screen.detail;
 		const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover)) : screen.title;
 		return {
 			...screen,

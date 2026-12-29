@@ -113,7 +113,7 @@ test("with the pairing with its office ended, the menu says that pairing comes f
     shown.pairings.set(HANDOVER.server, { type: "pair", server: HANDOVER.server, label: "Acme", url: "https://acme.example/pair/k1", expires: "2027-01-01T00:00:00.000Z" });
     const used = await session.type("$isoplan:menu");
     expect(labels(session)).toEqual(["Open summary", "Settings", "Close"]);
-    expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^To take it, pair this computer first: https:\/\/acme\.example\/pair\/k1\n/) });
+    expect(used).toMatchObject({ to: "person", say: expect.stringMatching(/^To take it, pair this computer first:\nhttps:\/\/acme\.example\/pair\/k1\n/) });
     // Paired again while the menu is open.
     shown.offices.set(HANDOVER.server, { type: "status", server: HANDOVER.server, label: "Acme", state: "waiting" });
     shown.pairings.clear();

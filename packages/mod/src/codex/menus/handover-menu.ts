@@ -18,7 +18,7 @@ import { redrawList } from "./as-list.js";
 import { rejectHandover, remindLater } from "./handover-actions.js";
 import type { OpenMenu } from "./open-menu.js";
 import { openPage } from "./open-page.js";
-import { HANDOVER_LEFT_TEXT, handoverTitle, pairFirstText, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
+import { HANDOVER_LEFT_TEXT, handoverTitle, pairFirstLines, REJECTIONS_DISMISSED_TEXT, summaryNotOpenedText, SUMMARY_OPENED_TEXT, takeWithCommandText } from "./text.js";
 
 /** The first ones in the footer's order (footer/offered-handover.ts). */
 const FIRST = ["take", "later", "reject"];
@@ -51,7 +51,7 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, settings, 
     if (now.view !== "actions") return screen;
     const isUnpaired = now.handover !== undefined && waitsForPairing(shown, now.handover);
     const items = inOrder(screen.items).filter(({ value }) => !isUnpaired || value !== "later");
-    const detail = isUnpaired ? [pairFirstText(shown.pairings.get(now.handover!.server)?.url), ...screen.detail.slice(1)] : screen.detail;
+    const detail = isUnpaired ? [...pairFirstLines(shown.pairings.get(now.handover!.server)?.url), ...screen.detail.slice(1)] : screen.detail;
     const title = now.handover ? screen.title.replace(menuTitle(now.handover), () => handoverTitle(now.handover!)) : screen.title;
     return { ...screen, title, detail, items: settings ? [...items.slice(0, -1), toSettings, ...items.slice(-1)] : items };
   };
