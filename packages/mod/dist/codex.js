@@ -15607,6 +15607,7 @@ const newThread = (id, known) => ({
 	folder: null,
 	snapshot: null,
 	readAt: null,
+	drawnDoing: null,
 	isPrompted: false,
 	promptAt: null,
 	owed: [],
@@ -17224,6 +17225,14 @@ function beganBy(lines, turn) {
 	return null;
 }
 //#endregion
+//#region src/codex/thread/footer-caught-up.ts
+const MOST_MS = 1500;
+const LOOK_MS$3 = 25;
+async function footerCaughtUp(thread, signal, mostMs = MOST_MS) {
+	const end = Date.now() + mostMs;
+	while (thread.drawnDoing !== null && thread.drawnDoing !== thread.shown.doing && !signal.aborted && Date.now() < end) await new Promise((r) => setTimeout(r, LOOK_MS$3));
+}
+//#endregion
 //#region src/codex/hook-tool/hook-answer.ts
 /** The person's prompt is used up. */
 const usedUp = (say) => JSON.stringify({
@@ -17231,10 +17240,10 @@ const usedUp = (say) => JSON.stringify({
 	reason: say
 });
 /** Each line with whose it is, but one that says so itself. */
-const named$2 = (notice) => notice.split("\n").map((line) => /^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`).join("\n");
+const named$3 = (notice) => notice.split("\n").map((line) => /^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`).join("\n");
 /** What Isoplan's app had to say back to `event`. */
 function hookAnswer(event, { context, notice, hold }) {
-	const shown = notice && { systemMessage: named$2(notice) };
+	const shown = notice && { systemMessage: named$3(notice) };
 	if (event === "Stop" && hold) return JSON.stringify({
 		decision: "block",
 		reason: hold,
@@ -17354,6 +17363,7 @@ function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, log, now
 			typedBy: typed
 		}, log);
 		if (used?.to === "person") {
+			await footerCaughtUp(thread, call.signal);
 			const end = endOfTurn(thread, event);
 			if (!end) return usedUp(used.say);
 			await tell(thread, end);
@@ -17535,15 +17545,15 @@ function resultSentence(result, host, words = CLAUDE_CODE_CONNECT_WORDS) {
 		case "died": return `Not connected to ${host}, because the window didn't open; ${again}.`;
 	}
 }
-const named$1 = (o) => {
+const named$2 = (o) => {
 	const host = new URL(o.server).host;
 	return o.label === host ? host : `${o.label} (${host})`;
 };
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 /** Whether this computer is connected, and to which offices; any it lists but isn't connected to after. */
 function statusSentence(offices, words = CLAUDE_CODE_CONNECT_WORDS) {
-	const yes = offices.filter((o) => o.connected).map(named$1);
-	const no = offices.filter((o) => !o.connected).map(named$1);
+	const yes = offices.filter((o) => o.connected).map(named$2);
+	const no = offices.filter((o) => !o.connected).map(named$2);
 	const connect = (os) => `Connecting is done once, in the browser: ${os.length ? `open ${list(os.map((o) => floorUrl(o.server)))} and press` : "on your office's Isoplan page, press"} ${words.connectButton}.`;
 	if (!offices.length) return notConnectedSentence(words);
 	if (!yes.length) return `This computer isn't connected to an Isoplan office yet. ${connect(offices)}`;
@@ -18507,13 +18517,13 @@ async function inCodex(parts, { codex, found, findCodex = recordRunningCodex }) 
 }
 //#endregion
 //#region src/codex/install/newer-plugin.ts
-const LOOK_MS$1 = 1e4;
+const LOOK_MS$2 = 1e4;
 /** Answers what looks, though no more often than every `LOOK_MS`. It never fails. */
 function createNewerPlugin({ plugin: { root, version }, found, now = Date.now }) {
 	let isOver = path.basename(root) !== version;
 	let lookedAt = -Infinity;
 	return async () => {
-		if (isOver || now() - lookedAt < LOOK_MS$1) return;
+		if (isOver || now() - lookedAt < LOOK_MS$2) return;
 		lookedAt = now();
 		const beside = await fs$1.readdir(path.dirname(root)).catch(() => []);
 		if (isOver || !beside.some((name) => /^\d+\.\d+\.\d+/.test(name) && compareVersions(version, name) < 0)) return;
@@ -18926,6 +18936,8 @@ const NOT_LOADED_TEXT = "Couldn't read the office's settings: try again in a mom
 //#region src/codex/menus/text.ts
 /** In the footer while the offices are read. */
 const OPENING_TEXT = "Opening settings…";
+/** The same, before a handover, for which nobody asked for settings. */
+const CHECKING_REPO_TEXT = "Checking whether an office takes this repo…";
 /** The arrow keys' title over the choices. */
 const CHOOSE_TITLE = "Choose";
 /** Under a numbered list. */
@@ -18954,8 +18966,12 @@ const NO_ANSWER_TEXT = "The office took too long to answer, so it may have been 
 const TOOK_TOO_LONG = "it took too long";
 /** As a handover's choices open as a numbered list. */
 const HANDOVER_LIST_TEXT = `The choices are in Isoplan's footer under the prompt. ${TYPE_A_NUMBER_TEXT}`;
+/** Once the office says that it no longer waits, which is all the person hears of it. */
+const rejectedText = (what, from) => `Rejected ${what}. ${from} will be told.`;
+/** The office was asked, and hasn't said so yet. */
+const rejectingStillText = (what) => `The office hasn't said yet that ${what} is rejected. It goes from Isoplan's footer once it is.`;
+const remindText = (what, when) => `Isoplan will remind you ${when} of ${what}.`;
 const COULDNT_REJECT_TEXT = "The handover couldn't be rejected: Isoplan on this computer can't be reached. Try again in a moment, or reject it on its page.";
-const COULDNT_REMIND_TEXT = "The handover can't be hidden until later right now: Isoplan on this computer can't be reached. Try again in a moment.";
 const REJECTIONS_DISMISSED_TEXT = "Dismissed.";
 const SUMMARY_OPENED_TEXT = "The handover's summary is open in your browser.";
 /** Without the address, which carries the handover's key. */
@@ -21150,32 +21166,67 @@ const takeCommand = (parts) => async (prompt, args) => {
 	});
 };
 //#endregion
+//#region src/codex/menus/when-reminded.ts
+const DAY_MS = 864e5;
+const dayOf = (at) => new Date(at).toDateString();
+function whenText(at, now = Date.now()) {
+	const time = new Date(at).toLocaleTimeString([], { timeStyle: "short" });
+	if (dayOf(at) === dayOf(now)) return `at ${time}`;
+	const tomorrow = new Date(new Date(now).setHours(12) + DAY_MS);
+	return dayOf(at) === dayOf(tomorrow.getTime()) ? `tomorrow at ${time}` : `on ${new Date(at).toLocaleDateString([], {
+		weekday: "long",
+		day: "numeric",
+		month: "long"
+	})} at ${time}`;
+}
+//#endregion
 //#region src/codex/menus/handover-actions.ts
-async function ask({ askApp, config }, thread, message, instead) {
+const LOOK_MS$1 = 50;
+const waitMs = async ({ config }) => (await config()).codexMenuWaitSeconds * 1e3;
+const waitingOf = ({ shown }, id) => waitingHandovers(shown).find((handover) => handover.id === id);
+/** Why the app didn't do it, for the person; null when it is on it. */
+async function ask(parts, thread, message, instead) {
 	if (thread.shown.app !== "up") return instead;
-	const { codexMenuWaitSeconds } = await config();
-	const said = await askApp({
+	const said = await parts.askApp({
 		...message,
 		session: thread.session
-	}, "answer", AbortSignal.timeout(codexMenuWaitSeconds * 1e3));
-	return typeof said === "string" ? instead : said.answer.text;
+	}, "answer", AbortSignal.timeout(await waitMs(parts)));
+	return typeof said === "string" ? instead : said.answer.failed ? said.answer.text : null;
+}
+/** `Sam's handover · Fix the login`, as a take's line has it. */
+function named$1(thread, id) {
+	const handover = waitingOf(thread, id);
+	const from = handover ? theirs(handover.from, Infinity) : "";
+	const whose = from ? `${from}'s handover` : "the handover";
+	return {
+		what: handover?.title ? `${whose} · ${theirs(handover.title, Infinity)}` : whose,
+		from: from || "Whoever made it"
+	};
 }
 async function rejectHandover(parts, thread, id) {
+	const { what, from } = named$1(thread, id);
 	thread.shown.doing = REJECTING_TEXT;
 	try {
-		return await ask(parts, thread, {
+		const why = await ask(parts, thread, {
 			type: "reject",
 			id
 		}, COULDNT_REJECT_TEXT);
+		if (why !== null) return why;
+		for (const end = Date.now() + await waitMs(parts); waitingOf(thread, id); await new Promise((r) => setTimeout(r, LOOK_MS$1))) if (Date.now() >= end) return rejectingStillText(what);
+		return rejectedText(what, from);
 	} finally {
 		thread.shown.doing = null;
 	}
 }
-const remindLater = (parts, thread, id, choice, now = Date.now()) => ask(parts, thread, {
-	type: "remind-later",
-	ids: [id],
-	until: choice.until(now)
-}, COULDNT_REMIND_TEXT);
+async function remindLater(parts, thread, id, choice, now = Date.now()) {
+	const { what } = named$1(thread, id);
+	const until = choice.until(now);
+	return await ask(parts, thread, {
+		type: "remind-later",
+		ids: [id],
+		until
+	}, "The handover can't be hidden until later right now: Isoplan on this computer can't be reached. Try again in a moment.") ?? remindText(what, whenText(until, now));
+}
 //#endregion
 //#region src/open-url/open-url.ts
 /** Only web links: anything else could name a program or a file to run. */
@@ -22097,9 +22148,9 @@ function settingsMenuFor(parts, { thread, folder }, rerun) {
 	});
 	return made;
 }
-/** Says in the footer that the settings are being read, for as long as `work` takes. */
-async function whileOpening({ thread }, work) {
-	thread.shown.doing = OPENING_TEXT;
+/** Says in the footer that the settings are being read, or `doing`, for as long as `work` takes. */
+async function whileOpening({ thread }, work, doing = OPENING_TEXT) {
+	thread.shown.doing = doing;
 	try {
 		return await work();
 	} finally {
@@ -22171,7 +22222,7 @@ const offerRepoStep = (parts) => async (prompt) => {
 	const offer = await whileOpening(prompt, () => settings.offerBefore({
 		command: "isoplan:handover",
 		args: command.args
-	}));
+	}), CHECKING_REPO_TEXT);
 	if (offer === null) return null;
 	if (!settings.isOpen()) return {
 		to: "person",
@@ -24412,7 +24463,7 @@ const server = createMcpServer({
 	],
 	resources: [footerResource({
 		threads,
-		draw,
+		draw: (thread) => (thread.drawnDoing = thread.shown.doing, draw(thread)),
 		seen: footerSeen,
 		log
 	})],

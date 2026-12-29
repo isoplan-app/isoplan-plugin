@@ -14,6 +14,8 @@ export interface Thread {
   /** Codex's last footer read of it, and when that was; null while its footer isn't Isoplan's, or isn't on a screen. */
   snapshot: Snapshot | null;
   readAt: number | null;
+  /** What the footer Codex shows now says is being done (`Shown.doing`); it is up to a second old. */
+  drawnDoing: string | null;
   /** A prompt of the person's has gone to the model, as this process saw it. */
   isPrompted: boolean;
   /** When a prompt last came in it, one that Isoplan used too; null while none did. */
@@ -29,7 +31,7 @@ export interface Thread {
   shown: Shown;
 }
 
-const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, isPrompted: false, promptAt: null, owed: [], toSay: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
+const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, drawnDoing: null, isPrompted: false, promptAt: null, owed: [], toSay: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
 
 /** Whether it is a session's lead, as far as is known: a subagent's thread is only told from one by its hooks. */
 export const isLead = (thread: Pick<Thread, "id" | "session">): boolean => thread.session === thread.id;

@@ -3,8 +3,13 @@
 import { expect, test } from "vitest";
 import { HANDOVER, numberOf, picking, testSession, type SessionOptions, type TestSession } from "./session-fixture.js";
 
-async function withHandover(options: SessionOptions = {}, handover = HANDOVER): Promise<TestSession> {
-  const session = await testSession(options);
+/** `officeSays`: how long the office takes to say that a handover rejected no longer waits; without it, it never does. */
+async function withHandover({ officeSays = 100, ...options }: SessionOptions & { officeSays?: number | null } = {}, handover = HANDOVER): Promise<TestSession> {
+  const app: SessionOptions["app"] = ({ type }) => {
+    if (type === "reject" && officeSays !== null) setTimeout(() => session.thread.shown.waiting!.set(handover.server, []), officeSays);
+    return { text: "Done, for Claude Code." };
+  };
+  const session = await testSession({ app, ...options });
   session.thread.shown.waiting = new Map([[handover.server, [handover]]]);
   return session;
 }
@@ -15,15 +20,30 @@ test("2 asks when, and hides the handover until then; 3 asks whether, and reject
   const session = await withHandover();
   const at = Date.now();
   await session.type("2");
-  await session.type(numberOf(session.thread, "15 min"));
+  const later = await session.type(numberOf(session.thread, "15 min"));
+  expect(later).toEqual({ to: "person", say: expect.stringMatching(/^Isoplan will remind you (tomorrow )?at \d?\d[:.]\d\d(\s[AP]M)? of Sam's handover · Fix the login\.$/i) });
   expect(toApp(session, "remind-later")).toMatchObject([{ session: "lead", ids: ["h1"] }]);
   expect(Number(toApp(session, "remind-later")[0]!.until) - at).toBeGreaterThanOrEqual(15 * 60_000);
 
   await session.type("3");
   expect(toApp(session, "reject")).toEqual([]);
   const reject = session.thread.shown.list!.screen.items.find(({ label }) => /yes/i.test(label))!;
-  await session.type(numberOf(session.thread, reject.label));
+  const rejecting = session.type(numberOf(session.thread, reject.label));
+  await expect.poll(() => session.thread.shown.doing).toBe("Rejecting…");
+  expect(await rejecting).toEqual({ to: "person", say: "Rejected Sam's handover · Fix the login. Sam will be told." });
+  expect(session.thread.shown.doing).toBeNull();
   expect(toApp(session, "reject")).toEqual([{ type: "reject", id: "h1", session: "lead" }]);
+});
+
+test("a handover is said to be rejected only once the office says so", async () => {
+  const rejected = async (options: Parameters<typeof withHandover>[0]) => {
+    const session = await withHandover(options);
+    await session.type("3");
+    return session.type(numberOf(session.thread, "Yes"));
+  };
+  expect(await rejected({ officeSays: null, config: { codexMenuWaitSeconds: 0.2 } })).toMatchObject({ say: "The office hasn't said yet that Sam's handover · Fix the login is rejected. It goes from Isoplan's footer once it is." });
+  // As Isoplan's app says it, which has said why.
+  expect(await rejected({ app: () => ({ text: "This handover isn't waiting for you any more.", failed: true }) })).toMatchObject({ say: "This handover isn't waiting for you any more." });
 });
 
 test("both work with the arrow keys too, in the one prompt, and Esc leaves the handover waiting", async () => {

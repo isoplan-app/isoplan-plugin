@@ -40,6 +40,8 @@ export interface SessionOptions {
   config?: Partial<typeof defaults>;
   /** What the office made of a change. */
   change?: (change: SettingsChange) => ChangeDone;
+  /** What Isoplan's app answers to anything else; without it, that it is done. */
+  app?: (message: ToApp) => { text: string; failed?: true };
 }
 
 export interface TestSession {
@@ -59,7 +61,7 @@ export interface TestSession {
 
 export const HERE = "github.com/team/app";
 
-export async function testSession({ arrows, approvals = "never", footer = true, config = {}, change }: SessionOptions = {}): Promise<TestSession> {
+export async function testSession({ arrows, approvals = "never", footer = true, config = {}, change, app }: SessionOptions = {}): Promise<TestSession> {
   const root = tempRoot();
   const claudeDir = path.join(root, "claude");
   const codexHome = path.join(root, "codex");
@@ -94,7 +96,7 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
     threads,
     askApp: async <Answer>(message: ToApp) => {
       asked.push(message);
-      if (message.type !== "settings-change") return { answer: { type: "answer", text: `${message.type} done.` } as Answer };
+      if (message.type !== "settings-change") return { answer: { type: "answer", ...(app?.(message) ?? { text: `${message.type} done.` }) } as Answer };
       changes.push(message.change as SettingsChange);
       return { answer: { type: "answer", ...(change ?? done)(message.change as SettingsChange) } as Answer };
     },

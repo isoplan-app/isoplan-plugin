@@ -181,7 +181,7 @@ const send = openStdio({
 const server = createMcpServer({
   version: plugin.version,
   tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
-  resources: [footerResource({ threads, draw, seen: footerSeen, log })],
+  resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = thread.shown.doing), draw(thread)), seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,
   onSession,

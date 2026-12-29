@@ -6,6 +6,8 @@ import { settingsOpenedText } from "../../settings/menu/text.js";
 
 /** In the footer while the offices are read. */
 export const OPENING_TEXT = "Opening settings…";
+/** The same, before a handover, for which nobody asked for settings. */
+export const CHECKING_REPO_TEXT = "Checking whether an office takes this repo…";
 /** The arrow keys' title over the choices. */
 export const CHOOSE_TITLE = "Choose";
 
@@ -38,6 +40,11 @@ export const TOOK_TOO_LONG = "it took too long";
 
 /** As a handover's choices open as a numbered list. */
 export const HANDOVER_LIST_TEXT = `The choices are in Isoplan's footer under the prompt. ${TYPE_A_NUMBER_TEXT}`;
+/** Once the office says that it no longer waits, which is all the person hears of it. */
+export const rejectedText = (what: string, from: string) => `Rejected ${what}. ${from} will be told.`;
+/** The office was asked, and hasn't said so yet. */
+export const rejectingStillText = (what: string) => `The office hasn't said yet that ${what} is rejected. It goes from Isoplan's footer once it is.`;
+export const remindText = (what: string, when: string) => `Isoplan will remind you ${when} of ${what}.`;
 export const COULDNT_REJECT_TEXT = "The handover couldn't be rejected: Isoplan on this computer can't be reached. Try again in a moment, or reject it on its page.";
 export const COULDNT_REMIND_TEXT = "The handover can't be hidden until later right now: Isoplan on this computer can't be reached. Try again in a moment.";
 export const REJECTIONS_DISMISSED_TEXT = "Dismissed.";

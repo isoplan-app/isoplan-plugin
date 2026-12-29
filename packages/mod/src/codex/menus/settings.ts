@@ -21,9 +21,9 @@ export function settingsMenuFor(parts: CodexParts, { thread, folder }: PersonsPr
   return made;
 }
 
-/** Says in the footer that the settings are being read, for as long as `work` takes. */
-export async function whileOpening<T>({ thread }: PersonsPrompt, work: () => Promise<T>): Promise<T> {
-  thread.shown.doing = OPENING_TEXT;
+/** Says in the footer that the settings are being read, or `doing`, for as long as `work` takes. */
+export async function whileOpening<T>({ thread }: PersonsPrompt, work: () => Promise<T>, doing = OPENING_TEXT): Promise<T> {
+  thread.shown.doing = doing;
   try {
     return await work();
   } finally {

@@ -7,7 +7,7 @@ import { commandIn } from "../prompt/for-isoplan.js";
 import type { PromptStep } from "../prompt/step.js";
 import { settingsMenuFor, whileOpening } from "./settings.js";
 import { showMenu } from "./show-menu.js";
-import { TYPE_IT_AGAIN_TEXT } from "./text.js";
+import { CHECKING_REPO_TEXT, TYPE_IT_AGAIN_TEXT } from "./text.js";
 
 export const offerRepoStep =
   (parts: CodexParts): PromptStep =>
@@ -21,7 +21,7 @@ export const offerRepoStep =
       // Added by a prompt of its own, from a numbered list, the command that waited is gone.
       return isAnswered ? TYPE_IT_AGAIN_TEXT : null;
     });
-    const offer = await whileOpening(prompt, () => settings.offerBefore({ command: "isoplan:handover", args: command.args }));
+    const offer = await whileOpening(prompt, () => settings.offerBefore({ command: "isoplan:handover", args: command.args }), CHECKING_REPO_TEXT);
     if (offer === null) return null;
     if (!settings.isOpen()) return { to: "person", say: offer };
     const used = await showMenu(parts, prompt, menu, { inFooter: offer });

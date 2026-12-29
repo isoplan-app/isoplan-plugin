@@ -14,6 +14,7 @@ import type { Tool, ToolCall } from "../mcp/tools.js";
 import { runSteps } from "../prompt/chain.js";
 import type { PromptStep, Used } from "../prompt/step.js";
 import { typedBy } from "../prompt/typed-by.js";
+import { footerCaughtUp } from "../thread/footer-caught-up.js";
 import { personHasRead } from "../thread/shown.js";
 import { isFresh, type Thread, type Threads } from "../thread/thread.js";
 import { hookAnswer, NOTHING, usedUp } from "./hook-answer.js";
@@ -70,6 +71,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, tell: tellApp, l
     if (typedIn && thread.readAt === null) void typed().then((who) => who === "person" && typedIn(thread));
     const used: Used | null = await runSteps(steps, { text, thread, folder: thread.folder ?? cwd, signal: call.signal, forms: call.forms, typedBy: typed }, log);
     if (used?.to === "person") {
+      await footerCaughtUp(thread, call.signal);
       const end = endOfTurn(thread, event);
       if (!end) return usedUp(used.say);
       await tell(thread, end);
