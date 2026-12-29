@@ -16693,8 +16693,8 @@ const APP_SILENT_TEXT = `this session isn't reaching the office: ${CODEX_WORDS.r
 function needsUpdating({ codexTooOld, app, isConnected }) {
 	if (codexTooOld !== null) return `Codex ${codexTooOld} is too old for Isoplan: update Codex, then open it again`;
 	if (isConnected === false) return null;
-	if (app === "too-old-in-claude-code") return "Isoplan in Claude Code needs updating before this session is taken: update it there with /plugin, then type /reload-plugins in its open sessions";
-	return app === "too-old" ? `Isoplan on this computer needs updating before it takes this session: ${CODEX_WORDS.reload}` : null;
+	if (app === "too-old-in-claude-code") return "this session isn't reaching the office: update Isoplan in Claude Code with /plugin, then type /reload-plugins in the sessions open there";
+	return app === "too-old" ? `this session isn't reaching the office: Isoplan on this computer needs updating; ${CODEX_WORDS.reload}` : null;
 }
 /** What keeps Isoplan from this session, which is then all there is to say of it but what was just done; null when nothing does. */
 function inTheWay(thread) {

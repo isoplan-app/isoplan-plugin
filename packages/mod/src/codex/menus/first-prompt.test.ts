@@ -68,7 +68,7 @@ test("the link to pair this computer, what needs updating and a newer plugin are
   shown.hasNewerPlugin = true;
   expect(await session.type("$isoplan:take")).toEqual({ to: "person", say: expect.stringMatching(/^Give the handover's take code[^]*\nclose Codex and open it again to update$/) });
   shown.app = "too-old";
-  expect(await session.type("Go on")).toEqual({ to: "on", say: "Isoplan on this computer needs updating before it takes this session: close Codex and open it again" });
+  expect(await session.type("Go on")).toEqual({ to: "on", say: "this session isn't reaching the office: Isoplan on this computer needs updating; close Codex and open it again" });
   shown.codexTooOld = "0.170.0";
   expect(await session.type("Go on")).toEqual({ to: "on", say: "Codex 0.170.0 is too old for Isoplan: update Codex, then open it again" });
   expect(await session.type("Go on")).toBeNull();
