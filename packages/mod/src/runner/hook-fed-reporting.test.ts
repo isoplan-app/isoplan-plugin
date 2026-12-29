@@ -44,6 +44,7 @@ async function watched(claudeDir?: string) {
     log: (text) => void logged.push(text),
     patterns: async () => [],
     gone: () => gone,
+    isHeld: async () => false,
   });
   watching = reporting;
   store.sessions.onChange(reporting.rehook);

@@ -287,6 +287,8 @@ export interface Ended {
    * are the servers it reported to, `notWanted` those that didn't want it, each until when.
    */
   holdOff?: { until: number; projects?: string[]; offices: string[]; notWanted: Record<string, number> };
+  /** It never began: another process reports the session, by its lock. */
+  isHeld?: true;
 }
 
 /**
@@ -484,7 +486,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     if (over) emit({ type: "log", text: "an earlier version's data layer reported this session: the runner reports it now, for its hooks module, and that data layer leaves it" });
     if (!(await takeLock(lock, process.pid, alive, over, Date.now(), { extra: lockExtra, freshMs: lockFreshMs(config) }))) {
       takenOver("an earlier version's data layer already reports this session");
-      return { why };
+      return { why, isHeld: true };
     }
   } catch (err) {
     return end(`couldn't take the session lock: ${String((err as Error)?.message ?? err)}`);

@@ -28763,7 +28763,10 @@ async function reporting(o, c) {
 			freshMs: lockFreshMs(config)
 		})) {
 			takenOver("an earlier version's data layer already reports this session");
-			return { why };
+			return {
+				why,
+				isHeld: true
+			};
 		}
 	} catch (err) {
 		return end(`couldn't take the session lock: ${String(err?.message ?? err)}`);
@@ -31042,6 +31045,7 @@ function watchHookFedSessions(o) {
 	};
 	const start = (id, s, cwd) => {
 		let stop = (_why) => {};
+		s.isHeld = false;
 		const closed = new Promise((resolve) => stop = resolve);
 		const running = {
 			cwd,
@@ -31050,10 +31054,10 @@ function watchHookFedSessions(o) {
 				sessionId: id,
 				cwd,
 				closed
-			}).then(() => {}, async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).then(() => {
+			}).then((ended) => void (s.isHeld = ended.isHeld === true), async (err) => o.log(`couldn't report session ${id}: ${errorText$1(err, await o.patterns().catch(() => null))}`)).then(() => {
 				s.running = null;
-				if (!running.isStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
-				else look();
+				if (running.isStopped) look();
+				else if (!s.isHeld) s.leftAt = sessions.state(id)?.lastAt ?? now();
 			}),
 			isStopped: false
 		};
@@ -31068,7 +31072,8 @@ function watchHookFedSessions(o) {
 				connection,
 				since: now(),
 				running: null,
-				leftAt: null
+				leftAt: null,
+				isHeld: false
 			});
 		} else if (s.connection !== connection) Object.assign(s, {
 			connection,
@@ -31086,11 +31091,12 @@ function watchHookFedSessions(o) {
 			if (s.running.cwd !== state.folder) s.running.stop(`it works in ${state.folder} now, and is reported from there`);
 			return;
 		}
-		if (!connection || s.leftAt !== null && state.lastAt <= s.leftAt) return;
+		if (!connection || s.isHeld || s.leftAt !== null && state.lastAt <= s.leftAt) return;
 		start(id, s, state.folder);
 	};
 	async function look() {
 		const limits = await o.config();
+		for (const [id, s] of seen) if (s.isHeld && !await o.isHeld(id)) s.isHeld = false;
 		if (stopped) return;
 		for (const id of /* @__PURE__ */ new Set([...seen.keys(), ...sessions.folders().map((f) => f.session)])) consider(id, limits);
 	}
@@ -31312,6 +31318,7 @@ function createAgentSessionsHere(o) {
 	const leftForAnother = createLeftForAnother();
 	const reporting = watchHookFedSessions({
 		sessions,
+		isHeld: async (session) => isHeld$1(lockPath(o.claudeDir, session), Date.now(), void 0, { freshMs: lockFreshMs(await config()) }),
 		gone(session, times) {
 			if (closedWindows.isClosed(session, times)) return "its window was closed";
 			return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;

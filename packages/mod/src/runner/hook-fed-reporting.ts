@@ -14,7 +14,9 @@
 //   be out of sight while its person has another session open in the same window, where its footer isn't
 //   read, and a long command tells nothing meanwhile: so it counts as there for `idleMinutes`.
 // A session that moves to another folder is reported again from there, since the repo decides which
-// office it goes to. One whose report ended by itself is reported again at its next event.
+// office it goes to. One whose report ended by itself is reported again at its next event; one that another
+// process still reports, once that lets go: as a new version of the plugin comes, the app of the earlier one
+// may still be ending while the sessions have come to this one.
 
 import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
 import { isAtWork } from "../data-layer/agent-events/turns.js";
@@ -36,6 +38,8 @@ export interface HookFedReportingOptions {
   connection: (sessionId: string) => object | null;
   config: () => Promise<Pick<Config, "agentGoneSeconds" | "footerQuietSeconds" | "footerSilentSeconds" | "sameWindowSeconds" | "windowEndSeconds" | "idleMinutes" | "failedCallSeconds" | "streamSeconds">>;
   report: (session: HookFedToReport) => Promise<Ended>;
+  /** Whether another process reports the session, by its lock (wake/lock.ts). */
+  isHeld: (sessionId: string) => Promise<boolean>;
   /** Why no window shows the session any more, where that is known; null while one may. */
   gone?: (sessionId: string, times: Pick<Config, "footerSilentSeconds" | "sameWindowSeconds" | "windowEndSeconds">) => string | null;
   log: (text: string) => void;
@@ -52,6 +56,8 @@ interface Seen {
   running: { cwd: string; stop: (why: string) => void; done: Promise<void>; isStopped: boolean } | null;
   /** When the session was last heard of as its report ended by itself, or was ended from here. */
   leftAt: number | null;
+  /** Another process reported it when it was tried last. */
+  isHeld: boolean;
 }
 
 export interface HookFedReporting extends Reporting {
@@ -82,18 +88,19 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
 
   const start = (id: string, s: Seen, cwd: string) => {
     let stop = (_why: string) => {};
+    s.isHeld = false;
     const closed = new Promise<string>((resolve) => (stop = resolve));
     const done = o
       .report({ sessionId: id, cwd, closed })
       .then(
-        () => {},
+        (ended) => void (s.isHeld = ended.isHeld === true),
         async (err: unknown) => o.log(`couldn't report session ${id}: ${errorText(err, await o.patterns().catch(() => null))}`),
       )
       .then(() => {
         s.running = null;
-        if (!running.isStopped) s.leftAt = sessions.state(id)?.lastAt ?? now();
         // Stopped for a move to another folder: reported from there at once.
-        else void look();
+        if (running.isStopped) void look();
+        else if (!s.isHeld) s.leftAt = sessions.state(id)?.lastAt ?? now();
       });
     const running = { cwd, stop: (why: string) => ((running.isStopped = true), stop(why)), done, isStopped: false };
     s.running = running;
@@ -104,7 +111,7 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
     let s = seen.get(id);
     if (!s) {
       if (!connection) return;
-      seen.set(id, (s = { connection, since: now(), running: null, leftAt: null }));
+      seen.set(id, (s = { connection, since: now(), running: null, leftAt: null, isHeld: false }));
     } else if (s.connection !== connection) Object.assign(s, { connection, since: now() });
     const gone = endedWhy(id, s, limits);
     if (gone) {
@@ -118,13 +125,14 @@ export function watchHookFedSessions(o: HookFedReportingOptions): HookFedReporti
       if (s.running.cwd !== state.folder) s.running.stop(`it works in ${state.folder} now, and is reported from there`);
       return;
     }
-    if (!connection || (s.leftAt !== null && state.lastAt <= s.leftAt)) return;
+    if (!connection || s.isHeld || (s.leftAt !== null && state.lastAt <= s.leftAt)) return;
     start(id, s, state.folder);
   };
 
   // Every session connected, or that was.
   async function look(): Promise<void> {
     const limits = await o.config();
+    for (const [id, s] of seen) if (s.isHeld && !(await o.isHeld(id))) s.isHeld = false;
     if (stopped) return;
     for (const id of new Set([...seen.keys(), ...sessions.folders().map((f) => f.session)])) consider(id, limits);
   }

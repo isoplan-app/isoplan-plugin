@@ -18,11 +18,12 @@ import type { AgentSessions } from "../data-layer/agent-events/sessions.js";
 import { officesOf, type Config } from "../data-layer/config.js";
 import { machineHomeIo } from "../data-layer/home.js";
 import { cachedRemoteNames } from "../data-layer/remote-names.js";
-import { reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
+import { lockFreshMs, reportSession, sessionLog, type ReportSessionOptions } from "../data-layer/report-session.js";
 import { conflictNoteText } from "../hooks/conflict-notice.js";
 import type { DataLayerLine, HandoverRejectedLine, StatusLine } from "../lines.js";
 import type { AboutAgentSession, AgentAnswerToGive, PipeAgentFooter, PipeAgentWindow } from "../pipe/pipe.js";
 import type { Hooked } from "../pipe/server.js";
+import { isHeld, lockPath } from "../wake/lock.js";
 import { createAgentNotes } from "./agent-notes.js";
 import { createClosedWindows, type AgentWindow } from "./closed-windows.js";
 import { settledBySubagent } from "./conflict-settled-by-subagent.js";
@@ -155,6 +156,7 @@ export function createAgentSessionsHere(o: AgentSessionsHereOptions): AgentSessi
   const leftForAnother = createLeftForAnother();
   const reporting = watchHookFedSessions({
     sessions,
+    isHeld: async (session) => isHeld(lockPath(o.claudeDir, session), Date.now(), undefined, { freshMs: lockFreshMs(await config()) }),
     gone(session, times) {
       if (closedWindows.isClosed(session, times)) return "its window was closed";
       return leftForAnother.isLeft(session, times) ? "its person went on to another session in its window" : null;

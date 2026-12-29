@@ -28,6 +28,8 @@ function publish(kit: CodexKit): void {
     const file = path.join(market, "packages", "mod", folder, "plugin.json");
     fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, "utf8")) as object), version: NEW }, null, 2));
   }
+  // Its app is another one than that of the version before.
+  fs.appendFileSync(path.join(market, "packages", "mod", "dist", "runner.js"), "\n// Of a newer version.\n");
   commitPlugin(kit.computer, market);
 }
 
@@ -72,6 +74,21 @@ test("updated by hand while sessions are open: they go on and say how to get it,
   await open.type("are you still there?");
   await expect.poll(() => kit.office.sent.length, { timeout: 30_000 }).toBeGreaterThan(heard);
   await hasUpdated(kit, 2);
+});
+
+test("a new version comes while a session is open and nobody types: its app reports the session as soon as the one from before has let go of it", { timeout: 300_000 }, async () => {
+  const kit = await codexKit({ installs: true, background: true, fromGit: true });
+  // The app from before runs on beside the new version's, and holds the session until it sees that its link has gone.
+  await kit.app.start();
+  publish(kit);
+  const codex = await kit.open();
+  await codex.type("hello");
+  await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
+  const reports = () => fs.readFileSync(path.join(kit.computer.claudeDir, "isoplan", "logs", `${kit.app.sessions()[0]}.log`), "utf8");
+  await expect.poll(reports, { timeout: 60_000 }).toContain("already reports this session");
+  await codex.until(/Isoplan\s+Acme ready/, { ms: 10_000 });
+  await codex.until(/Isoplan\s+Acme ✓/, { ms: 30_000 });
+  expect(kit.model.requests).toHaveLength(1);
 });
 
 test("a new version comes as Codex's background server starts, and the session that is open by then goes on with it", { timeout: 300_000 }, async () => {

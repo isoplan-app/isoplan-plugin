@@ -1,6 +1,7 @@
 // A Codex session through all of the runner's own parts: its hooks' events on a real pipe, a real
 // report of it to a stand-in office, and the office's note back to the agent whose edit it is about.
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -264,6 +265,31 @@ test("before its first prompt a session on a computer that isn't paired is given
   isAway = false;
   await expect.poll(() => ofOffice().at(-1), { timeout: 10000 }).toBe("waiting");
   expect(o.connections).toEqual([]);
+});
+
+test("a session that the app of an earlier version still reports, as it is replaced, is reported once that one has let go of it, with no new prompt", async () => {
+  const o = await standInOffice();
+  closing.push(o.close);
+  const { claudeDir, repo } = computerWithRepo(o.url);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
+  // A live process of its own stands in for the earlier one.
+  const earlier = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", windowsHide: true });
+  closing.push(() => earlier.kill());
+  const lock = path.join(claudeDir, "isoplan", "live", "s1.json");
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ pid: earlier.pid, source: "codex", detached: true, runner: true, cwd: repo }));
+  const r = await runner(claudeDir);
+  await r.connect("s1", repo);
+  await r.event(by("s1", repo, { start: Date.now() - 5_000 }).prompt("Fix the cart"));
+  const log = () => fs.readFileSync(path.join(claudeDir, "isoplan", "logs", "s1.log"), "utf8");
+  await expect.poll(log, { timeout: 15000 }).toContain("already reports this session");
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  expect(o.connections).toEqual([]);
+  // Nor is it tried again and again meanwhile.
+  expect(log().match(/already reports this session/g)).toHaveLength(1);
+  earlier.kill();
+  await expect.poll(() => o.connections.flat().map(({ type }) => type), { timeout: 10000 }).toContain("hello");
+  expect(r.codex.reporting.reporting()).toEqual(["s1"]);
 });
 
 test("a new connection of a session that is still reported is given each office's last status line", async () => {
