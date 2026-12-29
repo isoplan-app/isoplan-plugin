@@ -10,15 +10,16 @@
 // - agree_on_conflict is registered when an office first says it takes part, behind ToolSearch: Claude Code
 //   gives a turn that a note starts only the tools the person's own last prompt had (multiplayer-tools.ts), so
 //   one registered with the note wouldn't be there. A note that names it says how to load it.
-// - Its row in the transcript is empty: what is in the call was written for the other agent, and the person
-//   reads how the conflict ended in a line of its own. A row they open (ctrl+o) is Claude Code's own.
+// - Its row in the transcript is empty, and so is its result's: the one was written for the other agent, the
+//   other for this one, and the person reads how the conflict ended in a line of its own, which Claude Code
+//   begins with the plugin's name. A note that starts a turn isn't drawn as that turn's prompt either. Rows
+//   they open (ctrl+o) are Claude Code's own, with all of it.
 
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import { namesFile } from "../conflicts/names-file.js";
 import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA } from "../conflicts/tool-schema.js";
 import { oneLine, wordsForPeople } from "../conflicts/words-for-people.js";
-import { BAND_LABEL } from "./band.js";
 import { CONFLICT_TOOL, meterText, noticeText } from "./conflict-notice.js";
 import { sendConflictRequest } from "./conflict-send.js";
 import type { Host, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
@@ -45,6 +46,7 @@ let files: string[] = []; // the files it is for now
 const held = new Map<string, ConflictMessage>(); // the offices' own notes, by conflict, while two changes are compared
 const given = new Map<string, Pick<ConflictNoteLine, "revision" | "text">>(); // the last note the agent was given of each conflict
 const read = new Map<string, number>(); // the last line the person was shown of each
+const mayStart = new Set<string>(); // the notes that may have started a turn, as the agent has them
 
 function addAgreeTool($: Host): void {
   if (adding) return;
@@ -73,6 +75,7 @@ export function conflictLine($: Host, line: ConflictsLine, notes: ConflictNotes)
   // The runner says a line again until it knows it was shown.
   if (last && (line.revision === undefined ? last.text === line.text : last.revision === line.revision)) return shown($, line);
   const text = line.text.includes(AGREE_TOOL) ? `${line.text}\n\n${LOAD_IT}` : line.text;
+  if (!line.quiet) mayStart.add(text);
   notes.add({ agent: line.agent, text, ...(line.quiet && { noWake: true }), conflict: { id: line.id, line } });
 }
 
@@ -97,7 +100,7 @@ function noticeCame($: Host, line: ConflictNoticeLine): void {
     // One resolved as it should be reads as conflict_resolved's notice does.
     const asNotice = line.how === "resolved" && !line.late && line.severity !== "high";
     const text = asNotice ? `${noticeText({ with: oneLine(line.with), title: oneLine(line.title) })} · ${meterText(line.severity)}` : words.text;
-    $.ui.log([`${BAND_LABEL} · ${text}`, ...(words.summary ? [words.summary] : [])].join("\n"));
+    $.ui.log(words.summary ? `${text}${text.endsWith(".") ? " " : " · "}${words.summary}` : text);
   }
   shown($, line);
 }
@@ -131,7 +134,14 @@ export function agreeToolCall($: Host, e: ToolCallInput, isConflictResolved: (to
 // The row of an earlier session's call too, before this one registered the tool.
 const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${AGREE_TOOL}$`);
 
-/** agree_on_conflict's row in the transcript: nothing, unless it is opened. Any other row is `next`'s. */
+/** The row of a turn's prompt: nothing for one of these notes, unless it is opened. One that an earlier process gave tells by how it says to load the tool. */
+export async function conflictPromptRow($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): Promise<RenderNode> {
+  const { text, origin, isExpanded } = e.props;
+  if (!text || isExpanded || origin?.kind !== "plugin" || origin.name !== "isoplan" || !(mayStart.has(text) || text.includes(LOAD_IT))) return next(e);
+  return $.ui.resolve(e).Box({ key: "isoplan-conflict-note", children: [] });
+}
+
+/** agree_on_conflict's row in the transcript, or its result's: nothing, unless it is opened. Any other is `next`'s. */
 export async function agreeRow($: Host, e: RenderInput, next: (e: RenderInput) => Promise<RenderNode>): Promise<RenderNode> {
   const { tool, isExpanded } = e.props;
   if (tool === undefined || isExpanded || (tool !== toolName && !EARLIER_TOOL.test(tool))) return next(e);

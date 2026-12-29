@@ -10,11 +10,23 @@ const TOOL = 'mcp__isoplan__agree_on_conflict'
 const said = { outcome: 'propose', file: 'src/cart.ts', title: 'Cart total', severity: 'medium', summary: 'The discount comes off first.', why: 'Yours rounds; I kept that.' }
 
 for (const surface of SURFACES) {
-  test(`on ${surface} agree_on_conflict's row is empty, refused or not, and Claude Code's own once it is opened`, async ($) => {
-    for (const [more, own] of [[{}, false], [{ isErrored: true }, false], [{ isExpanded: true }, true]] as const) {
-      const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'ToolUse', props: { tool_use_id: 't1', tool: TOOL, input: said, isRunning: false, isErrored: false, isInterrupted: false, ...more } as never })
+  test(`on ${surface} agree_on_conflict's row and its result are empty, refused or not, and Claude Code's own once they are opened`, async ($) => {
+    for (const component of ['ToolUse', 'ToolResult'] as const) for (const [more, own] of [[{}, false], [{ isErrored: true }, false], [{ isExpanded: true }, true]] as const) {
+      const call = component === 'ToolUse' ? { input: said, isRunning: false, isInterrupted: false } : { output: "Proposed to Sam's agent." }
+      const ui = await $.ui.mount({ plugin: 'isoplan', surface, component, props: { tool_use_id: 't1', tool: TOOL, isErrored: false, ...call, ...more } as never })
       expect(!(await ui.find({ key: 'isoplan-conflict-agree' }))).toBe(own)
       expect(await ui.find({ type: 'Text' })).toBeUndefined()
+      await ui.unmount()
+    }
+  })
+}
+
+for (const surface of SURFACES) {
+  test(`on ${surface} a note that started a turn draws nothing, and is there once it is opened`, async ($) => {
+    const text = "Isoplan: git can't merge the two.\n\nIf that Isoplan tool isn't among your tools, load it first with ToolSearch (query: agree_on_conflict)."
+    for (const [props, own] of [[{ text }, false], [{ text, isExpanded: true }, true], [{ text: 'Isoplan: the brief is ready.' }, true]] as const) {
+      const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'UserMessage', props: { origin: { kind: 'plugin', name: 'isoplan' }, isExpanded: false, ...props } as never })
+      expect(!(await ui.find({ key: 'isoplan-conflict-note' }))).toBe(own)
       await ui.unmount()
     }
   })
@@ -69,7 +81,7 @@ test('the note, the call and the line for the person', { timeoutMs: 30000 }, asy
     { do: 'shown', server: about.server, id: 'cf-1' },
     { do: 'agree-on-conflict', key: expect.any(String), said },
   ])
-  expect(logged).toEqual(['Isoplan · Conflict with Sam · Cart total · ▮▮▯ medium\nThe discount comes off first.'])
+  expect(logged).toEqual(['Conflict with Sam · Cart total · ▮▮▯ medium · The discount comes off first.'])
   installed = false
   end()
   await clock.advance(60000)

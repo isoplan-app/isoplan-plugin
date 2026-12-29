@@ -209,17 +209,17 @@ test("the app stops while it compares: the note is given as it always was", asyn
 
 test("the person reads one line, once", async () => {
   await lines(open(), notice);
-  expect(h.said).toEqual(["Isoplan · Conflict with Sam · Cart total · ▮▮▯ medium\nThe discount comes off before the rounding."]);
+  expect(h.said).toEqual(["Conflict with Sam · Cart total · ▮▮▯ medium · The discount comes off before the rounding."]);
   await lines(notice);
   expect(h.said).toHaveLength(1);
   expect(h.requests).toEqual([1, 2].map(() => ({ do: "shown", server: about.server, id: "cf-1", revision: 3 })));
 });
 
 test.each([
-  [{ late: true }, "Isoplan · Conflict resolved with Sam's agent · Cart total · medium\nThe discount comes off before the rounding."],
-  [{ how: "for-people", severity: "high" }, "Isoplan · Conflict with Sam · Cart total · high severity: talk to Sam about it.\nThe discount comes off before the rounding."],
-  [{ how: "no-answer" }, "Isoplan · Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered"],
-  [{ how: "session-closed" }, "Isoplan · Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it.\nThe discount comes off before the rounding."],
+  [{ late: true }, "Conflict resolved with Sam's agent · Cart total · medium · The discount comes off before the rounding."],
+  [{ how: "for-people", severity: "high" }, "Conflict with Sam · Cart total · high severity: talk to Sam about it. The discount comes off before the rounding."],
+  [{ how: "no-answer" }, "Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered"],
+  [{ how: "session-closed" }, "Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. The discount comes off before the rounding."],
 ])("how it stands otherwise: %j", async (more, text) => {
   await lines(open(), { ...notice, ...more });
   expect(h.said).toEqual([text]);
@@ -247,9 +247,30 @@ test("while the two are agreeing, conflict_resolved says which tool to use; afte
   expect(await call("conflict_resolved", report)).toEqual({ result: expect.stringMatching(/^Noted/) });
 });
 
-test("the call's own row shows nothing of what was written for the other agent", async () => {
+test("a note that started a turn isn't drawn as its prompt, unless it is opened; any other prompt is", async () => {
+  const refused = { ...found, id: "cf-2", text: "Isoplan: what you said wasn't taken." };
+  await turn.starts();
+  await turn.ends();
+  await lines(open(), found);
+  await turn.ends();
+  await lines(refused);
+  expect(h.wakes).toHaveLength(2);
+  const row = (text: string, props: object = {}) => raise<unknown>("ui.render", { component: "UserMessage", surface: "terminal", props: { text, origin: { kind: "plugin", name: "isoplan" }, isExpanded: false, ...props } }, () => "the engine's row");
+  for (const text of h.wakes) {
+    expect(await row(text)).not.toBe("the engine's row");
+    expect(JSON.stringify(await row(text))).not.toContain("Isoplan:");
+    expect(await row(text, { isExpanded: true })).toBe("the engine's row");
+    expect(await row(text, { origin: { kind: "composer" } })).toBe("the engine's row");
+  }
+  expect(await row("Isoplan: Sam's agent answered your question.")).toBe("the engine's row");
+  // In a session that was opened again, too.
+  await lines({ type: "runner", state: "down" });
+  expect(await row(`Isoplan: another note.\n\n${LOAD}`)).not.toBe("the engine's row");
+});
+
+test.each(["ToolUse", "ToolResult"])("the call's own %s shows nothing of what was written for an agent", async (component) => {
   await lines(open());
-  const row = (props: object) => raise<unknown>("ui.render", { component: "ToolUse", surface: "terminal", props: { tool: "mcp__isoplan__agree_on_conflict", input: { outcome: "propose", why: "For Sam's agent." }, isErrored: false, isExpanded: false, ...props } }, () => "the engine's row");
+  const row = (props: object) => raise<unknown>("ui.render", { component, surface: "terminal", props: { tool: "mcp__isoplan__agree_on_conflict", input: { outcome: "propose", why: "For Sam's agent." }, isErrored: false, isExpanded: false, ...props } }, () => "the engine's row");
   expect(JSON.stringify(await row({}))).not.toMatch(/For Sam's agent|engine/);
   expect(JSON.stringify(await row({ isErrored: true }))).not.toMatch(/For Sam's agent|engine/);
   expect(await row({ isExpanded: true })).toBe("the engine's row");
