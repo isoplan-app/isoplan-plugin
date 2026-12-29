@@ -162,7 +162,7 @@ With more than one `$CODEX_HOME` on a computer each has Isoplan's plugin and par
 
 ### Updates in Codex
 
-Codex looks for a new version of the plugin as its background server starts: with the first Codex after the computer was started, or after Codex itself was updated, and not each time you open one. It installs the new version in the background, and the sessions open in it go on with that. To look at once, run `codex plugin marketplace upgrade isoplan` in a terminal: sessions that are open then keep the version they have, and Isoplan says under the prompt to close Codex and open it again.
+Codex looks for a new version of the plugin as its background server starts: with the first Codex after the computer was started, or after Codex itself was updated, and not each time you open one. It installs the new version in the background, and the session you opened goes on with it. To look at once, run `codex plugin marketplace upgrade isoplan` in a terminal: sessions that are open then keep the version they have, and Isoplan says under the prompt to close Codex and open it again.
 
 ### Turn it off or remove it in Codex
 
