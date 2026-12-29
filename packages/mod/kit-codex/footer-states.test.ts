@@ -58,7 +58,7 @@ const STATES: [string, Partial<Shown>, first: string[], then?: string[], narrow?
 test("every state is read whole in a wide window, a narrow one and one 16 rows high, and in one 10 rows high what matters most", async () => {
   const { rows } = await footerStates();
   for (const [name, state, first, then = [], narrow = then] of STATES) {
-    const at = async (cols: number, high: number) => ({ size: `${name} at ${cols} by ${high}`, drawn: (await rows(state, { cols, rows: high })).map((row) => row.replace("GPT-6-Sol", "GPT-6 Sol")) });
+    const at = async (cols: number, high: number) => ({ size: `${name} at ${cols} by ${high}`, drawn: await rows(state, { cols, rows: high }) });
     for (const [{ size, drawn }, most, texts] of [
       [await at(120, 36), 3, [...first, ...then, MODEL]],
       [await at(80, 30), 3, [...first, ...then, MODEL]],
@@ -68,7 +68,7 @@ test("every state is read whole in a wide window, a narrow one and one 16 rows h
     ] as const) {
       expect(drawn[0], size).toMatch(/^Isoplan {2}\S/);
       expect(drawn.length, `${size}:\n${drawn.join("\n")}`).toBeLessThanOrEqual(most);
-      const all = `${drawn.join(" ")}\n${drawn.join("")}`;
+      const all = `${drawn.join(" ")}\n${drawn.join("")}`.replaceAll("GPT-6-Sol", "GPT-6 Sol");
       const missing = texts.filter((text) => !all.includes(text));
       const parted = TOGETHER.filter((text) => all.includes(text) && !drawn.some((row) => row.includes(text)));
       expect({ missing, parted }, `${size}:\n${drawn.join("\n")}`).toEqual({ missing: [], parted: [] });

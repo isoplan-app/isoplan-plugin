@@ -105,7 +105,7 @@ export function flow(pieces: Piece[], items: Element[], size: Size): { tree: UiT
     if (cutAfter !== null) break;
   }
   if (!shown.length) return { tree: rowOf(items.length ? [textOf(items)] : []), shown };
-  if (cutAfter === null && !leavesItemsRow(texts, size)) return { tree: textOf([...children, ...(items.length ? [GAP, ...items] : [])]), shown };
+  if (cutAfter === null && !leavesItemsRow(texts, size)) return { tree: textOf([...children, ...(items.length ? [GAP, ...items.map(parted)] : [])]), shown };
   return { tree: rowOf([textOf(children, cutAfter ?? MAX_ROWS), ...(items.length ? [textOf(items)] : [])]), shown };
 }
 
@@ -113,6 +113,9 @@ export function flow(pieces: Piece[], items: Element[], size: Size): { tree: UiT
 const textOf = (children: Element[], maxLines = MAX_ROWS): Element => ({ type: "text", props: { maxLines }, children });
 // The items go to a row of their own where there isn't room for all of them after the text.
 const rowOf = (children: Element[]): UiTree => ({ type: "row", props: { gap: 2, rowGap: 0, wrap: "wrap" }, children });
+
+/** Free to break at its spaces: in the middle of a row a name kept whole breaks at its hyphen, "GPT-" and "6 Sol". */
+const parted = (item: Element): Element => (typeof item === "string" ? item.replaceAll(NO_BREAK, " ") : "children" in item ? { ...item, children: item.children.map(parted) } : item);
 
 const startOf = ({ text, keeps }: Piece) => keeps ?? cutTo(text, SHORTEST_START);
 

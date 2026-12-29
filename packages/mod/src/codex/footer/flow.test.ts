@@ -62,6 +62,10 @@ test("what must be seen takes the items' row before it is said in fewer words, a
   expect(words([long])).toBe(`Isoplan  ${long.text}`);
   expect(laidOut([long])).toEqual({ maxLines: 4, itemsApart: false });
   expect(words([{ ...long, text: "word ".repeat(50).trim() }])).toBe("Isoplan  fewer");
+  // There they may be parted at a space, as Codex would else part them at a hyphen: "GPT-", then "6 Sol medium".
+  const model: Element[] = [{ type: "text", children: [together("GPT-6 Sol medium")] }];
+  expect(JSON.stringify(flow([long], model, size).tree)).toContain("GPT-6 Sol medium");
+  expect(JSON.stringify(flow([{ text: "short" }], model, size).tree)).toContain(together("GPT-6 Sol medium"));
   // The same words, where nobody has to see them, leave the items their row.
   expect(laidOut([{ text: long.text, canBeCut: true }])).toEqual({ maxLines: 2, itemsApart: true });
 });

@@ -15916,7 +15916,7 @@ function flow(pieces, items, size) {
 		shown
 	};
 	if (cutAfter === null && !leavesItemsRow(texts, size)) return {
-		tree: textOf([...children, ...items.length ? ["\xA0 ", ...items] : []]),
+		tree: textOf([...children, ...items.length ? ["\xA0 ", ...items.map(parted)] : []]),
 		shown
 	};
 	return {
@@ -15938,6 +15938,11 @@ const rowOf = (children) => ({
 	},
 	children
 });
+/** Free to break at its spaces: in the middle of a row a name kept whole breaks at its hyphen, "GPT-" and "6 Sol". */
+const parted = (item) => typeof item === "string" ? item.replaceAll(NO_BREAK, " ") : "children" in item ? {
+	...item,
+	children: item.children.map(parted)
+} : item;
 const startOf$1 = ({ text, keeps }) => keeps ?? cutTo(text, SHORTEST_START);
 function whatFits(piece, hasRoom, { isFirst, isLast }) {
 	const { text, shorter, isMust, canBeCut } = piece;
