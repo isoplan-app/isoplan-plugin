@@ -10,7 +10,8 @@
 //
 // WHAT IS KEPT is in memory. An app that starts again is told by the office how each conflict stands, once
 // anything was proposed; before that its agent's tool says that nothing is open, and all is as it was
-// before two changes could be compared.
+// before two changes could be compared. Its connection may be there before it has read the session, so what
+// an office says waits for the first pass: until then this app knows of no file that the session edited.
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -52,13 +53,21 @@ export interface ConflictsInSessions {
   openFiles(session: string): string[];
 }
 
+interface SessionHere extends SessionConflicts {
+  offices: Map<string, Office>;
+  /** Shows what there is; whose it is while the session is reported. */
+  tell?: unknown;
+  /** What came before the first pass over the session; null once that was. */
+  unread: { office: Office; message: ConflictsTaken }[] | null;
+}
+
 /** How soon a folder whose repo had no secret is looked at again: it may get its first commit, or a shallow clone the rest. */
 const LOOK_AGAIN_MS = 5 * 60 * 1000;
 
 const NOT_ASKED: Told = { text: "Nothing was sent: Isoplan doesn't report this session. Go on with your work.", failed: true };
 
 export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessions {
-  const sessions = new Map<string, SessionConflicts & { offices: Map<string, Office>; tell?: unknown }>();
+  const sessions = new Map<string, SessionHere>();
   /** The sessions that said they take part: they go on saying so. */
   const taking = new Set<string>();
   /** The folders whose repo has none, by when that was found. */
@@ -76,7 +85,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     const known = sessions.get(session);
     if (known) return known;
     const telling = createTelling({ whoHears: (agent) => here.edited.whoHears(session, agent), forLead: here.notes.forLead });
-    const mine: SessionConflicts & { offices: Map<string, Office>; tell?: unknown } = { session, open: createOpenConflicts(), telling, offices: new Map<string, Office>() };
+    const mine: SessionHere = { session, open: createOpenConflicts(), telling, offices: new Map<string, Office>(), unread: [] };
     sessions.set(session, mine);
     return mine;
   };
@@ -104,6 +113,8 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
         async pass(pass) {
           here.edited.pass(session, pass);
           mine.telling.agentsChanged();
+          for (const { office, message } of mine.unread?.splice(0) ?? []) took(session, office, message);
+          mine.unread = null;
           if (taking.has(session)) return true;
           const files = [here.edited.aFileOf(session), ...[...pass.edited.values()].map(({ path }) => path)];
           for (const file of files) {
@@ -120,7 +131,11 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
           mine.telling.open(mine.open.files());
           for (const conflict of mine.open.all()) if (conflict.server === server) void sayAgain(here, mine, office, conflict).catch(failed("saying it again"));
         },
-        took: (server, message) => took(session, officeOf(mine, server), message),
+        took(server, message) {
+          const office = officeOf(mine, server);
+          if (mine.unread) mine.unread.push({ office, message });
+          else took(session, office, message);
+        },
         ended() {
           // Another has it already: a hooks module that started over is reported afresh while this report still ends.
           if (mine.tell !== tell) return;
@@ -135,6 +150,10 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     closed(server, message, send) {
       const session = message.type === "conflict-told" ? message.conflict.session : message.type === "conflict-check" ? message.session : null;
       if (session === null) return here.log(`conflicts: a ${message.type} for no session came to this computer`);
+      // This app started after the session was read: it knows of none of its files, so it can do nothing here. The
+      // session's window may be open, with its own connection still to come: the office tells it again there.
+      const known = sessions.get(session);
+      if (message.type === "conflict-told" && (!known || known.unread)) return void send({ type: "conflict-told-shown", v: 1, id: message.conflict.id, session, revision: message.conflict.revision });
       const office = createOffice(server);
       office.connected(send);
       took(session, office, message);

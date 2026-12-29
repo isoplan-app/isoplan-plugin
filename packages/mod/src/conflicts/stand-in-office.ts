@@ -37,6 +37,8 @@ interface Kept {
   side: Side;
   revision: number;
   shown: number;
+  /** By the app of its computer, while the session was closed: the session itself is told all the same. */
+  shownToComputer: number;
   holds: string | null;
 }
 
@@ -61,7 +63,7 @@ export class StandInOffice {
   /** `later` edited the file that `earlier` had edited: the note, with the other side to agree with. */
   opens(later: Side, earlier: Side, between: { shownBefore?: true } = {}): string {
     const id = `cf-${randomBytes(12).toString("hex")}`;
-    const kept = (side: Side): Kept => ({ side, revision: 0, shown: 0, holds: null });
+    const kept = (side: Side): Kept => ({ side, revision: 0, shown: 0, shownToComputer: 0, holds: null });
     this.open = { id, state: "comparing", round: 0, said: null, sides: [kept(later), kept(earlier)] };
     this.note(later, between);
     return id;
@@ -149,7 +151,7 @@ export class StandInOffice {
 
   private tell(me: Kept, again = false): void {
     if (!this.open?.said || (me.side.closed && this.open.state !== "agreed")) return;
-    const shownBefore = me.shown >= me.revision;
+    const shownBefore = (me.side.closed ? me.shownToComputer : me.shown) >= me.revision;
     if (shownBefore && !again) return;
     this.send(me.side, { type: "conflict-told", v: 1, conflict: this.standing(me), ...(shownBefore && { shownBefore: true as const }) });
   }
@@ -167,7 +169,8 @@ export class StandInOffice {
       if (message.session === me.side.session) this.send(other.side, message);
       if (message.result !== "touches" && !this.open.said) this.open = null;
     } else if (message.type === "conflict-told-shown") {
-      me.shown = Math.max(me.shown, message.revision);
+      const shown = side.closed ? "shownToComputer" : "shown";
+      me[shown] = Math.max(me[shown], message.revision);
       if (this.open.state !== "agreed" || message.holds === undefined || message.revision < me.revision) return;
       me.holds = message.holds;
       if (this.resolves()) for (const kept of this.open.sides) this.tell(kept);

@@ -31,7 +31,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   if (known && revision < known.revision) return;
   // Told again: it waits to be shown, or was, and the office hasn't heard that.
   if (known && revision === known.revision && !inAnswer && !shownBefore) {
-    if (state === "agreed") return void (await sayWhatItHolds(here, known, session, office.send));
+    if (state === "agreed") return void ((await sayWhatItHolds(here, known, session, office.send)) ?? ack());
     return void (telling.waits(id, revision) || ack());
   }
 

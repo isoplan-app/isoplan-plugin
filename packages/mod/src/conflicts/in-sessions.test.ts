@@ -3,7 +3,9 @@
 
 import fs from "node:fs";
 import { expect, test, vi } from "vitest";
+import { createEditedHere } from "./edited-here.js";
 import { cloneAt, FILE, git } from "./fixture.js";
+import type { ConflictsTaken } from "./messages.js";
 import { appHere, KEY, kimAndSam, merges, sessionIn, until, type Session } from "./two-sessions.js";
 
 // Each one runs git some dozens of times.
@@ -26,6 +28,7 @@ async function bothChanged(o: Parameters<typeof kimAndSam>[0] = {}) {
 test("the later agent proposes, the other agrees once it has the lines, and both people read one line", async () => {
   const { office, kim, sam } = await bothChanged();
   await until(() => note(kim), "the conflict's note");
+  expect(kim.lines).toContainEqual(expect.objectContaining({ type: "conflict-note", starts: expect.stringMatching(/^Isoplan: Sam's agent changed the same lines\. /) }));
   const [found] = await kim.given();
   expect(found).toMatch(/^Isoplan: Sam's agent changed the same lines of src\/cart\.ts as you/);
   expect(found).toContain("kim's 5\n=======\nsam's 5\n");
@@ -385,6 +388,43 @@ test("the app started again after a proposal: both sides go on from what the off
   expect((await sam.says({ outcome: "agree", file: "src/cart.ts" })).text).toMatch(/^Agreed/);
   await until(() => notice(kim) && notice(sam), "both lines");
   expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict resolved with Sam's agent/)]);
+});
+
+test.each([
+  ["before the app has read the session", { officeFirst: true }],
+  ["to the computer before the session's own connection is there", { computerFirst: true }],
+])("the other agreed while the proposer's app started again, and the office says so %s: both people still read it", async (_when, first) => {
+  const { kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await kim.restarts({ ...first, meanwhile: () => sam.says({ outcome: "agree", file: "src/cart.ts" }) });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict resolved with Sam's agent/)]);
+});
+
+test("an app that doesn't know any more where the file is says it was told, each time", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await kim.restarts({ edited: { ...createEditedHere(), find: () => null }, meanwhile: () => sam.says({ outcome: "agree", file: "src/cart.ts" }) });
+  const told: ConflictsTaken[] = [];
+  const took = kim.took!;
+  kim.took = (message) => (told.push(message), took(message));
+  const acks = () => office.got.filter((message) => message.type === "conflict-told-shown" && message.from === kim.session).length;
+  office.tellAgain(kim);
+  await until(() => acks() === 1, "the ack");
+  took(told[0]!);
+  await until(() => acks() === 2, "the ack again");
 });
 
 test("a proposal that wasn't shown yet when the app started again is a note again; one shown already isn't", async () => {

@@ -44,8 +44,8 @@ export interface Session extends Side {
   log: string[];
   /** Its agent changed the file: as the next pass over the session finds it. */
   edited(from?: string, to?: string, agent?: string): Promise<boolean>;
-  /** Its app starts again, with nothing in memory, and is connected to the office. */
-  restarts(o?: AppOptions): Promise<void>;
+  /** Its app starts again, with nothing in memory, and is connected to the office, which `officeFirst` tells it how a conflict stands before it has read the session; `computerFirst`: and first as the computer of a session whose window is closed. `meanwhile` is what goes on while it is gone. */
+  restarts(o?: AppOptions & { meanwhile?: () => Promise<unknown>; officeFirst?: boolean; computerFirst?: boolean }): Promise<void>;
   /** The window closes; its computer's app stays connected. */
   closes(): void;
   says(said: Record<string, unknown>): Promise<{ text: string; failed?: true }>;
@@ -63,9 +63,15 @@ export async function sessionIn(office: StandInOffice, name: string, clone: Clon
   let edits = new Map<string, { path: string; at: number }>();
   const { app, log } = o.on ?? appHere(o);
   const s = { session, person: name, agent: agents[0]!.id, clone, app, log, lines: [] as Session["lines"] } as Session;
-  const attach = async () => {
+  const attach = async (officeFirst = false) => {
     s.of = s.app.forSession(session, (line) => void s.lines.push(line));
     s.took = (message) => s.of.took(office.server, message);
+    if (officeFirst) {
+      s.of.connected(office.server, office.sendOf(s));
+      office.tellAgain(s);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return s.of.pass({ edited: edits, agents, folder: clone.dir });
+    }
     const takesPart = await s.of.pass({ edited: edits, agents, folder: clone.dir });
     s.of.connected(office.server, office.sendOf(s));
     return takesPart;
@@ -78,12 +84,20 @@ export async function sessionIn(office: StandInOffice, name: string, clone: Clon
     edits = new Map([...edits, [editedKey(agent, KEY), { path: clone.file, at }]]);
     return s.of.pass({ edited: edits, agents, folder: clone.dir });
   };
-  s.restarts = async (again = {}) => {
+  s.restarts = async ({ officeFirst, computerFirst, meanwhile, ...again } = {}) => {
     s.took = null;
     s.of.ended();
+    await meanwhile?.();
     const fresh = appHere(again);
     Object.assign(s, { app: fresh.app, log: fresh.log });
-    await attach();
+    if (computerFirst) {
+      s.closed = true;
+      s.took = (message) => s.app.closed(office.server, message, office.sendOf(s));
+      office.tellAgain(s);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      s.closed = false;
+    }
+    await attach(officeFirst || computerFirst);
   };
   s.closes = () => {
     s.of.ended();
