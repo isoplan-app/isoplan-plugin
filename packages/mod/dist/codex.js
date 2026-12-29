@@ -11828,6 +11828,13 @@ async function lockHolder(file) {
 	return (await readLock(file))?.pid ?? null;
 }
 const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until !== null && lock.until > now || lock.pid !== null && isAlive(lock.pid) && (freshMs === void 0 || now - lock.mtimeMs < freshMs));
+/** Whether the lock is held: by a live pid (kept fresh, under `freshMs`), or by a hold-off that hasn't ended. */
+async function isHeld$1(file, now = Date.now(), isAlive = alive, rule = {}) {
+	return held(await readLock(file), now, {
+		...rule,
+		isAlive
+	});
+}
 /**
 * Takes the lock for `pid`; false when it is held (`isHeld`). With `force` (the plugin's data
 * layer) it is taken regardless: the runner holding it sees that and steps aside. `extra` is
@@ -12650,6 +12657,8 @@ async function isBehindDeadLink(folder) {
 const uninstallLockPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.json");
 /** Where an uninstall in the background says what stopped it. */
 const uninstallLogPath = (claudeDir) => path.join(claudeDir, "isoplan", "uninstall.log");
+/** Whether a background uninstall is running, or holding off after one failed. */
+const isUninstalling = (claudeDir) => isHeld$1(uninstallLockPath(claudeDir));
 /** The agent whose failed uninstall holds off a retry now, by a name this version may not know; null when none does. One that names none is of a version that knew Claude Code alone. */
 async function heldOffFor(claudeDir) {
 	const lock = await readLock(uninstallLockPath(claudeDir));
@@ -17676,6 +17685,7 @@ const endOfLine = (text, at) => {
 	return text[next - 1] === "\r" && next > at ? next - 1 : next;
 };
 const startOfLine = (text, at) => text.lastIndexOf("\n", at - 1) + 1;
+const cut = (text, start, end) => text.slice(0, start) + text.slice(end);
 /**
 * Puts `key = value` (as TOML text) in `table`, a table of the file's top level, where it has no such
 * setting. Throws when the file can't be read, or `table` isn't one.
@@ -17709,6 +17719,38 @@ function addSetting(text, table, key, value) {
 	const before = !text || text === "﻿" ? "" : text.endsWith("\n") ? nl : nl + nl;
 	return added(text.length, `${before}[${table}]${nl}${key} = ${value}${nl}`, true);
 }
+/** Takes out the setting at `name`, however it is written; with `emptyTable`, also the heading of a table of that name that is left with nothing in it. */
+function takeOutSetting(text, name, { emptyTable } = {}) {
+	let edited = text;
+	for (;;) {
+		const tables = readToml(edited);
+		const setting = settingsIn(tables).filter((s) => isUnder(s.name, name) && !s.within.some((_, i) => isUnder(inlineName(s, i), name))).at(-1);
+		const heading = tables.filter((t) => t.name.length && !t.isListed && isUnder(t.name, name) && !t.keys.length).at(-1);
+		if (setting) edited = setting.within.length ? cutFromInline(edited, setting) : cutLine(edited, setting.key.start, setting.key.value.end);
+		else if (heading) edited = cutLine(edited, heading.start, heading.end);
+		else break;
+	}
+	if (emptyTable) {
+		const heading = readToml(edited).find((t) => t.name.length === 1 && t.name[0] === emptyTable && !t.isListed && !t.keys.length);
+		if (heading) edited = cutLine(edited, heading.start, heading.end, true);
+	}
+	checkOthers(text, edited, name);
+	return edited;
+}
+const inlineName = ({ table, within }, i) => [...table.name, ...within.slice(0, i + 1).flatMap((key) => key.name)];
+function cutLine(text, start, end, blankToo = false) {
+	const from = startOfLine(text, start);
+	const to = endOfLine(text, end);
+	if (!from) return cut(text, text.startsWith("﻿") ? 1 : 0, to + /^(?:\r?\n)?/.exec(text.slice(to))[0].length);
+	return cut(text, from - (blankToo ? /(?:\r?\n){1,2}$/ : /\r?\n$/).exec(text.slice(0, from))[0].length, to);
+}
+function cutFromInline(text, { key, within }) {
+	const inline = within.at(-1).value;
+	const keys = inline.keys;
+	const i = keys.indexOf(key);
+	if (keys.length === 1) return cut(text, inline.start + 1, inline.end - 1);
+	return i < keys.length - 1 ? cut(text, key.start, keys[i + 1].start) : cut(text, keys[i - 1].value.end, key.value.end);
+}
 /** Throws unless every setting that isn't in `name` is the same, with the same text, in both. */
 function checkOthers(before, after, name) {
 	const others = (text) => {
@@ -17732,6 +17774,8 @@ function footerIn(text) {
 }
 /** The file with Isoplan's footer in it, where none is chosen. */
 const withFooter = (text) => addSetting(text, TABLE, KEY, `{ server = "${SERVER}", tool = "${FOOTER_TOOL}" }`);
+/** The file with Isoplan's footer out of it, the same text when it isn't there; with `isTableOurs`, and the `[tui]` that was made for it when nothing else is in that. */
+const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? takeOutSetting(text, [TABLE, KEY], isTableOurs ? { emptyTable: TABLE } : {}) : text;
 //#endregion
 //#region src/install/json-edit.ts
 /** The file's value, with each part's place in it. Throws when it isn't JSON. */
@@ -17826,6 +17870,7 @@ function takeOut(text, box, parts, i) {
 	return text.slice(0, from) + text.slice(to);
 }
 const takeOutItem = (text, array, i) => takeOut(text, array, array.items, i);
+const takeOutMember = (text, object, name) => takeOut(text, object, object.members, object.members.findIndex((m) => m.name === name));
 //#endregion
 //#region src/codex/install/hooks-text.ts
 /** The group of an event that has only Isoplan's entry in it. */
@@ -17902,6 +17947,15 @@ function withOurHooks(file) {
 	}
 	return text;
 }
+/** The file with none of Isoplan's entries in it: the same text when it has none. Throws, saying why, for a file that can't be read. */
+function withoutOurHooks(text) {
+	for (const event of eventsOf(text).events.keys()) {
+		const had = text;
+		text = clear(text, event);
+		if (text !== had && !eventsOf(text).events.get(event).items.length) text = takeOutMember(text, eventsOf(text).hooks, event);
+	}
+	return text;
+}
 /** Where each of Isoplan's entries is, as Codex names the places: `stop:1:0`. None for a file that can't be read. */
 function ourPlaces(text) {
 	try {
@@ -17910,6 +17964,8 @@ function ourPlaces(text) {
 		return [];
 	}
 }
+/** Whether nothing is left in a file that Isoplan made. */
+const isBare = (text) => isSame(text, readJson(text), { hooks: {} });
 //#endregion
 //#region src/codex/install/own-parts.ts
 const hooksPath = (home) => path.join(home, "hooks.json");
@@ -17920,6 +17976,17 @@ const kept = (file, hasOurs) => ({
 	hasOurs
 });
 const LOOK_AGAIN_MS = 1e3;
+const GONE_RECHECK_MS = 5e3;
+const OUR_HOOKS = /"server"\s*:\s*"isoplan"/;
+const OUR_FOOTER = /status_line_provider[^[]{0,200}["']isoplan["']/;
+/** Whether a file that couldn't be read, or changed, may have Isoplan's part in it: told from its bytes, in whatever it is written. */
+async function mayHold(file, ours) {
+	try {
+		return ours.test((await fs$1.readFile(file)).toString("latin1").replaceAll("\0", ""));
+	} catch (err) {
+		return err.code !== "ENOENT";
+	}
+}
 const said$3 = (err) => String(err?.message ?? err);
 /** Notes which Codex runs here, for whoever puts the parts in when none is open (src/connect). */
 async function recordCodex(claudeDir, setUp, codex) {
@@ -18005,6 +18072,60 @@ async function putOwnPartsIn(claudeDir, setUp, { lookAgainMs = LOOK_AGAIN_MS } =
 	}
 	return put;
 }
+/**
+* Takes Isoplan's hooks and footer out of one Codex's files, and says what it changed. Throws when one
+* that has them can't be read or written, with that one as it was and the other without them.
+* `isBackSoon`: the plugin is only turned off, so what was settled about the footer stays known.
+*/
+async function takeOwnPartsOut(claudeDir, home, { isBackSoon = false } = {}) {
+	return underInstallLock(claudeDir, async () => {
+		const changes = [];
+		const problems = [];
+		const known = (await readCodexFiles(claudeDir))[home];
+		const takeOut = async (file, what, ours, change) => {
+			try {
+				if (await changeFile(file, (text) => text?.includes("isoplan") ? change(text) : text)) changes.push(`took Isoplan's ${what} out of ${file}`);
+			} catch (err) {
+				if (await mayHold(file, ours)) return void problems.push(`couldn't take Isoplan's ${what} out of ${file}: ${said$3(err)}`);
+			}
+			await fs$1.rm(backupOf(file), { force: true });
+			await clearLeftCopies(backupOf(file), 0);
+		};
+		await takeOut(hooksPath(home), "hooks", OUR_HOOKS, (text) => {
+			const without = withoutOurHooks(text);
+			return known?.madeHooksFile && without !== text && isBare(without) ? null : without;
+		});
+		let isFooterOurs = false;
+		await takeOut(configPath(home), "footer", OUR_FOOTER, (text) => {
+			isFooterOurs = footerIn(text) === "isoplan";
+			return withoutFooter(text, known?.madeTuiTable ?? false);
+		});
+		if (problems.length) {
+			if (known && isFooterOurs) await recordCodexFiles(claudeDir, home, {
+				...known,
+				isFooterSettled: false,
+				madeTuiTable: false
+			});
+			throw new Error(problems.join("; "));
+		}
+		const { plugin, otherDrive, codex, isFooterSettled } = known ?? {};
+		const left = isBackSoon && plugin ? {
+			plugin,
+			...otherDrive && { otherDrive },
+			codex: codex ?? null,
+			...isFooterSettled && !isFooterOurs && { isFooterSettled }
+		} : null;
+		if (known) await recordCodexFiles(claudeDir, home, left);
+		return changes;
+	});
+}
+async function takeOutOfEach(claudeDir, homes, options) {
+	const changes = [];
+	const problems = [];
+	for (const home of homes) await takeOwnPartsOut(claudeDir, home, options).then((out) => changes.push(...out), (err) => problems.push(said$3(err)));
+	if (problems.length) throw new Error(problems.join("; "));
+	return changes;
+}
 /** Whether Isoplan's hooks are there as they are to be, so a Codex that opens now has them. */
 const hasOurHooks = async (home) => {
 	const text = await readPersonsFile(hooksPath(home)).catch(() => null);
@@ -18014,6 +18135,53 @@ const hasOurHooks = async (home) => {
 		return false;
 	}
 };
+/** Whether either file has something of Isoplan's in it; one that can't be read has nothing that Codex would run. */
+const hasOwnParts = async (home) => {
+	const [hooks, config] = await Promise.all([hooksPath(home), configPath(home)].map((file) => readPersonsFile(file).catch(() => null)));
+	try {
+		return ourPlaces(hooks ?? "").length > 0 || footerIn(config ?? "") === "isoplan";
+	} catch {
+		return false;
+	}
+};
+/** Takes them out of the files of each Codex that has the plugin turned off; they go in again as it is turned on and opened. */
+async function takeOutWhereOff(claudeDir) {
+	const off = [];
+	for (const one of await codexHomesIn(claudeDir)) if (await setUpState(one) === "disabled" && await hasOwnParts(one.home)) off.push(one.home);
+	return takeOutOfEach(claudeDir, off, { isBackSoon: true });
+}
+/**
+* Takes them out of the files of each CODEX_HOME that no longer has the plugin, while another here still
+* does: what they share stays then, and is recorded as the other's. With none left it is the uninstall's
+* to do (uninstall.ts). As that does, it looks twice, `recheckMs` apart: an update has the plugin's folder
+* gone for a moment.
+*/
+async function takeOutWhereGone(claudeDir, recheckMs = GONE_RECHECK_MS) {
+	const look = async () => {
+		const entry = (await otherAgents(claudeDir)).codex;
+		const homes = new Map([...entry ? [entry] : [], ...await codexHomesIn(claudeDir)].map((one) => [one.home, one]));
+		const has = [];
+		const gone = [];
+		for (const one of homes.values()) if (await hasPlugin(one)) has.push(one);
+		else gone.push(one.home);
+		return has.length ? {
+			entry,
+			has,
+			gone
+		} : {
+			entry,
+			has,
+			gone: []
+		};
+	};
+	const before = (await look()).gone;
+	if (!before.length) return [];
+	await new Promise((r) => setTimeout(r, recheckMs));
+	const { entry, has, gone } = await look();
+	const still = gone.filter((home) => before.includes(home));
+	if (entry && still.includes(entry.home)) await underInstallLock(claudeDir, () => recordAgent(claudeDir, "codex", has[0]));
+	return takeOutOfEach(claudeDir, still);
+}
 //#endregion
 //#region src/codex/install/as-connected.ts
 const ANSWER_MS$1 = 15e3;
@@ -18481,6 +18649,50 @@ function createNewerPlugin({ plugin: { root, version }, found, now = Date.now })
 		isOver = true;
 		found();
 	};
+}
+//#endregion
+//#region src/wake/outside.ts
+async function startFromOutside({ paths, spawn, login, open, isAlive }) {
+	const { claudeDir } = paths;
+	const states = Object.values(await agentStates(paths).catch(() => ({})));
+	if (states.includes("uninstalled")) {
+		if (!await isUninstalling(claudeDir)) spawn([wakeScriptPath(claudeDir), "--uninstall"], claudeDir);
+		if (!states.some(isHeld)) return "uninstalling";
+	}
+	if (states.length && !states.includes("enabled")) {
+		for (const takeOut of [takeOutWhereOff, takeOutWhereGone]) await takeOut(claudeDir).catch(() => []);
+		return "disabled";
+	}
+	if (login && !await startsAtLogin(path.join(runnerAppDir(claudeDir), "runner.json"), path.join(claudeDir, "isoplan", "runner.json"))) {
+		await unregisterLoginItem({
+			...login,
+			claudeDir,
+			script: wakeScriptPath(claudeDir)
+		}).catch(() => []);
+		return "off";
+	}
+	return startRunner({
+		claudeDir,
+		spawn,
+		open,
+		...isAlive && { isAlive }
+	});
+}
+//#endregion
+//#region src/codex/install/start-app.ts
+/** What it did: "not-installed" also where there is no plugin any more for which the app would run. */
+async function startApp({ paths, setUp, spawn, open }) {
+	if (await setUpState(setUp) === "enabled") return startRunner({
+		claudeDir: paths.claudeDir,
+		spawn,
+		open
+	});
+	const did = await startFromOutside({
+		paths,
+		spawn,
+		open
+	});
+	return did === "started" || did === "running" || did === "held-off" ? did : "not-installed";
 }
 //#endregion
 //#region src/codex/mcp/cut-answer.ts
@@ -24439,8 +24651,15 @@ const link = createLink({
 	},
 	startApp: async () => {
 		await inPlace;
-		return startRunner({
-			claudeDir,
+		return startApp({
+			paths: {
+				claudeDir,
+				settings: path.join(claudeDir, "settings.json"),
+				plugins: pluginsDir(claudeDir, process.env),
+				managed: managedDir(process.platform),
+				pluginDirs: pluginDirsOf(process.env)
+			},
+			setUp: codexSetUp(codexHome, plugin.root),
 			spawn: startOutsideCaller,
 			open: openAppOutsideCaller
 		});

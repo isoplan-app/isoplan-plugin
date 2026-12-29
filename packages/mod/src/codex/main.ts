@@ -17,9 +17,10 @@ import { claudePaths } from "../data-layer/claude-paths.js";
 import { createGit } from "../data-layer/git.js";
 import { nodeIo } from "../data-layer/io.js";
 import { sessionLog } from "../data-layer/report-session.js";
+import { codexSetUp } from "../install/agents-set-up.js";
+import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { readCodexRecord } from "../runner/codex-record.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
-import { startRunner } from "../runner/start.js";
 import { drawFooter } from "./footer/draw.js";
 import { footerResource, footerTool } from "./footer/footer.js";
 import { createFolderInGit } from "./footer/git-folder.js";
@@ -29,6 +30,7 @@ import { agentEventTool } from "./hook-tool/agent-event-tool.js";
 import { connectCommand } from "./install/connect-command.js";
 import { installFromCodex, type Installed } from "./install/install.js";
 import { createNewerPlugin } from "./install/newer-plugin.js";
+import { startApp } from "./install/start-app.js";
 import type { CodexClient } from "./mcp/codex-client.js";
 import { createMcpServer } from "./mcp/server.js";
 import { neverStop, openStdio } from "./mcp/stdio.js";
@@ -132,7 +134,8 @@ const link = createLink({
   },
   startApp: async () => {
     await inPlace;
-    return startRunner({ claudeDir, spawn: startOutsideCaller, open: openAppOutsideCaller });
+    const paths = { claudeDir, settings: path.join(claudeDir, "settings.json"), plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
+    return startApp({ paths, setUp: codexSetUp(codexHome, plugin.root), spawn: startOutsideCaller, open: openAppOutsideCaller });
   },
   onLine: (thread, line) => {
     heardForTools(thread, line);
