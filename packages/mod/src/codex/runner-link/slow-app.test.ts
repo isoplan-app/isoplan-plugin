@@ -53,7 +53,7 @@ function hooksOf(claudeDir: string, { answerMs = 5000, silentMs = 5000 } = {}) {
     const found = await findApp();
     return found === "too-old" ? null : found;
   }, silence);
-  const events = createEvents({ askApp, silence, connected: async () => true, answerMs, retryMs: 50, log: (text) => void said.push(text) });
+  const events = createEvents({ askApp, silence, connected: async () => true, parts: { goesOn: "", rest: "" }, answerMs, retryMs: 50, log: (text) => void said.push(text) });
   closing.push(events.stop);
   const thread: Thread = Object.assign(createThreads().of("t1"), { folder: "/repo" });
   let at = 0;

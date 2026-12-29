@@ -41,10 +41,13 @@ function server(claudeDir: string, o: { startApp?: () => Promise<string | null>;
     onLine: () => {},
     say: () => {},
   });
-  const events = createEvents({ askApp, connected: link.connected, answerMs: o.answerMs ?? 5000, retryMs: 50, log: () => {} });
+  const events = createEvents({ askApp, connected: link.connected, parts: PARTS, answerMs: o.answerMs ?? 5000, retryMs: 50, log: () => {} });
   closing.push(link.stop, events.stop);
   return { threads, link, events, askApp };
 }
+
+/** What the agent is told of a text that goes in parts. */
+const PARTS = { goesOn: "(goes on)", rest: "(the rest)" };
 
 const lead = (threads: Threads): Thread => Object.assign(threads.of("t1"), { folder: "/repo" });
 
@@ -88,6 +91,30 @@ test("what happened while the app was away is told to the next one, in order, an
   app.answer = () => ({});
   expect(await s.events.tell(thread, event("UserPromptSubmit", { prompt: "go on" }))).toEqual({ context: "Sam changed this too." });
   expect(thread.owed).toEqual([]);
+});
+
+test("what is owed to the agent goes in no more than Codex keeps whole: the rest goes with the next hooks, and more with a prompt than with a tool", async () => {
+  const app = appHere();
+  await app.start();
+  closing.push(app.stop);
+  const s = server(app.claudeDir);
+  const thread = lead(s.threads);
+  s.link.connect(thread);
+  await s.link.connected(thread, 5000);
+  const brief = Array.from({ length: 800 }, (_, i) => `line ${i} of the brief`).join("\n");
+  const note = "Sam changed this too.";
+  thread.owed.push(brief, "Settings are open in the menu.");
+  app.answer = (e) => (e.event === "PostToolUse" ? { context: note } : {});
+  const first = (await s.events.tell(thread, event("PostToolUse", { tool_use_id: "1" }))).context!;
+  expect(Buffer.byteLength(first)).toBeLessThanOrEqual(9000);
+  expect(first).toMatch(/^line 0 [^]*\n\n\(goes on\)$/);
+  app.answer = () => ({});
+  const second = (await s.events.tell(thread, event("UserPromptSubmit", { prompt: "go on" }))).context!;
+  expect(second).toMatch(/^\(the rest\)\n\nline /);
+  expect(second.endsWith(`line 799 of the brief\n\nSettings are open in the menu.\n\n${note}`)).toBe(true);
+  expect(`${first}\n${second}`.split("\n").filter((l) => l.startsWith("line ")).join("\n")).toBe(brief);
+  expect(thread.owed).toEqual([]);
+  expect(await s.events.tell(thread, event("PostToolUse", { tool_use_id: "2" }))).toEqual({});
 });
 
 test("an app that starts again is given the session back, and loses no edit", async () => {

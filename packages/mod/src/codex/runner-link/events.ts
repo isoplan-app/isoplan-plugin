@@ -3,7 +3,8 @@
 // - One after another, in the order they came: the hooks of tool calls that run side by side come at once.
 // - A hook holds the agent up while it runs, so none waits long: one the app can't be told now is kept
 //   (untold.ts), and told once it can (the app starting again, as it does with each update, loses no
-//   edit). What comes back for one told late, or too slowly for its hook, goes with the thread's next one.
+//   edit). What comes back for one told late, or too slowly for its hook, goes with the thread's next one,
+//   or as much of it as Codex keeps whole (hook-tool/context-limit.ts), and the rest with those after it.
 // - An app that hasn't the session (it has just started) is given the time to take it, once: the first
 //   hook that finds it so waits for the session's link, and those after it don't until that is mended.
 // - For an app that is there and doesn't answer (app-silence.ts) a hook waits once too, not each time.
@@ -13,6 +14,8 @@
 
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import type { AgentAnswer, PipeAgentAnswer } from "../../pipe/pipe.js";
+import { textsThatFit, type PartWords } from "../../texts-that-fit.js";
+import { PROMPT_CONTEXT_MAX_BYTES, TOOL_CONTEXT_MAX_BYTES } from "../hook-tool/context-limit.js";
 import type { Thread } from "../thread/thread.js";
 import type { AppSilence } from "./app-silence.js";
 import type { AskApp } from "./ask-app.js";
@@ -23,6 +26,8 @@ export interface EventsOptions {
   silence?: Pick<AppSilence, "isSilent">;
   /** The app has the event's session, or gets it within `ms`: false when it doesn't (link.ts). */
   connected(session: Thread, ms: number): Promise<boolean>;
+  /** What the agent is told of a text that goes in parts. */
+  parts: PartWords;
   /** How long a hook is held for the app's answer. */
   answerMs: number;
   /** How long after one that couldn't be told those that wait are tried again. */
@@ -47,13 +52,13 @@ const SILENT_MS = 100;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
 
-/** What the agent is told with this event besides the app's own answer; only these can carry anything. */
-const carries = (event: AgentEvent) => event.event === "PostToolUse" || event.event === "UserPromptSubmit";
+/** How much the agent can be told with this event, in bytes; only these can carry anything. */
+const room = ({ event }: AgentEvent) => (event === "PostToolUse" ? TOOL_CONTEXT_MAX_BYTES : event === "UserPromptSubmit" ? PROMPT_CONTEXT_MAX_BYTES : 0);
 
 /** The event as it is told once its hook has gone back. */
 const toldLate = (event: AgentEvent): AgentEvent => (event.event === "Stop" || event.event === "SubagentStop" ? ({ ...event, data: { ...event.data, stop_hook_active: true } } as AgentEvent) : event);
 
-export function createEvents({ askApp, silence, connected, answerMs, retryMs, log }: EventsOptions): Events {
+export function createEvents({ askApp, silence, connected, parts, answerMs, retryMs, log }: EventsOptions): Events {
   const untold = createUntold({ log });
   let isTelling = false;
   let isWaitedFor = true; // an app that hasn't the session is given time, until it was and still hadn't
@@ -129,8 +134,10 @@ export function createEvents({ askApp, silence, connected, answerMs, retryMs, lo
       void tellAll();
       void pause(holdMs).then(() => letGo(item, {}));
       const answer = await answered;
-      if (!carries(event) || !thread.owed.length) return answer;
-      const context = [...thread.owed.splice(0), ...(answer.context ? [answer.context] : [])].join("\n\n");
+      if (!room(event) || !thread.owed.length) return answer;
+      const owed = [...thread.owed.splice(0), ...(answer.context ? [answer.context] : [])];
+      const { context, whole, rest } = textsThatFit(owed.map((text) => ({ text })), room(event), parts);
+      thread.owed.unshift(...(rest === null ? owed.slice(whole) : [rest, ...owed.slice(1)]));
       return { ...answer, context };
     },
     stop() {

@@ -21,6 +21,7 @@ import { codexSetUp } from "../install/agents-set-up.js";
 import { managedDir, pluginDirsOf, pluginsDir } from "../install/state.js";
 import { readCodexRecord } from "../runner/codex-record.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
+import { GOES_ON_PROMPT, THE_REST_PROMPT } from "../texts-that-fit.js";
 import { drawFooter } from "./footer/draw.js";
 import { footerResource, footerTool } from "./footer/footer.js";
 import { createFolderInGit } from "./footer/git-folder.js";
@@ -143,7 +144,8 @@ const link = createLink({
   },
   say: log,
 });
-const events = createEvents({ askApp, silence, connected: link.connected, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
+const inParts = { goesOn: plugin.text(GOES_ON_PROMPT).trim(), rest: plugin.text(THE_REST_PROMPT).trim() };
+const events = createEvents({ askApp, silence, connected: link.connected, parts: inParts, answerMs: settings.codexHookAnswerSeconds * 1000, retryMs: settings.runnerRetrySeconds * 1000, log });
 const footerRead = createFooterReads({ askApp, everyMs: settings.codexFooterTellSeconds * 1000 });
 
 const checkMs = settings.codexHooksCheckSeconds * 1000;
