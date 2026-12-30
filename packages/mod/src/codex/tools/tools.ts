@@ -1,6 +1,7 @@
 // The model's tools, in the order it is told of them. None changes a setting of an office's: only the
 // person's own keys do (menus/).
 
+import { agreeOnConflict } from "./agree-on-conflict.js";
 import { askEarlierSession } from "./ask-earlier-session.js";
 import { checkConflict } from "./check-conflict.js";
 import { conflictResolved } from "./conflict-resolved.js";
@@ -14,4 +15,4 @@ import { multiplayerWriteBrief } from "./multiplayer-write-brief.js";
 import { prepareHandover } from "./prepare-handover.js";
 import { takeHandover } from "./take-handover.js";
 
-export const MODEL_TOOLS: readonly ModelTool[] = [prepareHandover, handOver, takeHandover, checkConflict, conflictResolved, askEarlierSession, multiplayerInvite, multiplayerWriteBrief, multiplayerGiveOutcome, multiplayerSendPoint, connectOffice];
+export const MODEL_TOOLS: readonly ModelTool[] = [prepareHandover, handOver, takeHandover, checkConflict, conflictResolved, agreeOnConflict, askEarlierSession, multiplayerInvite, multiplayerWriteBrief, multiplayerGiveOutcome, multiplayerSendPoint, connectOffice];

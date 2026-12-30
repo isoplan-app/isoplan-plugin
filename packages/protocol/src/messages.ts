@@ -1,4 +1,16 @@
 import { z } from "zod";
+import {
+  ConflictBetweenSchema,
+  ConflictChangedMessageSchema,
+  ConflictCheckedMessageSchema,
+  ConflictCheckMessageSchema,
+  ConflictCheckPassedOnMessageSchema,
+  ConflictCompareMessageSchema,
+  ConflictOutcomeAnswerMessageSchema,
+  ConflictOutcomeMessageSchema,
+  ConflictToldMessageSchema,
+  ConflictToldShownMessageSchema,
+} from "./conflict-between-agents.js";
 import { ConnectedToolSchema, MAX_CONNECTED_TOOLS } from "./connected-tool.js";
 import {
   EmployeeIdSchema,
@@ -336,6 +348,9 @@ export const HelloMessageSchema = z
  * its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
  * it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
  * only Codex can't be invited while their Isoplan is too old to say it.
+ * `agreesOnConflicts` (isoplan-app#490): for a session of this machine whose window is closed, this runner
+ * answers `conflict-check`, and `conflict-told` once it is `agreed`, from the session's folder
+ * (conflict-between-agents.ts). The server sends it neither otherwise.
  */
 export const RunnerHelloMessageSchema = z.object({
   type: z.literal("runner"),
@@ -358,6 +373,7 @@ export const RunnerHelloMessageSchema = z.object({
   sessionSharing: z.boolean().nullable().optional(),
   multiplayer: z.literal(true).optional(),
   multiplayerInCodex: z.literal(true).optional(),
+  agreesOnConflicts: z.literal(true).optional(),
 });
 
 /** All of the session's facts. Sent on connect and on repair. */
@@ -2543,6 +2559,11 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   MultiplayerHeardTakenMessageSchema,
   MultiplayerEndMessageSchema,
   MultiplayerInvitationAnswerMessageSchema,
+  ConflictCheckMessageSchema,
+  ConflictCheckedMessageSchema,
+  ConflictOutcomeMessageSchema,
+  ConflictToldShownMessageSchema,
+  ConflictChangedMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -2560,6 +2581,9 @@ export const RepairMessageSchema = z.object({
  * name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
  * `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
  * path it knows and the server never had.
+ * With `between` (isoplan-app#490), only to a session whose fact says `agreesOnConflicts`: the server
+ * opened a conflict with the other session (conflict-between-agents.ts), so the two changes are compared
+ * before the agent is given `text`.
  */
 export const ConflictMessageSchema = z.object({
   type: z.literal("conflict"),
@@ -2568,6 +2592,7 @@ export const ConflictMessageSchema = z.object({
   file: z.string().min(1),
   key: z.string().min(1).optional(),
   text: z.string().min(1),
+  between: ConflictBetweenSchema.optional(),
 });
 
 /**
@@ -2586,6 +2611,9 @@ export const WelcomeMessageSchema = z.object({
   // (FileFactSchema). A data layer sends it edits and reads with a key, and no path anywhere in
   // them or in `doing`; to a server without it, it sends no edits or reads and no `doing.file`.
   fileKeys: z.literal(true).optional(),
+  // `agreesOnConflicts` (isoplan-app#490): this server takes the messages of conflict-between-agents.ts.
+  // A session sends none on a connection whose welcome didn't say it.
+  agreesOnConflicts: z.literal(true).optional(),
 });
 
 /** Something the data layer should show. */
@@ -4020,6 +4048,11 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   MultiplayerInvitationsMessageSchema,
   MultiplayerJoinedMessageSchema,
   EndProfileOfferMessageSchema,
+  ConflictCheckPassedOnMessageSchema,
+  ConflictCheckedMessageSchema,
+  ConflictCompareMessageSchema,
+  ConflictOutcomeAnswerMessageSchema,
+  ConflictToldMessageSchema,
 ]);
 
 export type AskLeadMessage = z.infer<typeof AskLeadMessageSchema>;

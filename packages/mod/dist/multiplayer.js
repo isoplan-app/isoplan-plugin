@@ -1003,7 +1003,7 @@ const ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:2
 const ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
 const cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
 const cidrv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
-const base64 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
+const base64$1 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
 const base64url = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
 const httpProtocol = /^https?$/;
 const e164 = /^\+[1-9]\d{6,14}$/;
@@ -4272,7 +4272,7 @@ const formatMap = {
 	json_string: "json-string",
 	regex: ""
 };
-const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64], [base64urlCharset, base64url]]);
+const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64$1], [base64urlCharset, base64url]]);
 const exactPattern = (p) => exactPatterns.get(p) ?? p;
 const stringProcessor = (schema, ctx, _json, _params) => {
 	const json = _json;
@@ -5120,6 +5120,9 @@ const ZodBase64 = /*@__PURE__*/ $constructor("ZodBase64", (inst, def) => {
 	$ZodBase64.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function base64(params) {
+	return /* @__PURE__ */ _base64(ZodBase64, params);
+}
 const ZodBase64URL = /*@__PURE__*/ $constructor("ZodBase64URL", (inst, def) => {
 	$ZodBase64URL.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -5703,6 +5706,7 @@ const SessionFactSchema = object({
 	asksExperts: literal(true).optional(),
 	multiplayer: literal(true).optional(),
 	multiplayerElsewhere: _enum(["run-there", "joined-there"]).optional(),
+	agreesOnConflicts: literal(true).optional(),
 	copiedFrom: array(string().min(1).max(200)).max(20).optional(),
 	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
@@ -6280,7 +6284,7 @@ const FeedbackStepSchema = object({
 const MAX_STORAGE_KEY_LENGTH = 2e3;
 /** The most days a set keeps its value. */
 const MAX_KEPT_FOR_DAYS = 3650;
-const Key$1 = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
+const Key$2 = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
 /**
 * Sets `givesTheValue` to the value kept under its key. When nothing is kept there, the variable
 * takes its type's empty value ("", 0, no, an empty list), and a one-of is left unset.
@@ -6289,7 +6293,7 @@ const Key$1 = array(union([object({ text: string().min(1).max(200) }), object({ 
 const GetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("get"),
-	key: Key$1,
+	key: Key$2,
 	givesTheValue: FlowchartIdSchema.optional(),
 	givesWhetherFound: FlowchartIdSchema.optional(),
 	givesWhyItFailed: FlowchartIdSchema.optional()
@@ -6301,7 +6305,7 @@ const GetStepSchema = object({
 const SetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("set"),
-	key: Key$1,
+	key: Key$2,
 	value: ValueFromSchema.optional(),
 	how: _enum(["replace", "add"]),
 	keptForDays: number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
@@ -6311,7 +6315,7 @@ const SetStepSchema = object({
 const RemoveStepSchema = object({
 	...everyStepHolds,
 	kind: literal("remove"),
-	key: Key$1,
+	key: Key$2,
 	givesWhyItFailed: FlowchartIdSchema.optional()
 });
 //#endregion
@@ -6613,6 +6617,389 @@ object({
 	operation: FlowchartJobOperationSchema
 });
 new Set(Object.values(WAY_OUT));
+//#endregion
+//#region ../protocol/src/conflict-between-agents.ts
+const Version$2 = literal(1);
+const SessionId$1 = string().min(1).max(200);
+/** The id of the tool call a message was sent by: sent again under it, it is the same message. */
+const Key$1 = string().min(1).max(200);
+const Revision$1 = number().int().positive();
+const Round = number().int().nonnegative();
+const WaitHours = number().positive();
+/** The most that is sealed into one text, in bytes of its JSON as UTF-8. What agents are shown is shorter: that limit is the plugin's own. */
+const MAX_CONFLICT_UNSEALED_BYTES = 32768;
+/** The longest why: a few sentences, never a document. */
+const MAX_CONFLICT_WHY_LENGTH = 1500;
+const SEAL_BYTES = 28;
+const base64Length = (bytes) => Math.ceil(bytes / 3) * 4;
+/** A conflict's id, which the office server makes: `cf-` and random hex. One opened again is a new one. */
+const ConflictIdSchema = string().max(64).regex(/^cf-[0-9a-f]+$/, "cf- and lower-case hex");
+/**
+* The public key of one app for one comparison: an X25519 key's 32 bytes, as base64. Its private half stays
+* in the memory of the app that made it, until the exchange is made. The asking app's names the comparison,
+* and the answering app's, made for that one alone, the exchange.
+*/
+const ConflictPublicKeySchema = string().regex(/^[A-Za-z0-9+/]{43}=$/, "32 bytes, as base64");
+/**
+* What shows a public key to be from a computer with a clone of the repo: HMAC-SHA256 of conflictKeyProofText,
+* in lower-case hex, with the repo's secret as the key (ConflictHashSchema). An app that is sent a key with
+* another proof answers, or goes on as after, `cannot-tell`.
+*/
+const ConflictKeyProofSchema = string().regex(/^[0-9a-f]{64}$/, "64 lower-case hex characters");
+/**
+* What a file or some of its lines hold, or a commit, so two clones can tell that theirs are the same and
+* the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256.
+*
+* With the repo's secret in the exchange as the key, what is hashed is: of a version of the file, git's id for
+* its contents; of the file as it is `now`, its mode in git, a space and that id; of a commit, its SHA, a space
+* and the file's path from its repo's top, as git spells it; and of several commits at once, their SHAs,
+* sorted, joined by line feeds. That secret is the HMAC-SHA256, in lower-case hex, of the repo's secret, with
+* the exchange's as the key. The repo's secret is the SHA-256, in lower-case hex, of the repo's root
+* commit as git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
+* (FileFactSchema). Every clone has it, and no message carries it. That commit's SHA, which keys a file's
+* key, wouldn't do here: an office may know it, since a handover of a repo with one commit names it.
+*
+* Lines are hashed as conflictLinesText has them, with the version's secret as the key: that of the version
+* they are for, in lower-case hex, HMAC-SHA256 of its contents as git stores them, with the repo's
+* secret in the exchange as the key. So a hash can be tested against a guess by nobody who isn't one of the two
+* sides, and an office that got into the exchange, having guessed a root commit that a common tool or a
+* tutorial makes, would have to know the whole file as well.
+*/
+const ConflictHashSchema = string().regex(new RegExp(`^[0-9a-f]{32}$`), `32 lower-case hex characters`);
+/**
+* Words and lines from one app to the other, which only the two can open: JSON (ConflictLinesSchema,
+* ConflictProposalSchema or ConflictLeftToPeopleSchema), secret-checked first, in AES-256-GCM. As base64: a
+* fresh 12-byte nonce, the ciphertext, the 16-byte tag. The key is 32 bytes of HKDF-SHA256, from the secret of
+* a version of the file that both sides have (ConflictHashSchema), the conflict's id as the salt and
+* `isoplan-conflict` as the info. Its additional data is conflictSealedWith. Beside it in each message,
+* `exchange` names the exchange that the version's secret is made in, by its answering side's public key, and
+* `version` is that version's hash, so an app that restarted knows which they are.
+*/
+const ConflictSealedSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(32796));
+/** The later side's file in numbers (ConflictNumbersSchema), sealed the same way, but with the repo's secret in the exchange: which version both have isn't known yet. */
+const ConflictSealedNumbersSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(262172));
+const SEALED_FOR = "a sealed text, and only that, names the version and the exchange its key is made from";
+/** `sealed` with both of what an app needs to open it, or none of the three. */
+const isSealedFor = ({ sealed, version, exchange }) => sealed !== void 0 === (version !== void 0) && sealed !== void 0 === (exchange !== void 0);
+const Place = {
+	from: number().int().nonnegative(),
+	count: number().int().nonnegative()
+};
+object({
+	now: ConflictHashSchema,
+	versions: array(object({
+		version: ConflictHashSchema,
+		changed: array(object({
+			...Place,
+			holds: ConflictHashSchema
+		})).max(200)
+	})).max(10),
+	history: object({
+		commits: array(ConflictHashSchema).max(50),
+		older: ConflictHashSchema.optional()
+	}).optional()
+});
+const Lines = {
+	version: ConflictHashSchema,
+	places: array(object({
+		...Place,
+		lines: string().max(MAX_CONFLICT_UNSEALED_BYTES)
+	})).min(1).max(50).superRefine((places, context) => {
+		for (const [n, place] of places.entries()) {
+			const before = places[n - 1];
+			if (before && (place.from <= before.from || place.from < before.from + before.count)) context.addIssue({
+				code: "custom",
+				path: [n, "from"],
+				message: "after the place before it"
+			});
+		}
+	})
+};
+const ForPeople = {
+	title: string().trim().min(1).max(40),
+	summary: string().trim().min(1).max(120),
+	severity: _enum([
+		"low",
+		"medium",
+		"high"
+	])
+};
+const Why = string().trim().min(1).max(MAX_CONFLICT_WHY_LENGTH);
+object(Lines);
+object({
+	...Lines,
+	...ForPeople,
+	why: Why
+});
+object({
+	...ForPeople,
+	why: Why.optional()
+});
+/**
+* The other side of a conflict. `person`: whose session it is; `title`, the session's own; `own`: it is
+* a session of the same person's. `closed`: its window is closed, and its computer's app is
+* connected. The office's own words have no bounds, as a note has none, so none is lost to a long name.
+*/
+const ConflictOtherSideSchema = object({
+	session: SessionId$1,
+	person: string().min(1),
+	title: string().min(1).optional(),
+	own: literal(true).optional(),
+	closed: literal(true).optional()
+});
+/**
+* In a `conflict` note (messages.ts), for its `agent`: the office opened a conflict with this other
+* side, which `conflict-check` begins. `shownBefore`: the agent has had a note of this change, so it
+* is given this one only if lines touch. `noMoreRounds`: the two agreed on this file before and it has
+* changed again too often, so its agent can only leave it to the people. `again`: its lines were found to
+* touch and this session has connected again, so an app that knows of it leaves it at that. `waitHours`: how
+* long this office waits for anything to be said before it leaves a conflict to the people, and so the
+* longest an app keeps an exchange after it last heard of the conflict.
+*/
+const ConflictBetweenSchema = ConflictOtherSideSchema.extend({
+	id: ConflictIdSchema,
+	waitHours: WaitHours,
+	shownBefore: literal(true).optional(),
+	noMoreRounds: literal(true).optional(),
+	again: literal(true).optional()
+});
+/** What an agent does about a conflict: proposes the lines its own file now has, agrees to the other's proposal, or leaves it to the two people. */
+const ConflictOutcomeSchema = _enum([
+	"propose",
+	"agree",
+	"leave-to-people"
+]);
+/**
+* Where a conflict stands. `proposed`: the proposal waits for the side that didn't make it. `agreed`: that
+* side agreed, and whether both files hold the lines, and git can merge the rest of them, isn't known yet.
+* `resolved`: they do, and it can. `opened-again`: they do, and it can't, or can't be told to: this one
+* is over, nobody is shown anything of that, and another takes its place. `for-people`: it is left to the
+* two people, by one of the agents, after the last round, or since the other side's window is `closed`.
+* `no-answer`: only for the side that waits, when the other didn't answer in time, or after an agree
+* didn't have the lines.
+*/
+const ConflictStateSchema = _enum([
+	"proposed",
+	"agreed",
+	"resolved",
+	"opened-again",
+	"for-people",
+	"no-answer"
+]);
+/**
+* A conflict as it stands, for one of its two sessions. It holds everything, so an app that restarted
+* needs nothing from before it but the exchange that what was said is sealed in. `session` and `agent`: that session, and its agent whose edit it is
+* about; `fileKey`: the file's key; `with`: the other side. `revision` goes up each time what this
+* session is told changes, so each side has its own: a `no-answer` is news only to the one that waits.
+* `round`: how many proposals were taken. `said`: the proposal that stands or was agreed to, or, once it
+* is `for-people`, the words of the one that left it there, or of the last proposal; `by` is the session
+* that sealed it, which may be this one. `noMoreRounds`: no further proposal is taken, so this one is
+* agreed to or left to the people.
+*/
+const ConflictStandingSchema = object({
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	with: ConflictOtherSideSchema,
+	revision: Revision$1,
+	state: ConflictStateSchema,
+	round: Round,
+	said: object({
+		by: SessionId$1,
+		round: Round,
+		outcome: ConflictOutcomeSchema.exclude(["agree"]),
+		sealed: ConflictSealedSchema,
+		version: ConflictHashSchema,
+		exchange: ConflictPublicKeySchema
+	}),
+	noMoreRounds: literal(true).optional()
+});
+/**
+* Asks how two changes compare. First with this side's `publicKey` for the comparison and its `proof` alone:
+* answered `conflict-checked` `key`. Then the same again with the file in `numbers`, `sealed` in the `exchange`
+* that the answer began: answered with a result.
+*/
+const ConflictCheckMessageSchema = object({
+	type: literal("conflict-check"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	publicKey: ConflictPublicKeySchema,
+	proof: ConflictKeyProofSchema,
+	numbers: object({
+		exchange: ConflictPublicKeySchema,
+		sealed: ConflictSealedNumbersSchema
+	}).optional()
+});
+/**
+* From the app of `session`, whose file is compared. `key`: its `publicKey` and `proof`, to a check without
+* numbers, or with numbers it can't open since it restarted. Or how the two changes compare: `same`, both files
+* are the same now; `clean`, git can merge them, from the version it would take; `touches`, with its lines
+* where it can't; `cannot-tell`, anything in doubt. Of these, anything but `touches` ends the conflict, until
+* the same id is checked again; of one that is `agreed`, step 7 above says what comes of it.
+*
+* `answers`: the public key of the check it answers. The office passes it on to the other side when that one
+* asked, or answers the one that asked `cannot-tell` itself, naming that one's own `session`. A side that
+* asked may send one of itself, which is only ever `cannot-tell`, and answers no check: it has the other's
+* lines only where the two touch, and `clean` takes them all.
+*/
+const ConflictCheckedMessageSchema = object({
+	type: literal("conflict-checked"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	answers: ConflictPublicKeySchema.optional(),
+	result: _enum([
+		"key",
+		"same",
+		"clean",
+		"touches",
+		"cannot-tell"
+	]),
+	publicKey: ConflictPublicKeySchema.optional(),
+	proof: ConflictKeyProofSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (m.result !== "cannot-tell" && m.answers === void 0) context.addIssue({
+		code: "custom",
+		path: ["answers"],
+		message: `${m.result} is the answer to a check`
+	});
+	for (const field of ["publicKey", "proof"]) if (m.result === "key" !== (m[field] !== void 0)) context.addIssue({
+		code: "custom",
+		path: [field],
+		message: "key, and only it, has a public key and its proof"
+	});
+	if (m.result === "touches" !== (m.sealed !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: "touches, and only it, has lines"
+	});
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+});
+/**
+* What a session's agent does about the conflict. `round`: conflictOutcomeRound. `holds`: the hash of the
+* lines its own file has at the proposal's places, which a proposal and an agree both give: the office
+* takes an agree only with the proposal's own. Answered `conflict-outcome-answer`.
+*/
+const ConflictOutcomeMessageSchema = object({
+	type: literal("conflict-outcome"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	round: Round,
+	outcome: ConflictOutcomeSchema,
+	holds: ConflictHashSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+	if (m.outcome !== "leave-to-people" && m.holds === void 0) context.addIssue({
+		code: "custom",
+		path: ["holds"],
+		message: `a session that sends ${m.outcome} has the lines in its own file`
+	});
+	if (m.outcome !== "leave-to-people" && m.round === 0) context.addIssue({
+		code: "custom",
+		path: ["round"],
+		message: "the first proposal is round 1"
+	});
+	if (m.outcome !== "agree" && m.sealed === void 0) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: `${m.outcome} says something to the other side`
+	});
+});
+/**
+* `session` has taken in what it was told at `revision`: its agent or its person was shown what there was
+* to show, or its app answered. The office stops sending that one. `holds`, when it is `agreed`: the
+* hash of the lines its file has now at the places agreed on, sent again each time it changes.
+*/
+const ConflictToldShownMessageSchema = object({
+	type: literal("conflict-told-shown"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	revision: Revision$1,
+	holds: ConflictHashSchema.optional()
+});
+/**
+* The file isn't as it was when the comparison under this id read it, or when that conflict was resolved,
+* and `session` made no edit that says so. Sent once for an id by an app whose session is open, for about
+* as long as the office counts an edit as recent. Not answered: the office opens another when it is time to.
+*/
+const ConflictChangedMessageSchema = object({
+	type: literal("conflict-changed"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/**
+* The later side's check, passed on: `session` is the one it is for, `agent` its agent that edited the file
+* with this key, and `by` the session that asks, as its proof and its numbers have it. `waitHours`: as in a
+* note's `between`. `agreed`: both files hold the lines agreed on, so what is asked is whether the whole of
+* them fits together. The two agents' own changes needn't be in it any more: the lines may be the old ones.
+*/
+const ConflictCheckPassedOnMessageSchema = ConflictCheckMessageSchema.extend({
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	by: SessionId$1,
+	waitHours: WaitHours,
+	agreed: literal(true).optional()
+});
+/**
+* Both files hold the lines agreed on, as far as their apps said: `session`'s app sends a `conflict-check`
+* under this id, or, when it can't, a `conflict-checked` of its own that says `cannot-tell`. What came of it
+* is told with `conflict-told`. Asked again after a while when nothing came.
+*/
+const ConflictCompareMessageSchema = object({
+	type: literal("conflict-compare"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/** The conflict, as it stands. Acked with `conflict-told-shown`. `shownBefore`: the session acked this revision, so its app keeps it, and shows nothing. */
+const ConflictToldMessageSchema = object({
+	type: literal("conflict-told"),
+	v: Version$2,
+	conflict: ConflictStandingSchema,
+	shownBefore: literal(true).optional()
+});
+/**
+* The answer to the outcome with this `key`, with the conflict as it stands after it: its sender isn't
+* told that one again. Refused, `instead` says in one or two plain sentences what its agent does, and
+* `code` why, which may be one this version doesn't know. Two codes are part of this contract, since an app
+* goes by them: `unknown-conflict`, the office doesn't have it (any more), so the app forgets it; and
+* `already-proposed`, the other side's proposal of this round came first, and is the one in `conflict`.
+*/
+const ConflictOutcomeAnswerMessageSchema = object({
+	type: literal("conflict-outcome-answer"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	ok: boolean(),
+	conflict: ConflictStandingSchema.optional(),
+	code: string().min(1).optional(),
+	instead: string().min(1).optional()
+}).superRefine((m, context) => {
+	if (m.ok === (m.instead !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["instead"],
+		message: "a refusal, and only it, says what to do instead"
+	});
+});
 //#endregion
 //#region ../protocol/src/connected-tool.ts
 /** The most tools one computer's list holds. */
@@ -7376,6 +7763,9 @@ const HelloMessageSchema = object({
 * its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
 * it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
 * only Codex can't be invited while their Isoplan is too old to say it.
+* `agreesOnConflicts` (isoplan-app#490): for a session of this machine whose window is closed, this runner
+* answers `conflict-check`, and `conflict-told` once it is `agreed`, from the session's folder
+* (conflict-between-agents.ts). The server sends it neither otherwise.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -7397,7 +7787,8 @@ const RunnerHelloMessageSchema = object({
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
 	multiplayer: literal(true).optional(),
-	multiplayerInCodex: literal(true).optional()
+	multiplayerInCodex: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -9690,7 +10081,12 @@ discriminatedUnion("type", [
 	MultiplayerSaidMessageSchema,
 	MultiplayerHeardTakenMessageSchema,
 	MultiplayerEndMessageSchema,
-	MultiplayerInvitationAnswerMessageSchema
+	MultiplayerInvitationAnswerMessageSchema,
+	ConflictCheckMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictOutcomeMessageSchema,
+	ConflictToldShownMessageSchema,
+	ConflictChangedMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -9704,6 +10100,9 @@ const RepairMessageSchema = object({
 * name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
 * `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
 * path it knows and the server never had.
+* With `between` (isoplan-app#490), only to a session whose fact says `agreesOnConflicts`: the server
+* opened a conflict with the other session (conflict-between-agents.ts), so the two changes are compared
+* before the agent is given `text`.
 */
 const ConflictMessageSchema = object({
 	type: literal("conflict"),
@@ -9711,7 +10110,8 @@ const ConflictMessageSchema = object({
 	agent: string().min(1),
 	file: string().min(1),
 	key: string().min(1).optional(),
-	text: string().min(1)
+	text: string().min(1),
+	between: ConflictBetweenSchema.optional()
 });
 /**
 * Sent after a hello is let in, by a server that reads where an edit or command lands (#74): the
@@ -9725,7 +10125,8 @@ const WelcomeMessageSchema = object({
 	type: literal("welcome"),
 	v: Version,
 	projects: array(string().min(1)),
-	fileKeys: literal(true).optional()
+	fileKeys: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** Something the data layer should show. */
 const ErrorMessageSchema = object({
@@ -11350,7 +11751,12 @@ discriminatedUnion("type", [
 	object({
 		type: literal("end-profile-offer"),
 		v: Version
-	})
+	}),
+	ConflictCheckPassedOnMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictCompareMessageSchema,
+	ConflictOutcomeAnswerMessageSchema,
+	ConflictToldMessageSchema
 ]);
 new Set(JOB_BUILT_IN_TOOLS);
 new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);

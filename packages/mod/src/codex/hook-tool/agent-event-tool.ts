@@ -38,6 +38,8 @@ export interface AgentEventToolOptions {
   /** Why a colleague's session may not make a call (reads-only.ts); without it, every call is made. */
   readsOnly?: ReadsOnly;
   tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer>;
+  /** Lines that waited for the person (`Thread.toSay`) are in the conversation now. */
+  said?(thread: Thread, lines: string[]): void;
   log(text: string): void;
   now?: () => number;
 }
@@ -47,13 +49,14 @@ const SAYS_FOLDER = new Set<string>(["SessionStart", "UserPromptSubmit", "Stop"]
 /** Those a line for the person that a tool left (`Thread.toSay`) goes with: the tool's own, or the next where that one never came. */
 const SHOWS_LINE = new Set<string>(["PostToolUse", "Stop", "UserPromptSubmit"]);
 
-export function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, log, now = Date.now }: AgentEventToolOptions): Tool {
+export function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, said, log, now = Date.now }: AgentEventToolOptions): Tool {
   const addOrigin = withOrigin(originOf);
   /** Tells the app, and answers with what it says and the lines that wait for the person. */
   async function tell(thread: Thread, event: AgentEvent): Promise<AgentAnswer> {
     const answer = await tellApp(thread, await addOrigin(event));
     if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
     const lines = thread.toSay.splice(0);
+    said?.(thread, lines);
     // It stays in the conversation, so the footer lets go of it.
     if (thread.shown.said !== null && lines.includes(thread.shown.said)) thread.shown.said = null;
     return { ...answer, notice: [...lines, answer.notice].filter(Boolean).join("\n") };

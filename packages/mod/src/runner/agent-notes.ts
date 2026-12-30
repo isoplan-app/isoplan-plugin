@@ -51,8 +51,14 @@ export interface AgentNotesOptions {
   now?: () => number;
 }
 
+/** What the key of a note about a conflict begins with (conflicts-in-codex.ts). */
+export const CONFLICT_KEY = "conflict:";
+
 /** What a note says and when (WaitingNote says each). */
-export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "fromItsPerson" | "isNeverSaved" | "mayComeAgain">;
+export type NoteToAdd = Pick<WaitingNote, "line" | "text" | "heading" | "key" | "starts" | "holds" | "fromItsPerson" | "isNeverSaved" | "mayComeAgain"> & {
+  /** It is given to nobody until it is added again without this, or Isoplan's app has started again. */
+  isHeldBack?: true;
+};
 
 export interface AgentNotes {
   /**
@@ -84,6 +90,7 @@ const linesOf = (notes: WaitingNote[]) => [...new Set(notes.map((n) => n.line))]
 export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxBytes, now = Date.now }: AgentNotesOptions): AgentNotes {
   // On their way to the agent now: another hook of it meanwhile doesn't carry them too.
   const going = new Set<string>();
+  const heldBack = new Set<string>();
   const queueing = new Set<string>();
   // Those it couldn't be started for, by note: how often, and when last. Codex refuses at times what it takes a
   // moment later, as while its background server is slow, so each is tried again: a few times, not at each footer.
@@ -91,7 +98,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   // Who hears that the agent has a note, by the note.
   const hearing = new Map<string, () => void>();
 
-  const waitingFor = (session: string, agent: string): WaitingNote[] => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id));
+  const waitingFor = (session: string, agent: string): WaitingNote[] => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id) && !heldBack.has(n.id));
   const keep = (session: string, change: (note: WaitingNote) => WaitingNote | null, queued = sessions.notes(session).queued) =>
     sessions.keepNotes(session, { ...sessions.notes(session), waiting: sessions.notes(session).waiting.flatMap((n) => change(n) ?? []), queued });
 
@@ -173,12 +180,14 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   }
 
   return {
-    async add(session, agent, note, had) {
+    async add(session, agent, { isHeldBack, ...note }, had) {
       const { waiting, told: before, ...rest } = sessions.notes(session);
       if (note.key !== undefined && before?.includes(note.key)) return had?.();
       const same = waiting.find((n) => n.agent === agent && (n.key === undefined || note.key === undefined ? n.text === note.text : n.key === note.key));
       const id = same?.id ?? randomUUID();
       if (had) hearing.set(id, had);
+      if (isHeldBack) heldBack.add(id);
+      else heldBack.delete(id);
       if (!same) await sessions.keepNotes(session, { ...rest, ...(before && { told: before }), waiting: [...waiting, { id, agent, ...note, at: now(), asked: null }] });
     },
     async drop(session, isIt) {
@@ -188,6 +197,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
       await keep(session, (n) => (isDropped(n) ? null : n));
       // One on its way now may get there yet.
       for (const { id } of dropped) if (!going.has(id)) hearing.delete(id);
+      for (const { id } of dropped) heldBack.delete(id);
     },
     async answer(event) {
       const { session, thread } = event;
@@ -196,7 +206,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
       if (event.event === "UserPromptSubmit" && isLead) {
         // A conflict left from a session that was closed long ago says nothing true any more; a reply or a rejection still does.
         const since = now() - (await config()).lightsOffHours * 3600000;
-        const isStale = (n: WaitingNote) => n.key === undefined && n.at < since;
+        const isStale = (n: WaitingNote) => (n.key === undefined || n.key.startsWith(CONFLICT_KEY)) && n.at < since;
         if (sessions.notes(session).waiting.some(isStale)) await keep(session, (n) => (isStale(n) ? null : n));
         const prompt = event.data.prompt.trim();
         const { queued } = sessions.notes(session);

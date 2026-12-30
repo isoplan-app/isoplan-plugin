@@ -1396,7 +1396,7 @@ const ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:2
 const ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
 const cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
 const cidrv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
-const base64 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
+const base64$1 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
 const base64url = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
 const httpProtocol = /^https?$/;
 const e164 = /^\+[1-9]\d{6,14}$/;
@@ -4665,7 +4665,7 @@ const formatMap = {
 	json_string: "json-string",
 	regex: ""
 };
-const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64], [base64urlCharset, base64url]]);
+const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64$1], [base64urlCharset, base64url]]);
 const exactPattern = (p) => exactPatterns.get(p) ?? p;
 const stringProcessor = (schema, ctx, _json, _params) => {
 	const json = _json;
@@ -5513,6 +5513,9 @@ const ZodBase64 = /*@__PURE__*/ $constructor("ZodBase64", (inst, def) => {
 	$ZodBase64.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function base64(params) {
+	return /* @__PURE__ */ _base64(ZodBase64, params);
+}
 const ZodBase64URL = /*@__PURE__*/ $constructor("ZodBase64URL", (inst, def) => {
 	$ZodBase64URL.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -6098,6 +6101,7 @@ const SessionFactSchema = object$1({
 	asksExperts: literal(true).optional(),
 	multiplayer: literal(true).optional(),
 	multiplayerElsewhere: _enum(["run-there", "joined-there"]).optional(),
+	agreesOnConflicts: literal(true).optional(),
 	copiedFrom: array(string().min(1).max(200)).max(20).optional(),
 	openTodos: number$1().int().nonnegative().optional(),
 	extra: Extra
@@ -6675,7 +6679,7 @@ const FeedbackStepSchema = object$1({
 const MAX_STORAGE_KEY_LENGTH = 2e3;
 /** The most days a set keeps its value. */
 const MAX_KEPT_FOR_DAYS = 3650;
-const Key$1 = array(union([object$1({ text: string().min(1).max(200) }), object$1({ variable: FlowchartIdSchema })])).max(10);
+const Key$2 = array(union([object$1({ text: string().min(1).max(200) }), object$1({ variable: FlowchartIdSchema })])).max(10);
 /**
 * Sets `givesTheValue` to the value kept under its key. When nothing is kept there, the variable
 * takes its type's empty value ("", 0, no, an empty list), and a one-of is left unset.
@@ -6684,7 +6688,7 @@ const Key$1 = array(union([object$1({ text: string().min(1).max(200) }), object$
 const GetStepSchema = object$1({
 	...everyStepHolds,
 	kind: literal("get"),
-	key: Key$1,
+	key: Key$2,
 	givesTheValue: FlowchartIdSchema.optional(),
 	givesWhetherFound: FlowchartIdSchema.optional(),
 	givesWhyItFailed: FlowchartIdSchema.optional()
@@ -6696,7 +6700,7 @@ const GetStepSchema = object$1({
 const SetStepSchema = object$1({
 	...everyStepHolds,
 	kind: literal("set"),
-	key: Key$1,
+	key: Key$2,
 	value: ValueFromSchema.optional(),
 	how: _enum(["replace", "add"]),
 	keptForDays: number$1().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
@@ -6706,7 +6710,7 @@ const SetStepSchema = object$1({
 const RemoveStepSchema = object$1({
 	...everyStepHolds,
 	kind: literal("remove"),
-	key: Key$1,
+	key: Key$2,
 	givesWhyItFailed: FlowchartIdSchema.optional()
 });
 //#endregion
@@ -7008,6 +7012,389 @@ object$1({
 	operation: FlowchartJobOperationSchema
 });
 new Set(Object.values(WAY_OUT));
+//#endregion
+//#region ../protocol/src/conflict-between-agents.ts
+const Version$2 = literal(1);
+const SessionId$1 = string().min(1).max(200);
+/** The id of the tool call a message was sent by: sent again under it, it is the same message. */
+const Key$1 = string().min(1).max(200);
+const Revision$1 = number$1().int().positive();
+const Round = number$1().int().nonnegative();
+const WaitHours = number$1().positive();
+/** The most that is sealed into one text, in bytes of its JSON as UTF-8. What agents are shown is shorter: that limit is the plugin's own. */
+const MAX_CONFLICT_UNSEALED_BYTES = 32768;
+/** The longest why: a few sentences, never a document. */
+const MAX_CONFLICT_WHY_LENGTH = 1500;
+const SEAL_BYTES = 28;
+const base64Length = (bytes) => Math.ceil(bytes / 3) * 4;
+/** A conflict's id, which the office server makes: `cf-` and random hex. One opened again is a new one. */
+const ConflictIdSchema = string().max(64).regex(/^cf-[0-9a-f]+$/, "cf- and lower-case hex");
+/**
+* The public key of one app for one comparison: an X25519 key's 32 bytes, as base64. Its private half stays
+* in the memory of the app that made it, until the exchange is made. The asking app's names the comparison,
+* and the answering app's, made for that one alone, the exchange.
+*/
+const ConflictPublicKeySchema = string().regex(/^[A-Za-z0-9+/]{43}=$/, "32 bytes, as base64");
+/**
+* What shows a public key to be from a computer with a clone of the repo: HMAC-SHA256 of conflictKeyProofText,
+* in lower-case hex, with the repo's secret as the key (ConflictHashSchema). An app that is sent a key with
+* another proof answers, or goes on as after, `cannot-tell`.
+*/
+const ConflictKeyProofSchema = string().regex(/^[0-9a-f]{64}$/, "64 lower-case hex characters");
+/**
+* What a file or some of its lines hold, or a commit, so two clones can tell that theirs are the same and
+* the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256.
+*
+* With the repo's secret in the exchange as the key, what is hashed is: of a version of the file, git's id for
+* its contents; of the file as it is `now`, its mode in git, a space and that id; of a commit, its SHA, a space
+* and the file's path from its repo's top, as git spells it; and of several commits at once, their SHAs,
+* sorted, joined by line feeds. That secret is the HMAC-SHA256, in lower-case hex, of the repo's secret, with
+* the exchange's as the key. The repo's secret is the SHA-256, in lower-case hex, of the repo's root
+* commit as git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
+* (FileFactSchema). Every clone has it, and no message carries it. That commit's SHA, which keys a file's
+* key, wouldn't do here: an office may know it, since a handover of a repo with one commit names it.
+*
+* Lines are hashed as conflictLinesText has them, with the version's secret as the key: that of the version
+* they are for, in lower-case hex, HMAC-SHA256 of its contents as git stores them, with the repo's
+* secret in the exchange as the key. So a hash can be tested against a guess by nobody who isn't one of the two
+* sides, and an office that got into the exchange, having guessed a root commit that a common tool or a
+* tutorial makes, would have to know the whole file as well.
+*/
+const ConflictHashSchema = string().regex(new RegExp(`^[0-9a-f]{32}$`), `32 lower-case hex characters`);
+/**
+* Words and lines from one app to the other, which only the two can open: JSON (ConflictLinesSchema,
+* ConflictProposalSchema or ConflictLeftToPeopleSchema), secret-checked first, in AES-256-GCM. As base64: a
+* fresh 12-byte nonce, the ciphertext, the 16-byte tag. The key is 32 bytes of HKDF-SHA256, from the secret of
+* a version of the file that both sides have (ConflictHashSchema), the conflict's id as the salt and
+* `isoplan-conflict` as the info. Its additional data is conflictSealedWith. Beside it in each message,
+* `exchange` names the exchange that the version's secret is made in, by its answering side's public key, and
+* `version` is that version's hash, so an app that restarted knows which they are.
+*/
+const ConflictSealedSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(32796));
+/** The later side's file in numbers (ConflictNumbersSchema), sealed the same way, but with the repo's secret in the exchange: which version both have isn't known yet. */
+const ConflictSealedNumbersSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(262172));
+const SEALED_FOR = "a sealed text, and only that, names the version and the exchange its key is made from";
+/** `sealed` with both of what an app needs to open it, or none of the three. */
+const isSealedFor = ({ sealed, version, exchange }) => sealed !== void 0 === (version !== void 0) && sealed !== void 0 === (exchange !== void 0);
+const Place = {
+	from: number$1().int().nonnegative(),
+	count: number$1().int().nonnegative()
+};
+object$1({
+	now: ConflictHashSchema,
+	versions: array(object$1({
+		version: ConflictHashSchema,
+		changed: array(object$1({
+			...Place,
+			holds: ConflictHashSchema
+		})).max(200)
+	})).max(10),
+	history: object$1({
+		commits: array(ConflictHashSchema).max(50),
+		older: ConflictHashSchema.optional()
+	}).optional()
+});
+const Lines = {
+	version: ConflictHashSchema,
+	places: array(object$1({
+		...Place,
+		lines: string().max(MAX_CONFLICT_UNSEALED_BYTES)
+	})).min(1).max(50).superRefine((places, context) => {
+		for (const [n, place] of places.entries()) {
+			const before = places[n - 1];
+			if (before && (place.from <= before.from || place.from < before.from + before.count)) context.addIssue({
+				code: "custom",
+				path: [n, "from"],
+				message: "after the place before it"
+			});
+		}
+	})
+};
+const ForPeople = {
+	title: string().trim().min(1).max(40),
+	summary: string().trim().min(1).max(120),
+	severity: _enum([
+		"low",
+		"medium",
+		"high"
+	])
+};
+const Why = string().trim().min(1).max(MAX_CONFLICT_WHY_LENGTH);
+object$1(Lines);
+object$1({
+	...Lines,
+	...ForPeople,
+	why: Why
+});
+object$1({
+	...ForPeople,
+	why: Why.optional()
+});
+/**
+* The other side of a conflict. `person`: whose session it is; `title`, the session's own; `own`: it is
+* a session of the same person's. `closed`: its window is closed, and its computer's app is
+* connected. The office's own words have no bounds, as a note has none, so none is lost to a long name.
+*/
+const ConflictOtherSideSchema = object$1({
+	session: SessionId$1,
+	person: string().min(1),
+	title: string().min(1).optional(),
+	own: literal(true).optional(),
+	closed: literal(true).optional()
+});
+/**
+* In a `conflict` note (messages.ts), for its `agent`: the office opened a conflict with this other
+* side, which `conflict-check` begins. `shownBefore`: the agent has had a note of this change, so it
+* is given this one only if lines touch. `noMoreRounds`: the two agreed on this file before and it has
+* changed again too often, so its agent can only leave it to the people. `again`: its lines were found to
+* touch and this session has connected again, so an app that knows of it leaves it at that. `waitHours`: how
+* long this office waits for anything to be said before it leaves a conflict to the people, and so the
+* longest an app keeps an exchange after it last heard of the conflict.
+*/
+const ConflictBetweenSchema = ConflictOtherSideSchema.extend({
+	id: ConflictIdSchema,
+	waitHours: WaitHours,
+	shownBefore: literal(true).optional(),
+	noMoreRounds: literal(true).optional(),
+	again: literal(true).optional()
+});
+/** What an agent does about a conflict: proposes the lines its own file now has, agrees to the other's proposal, or leaves it to the two people. */
+const ConflictOutcomeSchema = _enum([
+	"propose",
+	"agree",
+	"leave-to-people"
+]);
+/**
+* Where a conflict stands. `proposed`: the proposal waits for the side that didn't make it. `agreed`: that
+* side agreed, and whether both files hold the lines, and git can merge the rest of them, isn't known yet.
+* `resolved`: they do, and it can. `opened-again`: they do, and it can't, or can't be told to: this one
+* is over, nobody is shown anything of that, and another takes its place. `for-people`: it is left to the
+* two people, by one of the agents, after the last round, or since the other side's window is `closed`.
+* `no-answer`: only for the side that waits, when the other didn't answer in time, or after an agree
+* didn't have the lines.
+*/
+const ConflictStateSchema = _enum([
+	"proposed",
+	"agreed",
+	"resolved",
+	"opened-again",
+	"for-people",
+	"no-answer"
+]);
+/**
+* A conflict as it stands, for one of its two sessions. It holds everything, so an app that restarted
+* needs nothing from before it but the exchange that what was said is sealed in. `session` and `agent`: that session, and its agent whose edit it is
+* about; `fileKey`: the file's key; `with`: the other side. `revision` goes up each time what this
+* session is told changes, so each side has its own: a `no-answer` is news only to the one that waits.
+* `round`: how many proposals were taken. `said`: the proposal that stands or was agreed to, or, once it
+* is `for-people`, the words of the one that left it there, or of the last proposal; `by` is the session
+* that sealed it, which may be this one. `noMoreRounds`: no further proposal is taken, so this one is
+* agreed to or left to the people.
+*/
+const ConflictStandingSchema = object$1({
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	with: ConflictOtherSideSchema,
+	revision: Revision$1,
+	state: ConflictStateSchema,
+	round: Round,
+	said: object$1({
+		by: SessionId$1,
+		round: Round,
+		outcome: ConflictOutcomeSchema.exclude(["agree"]),
+		sealed: ConflictSealedSchema,
+		version: ConflictHashSchema,
+		exchange: ConflictPublicKeySchema
+	}),
+	noMoreRounds: literal(true).optional()
+});
+/**
+* Asks how two changes compare. First with this side's `publicKey` for the comparison and its `proof` alone:
+* answered `conflict-checked` `key`. Then the same again with the file in `numbers`, `sealed` in the `exchange`
+* that the answer began: answered with a result.
+*/
+const ConflictCheckMessageSchema = object$1({
+	type: literal("conflict-check"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	publicKey: ConflictPublicKeySchema,
+	proof: ConflictKeyProofSchema,
+	numbers: object$1({
+		exchange: ConflictPublicKeySchema,
+		sealed: ConflictSealedNumbersSchema
+	}).optional()
+});
+/**
+* From the app of `session`, whose file is compared. `key`: its `publicKey` and `proof`, to a check without
+* numbers, or with numbers it can't open since it restarted. Or how the two changes compare: `same`, both files
+* are the same now; `clean`, git can merge them, from the version it would take; `touches`, with its lines
+* where it can't; `cannot-tell`, anything in doubt. Of these, anything but `touches` ends the conflict, until
+* the same id is checked again; of one that is `agreed`, step 7 above says what comes of it.
+*
+* `answers`: the public key of the check it answers. The office passes it on to the other side when that one
+* asked, or answers the one that asked `cannot-tell` itself, naming that one's own `session`. A side that
+* asked may send one of itself, which is only ever `cannot-tell`, and answers no check: it has the other's
+* lines only where the two touch, and `clean` takes them all.
+*/
+const ConflictCheckedMessageSchema = object$1({
+	type: literal("conflict-checked"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	answers: ConflictPublicKeySchema.optional(),
+	result: _enum([
+		"key",
+		"same",
+		"clean",
+		"touches",
+		"cannot-tell"
+	]),
+	publicKey: ConflictPublicKeySchema.optional(),
+	proof: ConflictKeyProofSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (m.result !== "cannot-tell" && m.answers === void 0) context.addIssue({
+		code: "custom",
+		path: ["answers"],
+		message: `${m.result} is the answer to a check`
+	});
+	for (const field of ["publicKey", "proof"]) if (m.result === "key" !== (m[field] !== void 0)) context.addIssue({
+		code: "custom",
+		path: [field],
+		message: "key, and only it, has a public key and its proof"
+	});
+	if (m.result === "touches" !== (m.sealed !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: "touches, and only it, has lines"
+	});
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+});
+/**
+* What a session's agent does about the conflict. `round`: conflictOutcomeRound. `holds`: the hash of the
+* lines its own file has at the proposal's places, which a proposal and an agree both give: the office
+* takes an agree only with the proposal's own. Answered `conflict-outcome-answer`.
+*/
+const ConflictOutcomeMessageSchema = object$1({
+	type: literal("conflict-outcome"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	round: Round,
+	outcome: ConflictOutcomeSchema,
+	holds: ConflictHashSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+	if (m.outcome !== "leave-to-people" && m.holds === void 0) context.addIssue({
+		code: "custom",
+		path: ["holds"],
+		message: `a session that sends ${m.outcome} has the lines in its own file`
+	});
+	if (m.outcome !== "leave-to-people" && m.round === 0) context.addIssue({
+		code: "custom",
+		path: ["round"],
+		message: "the first proposal is round 1"
+	});
+	if (m.outcome !== "agree" && m.sealed === void 0) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: `${m.outcome} says something to the other side`
+	});
+});
+/**
+* `session` has taken in what it was told at `revision`: its agent or its person was shown what there was
+* to show, or its app answered. The office stops sending that one. `holds`, when it is `agreed`: the
+* hash of the lines its file has now at the places agreed on, sent again each time it changes.
+*/
+const ConflictToldShownMessageSchema = object$1({
+	type: literal("conflict-told-shown"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	revision: Revision$1,
+	holds: ConflictHashSchema.optional()
+});
+/**
+* The file isn't as it was when the comparison under this id read it, or when that conflict was resolved,
+* and `session` made no edit that says so. Sent once for an id by an app whose session is open, for about
+* as long as the office counts an edit as recent. Not answered: the office opens another when it is time to.
+*/
+const ConflictChangedMessageSchema = object$1({
+	type: literal("conflict-changed"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/**
+* The later side's check, passed on: `session` is the one it is for, `agent` its agent that edited the file
+* with this key, and `by` the session that asks, as its proof and its numbers have it. `waitHours`: as in a
+* note's `between`. `agreed`: both files hold the lines agreed on, so what is asked is whether the whole of
+* them fits together. The two agents' own changes needn't be in it any more: the lines may be the old ones.
+*/
+const ConflictCheckPassedOnMessageSchema = ConflictCheckMessageSchema.extend({
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	by: SessionId$1,
+	waitHours: WaitHours,
+	agreed: literal(true).optional()
+});
+/**
+* Both files hold the lines agreed on, as far as their apps said: `session`'s app sends a `conflict-check`
+* under this id, or, when it can't, a `conflict-checked` of its own that says `cannot-tell`. What came of it
+* is told with `conflict-told`. Asked again after a while when nothing came.
+*/
+const ConflictCompareMessageSchema = object$1({
+	type: literal("conflict-compare"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/** The conflict, as it stands. Acked with `conflict-told-shown`. `shownBefore`: the session acked this revision, so its app keeps it, and shows nothing. */
+const ConflictToldMessageSchema = object$1({
+	type: literal("conflict-told"),
+	v: Version$2,
+	conflict: ConflictStandingSchema,
+	shownBefore: literal(true).optional()
+});
+/**
+* The answer to the outcome with this `key`, with the conflict as it stands after it: its sender isn't
+* told that one again. Refused, `instead` says in one or two plain sentences what its agent does, and
+* `code` why, which may be one this version doesn't know. Two codes are part of this contract, since an app
+* goes by them: `unknown-conflict`, the office doesn't have it (any more), so the app forgets it; and
+* `already-proposed`, the other side's proposal of this round came first, and is the one in `conflict`.
+*/
+const ConflictOutcomeAnswerMessageSchema = object$1({
+	type: literal("conflict-outcome-answer"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	ok: boolean(),
+	conflict: ConflictStandingSchema.optional(),
+	code: string().min(1).optional(),
+	instead: string().min(1).optional()
+}).superRefine((m, context) => {
+	if (m.ok === (m.instead !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["instead"],
+		message: "a refusal, and only it, says what to do instead"
+	});
+});
 //#endregion
 //#region ../protocol/src/connected-tool.ts
 /** The most tools one computer's list holds. */
@@ -7773,6 +8160,9 @@ const HelloMessageSchema = object$1({
 * its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
 * it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
 * only Codex can't be invited while their Isoplan is too old to say it.
+* `agreesOnConflicts` (isoplan-app#490): for a session of this machine whose window is closed, this runner
+* answers `conflict-check`, and `conflict-told` once it is `agreed`, from the session's folder
+* (conflict-between-agents.ts). The server sends it neither otherwise.
 */
 const RunnerHelloMessageSchema = object$1({
 	type: literal("runner"),
@@ -7794,7 +8184,8 @@ const RunnerHelloMessageSchema = object$1({
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
 	multiplayer: literal(true).optional(),
-	multiplayerInCodex: literal(true).optional()
+	multiplayerInCodex: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object$1({
@@ -10087,7 +10478,12 @@ discriminatedUnion("type", [
 	MultiplayerSaidMessageSchema,
 	MultiplayerHeardTakenMessageSchema,
 	MultiplayerEndMessageSchema,
-	MultiplayerInvitationAnswerMessageSchema
+	MultiplayerInvitationAnswerMessageSchema,
+	ConflictCheckMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictOutcomeMessageSchema,
+	ConflictToldShownMessageSchema,
+	ConflictChangedMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object$1({
@@ -10101,6 +10497,9 @@ const RepairMessageSchema = object$1({
 * name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
 * `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
 * path it knows and the server never had.
+* With `between` (isoplan-app#490), only to a session whose fact says `agreesOnConflicts`: the server
+* opened a conflict with the other session (conflict-between-agents.ts), so the two changes are compared
+* before the agent is given `text`.
 */
 const ConflictMessageSchema = object$1({
 	type: literal("conflict"),
@@ -10108,7 +10507,8 @@ const ConflictMessageSchema = object$1({
 	agent: string().min(1),
 	file: string().min(1),
 	key: string().min(1).optional(),
-	text: string().min(1)
+	text: string().min(1),
+	between: ConflictBetweenSchema.optional()
 });
 /**
 * Sent after a hello is let in, by a server that reads where an edit or command lands (#74): the
@@ -10122,7 +10522,8 @@ const WelcomeMessageSchema = object$1({
 	type: literal("welcome"),
 	v: Version,
 	projects: array(string().min(1)),
-	fileKeys: literal(true).optional()
+	fileKeys: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** Something the data layer should show. */
 const ErrorMessageSchema = object$1({
@@ -11747,7 +12148,12 @@ const OfficeServerMessageSchema = discriminatedUnion("type", [
 	object$1({
 		type: literal("end-profile-offer"),
 		v: Version
-	})
+	}),
+	ConflictCheckPassedOnMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictCompareMessageSchema,
+	ConflictOutcomeAnswerMessageSchema,
+	ConflictToldMessageSchema
 ]);
 /** Validates a message a data layer received from an office server. */
 function parseOfficeServerMessage(value) {
@@ -13756,6 +14162,8 @@ const RUNNER_FILES = [
 	"prompts/multiplayer-brief-in-codex.md",
 	"prompts/multiplayer-lines-in-codex.md",
 	"prompts/conflict-check-tool.md",
+	"prompts/conflict-found.md",
+	"prompts/conflict-proposed.md",
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
 	"prompts/note-nothing-left.md",
@@ -15319,7 +15727,7 @@ function noPromptEnv(env, sshCommandSet = false) {
 	if (!out.GIT_SSH_COMMAND && !out.GIT_SSH && !sshCommandSet) out.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
 	return out;
 }
-function spawnGit(args, cwd, env, timeoutMs) {
+function spawnGit(args, cwd, env, timeoutMs, input) {
 	return new Promise((resolve) => {
 		let stdout = "";
 		let stderr = "";
@@ -15335,7 +15743,7 @@ function spawnGit(args, cwd, env, timeoutMs) {
 			windowsHide: true,
 			detached: process.platform !== "win32"
 		});
-		child.stdin.end();
+		child.stdin.on("error", () => {}).end(input);
 		child.stdout.setEncoding("utf8").on("data", (piece) => stdout += piece);
 		child.stderr.setEncoding("utf8").on("data", (piece) => stderr = (stderr + piece).slice(-2e3));
 		const timer = setTimeout(() => {
@@ -15364,7 +15772,7 @@ function spawnGit(args, cwd, env, timeoutMs) {
 }
 function createRunGit(baseEnv = process.env) {
 	const sshCommand = /* @__PURE__ */ new Map();
-	return async (args, { cwd, env, timeoutMs }) => {
+	return async (args, { cwd, env, input, timeoutMs }) => {
 		const key = pathKey(cwd);
 		if (!sshCommand.has(key)) sshCommand.set(key, spawnGit([
 			"config",
@@ -15374,7 +15782,7 @@ function createRunGit(baseEnv = process.env) {
 		return spawnGit(args, cwd, {
 			...noPromptEnv(baseEnv, await sshCommand.get(key)),
 			...env
-		}, timeoutMs);
+		}, timeoutMs, input);
 	};
 }
 /** A remote URL with any user name and password taken out, so a token in it never leaves. */
@@ -16897,7 +17305,7 @@ function startOf$2(text, width) {
 const cutTo = (text, width) => textWidth(text) <= width ? text : startOf$2(text, Math.max(0, width - 1)).trimEnd() + "…";
 const numbered = (number, label) => ({
 	number,
-	text: oneLine$1(`${number}. ${label}`)
+	text: oneLine$2(`${number}. ${label}`)
 });
 /** The screen's choices with the way out, its last, as 0 and first. */
 function numberedChoices({ items }) {
@@ -16930,7 +17338,7 @@ function pagesOf(choices, { rows, columns, narrowColumns, gap }) {
 	}
 	return Array.from({ length: Math.max(1, Math.ceil(all.length / rows)) }, (_, i) => all.slice(i * rows, (i + 1) * rows));
 }
-const oneLine$1 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+const oneLine$2 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
 //#endregion
 //#region src/codex/footer/flow.ts
 const NO_BREAK = "\xA0";
@@ -16948,7 +17356,7 @@ const LABEL = {
 const MAX_ROWS = 4;
 const SHORTEST_START = 16;
 /** What someone else wrote, on one line, which it can neither break nor turn round. */
-const theirs = (text, columns) => cutTo(oneLine$1(text), columns);
+const theirs = (text, columns) => cutTo(oneLine$2(text), columns);
 /** `text` with each web address in it as a link that shows the address, as not every terminal lets a person open one. */
 function withLinks(text) {
 	return text.split(/(https?:\/\/[^\s"<>]*[^\s"<>.,;:!?)])/).flatMap((part, i) => !part ? [] : i % 2 ? [{
@@ -17287,37 +17695,37 @@ const STATES$1 = /* @__PURE__ */ new Set([
 	"thinking"
 ]);
 const object = (value) => isObject$1(value) ? value : {};
-const text$3 = (value) => typeof value === "string" && value ? value : null;
+const text$4 = (value) => typeof value === "string" && value ? value : null;
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
 /** The snapshot in a read's `_meta`; null when there is none, or it names no thread. */
 function readSnapshot(meta) {
 	const sent = object(meta[SNAPSHOT_KEY]);
 	const thread = object(sent.thread);
-	const id = text$3(thread.id);
+	const id = text$4(thread.id);
 	if (!id) return null;
 	const model = object(thread.model);
 	const usage = object(thread.usage);
 	const context = object(usage.context);
 	const app = object(sent.app);
 	const items = object(sent.config).statusline_items;
-	const name = text$3(model.display_name);
+	const name = text$4(model.display_name);
 	const state = object(thread.agent).state;
 	return {
 		thread: id,
-		name: text$3(thread.name),
-		folder: text$3(object(thread.workspace).cwd),
+		name: text$4(thread.name),
+		folder: text$4(object(thread.workspace).cwd),
 		state: STATES$1.has(state) ? state : null,
 		model: name ? {
 			name,
-			reasoning: text$3(model.reasoning_level)
+			reasoning: text$4(model.reasoning_level)
 		} : null,
 		contextWindow: number(context.context_window_size),
 		contextUsedPercent: number(context.used_percentage),
 		isUsed: isObject$1(usage.total),
-		approvals: text$3(object(thread.approval).policy),
-		reviewer: text$3(object(thread.approval).reviewer),
+		approvals: text$4(object(thread.approval).policy),
+		reviewer: text$4(object(thread.approval).reviewer),
 		items: Array.isArray(items) ? items.filter((item) => typeof item === "string") : [],
-		codex: text$3(app.cli_version),
+		codex: text$4(app.cli_version),
 		elements: number(app.ui_extensions_version) ?? 1,
 		sent
 	};
@@ -17334,8 +17742,8 @@ const PARTED = {
 const ITEM_COLUMNS = 400;
 const NEVER_PARTED_COLUMNS = 24;
 const model = ({ thread }) => object(thread.model);
-const reasoning = (known) => text$3(model(known).reasoning_level) ?? "default";
-const tier = (known) => text$3(model(known).service_tier_display_name);
+const reasoning = (known) => text$4(model(known).reasoning_level) ?? "default";
+const tier = (known) => text$4(model(known).service_tier_display_name);
 const context = ({ thread }) => object(object(thread.usage).context);
 const cost = ({ thread }) => object(object(thread.usage).cost);
 const total = ({ thread }) => object(object(thread.usage).total);
@@ -17352,10 +17760,10 @@ const STATES = {
 	thinking: "Thinking"
 };
 const ITEMS = {
-	model: ["status-model", (k) => text$3(model(k).display_name)],
-	"model-with-reasoning": ["status-model", (k) => text$3(model(k).display_name) && [
-		text$3(model(k).display_name),
-		text$3(model(k).reasoning_level) ?? "default",
+	model: ["status-model", (k) => text$4(model(k).display_name)],
+	"model-with-reasoning": ["status-model", (k) => text$4(model(k).display_name) && [
+		text$4(model(k).display_name),
+		text$4(model(k).reasoning_level) ?? "default",
 		tier(k)?.toLowerCase()
 	].filter(Boolean).join(" ")],
 	reasoning: ["status-model", reasoning],
@@ -17378,14 +17786,14 @@ const ITEMS = {
 	"thread-id": ["status-metadata", ({ snapshot }) => snapshot.thread],
 	profile: ["status-metadata", ({ snapshot }) => labelled("profile", object(snapshot.sent.config).profile)],
 	provider: ["status-metadata", (k) => labelled("provider", model(k).provider)],
-	permissions: ["status-mode", ({ thread }) => text$3(object(thread.permissions).display_name)],
+	permissions: ["status-mode", ({ thread }) => text$4(object(thread.permissions).display_name)],
 	"approval-mode": ["status-mode", ({ snapshot: { approvals, reviewer } }) => approvals === "on-request" ? reviewer === "auto-review" ? "Approve for me" : "Ask for approval" : approvals],
 	"fast-mode": ["status-mode", (k) => tier(k) ?? "Standard"],
-	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$3(model(k).access_program) ?? "") ? "on" : "off"}`],
+	daybreak: ["status-mode", (k) => `Daybreak ${/^daybreak/.test(text$4(model(k).access_program) ?? "") ? "on" : "off"}`],
 	"raw-output": ["status-mode", ({ snapshot }) => object(snapshot.sent.app).display_mode === "raw" && "raw output"],
 	"thread-name": ["status-thread", ({ snapshot: { name } }) => name !== null && !isForIsoplan(name) && name],
 	"thread-title": ["status-thread", ({ snapshot: { name, thread } }) => name !== null && !isForIsoplan(name) ? name : thread],
-	"workspace-headline": ["status-thread", ({ snapshot }) => text$3(object(object(snapshot.sent.account).workspace).headline)]
+	"workspace-headline": ["status-thread", ({ snapshot }) => text$4(object(object(snapshot.sent.account).workspace).headline)]
 };
 /** The items as they are now, with what parts them. One that Codex has nothing to say of yet, or that is new to Isoplan, is left out. */
 function codexItems({ snapshot, folder }, folderInGit) {
@@ -17409,7 +17817,7 @@ function codexItems({ snapshot, folder }, folderInGit) {
 		}];
 	}).flatMap((item, i) => i ? [PARTED, item] : [item]);
 }
-const labelled = (label, value) => text$3(value) && `${label}: ${text$3(value)}`;
+const labelled = (label, value) => text$4(value) && `${label}: ${text$4(value)}`;
 /**
 * The home folder as Codex knows it: on Windows the one the system has for the person, whatever USERPROFILE
 * says, and elsewhere HOME's.
@@ -17534,8 +17942,12 @@ function conflictReport(input) {
 }
 /** The meter and its word, such as `▮▮▯ medium`. */
 const meterText = (severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
-/** The notice's first line, after the Isoplan label and before the meter. */
-const noticeText = (report) => `Conflict with ${report.with} · ${report.title}`;
+/** Whether it is a session of the person's own, named as the agent is told to name it. */
+const isOwnSession = (who) => /^your (other )?session\b/i.test(who);
+/** A person's agent, as an agent may name it instead of the person. */
+const OF_THEM = /['’]s (agent|session)$/i;
+/** The notice's first line, after the Isoplan label and before the meter. At high it isn't said to be resolved: the agents have fitted the two together, and the people have yet to agree. */
+const noticeText = ({ with: who, title, severity }) => severity === "high" ? `Conflict with ${who} · ${title}` : `Conflict resolved with ${isOwnSession(who) || OF_THEM.test(who) ? who : `${who}'s agent`} · ${title}`;
 //#endregion
 //#region src/codex/footer/conflict-line.ts
 const WITH_COLUMNS = 60;
@@ -17543,11 +17955,13 @@ const WITH_COLUMNS = 60;
 function conflictPieces(report, { alone }) {
 	const notice = noticeText({
 		with: theirs(report.with, WITH_COLUMNS),
-		title: theirs(report.title, 40)
+		title: theirs(report.title, 40),
+		severity: report.severity
 	});
 	const meter = together(meterText(report.severity));
 	return [{
 		text: `${notice} ${meter}`,
+		...report.severity !== "high" && { shorter: `Conflict resolved · ${theirs(report.title, 40)} ${meter}` },
 		elements: [`${notice} `, {
 			type: "text",
 			props: { color: SEVERITY_METER[report.severity].color },
@@ -19014,13 +19428,14 @@ const SHOWS_LINE = /* @__PURE__ */ new Set([
 	"Stop",
 	"UserPromptSubmit"
 ]);
-function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, log, now = Date.now }) {
+function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => null, readsOnly = async () => null, tell: tellApp, said, log, now = Date.now }) {
 	const addOrigin = withOrigin(originOf);
 	/** Tells the app, and answers with what it says and the lines that wait for the person. */
 	async function tell(thread, event) {
 		const answer = await tellApp(thread, await addOrigin(event));
 		if (!thread.toSay.length || !SHOWS_LINE.has(event.event)) return answer;
 		const lines = thread.toSay.splice(0);
+		said?.(thread, lines);
 		if (thread.shown.said !== null && lines.includes(thread.shown.said)) thread.shown.said = null;
 		return {
 			...answer,
@@ -19390,25 +19805,25 @@ function codeToolChange(name, args) {
 }
 //#endregion
 //#region src/hooks/multiplayer-read-only-packages.ts
-const words = (text) => text.split(" ");
-const JS_INSTALLS = words("install i ci clean-install add a");
-const JS_CHANGES = words("remove rm uninstall un unlink update up upgrade upgrade-interactive dedupe link ln version publish init");
+const words$1 = (text) => text.split(" ");
+const JS_INSTALLS = words$1("install i ci clean-install add a");
+const JS_CHANGES = words$1("remove rm uninstall un unlink update up upgrade upgrade-interactive dedupe link ln version publish init");
 const JS_OWN = {
 	npm: {
-		installs: words("in ins inst insta instal isnt isnta isntal isntall it install-test ic install-clean isntall-clean cit install-ci-test clean-install-test sit"),
-		changes: words("r udpate ddp rb rebuild innit create prune shrinkwrap")
+		installs: words$1("in ins inst insta instal isnt isnta isntal isntall it install-test ic install-clean isntall-clean cit install-ci-test clean-install-test sit"),
+		changes: words$1("r udpate ddp rb rebuild innit create prune shrinkwrap")
 	},
 	pnpm: {
-		installs: words("it install-test"),
-		changes: words("rb rebuild create prune import patch patch-commit patch-remove")
+		installs: words$1("it install-test"),
+		changes: words$1("rb rebuild create prune import patch patch-commit patch-remove")
 	},
 	yarn: {
 		installs: [],
-		changes: words("create patch patch-commit")
+		changes: words$1("create patch patch-commit")
 	},
 	bun: {
 		installs: [],
-		changes: words("create patch")
+		changes: words$1("create patch")
 	}
 };
 const JS_SECOND = {
@@ -19459,7 +19874,7 @@ const valuedOf = (name) => name === "npm" ? [...JS_VALUED, "-w"] : JS_VALUED;
 const isJsManager = (name) => Object.hasOwn(JS_OWN, name);
 /** Whether a word after pnpm, yarn or bun is a command of theirs this knows, and not a script or a tool of the project's. */
 const isJsCommand = (word) => JS_INSTALLS.includes(word) || JS_CHANGES.includes(word) || JS_SCRIPTS.has(word);
-const PIP_VALUED = words("-t --target -r --requirement -c --constraint -i --index-url --extra-index-url -f --find-links --prefix --root --cache-dir --timeout --retries --proxy --trusted-host --platform --python-version --no-binary --only-binary --log --python -p --progress-bar --upgrade-strategy --config-settings -C --report --src --cert --client-cert --exists-action --keyring-provider --use-feature --implementation --abi");
+const PIP_VALUED = words$1("-t --target -r --requirement -c --constraint -i --index-url --extra-index-url -f --find-links --prefix --root --cache-dir --timeout --retries --proxy --trusted-host --platform --python-version --no-binary --only-binary --log --python -p --progress-bar --upgrade-strategy --config-settings -C --report --src --cert --client-cert --exists-action --keyring-provider --use-feature --implementation --abi");
 const pip = (runs) => ({
 	installs: ["install", "sync"],
 	changes: ["uninstall"],
@@ -19476,35 +19891,35 @@ const UV_PIP = pip("uv pip install -r <file>");
 const OTHERS = {
 	pip: PIP,
 	pipenv: {
-		installs: words("install sync"),
-		changes: words("uninstall update upgrade lock")
+		installs: words$1("install sync"),
+		changes: words$1("uninstall update upgrade lock")
 	},
 	poetry: {
-		installs: words("add install sync"),
-		changes: words("remove lock update init"),
-		valued: words("-C --directory -P --project"),
+		installs: words$1("add install sync"),
+		changes: words$1("remove lock update init"),
+		valued: words$1("-C --directory -P --project"),
 		runs: "poetry install",
 		keeps: only("install")
 	},
 	uv: {
-		installs: words("add install sync"),
-		changes: words("remove lock init"),
-		valued: words("--directory --project -p --python"),
+		installs: words$1("add install sync"),
+		changes: words$1("remove lock init"),
+		valued: words$1("--directory --project -p --python"),
 		runs: "uv sync --frozen",
 		keeps: (command, rest) => command === "sync" && isOn(split(rest), "--frozen", "--locked"),
 		folder: { init: 0 }
 	},
 	composer: {
-		installs: words("install i require add"),
-		changes: words("update u upgrade remove create-project"),
-		valued: words("-d --working-dir"),
+		installs: words$1("install i require add"),
+		changes: words$1("update u upgrade remove create-project"),
+		valued: words$1("-d --working-dir"),
 		runs: "composer install",
 		keeps: (command) => command === "install" || command === "i",
 		folder: { "create-project": 1 }
 	},
 	bundle: {
-		installs: words("install add"),
-		changes: words("update require remove lock"),
+		installs: words$1("install add"),
+		changes: words$1("update require remove lock"),
 		runs: "bundle install",
 		keeps: only("install")
 	},
@@ -19518,7 +19933,7 @@ const OTHERS = {
 	},
 	corepack: {
 		installs: [],
-		changes: words("use up")
+		changes: words$1("use up")
 	}
 };
 const JS_RUNS = {
@@ -22873,11 +23288,11 @@ async function startApp({ paths, setUp, spawn, open }) {
 //#endregion
 //#region src/usage/codex/values.ts
 const fields = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
-const text$2 = (value) => typeof value === "string" && value !== "" ? value : null;
+const text$3 = (value) => typeof value === "string" && value !== "" ? value : null;
 function entryOf(line) {
 	const { type, payload, ordinal, timestamp } = fields(line);
 	return {
-		type: text$2(type) ?? "",
+		type: text$3(type) ?? "",
 		payload: fields(payload),
 		ordinal: typeof ordinal === "number" ? ordinal : null,
 		day: dayOf$1(timestamp)
@@ -22893,22 +23308,22 @@ var UnknownShape = class extends Error {};
 //#endregion
 //#region src/usage/codex/session-head.ts
 function headOf({ type, payload }) {
-	const id = text$2(payload.id);
+	const id = text$3(payload.id);
 	const started = dayOf$1(payload.timestamp);
 	if (type !== "session_meta" || !id || !started) throw new UnknownShape("no session_meta");
 	const spawned = fields(fields(fields(payload.source).subagent).thread_spawn);
-	const root = text$2(payload.session_id);
-	const forkedFrom = text$2(payload.forked_from_id);
+	const root = text$3(payload.session_id);
+	const forkedFrom = text$3(payload.forked_from_id);
 	const continues = payload.history_base !== void 0 && payload.history_base !== null;
 	return {
 		id,
 		kind: kindOf(payload.source, payload.thread_source),
 		root: root === id ? null : root,
-		parent: text$2(payload.parent_thread_id) ?? text$2(spawned.parent_thread_id),
+		parent: text$3(payload.parent_thread_id) ?? text$3(spawned.parent_thread_id),
 		byScript: payload.source === "exec" || payload.originator === "codex_exec",
 		started,
-		cwd: text$2(payload.cwd),
-		remote: text$2(fields(payload.git).repository_url),
+		cwd: text$3(payload.cwd),
+		remote: text$3(fields(payload.git).repository_url),
 		continues,
 		forkedFrom,
 		mayCopy: !continues && forkedFrom !== null,
@@ -23183,7 +23598,7 @@ function listed({ name, title, description, inputSchema, isCodexsOwn, isReadOnly
 //#region src/codex/mcp/server.ts
 const PROTOCOL = "2025-06-18";
 const NOT_YOURS = "This is for Codex itself, not for you to call.";
-const text$1 = (answer) => ({
+const text$2 = (answer) => ({
 	content: [{
 		type: "text",
 		text: answer.text
@@ -23209,7 +23624,7 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 		const tool = tools.find((t) => t.name === params.name);
 		if (!tool) throw new RpcFailure(INVALID_PARAMS, `Isoplan has no tool named ${String(params.name)}`);
 		const meta = isObject$1(params._meta) ? params._meta : {};
-		if (tool.isCodexsOwn && "callId" in meta) return text$1({
+		if (tool.isCodexsOwn && "callId" in meta) return text$2({
 			text: NOT_YOURS,
 			failed: true
 		});
@@ -23231,7 +23646,7 @@ function createMcpServer({ version, tools, resources, answerMaxBytes, send, onSe
 				failed: true
 			};
 		});
-		return text$1(tool.isCodexsOwn ? answer : {
+		return text$2(tool.isCodexsOwn ? answer : {
 			...answer,
 			text: cutAnswer(answer.text, answerMaxBytes)
 		});
@@ -23596,7 +24011,7 @@ const TYPE_IT_AGAIN_TEXT = `The repo is in the office now: type ${CODEX_WORDS.ha
 //#endregion
 //#region src/codex/menus/list-text.ts
 function listText({ screen, confirm }) {
-	if (confirm) return oneLine$1(confirmText(confirm));
+	if (confirm) return oneLine$2(confirmText(confirm));
 	const { title, said, detail, link, field } = screen;
 	const [wayOut, ...choices] = numberedChoices(screen);
 	return [
@@ -23609,7 +24024,7 @@ function listText({ screen, confirm }) {
 		].filter((note) => !!note),
 		...[...choices, wayOut].map(({ text }) => text),
 		field ? TYPE_OR_NUMBER_TEXT : TYPE_A_NUMBER_TEXT
-	].map((line) => oneLine$1(line)).join("\n  ");
+	].map((line) => oneLine$2(line)).join("\n  ");
 }
 //#endregion
 //#region src/codex/menus/one-time-code.ts
@@ -24834,7 +25249,7 @@ const messageOf = ({ title, said, detail, link }, before) => [
 	...said ? [[said.text, said.link].filter(Boolean).join(" ")] : [],
 	...detail,
 	...link ? [link] : []
-].map(oneLine$1).join("\n");
+].map(oneLine$2).join("\n");
 /** A choice's value is its place on the screen: the screen can't change while it is shown. */
 const formOf = (screen, line, before) => ({
 	message: messageOf(screen, before),
@@ -24845,7 +25260,7 @@ const formOf = (screen, line, before) => ({
 		title: CHOOSE_TITLE,
 		choices: screen.items.map(({ label }, i) => ({
 			value: String(i),
-			label: oneLine$1(label)
+			label: oneLine$2(label)
 		}))
 	}
 });
@@ -28635,6 +29050,7 @@ function createLink(o) {
 					messages: false,
 					rejections: true,
 					multiplayer: true,
+					agreesOnConflicts: true,
 					root,
 					version,
 					env: sessionEnv(process.env)
@@ -28749,21 +29165,109 @@ const waitingHandoverStep = (parts) => async (prompt) => {
 	}) : null;
 };
 //#endregion
+//#region src/conflicts/words-for-people.ts
+/** One line, with nothing in it a terminal would act on. */
+const oneLine$1 = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+function wordsForPeople({ how, with: who, own, title: about, severity, summary: said, proposedBy }) {
+	const title = oneLine$1(about);
+	const theirs = own ? "its agent" : `${who}'s agent`;
+	const yours = own ? "this session's agent" : "your agent";
+	const ask = own ? "decide which of the two stays." : `talk to ${who} about it.`;
+	const summary = proposedBy && oneLine$1(said) ? capitalised(`${proposedBy === "them" ? theirs : yours} proposed: ${oneLine$1(said)}`) : oneLine$1(said);
+	const conflict = `Conflict with ${who} · ${title}`;
+	if (how === "no-answer") return { text: `${conflict} · not resolved yet: ${theirs} hasn't answered` };
+	const sentence = summary ? { summary } : {};
+	if (how === "never-answered") return {
+		text: `${conflict} · not resolved: ${proposedBy === "them" ? yours : theirs} hasn't answered. ${capitalised(ask)}`,
+		...sentence
+	};
+	if (how === "session-closed") return {
+		text: `${conflict} · ${own ? "that" : `${who}'s`} session is closed: ${ask}`,
+		...sentence
+	};
+	if (how === "for-people") return {
+		text: `${conflict} · high severity: ${ask}`,
+		...sentence
+	};
+	const resolved = `Conflict resolved with ${own ? who : theirs} · ${title}`;
+	if (severity === "high") return {
+		text: `${resolved} · high severity: check it ${own ? "yourself" : `with ${who}`}.`,
+		...sentence
+	};
+	return {
+		text: `${resolved} · ${severity}`,
+		resolved,
+		...sentence
+	};
+}
+const capitalised = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+//#endregion
+//#region src/codex/conflicts/notices.ts
+function createConflictNotices(askApp) {
+	/** The last of each conflict, by its id. */
+	const last = /* @__PURE__ */ new WeakMap();
+	const of = (thread) => last.get(thread) ?? last.set(thread, /* @__PURE__ */ new Map()).get(thread);
+	function shown({ session, folder }, { server, id, revision }) {
+		askApp({
+			type: "conflict",
+			session,
+			cwd: folder ?? "",
+			request: {
+				do: "shown",
+				server,
+				id,
+				revision
+			}
+		}, "answer");
+	}
+	return {
+		came(thread, line) {
+			const before = of(thread).get(line.id);
+			if (before?.line.revision === line.revision) {
+				if (before.isSaid) shown(thread, line);
+				return;
+			}
+			if (before && !before.isSaid) {
+				thread.toSay.splice(0, thread.toSay.length, ...thread.toSay.filter((text) => text !== before.text));
+				if (thread.shown.said === before.text) thread.shown.said = null;
+			}
+			const { text: words, summary } = wordsForPeople(line);
+			const isDone = line.how === "resolved" && line.severity !== "high";
+			const text = isDone || !summary ? words : `${words} ${summary}`;
+			of(thread).set(line.id, {
+				line,
+				text,
+				isSaid: false
+			});
+			if (!isDone) return tellPerson(thread, text);
+			thread.shown.conflict = line;
+			thread.toSay.push(text);
+		},
+		said(thread, lines) {
+			for (const notice of of(thread).values()) {
+				if (notice.isSaid || !lines.includes(notice.text)) continue;
+				notice.isSaid = true;
+				shown(thread, notice.line);
+			}
+		}
+	};
+}
+//#endregion
 //#region src/codex/tools/settled-conflict.ts
 /** One line, whatever the agent wrote. */
 const oneLine = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
-const isOwn = (who) => /^your session\b/i.test(who);
-const OF_THEM = /['’]s (agent|session)$/i;
-/** Whose change it clashed with: a person's agent, or as the agent was told to say it for a session of the person's own. */
-const whose = (who) => isOwn(who) || OF_THEM.test(who) ? who : `${who}'s agent`;
 /** At high the two changes pull in opposing ways: the agents have only fitted them together, and the people have yet to agree. */
 function toAgreeOn(who, title, summary) {
-	const name = isOwn(who) ? who : who.replace(OF_THEM, "");
-	return `Conflict with ${name} · ${title} · high severity: ${isOwn(who) ? "decide which of the two stays" : `talk to ${name} about it`}. ${summary}`;
+	const name = isOwnSession(who) ? who : who.replace(OF_THEM, "");
+	return `Conflict with ${name} · ${title} · high severity: ${isOwnSession(who) ? "decide which of the two stays" : `talk to ${name} about it`}. ${summary}`;
 }
 function resolvedLine({ with: by, title: what, severity, summary }) {
 	const [who, title] = [oneLine(by), oneLine(what)];
-	return severity === "high" ? toAgreeOn(who, title, oneLine(summary)) : `Conflict resolved with ${whose(who)} · ${title} · ${severity}`;
+	return severity === "high" ? toAgreeOn(who, title, oneLine(summary)) : `${noticeText({
+		with: who,
+		title,
+		severity
+	})} · ${severity}`;
 }
 function settled(thread, report) {
 	thread.shown.conflict = report;
@@ -28774,6 +29278,96 @@ function settled(thread, report) {
 function heardForTools(thread, line) {
 	if (line.type === "conflict-settled") settled(thread, line.report);
 }
+//#endregion
+//#region src/conflicts/request.ts
+/** What an agent is told when this computer's app can't be asked. */
+const NOT_CONNECTED = "Isoplan isn't running on this computer, or this session isn't connected to it, so nothing was sent. Try it once more in a minute; if that fails too, tell your person what there is to agree on, and go on with your work.";
+//#endregion
+//#region src/conflicts/tool-schema.ts
+/** The tool's own name; Claude Code lists it as `mcp__<plugin>__agree_on_conflict`. */
+const AGREE_TOOL = "agree_on_conflict";
+const OUTCOMES$1 = [
+	"propose",
+	"agree",
+	"leave-to-people"
+];
+const LIMITS$1 = {
+	title: 40,
+	summary: 120,
+	why: 1500
+};
+const AGREE_TOOL_DESCRIPTION = [
+	"Settle a git conflict between your change to a file and another agent's, after an Isoplan note that the two conflict. Isoplan reads the lines from your own file, so change that first, and never write the lines in the call.",
+	"- propose: your file now has lines that keep both changes; they go to the other agent. Give title, severity, summary and why.",
+	"- agree: the other agent proposed lines, and your file now has exactly those. Give only the file.",
+	"- leave-to-people: no lines can keep both, your person chose the lines you would have to give up, or you can't tell what the other change is for. Leave your file as it is, and give a title and a summary of what there is to decide.",
+	"Your person and theirs read the title and the summary: never a password or a key. Isoplan tells them how it ends; until then it isn't settled, so don't say that it is."
+].join("\n");
+/** What conflict_resolved answers about a file that is settled with agree_on_conflict: its people are told once both agents agree. */
+const notReported = (file) => `Not reported: Isoplan is settling the conflict in ${file} between you and the other agent. Call ${AGREE_TOOL} for it, as the note says; your person is told once both agree.`;
+const text$1 = (description, maxLength) => ({
+	type: "string",
+	description,
+	maxLength
+});
+const AGREE_TOOL_SCHEMA = {
+	type: "object",
+	properties: {
+		outcome: {
+			type: "string",
+			enum: [...OUTCOMES$1],
+			description: "What you say about the conflict."
+		},
+		file: {
+			type: "string",
+			description: "The file's path, as the Isoplan note names it."
+		},
+		title: text$1(`At most ${LIMITS$1.title} characters, plain words for a person, such as "Cart rounding".`, LIMITS$1.title),
+		severity: {
+			type: "string",
+			enum: [...SEVERITIES],
+			description: "low: overlapping lines, easy to fit together; medium: you changed your approach to fit theirs; high: the lines keep both, but Isoplan asks both people to check them together."
+		},
+		summary: text$1(`At most ${LIMITS$1.summary} characters: one short sentence for the people on both sides, in plain words, on what the lines do now, or what there is to decide.`, LIMITS$1.summary),
+		why: text$1("For the other agent, in a few sentences: what you kept of its change, and why the lines are as they are.", LIMITS$1.why)
+	},
+	required: ["outcome", "file"]
+};
+//#endregion
+//#region src/codex/tools/agree-on-conflict.ts
+/** The app may have done it: it stopped, or the call was, before it said so. Sent twice it is one word on the conflict all the same. */
+const NOT_KNOWN = "Isoplan didn't answer, so it isn't known whether this was sent. Call it once more in a minute; if that fails too, tell your person what there is to agree on, and go on with your work.";
+const agreeOnConflict = (parts) => ({
+	name: AGREE_TOOL,
+	description: AGREE_TOOL_DESCRIPTION,
+	inputSchema: AGREE_TOOL_SCHEMA,
+	async run(said, { thread, session, callId, signal }) {
+		if (!thread || !session) return {
+			text: NO_SESSION$1,
+			failed: true
+		};
+		const request = {
+			do: "agree-on-conflict",
+			key: callId ?? randomUUID(),
+			said
+		};
+		const from = await parts.askApp({
+			type: "conflict",
+			session,
+			cwd: parts.threads.of(thread).folder ?? "",
+			request
+		}, "answer", signal);
+		if (typeof from === "string") return {
+			text: from === "unreachable" ? NOT_CONNECTED : NOT_KNOWN,
+			failed: true
+		};
+		const { text, failed } = from.answer;
+		return {
+			text,
+			...failed && { failed: true }
+		};
+	}
+});
 //#endregion
 //#region src/codex/tools/arguments.ts
 const textIn = (args, name) => {
@@ -29291,6 +29885,24 @@ const checkConflict = (parts) => {
 	};
 };
 //#endregion
+//#region src/conflicts/names-file.ts
+/** Whether `named`, a path as an agent writes one, is the file at `path`: the whole path, or its end. */
+function namesFile(path, named) {
+	const [whole, end] = [pathKey(path), pathKey(named).replace(/^(\.\/)+/, "")];
+	return whole === end || !!end && whole.toLowerCase().endsWith(`/${end.toLowerCase()}`);
+}
+//#endregion
+//#region src/conflicts/being-settled.ts
+const words = (name) => name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Whether two spellings are one name: `Sam`, `Sam Reed` and `Sam's agent` are. */
+function isOneName(a, b) {
+	const [one, other] = [words(a), words(b)];
+	const [short, long] = one.length < other.length ? [one, other] : [other, one];
+	return short.every((word) => long.includes(word));
+}
+/** Whether what an agent says it settled, `file` with `with`, is one of these. Not said with whom, it may be. */
+const isBeingSettled = (open, { file, with: who }) => open.some((one) => namesFile(one.path, file) && (typeof who !== "string" || isOneName(one.with, who)));
+//#endregion
 //#region src/codex/tools/conflict-resolved.ts
 const conflictResolved = (parts) => ({
 	name: CONFLICT_TOOL,
@@ -29301,6 +29913,11 @@ const conflictResolved = (parts) => ({
 		const read = conflictReport(args);
 		if ("why" in read) return {
 			text: read.why,
+			failed: true
+		};
+		const about = call.session ? await aboutSession(parts.askApp, call.session) : null;
+		if (isBeingSettled(about?.conflictFiles ?? [], read.report)) return {
+			text: notReported(read.report.file),
 			failed: true
 		};
 		if (call.thread) settled(parts.threads.of(call.thread), read.report);
@@ -30345,6 +30962,7 @@ const MODEL_TOOLS = [
 	takeHandover,
 	checkConflict,
 	conflictResolved,
+	agreeOnConflict,
 	askEarlierSession,
 	multiplayerInvite,
 	multiplayerWriteBrief,
@@ -30578,6 +31196,7 @@ const parts = {
 	askApp,
 	log
 };
+const conflictNotices = createConflictNotices(askApp);
 let nowInPlace = () => {};
 const inPlace = new Promise((resolve) => nowInPlace = resolve);
 const onSession = (codex) => {
@@ -30624,6 +31243,7 @@ const link = createLink({
 	},
 	onLine: (thread, line) => {
 		heardForTools(thread, line);
+		if (line.type === "conflict-notice") conflictNotices.came(thread, line);
 		sayOpen(thread, line);
 		askAgainToEnd(thread, line);
 	},
@@ -30723,6 +31343,7 @@ const server = createMcpServer({
 				log
 			}),
 			tell: events.tell,
+			said: conflictNotices.said,
 			log
 		}),
 		footerTool,

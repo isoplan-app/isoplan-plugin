@@ -2843,6 +2843,8 @@ const RUNNER_FILES = [
 	"prompts/multiplayer-brief-in-codex.md",
 	"prompts/multiplayer-lines-in-codex.md",
 	"prompts/conflict-check-tool.md",
+	"prompts/conflict-found.md",
+	"prompts/conflict-proposed.md",
 	"prompts/conflict-line.md",
 	"prompts/late-reply-line.md",
 	"prompts/note-nothing-left.md",

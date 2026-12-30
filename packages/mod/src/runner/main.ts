@@ -185,6 +185,12 @@ import { startDir, startPlaces, startWhere, tidyStarts } from "./start-where.js"
 import { colleagueSessionsPath, createColleagueSessions, reportedAs } from "../multiplayer/colleague-sessions.js";
 import { createColleagueStarts, onALine, type ColleagueModel } from "../multiplayer/colleague-start.js";
 import { createEnds, heldEndsPath } from "../multiplayer/ends.js";
+import { createComparisons } from "../conflicts/compare.js";
+import { createEditedHere } from "../conflicts/edited-here.js";
+import { createConflictsInSessions } from "../conflicts/in-sessions.js";
+import { createKeptConflicts } from "../conflicts/kept-conflicts.js";
+import { keepNoneBehind } from "../conflicts/left-behind.js";
+import { createNotesForAgents } from "../conflicts/notes-for-agents.js";
 import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
 import { createForks } from "../multiplayer/forks.js";
@@ -460,6 +466,19 @@ async function worker(): Promise<number> {
     live: (session, isLive) => multiplayerLiveFor(session, isLive),
     log,
   });
+  // Two agents that changed the same lines of a file, here or on another computer, agree on them (isoplan-app#490).
+  keepNoneBehind(os.tmpdir());
+  const keptConflicts = createKeptConflicts({ folder: path.join(isoplanDir, "runner", "conflicts"), log });
+  await keptConflicts.load();
+  const sessionsConflicts = createConflictsInSessions({
+    kept: keptConflicts,
+    comparisons: createComparisons({ run: createRunGit(), timeoutMs: (await settings()).gitTimeoutSeconds * 1000, linesMax: first.conflictLinesMax }),
+    edited: createEditedHere(),
+    notes: createNotesForAgents((file) => fs.readFile(path.join(appDir, file), "utf8")),
+    patterns: () => loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log),
+    compareMs: () => first.conflictCompareSeconds * 1000,
+    log,
+  });
   let codexConnection = (_session: string): Hooked | null => null;
   let lookAtLinks = () => {};
   const queueInCodex = createCodexQueue({ codex: () => readCodexRecord(claudeDir) });
@@ -489,6 +508,7 @@ async function worker(): Promise<number> {
     pairLinks,
     titled: (session, title) => void titles.set(session, title),
     patterns: errorPatterns,
+    conflicts: sessionsConflicts,
     multiplayer: { sessions: sessionsMultiplayer, colleagues: colleagueSessions, office: officeOfSession, forks: codexForks, request: (request) => multiplayerRequests(request, false), said: { newestTurns: codexReader.newestTurns, beganBy } },
     log,
   });
@@ -587,6 +607,7 @@ async function worker(): Promise<number> {
     startSession: (request) => startSessionFromMachine({ ...request, appDir, scan: scanText }),
     // A session's report of its task (isoplan-app#360): the office decides whether its attempt may still report.
     report: (request) => outbox.send(request.kind ?? "report", request.session, () => reportFromMachine({ ...request, appDir, scan: scanText })),
+    conflicts: ({ session, request }) => (codex.has(session) ? codex.conflicts(session, request) : sessionsConflicts.ask(idOf("claude-code", session), request)),
     multiplayer: async (request, keyed) => {
       const told = await multiplayerRequests(request, keyed);
       codex.askedMultiplayer(request.session, request.request, told);
@@ -694,6 +715,8 @@ async function worker(): Promise<number> {
       try {
         if (hooks) {
           const multiplayer = hooks.multiplayer ? sessionsMultiplayer.forSession(sessionId, (line) => hooks.send(line)) : undefined;
+          // A colleague's session changes nothing, so it has no conflict with anyone.
+          const conflicts = hooks.agreesOnConflicts && !opened ? sessionsConflicts.forSession(idOf("claude-code", sessionId), (line) => hooks.send(line)) : undefined;
           return await reportSession({
             sessionId,
             cwd,
@@ -706,6 +729,7 @@ async function worker(): Promise<number> {
             endsTurns: hooks.endsTurns,
             asksExperts: hooks.experts,
             multiplayer,
+            conflicts,
             emit: (line) => {
               said.emit(line);
               // What the session may ask is this computer's to rewrite first (expert-rights-on-this-computer.ts).
@@ -729,6 +753,7 @@ async function worker(): Promise<number> {
           }).finally(() => {
             pairLinks.ended(sessionId, hooks.send);
             multiplayer?.ended();
+            conflicts?.ended();
             for (const { server } of answering) officeLinkFor(idOf("claude-code", sessionId), server, false);
           });
         }
@@ -1478,6 +1503,8 @@ async function worker(): Promise<number> {
             joins.linked(office.server, message);
           } else if (message.type === "multiplayer-joined") joins.joined(office.server, message);
         },
+        // About a session whose window is closed: an open one's goes to its own link.
+        conflicts: { connected() {}, took: (message) => sessionsConflicts.closed(office.server, message, (answer) => live(answering.indexOf(office))(answer)) },
         onEndProfileOffer: profileOffer.endedOnTheFloor,
         onExpertRecordMessages: (message) => (sourcesOfficesTake.heard(office.server, message), askOnOfficeSave(message, shared(office, first).approved), records.take(message)),
         onExpertCreationSuggestionMessages: (message) => {
@@ -1528,6 +1555,8 @@ async function worker(): Promise<number> {
           multiplayer: true,
           // And take them up in a Codex session they have open.
           multiplayerInCodex: true,
+          // For a session whose window is closed, it compares its change to a file with another agent's (isoplan-app#490).
+          agreesOnConflicts: true,
         }),
       });
     },

@@ -618,6 +618,23 @@ test("an open session in a repo the office doesn't take connects within seconds 
   expect(Date.now() - asked).toBeLessThan(10000);
 });
 
+test("an open session's conflicts with other agents are let go once the runner's list doesn't take its repo any more (isoplan-app#490)", async () => {
+  const o = await office();
+  o.state.repos = ["github.com/team/app"];
+  const v = versions(o.url);
+  const approved = createApproved({ server: o.url, file: approvedPath(v.claudeDir, o.url), refreshMs: 5 * 60000, maxAgeMs: 15 * 60000, log: () => {} });
+  const pairing = { token: async () => undefined, refused: async () => {}, close: async () => {} };
+  const letGo: string[] = [];
+  const r = v.hooked("0.3.0", { shared: () => ({ pairing, approved }), conflicts: { pass: async () => true, connected() {}, took() {}, disconnected() {}, letGo: (server) => void letGo.push(server), ended() {} } });
+  await until(() => r.lines().some((l) => l.type === "status" && (l as { state?: string }).state === "connected"));
+  expect(letGo).toEqual([]);
+  o.state.repos = ["github.com/team/other"];
+  o.state.version++;
+  expect(await approved.ask()).toBe("listed");
+  await until(() => letGo.length > 0);
+  expect(new Set(letGo)).toEqual(new Set([o.url]));
+});
+
 test("a session whose hooks module gives its agent ask_expert says asksExperts, so the server sends it the experts it may ask", async () => {
   const o = await office();
   o.state.repos = ["github.com/team/app"];

@@ -12,6 +12,8 @@ export type Message = { type: string; [field: string]: unknown };
 export interface OfficeOptions {
   /** The coding agents it takes sessions of; without it, an office from before any but Claude Code. */
   sources?: string[] | undefined;
+  /** What its welcome to a session says more: what else it takes part in. */
+  welcome?: object;
   /** Answers a request of the runner's or a tool's; undefined leaves it to the office's own answers. */
   answer?(request: { method: string; path: string; body: string }): { status?: number; body: unknown } | undefined;
   /** What it answers a message of a session's or a tool's with, by the message's type; `session` is the one that sent it, and `say` the office's own. */
@@ -49,7 +51,7 @@ export interface Office {
   close(): Promise<void>;
 }
 
-export async function startOffice({ sources = ["claude-code", "codex"], answer, replies }: OfficeOptions = {}): Promise<Office> {
+export async function startOffice({ sources = ["claude-code", "codex"], welcome, answer, replies }: OfficeOptions = {}): Promise<Office> {
   const sent: Message[] = [];
   const sessions = new Map<WebSocket, string>();
   const all = new Set<WebSocket>();
@@ -100,7 +102,7 @@ export async function startOffice({ sources = ["claude-code", "codex"], answer, 
       }
       if (message.type === "hello") {
         sessions.set(socket, String(message.session));
-        socket.send(JSON.stringify({ type: "welcome", v, projects: ["github.com/team/app"], fileKeys: true }));
+        socket.send(JSON.stringify({ type: "welcome", v, projects: ["github.com/team/app"], fileKeys: true, ...welcome }));
       }
       const reply = replies?.[message.type]?.(message, sessions.get(socket), say);
       if (reply) socket.send(JSON.stringify({ v, ...reply }));

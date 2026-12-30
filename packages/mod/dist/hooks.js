@@ -620,8 +620,12 @@ function conflictReport(input) {
 }
 /** The meter and its word, such as `▮▮▯ medium`. */
 const meterText = (severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
-/** The notice's first line, after the Isoplan label and before the meter. */
-const noticeText = (report) => `Conflict with ${report.with} · ${report.title}`;
+/** Whether it is a session of the person's own, named as the agent is told to name it. */
+const isOwnSession = (who) => /^your (other )?session\b/i.test(who);
+/** A person's agent, as an agent may name it instead of the person. */
+const OF_THEM = /['’]s (agent|session)$/i;
+/** The notice's first line, after the Isoplan label and before the meter. At high it isn't said to be resolved: the agents have fitted the two together, and the people have yet to agree. */
+const noticeText = ({ with: who, title, severity }) => severity === "high" ? `Conflict with ${who} · ${title}` : `Conflict resolved with ${isOwnSession(who) || OF_THEM.test(who) ? who : `${who}'s agent`} · ${title}`;
 /** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
 function conflictNoteText(text, instructions, max) {
 	const note = text.length > max ? text.slice(0, max - 1) + "…" : text;
@@ -849,10 +853,39 @@ function durationLabel(minutes) {
 /** What a settings command says as it opens the menu. */
 const SETTINGS_OPENED_TEXT = settingsOpenedText(CLAUDE_CODE_WORDS);
 //#endregion
+//#region src/hooks/conflict-box.ts
+/** `above`: rows that go in it before the headline. */
+function conflictBox({ Box, Text }, { headline, severity, summary }, theme, above = []) {
+	const blue = isoplanBlue(theme);
+	const plain = (text) => Text({ children: [text] });
+	const meter = severity && Text({
+		color: SEVERITY_METER[severity].color,
+		bold: true,
+		children: [meterText(severity)]
+	});
+	const lines = [Text({ children: [
+		Text({
+			color: blue,
+			bold: true,
+			children: [BAND_LABEL]
+		}),
+		plain(` · ${headline}${meter ? " · " : ""}`),
+		...meter ? [meter] : []
+	] }), ...summary ? [plain(summary)] : []];
+	return Box({
+		key: "isoplan-conflict",
+		flexDirection: "column",
+		borderStyle: "round",
+		borderColor: blue,
+		paddingX: 1,
+		children: [...above, ...lines]
+	});
+}
+//#endregion
 //#region src/hooks/conflict-register.ts
 let instructions;
-let toolName$2 = null;
-let adding = false;
+let toolName$3 = null;
+let adding$1 = false;
 /** Reads prompts/conflict.md for the notes to come. */
 async function readConflictPrompt($) {
 	try {
@@ -865,21 +898,21 @@ async function readConflictPrompt($) {
 const conflictInstructions = () => instructions;
 /** A conflict note came: the tool the instructions name is registered, once. */
 function addConflictTool($) {
-	if (adding) return;
-	adding = true;
+	if (adding$1) return;
+	adding$1 = true;
 	$.tool.register({
 		name: CONFLICT_TOOL,
 		description: CONFLICT_TOOL_DESCRIPTION,
 		inputSchema: CONFLICT_TOOL_SCHEMA,
 		isDeferred: false
-	}).then(({ tool }) => void (toolName$2 = tool)).catch((err) => {
-		adding = false;
+	}).then(({ tool }) => void (toolName$3 = tool)).catch((err) => {
+		adding$1 = false;
 		$.ui.log(`isoplan: the ${CONFLICT_TOOL} tool couldn't be added: ` + String(err?.message ?? err), { to: "debug" });
 	});
 }
 /** Answers a call of conflict_resolved; null for any other tool. */
 function conflictToolCall(e) {
-	if (toolName$2 === null || e.tool !== toolName$2) return null;
+	if (toolName$3 === null || e.tool !== toolName$3) return null;
 	const { tool: _, tool_use_id: __, agentId: ___, ...input } = e;
 	const r = conflictReport(input);
 	return "why" in r ? {
@@ -887,8 +920,9 @@ function conflictToolCall(e) {
 		isError: true
 	} : { result: CONFLICT_ACK };
 }
-const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${CONFLICT_TOOL}$`);
-const isConflictTool = (name) => name !== void 0 && (name === toolName$2 || EARLIER_TOOL.test(name));
+const EARLIER_TOOL$1 = new RegExp(`^mcp__.*isoplan.*__${CONFLICT_TOOL}$`);
+/** Whether a call, by its tool's full name, is of conflict_resolved. */
+const isConflictTool = (name) => name !== void 0 && (name === toolName$3 || EARLIER_TOOL$1.test(name));
 /** The tool's row in the transcript, drawn as the notice in the blue for `theme`. */
 async function conflictRow($, e, next, theme) {
 	const { tool, input, isErrored, isExpanded } = e.props;
@@ -896,36 +930,367 @@ async function conflictRow($, e, next, theme) {
 	const r = conflictReport(input);
 	if ("why" in r) return next(e);
 	const { report } = r;
-	const { Box, Text } = $.ui.resolve(e);
-	const blue = isoplanBlue(theme);
-	const plain = (text) => Text({ children: [text] });
-	const lines = [Box({
-		key: "isoplan-conflict-headline",
-		flexDirection: "row",
-		flexWrap: "wrap",
-		children: [
-			Text({
-				color: blue,
-				bold: true,
-				children: [BAND_LABEL]
-			}),
-			plain(` · ${noticeText(report)} · `),
-			Text({
-				color: SEVERITY_METER[report.severity].color,
-				bold: true,
-				children: [meterText(report.severity)]
-			})
-		]
-	}), plain(report.summary)];
-	return Box({
-		key: "isoplan-conflict",
-		flexDirection: "column",
-		borderStyle: "round",
-		borderColor: blue,
-		paddingX: 1,
-		children: [...e.surface === "mobile" ? [await next(e)] : [], ...lines]
+	const { severity, summary } = report;
+	return conflictBox($.ui.resolve(e), {
+		headline: noticeText(report),
+		severity,
+		summary
+	}, theme, e.surface === "mobile" ? [await next(e)] : []);
+}
+//#endregion
+//#region src/data-layer/git.ts
+/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
+function isWindowsPath(p) {
+	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
+}
+function isAbsolute(p) {
+	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
+}
+/**
+* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
+* The root keeps its slash ("C:/", "/").
+*/
+function normalize(p) {
+	let s = p.replace(/\\/g, "/");
+	let prefix = "";
+	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
+	if (drive) {
+		prefix = drive[1].toUpperCase() + ":/";
+		s = s.slice(drive[0].length);
+	} else if (s.startsWith("//")) {
+		prefix = "//";
+		s = s.slice(2);
+	} else if (s.startsWith("/")) {
+		prefix = "/";
+		s = s.slice(1);
+	}
+	const out = [];
+	for (const part of s.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
+		else if (part !== ".." || !prefix) out.push(part);
+	}
+	return prefix + out.join("/") || ".";
+}
+/** A comparison key: normalised, and case-folded for Windows paths (case-insensitive there). */
+function pathKey(p) {
+	const n = normalize(p);
+	return isWindowsPath(p) || /^[A-Z]:\//.test(n) ? n.toLowerCase() : n;
+}
+function join$1(base, rel) {
+	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
+}
+//#endregion
+//#region src/conflicts/names-file.ts
+/** Whether `named`, a path as an agent writes one, is the file at `path`: the whole path, or its end. */
+function namesFile(path, named) {
+	const [whole, end] = [pathKey(path), pathKey(named).replace(/^(\.\/)+/, "")];
+	return whole === end || !!end && whole.toLowerCase().endsWith(`/${end.toLowerCase()}`);
+}
+//#endregion
+//#region src/conflicts/being-settled.ts
+const words$1 = (name) => name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** Whether two spellings are one name: `Sam`, `Sam Reed` and `Sam's agent` are. */
+function isOneName(a, b) {
+	const [one, other] = [words$1(a), words$1(b)];
+	const [short, long] = one.length < other.length ? [one, other] : [other, one];
+	return short.every((word) => long.includes(word));
+}
+/** Whether what an agent says it settled, `file` with `with`, is one of these. Not said with whom, it may be. */
+const isBeingSettled = (open, { file, with: who }) => open.some((one) => namesFile(one.path, file) && (typeof who !== "string" || isOneName(one.with, who)));
+//#endregion
+//#region src/conflicts/tool-schema.ts
+/** The tool's own name; Claude Code lists it as `mcp__<plugin>__agree_on_conflict`. */
+const AGREE_TOOL = "agree_on_conflict";
+const OUTCOMES$1 = [
+	"propose",
+	"agree",
+	"leave-to-people"
+];
+const LIMITS$1 = {
+	title: 40,
+	summary: 120,
+	why: 1500
+};
+const AGREE_TOOL_DESCRIPTION = [
+	"Settle a git conflict between your change to a file and another agent's, after an Isoplan note that the two conflict. Isoplan reads the lines from your own file, so change that first, and never write the lines in the call.",
+	"- propose: your file now has lines that keep both changes; they go to the other agent. Give title, severity, summary and why.",
+	"- agree: the other agent proposed lines, and your file now has exactly those. Give only the file.",
+	"- leave-to-people: no lines can keep both, your person chose the lines you would have to give up, or you can't tell what the other change is for. Leave your file as it is, and give a title and a summary of what there is to decide.",
+	"Your person and theirs read the title and the summary: never a password or a key. Isoplan tells them how it ends; until then it isn't settled, so don't say that it is."
+].join("\n");
+/** What conflict_resolved answers about a file that is settled with agree_on_conflict: its people are told once both agents agree. */
+const notReported = (file) => `Not reported: Isoplan is settling the conflict in ${file} between you and the other agent. Call ${AGREE_TOOL} for it, as the note says; your person is told once both agree.`;
+const text$1 = (description, maxLength) => ({
+	type: "string",
+	description,
+	maxLength
+});
+const AGREE_TOOL_SCHEMA = {
+	type: "object",
+	properties: {
+		outcome: {
+			type: "string",
+			enum: [...OUTCOMES$1],
+			description: "What you say about the conflict."
+		},
+		file: {
+			type: "string",
+			description: "The file's path, as the Isoplan note names it."
+		},
+		title: text$1(`At most ${LIMITS$1.title} characters, plain words for a person, such as "Cart rounding".`, LIMITS$1.title),
+		severity: {
+			type: "string",
+			enum: [...SEVERITIES],
+			description: "low: overlapping lines, easy to fit together; medium: you changed your approach to fit theirs; high: the lines keep both, but Isoplan asks both people to check them together."
+		},
+		summary: text$1(`At most ${LIMITS$1.summary} characters: one short sentence for the people on both sides, in plain words, on what the lines do now, or what there is to decide.`, LIMITS$1.summary),
+		why: text$1("For the other agent, in a few sentences: what you kept of its change, and why the lines are as they are.", LIMITS$1.why)
+	},
+	required: ["outcome", "file"]
+};
+//#endregion
+//#region src/conflicts/words-for-people.ts
+/** One line, with nothing in it a terminal would act on. */
+const oneLine = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+function wordsForPeople({ how, with: who, own, title: about, severity, summary: said, proposedBy }) {
+	const title = oneLine(about);
+	const theirs = own ? "its agent" : `${who}'s agent`;
+	const yours = own ? "this session's agent" : "your agent";
+	const ask = own ? "decide which of the two stays." : `talk to ${who} about it.`;
+	const summary = proposedBy && oneLine(said) ? capitalised(`${proposedBy === "them" ? theirs : yours} proposed: ${oneLine(said)}`) : oneLine(said);
+	const conflict = `Conflict with ${who} · ${title}`;
+	if (how === "no-answer") return { text: `${conflict} · not resolved yet: ${theirs} hasn't answered` };
+	const sentence = summary ? { summary } : {};
+	if (how === "never-answered") return {
+		text: `${conflict} · not resolved: ${proposedBy === "them" ? yours : theirs} hasn't answered. ${capitalised(ask)}`,
+		...sentence
+	};
+	if (how === "session-closed") return {
+		text: `${conflict} · ${own ? "that" : `${who}'s`} session is closed: ${ask}`,
+		...sentence
+	};
+	if (how === "for-people") return {
+		text: `${conflict} · high severity: ${ask}`,
+		...sentence
+	};
+	const resolved = `Conflict resolved with ${own ? who : theirs} · ${title}`;
+	if (severity === "high") return {
+		text: `${resolved} · high severity: check it ${own ? "yourself" : `with ${who}`}.`,
+		...sentence
+	};
+	return {
+		text: `${resolved} · ${severity}`,
+		resolved,
+		...sentence
+	};
+}
+const capitalised = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+//#endregion
+//#region src/hooks/conflict-notice-row.ts
+async function showNotice($, line) {
+	const { text, resolved, summary } = wordsForPeople(line);
+	const headline = resolved ? `${resolved} · ${meterText(line.severity)}` : text;
+	const whole = summary ? `${headline}${headline.endsWith(".") ? " " : " · "}${summary}` : headline;
+	const data = {
+		headline: resolved ?? text,
+		...resolved && { severity: line.severity },
+		...summary && { summary }
+	};
+	try {
+		if (typeof (await $.session.append({ message: {
+			type: "system",
+			name: "isoplan.conflict",
+			content: [{
+				type: "text",
+				text: `Isoplan · ${whole}`
+			}],
+			data
+		} })).deny !== "string") return;
+	} catch {}
+	$.ui.log(whole);
+}
+/** Draws that row, of an earlier session's conversation too; one without its data is `next`'s. */
+async function noticeRow($, e, next, theme) {
+	const box = e.props.data;
+	return typeof box?.headline === "string" ? conflictBox($.ui.resolve(e), box, theme) : next(e);
+}
+//#endregion
+//#region src/hooks/conflict-send.ts
+const SEND_TIMEOUT_MS$1 = 12e4;
+async function sendConflictRequest($, request) {
+	try {
+		const cwd = await $.session.cwd();
+		const script = $.plugin.root.replace(/\\/g, "/") + "/dist/conflict.js";
+		const r = await $.process.run([
+			"node",
+			script,
+			"--session",
+			await $.session.id(),
+			"--cwd",
+			cwd
+		], {
+			cwd,
+			stdin: JSON.stringify(request),
+			timeoutMs: SEND_TIMEOUT_MS$1
+		});
+		const text = r.stdout.trim();
+		if (r.exitCode === 0 || text) return {
+			ok: r.exitCode === 0,
+			text
+		};
+		$.ui.log(`isoplan: conflict ${request.do}: node exited with code ${r.exitCode}`, { to: "debug" });
+	} catch {
+		$.ui.log(`isoplan: conflict ${request.do} couldn't run`, { to: "debug" });
+	}
+	return {
+		ok: false,
+		text: "Isoplan's script couldn't run here, so nothing was sent. Try again in a minute; Node.js is needed on PATH."
+	};
+}
+//#endregion
+//#region src/hooks/conflict-agree.ts
+const LOAD_IT$1 = `If that Isoplan tool isn't among your tools, load it first with ToolSearch (query: ${AGREE_TOOL}).`;
+let toolName$2 = null;
+let adding = false;
+let files$1 = [];
+const held$2 = /* @__PURE__ */ new Map();
+const given$3 = /* @__PURE__ */ new Map();
+const read$1 = /* @__PURE__ */ new Map();
+function addAgreeTool($) {
+	if (adding) return;
+	adding = true;
+	$.tool.register({
+		name: AGREE_TOOL,
+		description: AGREE_TOOL_DESCRIPTION,
+		inputSchema: AGREE_TOOL_SCHEMA,
+		isDeferred: true
+	}).then(({ tool }) => void (toolName$2 = tool)).catch((err) => {
+		adding = false;
+		$.ui.log(`isoplan: the ${AGREE_TOOL} tool couldn't be added: ` + String(err?.message ?? err), { to: "debug" });
 	});
 }
+/** One of the runner's lines about a conflict. */
+function conflictLine($, line, notes) {
+	if (line.type === "conflicts-open") {
+		files$1 = line.files;
+		return addAgreeTool($);
+	}
+	if (line.type === "conflict-notice") return noticeCame($, line);
+	notes.drop(line.id);
+	held$2.delete(line.id);
+	if (line.type === "conflict-note-held") held$2.set(line.id, line.note);
+	if (line.type !== "conflict-note") return;
+	const last = given$3.get(line.id);
+	if (last && (line.revision === void 0 ? last.text === line.text : last.revision === line.revision)) return shown$1($, line);
+	const text = line.text.includes("agree_on_conflict") ? `${line.text}\n\n${LOAD_IT$1}` : line.text;
+	notes.add({
+		agent: line.agent,
+		text,
+		...line.quiet && { noWake: true },
+		conflict: {
+			id: line.id,
+			line
+		}
+	});
+}
+/** The office's own note goes to the agent: nothing is held for it, or waits, any more. */
+function officesNoteCame(id, notes) {
+	held$2.delete(id);
+	notes.drop(id);
+}
+/** The agent was given a note. */
+function conflictNoteShown($, { id, line }) {
+	if (!line) return;
+	given$3.set(id, {
+		text: line.text,
+		revision: line.revision
+	});
+	shown$1($, line);
+}
+/** What the turn that a note starts begins with, once the note itself is in the conversation; the note, where it can't be put there. From then on the line is all that is left of the note to give. */
+async function startsTurnWith($, note) {
+	const starts = note.conflict?.line?.starts;
+	if (!starts || note.text === starts) return note.text;
+	try {
+		if (typeof (await $.session.append({ message: {
+			type: "user",
+			content: [{
+				type: "text",
+				text: note.text
+			}]
+		} })).deny !== "string") note.text = starts;
+	} catch {}
+	return note.text;
+}
+/** The person reads how a conflict stands. A line already read isn't shown twice. */
+function noticeCame($, line) {
+	if (read$1.get(line.id) !== line.revision) {
+		read$1.set(line.id, line.revision);
+		showNotice($, line);
+	}
+	shown$1($, line);
+}
+const shown$1 = ($, { server, id, revision }) => void sendConflictRequest($, {
+	do: "shown",
+	server,
+	id,
+	...revision !== void 0 && { revision }
+});
+/** The runner can't be reached, or is reached afresh: it says again what it still knows. The notes it held go to the agent, which it may know nothing of any more. */
+function conflictsAppGone(notes) {
+	files$1 = [];
+	const all = [...held$2.values()];
+	held$2.clear();
+	for (const note of all) notes.addOffices(note);
+}
+/** The process goes on under another session id: these were the last one's. */
+function conflictsForgotten() {
+	files$1 = [];
+	held$2.clear();
+	given$3.clear();
+	read$1.clear();
+}
+/** Answers a call of agree_on_conflict, or one of conflict_resolved about a file that isn't its to report; null for any other. */
+function agreeToolCall($, e, isConflictResolved) {
+	const { tool, tool_use_id: key, agentId: _, ...said } = e;
+	if (toolName$2 !== null && tool === toolName$2) return sendConflictRequest($, {
+		do: "agree-on-conflict",
+		key: String(key),
+		said
+	}).then(({ ok, text }) => ({
+		result: text,
+		...!ok && { isError: true }
+	}));
+	if (!isConflictResolved(tool) || typeof said.file !== "string" || !isBeingSettled(files$1, {
+		file: said.file,
+		with: said.with
+	})) return null;
+	return Promise.resolve({
+		result: `${notReported(said.file)} ${LOAD_IT$1}`,
+		isError: true
+	});
+}
+const EARLIER_TOOL = new RegExp(`^mcp__.*isoplan.*__${AGREE_TOOL}$`);
+/** agree_on_conflict's row in the transcript, or its result's: nothing, unless it is opened. Any other is `next`'s. */
+async function agreeRow($, e, next) {
+	const { tool, isExpanded } = e.props;
+	if (tool === void 0 || isExpanded || tool !== toolName$2 && !EARLIER_TOOL.test(tool)) return next(e);
+	return $.ui.resolve(e).Box({
+		key: "isoplan-conflict-agree",
+		children: []
+	});
+}
+//#endregion
+//#region src/conflicts/lines.ts
+const TYPES$1 = [
+	"conflict-note",
+	"conflict-note-held",
+	"conflict-note-dropped",
+	"conflict-notice",
+	"conflicts-open"
+];
+const isConflictsLine = (line) => TYPES$1.includes(line.type);
 //#endregion
 //#region src/band/handover-menu.ts
 function createHandoverMenu(facts) {
@@ -3132,7 +3497,7 @@ function invitationItems($, i, host) {
 	if (menu.view === "later") return [...host.later().map((choice) => picks(host, choice.label, () => void hideInvitation($, i, choice, host))), goes(host, BACK_LABEL, "actions")];
 	const { page } = i;
 	return [
-		...pending.has(i.id) ? [] : [picks(host, JOIN_TERMINAL_LABEL, () => void join$1($, i, "terminal", host)), picks(host, JOIN_FLOOR_LABEL, () => void join$1($, i, "driven", host))],
+		...pending.has(i.id) ? [] : [picks(host, JOIN_TERMINAL_LABEL, () => void join($, i, "terminal", host)), picks(host, JOIN_FLOOR_LABEL, () => void join($, i, "driven", host))],
 		...page ? [picks(host, OPEN_SUMMARY_LABEL, () => host.openPage(page))] : [],
 		...host.later().length ? [goes(host, REMIND_LATER_LABEL, "later")] : [],
 		...pending.has(i.id) ? [] : [goes(host, DECLINE_LABEL, "decline")],
@@ -3233,7 +3598,7 @@ async function decline($, i, host) {
 	$.ui.log(sent.text || `${i.from}'s invitation is declined.`);
 	host.redraw();
 }
-async function join$1($, i, place, host) {
+async function join($, i, place, host) {
 	if (pending.has(i.id)) return;
 	joinOver(i.id);
 	pending.set(i.id, JOINING_TEXT);
@@ -3265,44 +3630,6 @@ async function endFromBand($, s, host) {
 	pending.delete(s.id);
 	$.ui.log(text);
 	host.redraw();
-}
-//#endregion
-//#region src/data-layer/git.ts
-/** True for a Windows-shaped path: a drive letter, a UNC prefix, or any backslash. */
-function isWindowsPath(p) {
-	return /^[A-Za-z]:([\\/]|$)/.test(p) || p.startsWith("\\\\") || p.includes("\\");
-}
-function isAbsolute(p) {
-	return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith("/") || p.startsWith("\\");
-}
-/**
-* Forward slashes, "." and ".." folded away, no trailing slash, drive letter upper-cased.
-* The root keeps its slash ("C:/", "/").
-*/
-function normalize(p) {
-	let s = p.replace(/\\/g, "/");
-	let prefix = "";
-	const drive = /^([A-Za-z]):(\/|$)/.exec(s);
-	if (drive) {
-		prefix = drive[1].toUpperCase() + ":/";
-		s = s.slice(drive[0].length);
-	} else if (s.startsWith("//")) {
-		prefix = "//";
-		s = s.slice(2);
-	} else if (s.startsWith("/")) {
-		prefix = "/";
-		s = s.slice(1);
-	}
-	const out = [];
-	for (const part of s.split("/")) {
-		if (part === "" || part === ".") continue;
-		if (part === ".." && out.length && out[out.length - 1] !== "..") out.pop();
-		else if (part !== ".." || !prefix) out.push(part);
-	}
-	return prefix + out.join("/") || ".";
-}
-function join(base, rel) {
-	return isAbsolute(rel) ? normalize(rel) : normalize(base + "/" + rel);
 }
 //#endregion
 //#region src/multiplayer/names.ts
@@ -4032,7 +4359,7 @@ function place(w, dir, win, home = null) {
 	const text = tilde ? normalize(home) + w.text.slice(1) : w.text;
 	const p = win ? text.replace(/^\/([a-zA-Z])(?=\/|$)/, (_, d) => d.toUpperCase() + ":") : text;
 	if (isAbsolute(p)) return normalize(p);
-	return dir ? join(dir, p) : null;
+	return dir ? join$1(dir, p) : null;
 }
 const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
 function segments(toks) {
@@ -7384,6 +7711,8 @@ function register(on) {
 		if (gateToolName !== null && e.tool === gateToolName) return gate($, e);
 		const builderTool = builderToolCall($, e);
 		if (builderTool) return builderTool;
+		const agreeTool = agreeToolCall($, e, isConflictTool);
+		if (agreeTool) return agreeTool;
 		const conflictTool = conflictToolCall(e);
 		if (conflictTool) return conflictTool;
 		const multiplayerTool = multiplayerToolCall($, e, agentNotes($));
@@ -7434,7 +7763,14 @@ function register(on) {
 		}
 	}).catch(($, e, next) => next(e));
 	on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
-	on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
+	on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, (own) => agreeRow($, own, next), theme)).catch(($, e, next) => next(e));
+	on("ui.render", { component: "ToolResult" }, agreeRow).catch(($, e, next) => next(e));
+	try {
+		on("ui.render", {
+			plugin: "isoplan",
+			component: "conflict"
+		}, ($, e, next) => noticeRow($, e, next, theme)).catch(($, e, next) => next(e));
+	} catch {}
 }
 async function askBoth($, e, next) {
 	const ran = next(e);
@@ -7678,6 +8014,7 @@ async function run($) {
 		const cwd = await $.session.cwd();
 		if (session !== running) {
 			if (running !== null) multiplayerForgotten($);
+			conflictsForgotten();
 			fresh = null;
 			freshAsked = false;
 			freshReads++;
@@ -7722,6 +8059,7 @@ async function run($) {
 		openEmployeeCreationSuggestions.clear();
 		running = session;
 		lead = leadId("claude-code", session);
+		conflictsAppGone(conflictNotes($));
 		let switched = false;
 		const switching = new Promise((resolve) => {
 			stop = () => {
@@ -7806,6 +8144,7 @@ function handle($, text) {
 	}
 	linkLine(line);
 	if (isMultiplayerLine(line)) return multiplayerLine($, line, agentNotes($), () => redraw($));
+	if (isConflictsLine(line)) return conflictLine($, line, conflictNotes($));
 	switch (line.type) {
 		case "status":
 			if (line.state !== "pairing") pairings.delete(line.server);
@@ -7827,6 +8166,7 @@ function handle($, text) {
 			openExpertSetUpOffers.clear();
 			openEmployeeCreationSuggestions.clear();
 			builderToolsForgotten();
+			conflictsAppGone(conflictNotes($));
 			show($, line.state === "down" ? runnerDownText(CLAUDE_CODE_WORDS, line.held) : statusText());
 			runnerHeld = line.state === "down" && !!line.held;
 			redraw($);
@@ -8679,6 +9019,7 @@ function ackLine($, flag, id, server, what) {
 }
 function noteShown($, note) {
 	if (note.multiplayer) multiplayerNoteShown($, note.multiplayer);
+	if (note.conflict) conflictNoteShown($, note.conflict);
 	if (note.escalation) {
 		escalations.set(note.escalation.id, "shown");
 		ackLine($, "--ack-escalation", note.escalation.id, note.escalation.server, "an escalation");
@@ -9216,13 +9557,36 @@ async function runAsk($, tool, args, text, failed) {
 }
 function addNote($, line) {
 	addConflictTool($);
+	if (line.between) officesNoteCame(line.between.id, conflictNotes($));
 	const waiting = notes.get(line.agent) ?? [];
 	waiting.push({
 		text: conflictNoteText(line.text, conflictInstructions(), NOTE_MAX),
-		at: arrivals++
+		at: arrivals++,
+		...line.between && { conflict: { id: line.between.id } }
 	});
 	notes.set(line.agent, waiting);
 	wake($);
+}
+function conflictNotes($) {
+	return {
+		add: ({ agent, ...note }) => {
+			addConflictTool($);
+			notes.set(agent, [...notes.get(agent) ?? [], {
+				...note,
+				at: arrivals++
+			}]);
+			if (!note.noWake) wake($);
+		},
+		addOffices: (note) => addNote($, note),
+		drop: (id) => {
+			for (const [agent, all] of notes) {
+				const kept = all.filter((n) => n.conflict?.id !== id);
+				if (kept.length === all.length) continue;
+				if (kept.length) notes.set(agent, kept);
+				else notes.delete(agent);
+			}
+		}
+	};
 }
 function addReply($, line) {
 	const agent = (line.key && askedBy.get(line.key)) ?? null;
@@ -9240,7 +9604,7 @@ function addReply($, line) {
 	wake($);
 }
 async function wake($) {
-	if (mainTurn === null && hearsTurns && lead && notes.get(lead)?.some((n) => n.multiplayer && startsTurn(n)) && await noTurnRuns($) && mainTurn === null) mainTurn = "ended";
+	if (mainTurn === null && hearsTurns && lead && notes.get(lead)?.some((n) => (n.multiplayer || n.conflict?.line) && startsTurn(n)) && await noTurnRuns($) && mainTurn === null) mainTurn = "ended";
 	if (waking || mainTurn !== "ended" || !lead) return;
 	waking = true;
 	const forLead = lead;
@@ -9251,7 +9615,7 @@ async function wake($) {
 		if (!first && !note || mainTurn !== "ended") return;
 		if (note && (!first || note.at < first[1].at)) {
 			notes.get(forLead).splice(at, 1);
-			if (await wakeWith($, note.text)) {
+			if (await wakeWith($, await startsTurnWith($, note))) {
 				mainTurn = "running";
 				noteShown($, note);
 			} else if (lead === forLead) notes.set(forLead, [note, ...notes.get(forLead) ?? []]);
@@ -9274,7 +9638,7 @@ async function wake($) {
 		waking = false;
 	}
 }
-const startsTurn = (n) => !n.noWake && !(n.multiplayer && !n.fromItsPerson && agentStopped());
+const startsTurn = (n) => !n.noWake && !((n.multiplayer || n.conflict?.line) && !n.fromItsPerson && agentStopped());
 async function noTurnRuns($) {
 	try {
 		await $.turn.abort({ turnId: NO_TURN });
@@ -9306,7 +9670,7 @@ function agentNotes($) {
 		idle: () => mainTurn === "ended" && !waking && !replies.size && !(lead && notes.get(lead)?.some(startsTurn)),
 		takeQuiet: () => {
 			const forLead = lead;
-			const quiet = (forLead && notes.get(forLead) || []).filter((n) => n.multiplayer && (n.noWake || agentStopped()));
+			const quiet = (forLead && notes.get(forLead) || []).filter((n) => (n.multiplayer || n.conflict?.line) && (n.noWake || agentStopped()));
 			if (forLead && quiet.length) notes.set(forLead, notes.get(forLead).filter((n) => !quiet.includes(n)));
 			return {
 				texts: quiet.map((n) => n.text),

@@ -161,7 +161,7 @@ export function createAgentSessions(source: Source, io: AgentSessionsIo, loadCon
         cache: places,
         now,
       });
-      return { ...none(), facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve), isOpen), workspace, ...(state.forkedFrom && { copiedFrom: state.forkedFrom.sessions }) };
+      return { ...none(), facts: await sessionFacts(state, now, config, where, place, await wasHere(state, cwd, home, resolve), isOpen), workspace, edited: place.edited, ...(state.forkedFrom && { copiedFrom: state.forkedFrom.sessions }) };
     },
     state: (session) => states.get(session) ?? null,
     async lead(session) {

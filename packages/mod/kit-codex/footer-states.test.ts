@@ -45,7 +45,7 @@ const STATES: [string, Partial<Shown>, first: string[], then?: string[], narrow?
   ["a handover, and hooks not approved", { ...base, ...waiting(), hooks: "not-approved" }, ["Handover from Sam", "close Codex"], ['choose "Trust all and continue"']],
   ["a handover of another repo", { ...base, ...waiting({ here: false }) }, ["Handover from Sam waiting"], ["Cart rounding · start a new session in app to take it", "or type $isoplan:menu for its summary"]],
   ["a rejected handover", { ...base, rejected: [{ id: "h", by: "Kim", repo: "app", reason: "I am away this week" }] }, ["Kim rejected your handover in app"], ["I am away this week"]],
-  ["a conflict", { ...base, conflict: { title: "Cart rounding", severity: "medium", summary: "Kept both.", with: "Sam", file: "cart.ts" } }, ["Conflict with Sam", "▮▮▯ medium"], ["Kept both."]],
+  ["a conflict", { ...base, conflict: { title: "Cart rounding", severity: "medium", summary: "Kept both.", with: "Sam", file: "cart.ts" } }, ["Conflict resolved with Sam's agent", "▮▮▯ medium"], ["Kept both."]],
   ["a conflict with the longest sentence", { ...base, conflict: { title: "Cart total rounding", severity: "high", summary: SENTENCE, with: "Sam", file: "cart.ts" } }, ["Conflict with Sam", "▮▮▮ high"], [SENTENCE], ["Sam rounds each line and I round the sum."]],
   ["a list", { ...base, list }, ["Add a repo to Acme", "0. Back", "1. This repo (team/app)"], ["2. Type a repo…"]],
   ["a long list", { ...base, list: people }, ["People", "0. Back", "page 1 of 2", "8. Next"], ["1. Invite someone", "2. ana@team.example · member · new", "3. bo@team.example · member · new", "4. Kim · member · joined"], ["1. Invite someone", "2. ana@team.example", "3. bo@team.example", "4. Kim"]],
@@ -82,7 +82,7 @@ test("a handover waiting elsewhere is whole beside a conflict's notice, which gi
   const menu = listOf("Handover from Kim: Refund button · app", "Take it", "Remind me later", "Reject", "Open summary", "Settings", "Close");
   for (const cols of [80, 50]) {
     const beside = (await rows({ ...base, ...waiting({ here: false }), conflict }, { cols, rows: 30 })).join(" ");
-    for (const text of ["Handover from Sam waiting: ", "start a new session in app to take it", "or type $isoplan:menu for its summary", ...(cols === 80 ? ["Conflict with Kim", "▮▮▯ medium"] : [])]) expect(beside, `${cols}: ${text}`).toContain(text);
+    for (const text of ["Handover from Sam waiting: ", "start a new session in app to take it", "or type $isoplan:menu for its summary", ...(cols === 80 ? ["Conflict resolved", "▮▮▯ medium"] : [])]) expect(beside, `${cols}: ${text}`).toContain(text);
     const open = (await rows({ ...base, list: menu }, { cols, rows: 30 })).join(" ");
     expect(open, String(cols)).toMatch(/^Isoplan {2}Handover from Kim: Refund button · app\s+0\. Close\s+1\. Take it\s+2\. Remind me later\s+3\. Reject\s+4\. Open summary/);
   }
@@ -105,7 +105,7 @@ test("colour is Isoplan's name and a conflict's meter, by how bad it is; the wor
   for (const [severity, bars] of [["low", "▮▯▯"], ["medium", "▮▮▯"], ["high", "▮▮▮"]] as const) {
     expect((await rows({ ...base, conflict: { ...conflict, severity } })).join(" ")).toContain(`${bars} ${severity}`);
     meter[severity] = codex.colorOf(bars);
-    expect(codex.colorOf("Conflict with Sam")).toBe(null);
+    expect(codex.colorOf(severity === "high" ? "Conflict with Sam" : "Conflict resolved with Sam's agent")).toBe(null);
   }
   expect(new Set(Object.values(meter)).size).toBe(3);
   expect(Object.values(meter)).not.toContain(null);

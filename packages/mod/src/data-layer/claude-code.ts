@@ -45,6 +45,7 @@ import { AreaPathSchema, MAX_COPIED_FROM, type AgentFact, type AreaFact, type Fa
 import { leadId, sessionId as idOf } from "@isoplan/protocol/session-id";
 import { attributionCache, createAttribution, type Attribution } from "./attribution.js";
 import type { Config } from "./config.js";
+import type { EditedFiles } from "./edited-files.js";
 import { dirname, isAbsolute, join, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 import type { DirEntry } from "./io.js";
 import { hear, newConversation, type Conversation, type ConversationMemory } from "../multiplayer/conversation.js";
@@ -146,6 +147,8 @@ export interface SourceRead {
   workspace?: boolean;
   /** The project of each subagent whose worktree is another repo's, by agent id: its checkout goes only where that repo may (forOffice). */
   checkouts?: Record<string, string>;
+  /** Where the files are that its agents edited lately, by agent and key. Never sent (isoplan-app#490). */
+  edited?: EditedFiles;
   /** Whether the call with this id has a result that isn't an error: for a question, that it was answered. */
   answered?: (id: string) => boolean;
   /**
@@ -254,7 +257,7 @@ export function createClaudeCode(io: SourceIo) {
       if (copiedFrom.length) facts.session.copiedFrom = copiedFrom.map((id) => idOf(SOURCE, id));
       const heard = main.conversation;
       const conversation = heard ? { said: [...heard.said], missingUntil: heard.missingUntil, turnOpen: main.turnOpen, working: main.turnOpen && now - c.ownMtime <= config.stalledMinutes * 60000 } : undefined;
-      return { facts, status: null, errors, workspace, checkouts, conversation, ...(copiedFrom.length && { copiedFrom }), answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
+      return { facts, status: null, errors, workspace, checkouts, edited: place.edited, conversation, ...(copiedFrom.length && { copiedFrom }), answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
     } finally {
       for (const cache of [transcripts, metas]) {
         for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);

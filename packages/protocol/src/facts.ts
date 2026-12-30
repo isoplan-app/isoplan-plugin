@@ -78,6 +78,10 @@ export const SessionFactSchema = z.object({
   // session multiplayer. It is run from that one's floor, which gets its replies and output
   // (`run-there`), or a colleague joined it there, whose words it holds from then on (`joined-there`).
   multiplayerElsewhere: z.enum(["run-there", "joined-there"]).optional(),
+  // `agreesOnConflicts` (isoplan-app#490): this session's app can compare its change to a file with
+  // another session's, and its agent can agree with the other on the lines, in the messages of
+  // conflict-between-agents.ts. The server sends it none of them otherwise.
+  agreesOnConflicts: z.literal(true).optional(),
   // `copiedFrom` (isoplan-app#530): the sessions whose conversation this one began as a copy of, as
   // Claude Code and Codex make one when a session is forked or branched, each as the live office names
   // sessions (`claude-code:<uuid>`, `codex:<thread id>`). A copy of a session only its own person may

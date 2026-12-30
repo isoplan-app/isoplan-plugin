@@ -2,7 +2,7 @@
 // file with protocol and zod inlined, so the plugin runs from a git checkout with no install step,
 // plus dist/data-layer.js (kept for older code: src/data-layer/main.ts), the
 // wake hook (which install copies into the config folder), the install script, the runner, the
-// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script, /isoplan:review-expert-suggestion's, the employee builder's tools' script, the band's Open summary's (dist/open-url.js), the band's settings menu's (dist/settings.js), a multiplayer session's requests' (dist/multiplayer.js), the band's profile offer's (dist/profile-offer.js) and the usage counter's (dist/count-usage.js),
+// handoff commands' script, the ask_earlier_session, ask_lead, reply and message tools' script, the ask_expert tool's script, the start_session tool's script, the report tool's script, the isoplan:// link handler (src/connect), /isoplan:repos's script, /isoplan:review-expert-suggestion's, the employee builder's tools' script, the band's Open summary's (dist/open-url.js), the band's settings menu's (dist/settings.js), a multiplayer session's requests' (dist/multiplayer.js), what an agent says about a conflict's (dist/conflict.js), the band's profile offer's (dist/profile-offer.js) and the usage counter's (dist/count-usage.js),
 // and dist/codex.js, all of Isoplan inside Codex (src/codex), but for dist/codex-start.js, which puts it back in place. Codex's skills are written here too
 // (build-codex-skills.mjs).
 // dist/ is committed: rebuild it with every change to src/.
@@ -34,6 +34,7 @@ await build([
   { ...common, input: "src/usage/main.ts", output: { ...output, file: "dist/count-usage.js" } },
   { ...common, input: "src/settings/main.ts", output: { ...output, file: "dist/settings.js" } },
   { ...common, input: "src/multiplayer/main.ts", output: { ...output, file: "dist/multiplayer.js" } },
+  { ...common, input: "src/conflicts/main.ts", output: { ...output, file: "dist/conflict.js" } },
   { ...common, input: "src/codex/main.ts", output: { ...output, file: "dist/codex.js" } },
   { ...common, input: "src/codex/start/main.ts", output: { ...output, file: "dist/codex-start.js" } },
 ]);
