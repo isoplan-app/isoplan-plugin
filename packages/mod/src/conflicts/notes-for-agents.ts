@@ -44,6 +44,9 @@ function fenced(blocks: string[]): string {
   return blocks.map((block) => `${fence}\n${block}\n${fence}`).join("\n\n");
 }
 
+/** The other agent's words, quoted: every line of them, whatever ends one, and nothing that a terminal would act on. */
+const itsWords = (why: string) => quote(why.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, ""));
+
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** `read`: a prompt file's text, by its path in the plugin's folder. */
@@ -61,7 +64,7 @@ export function createNotesForAgents(read: (file: string) => Promise<string>): N
     },
     proposed({ blocks, why, noMoreRounds, ...about }) {
       const conflict = fenced(blocks);
-      return part(PROPOSED_PROMPT, noMoreRounds ? "last-proposal" : "proposal", { them: nameForAgents(about.with), file: about.file, conflict, why: quote(why) }, `${inShort(about, conflict)}\n\nIts lines are what it proposes for both files. Why, in its words:\n${quote(why)}`);
+      return part(PROPOSED_PROMPT, noMoreRounds ? "last-proposal" : "proposal", { them: nameForAgents(about.with), file: about.file, conflict, why: itsWords(why) }, `${inShort(about, conflict)}\n\nIts lines are what it proposes for both files. Why, in its words:\n${itsWords(why)}`);
     },
     agreedButChanged({ blocks, ...about }) {
       const conflict = fenced(blocks);
@@ -72,7 +75,7 @@ export function createNotesForAgents(read: (file: string) => Promise<string>): N
       return more ? `${text}\n\n${more}` : text;
     },
     leftToPeople: ({ why, ...about }) =>
-      part(PROPOSED_PROMPT, "left-to-people", { them: nameForAgents(about.with), file: about.file, why: why ? ` What it said about it:\n${quote(why)}` : "" }, `Isoplan: the conflict with ${nameForAgents(about.with)} in ${about.file} is left to the people. Leave those lines as they are.`),
+      part(PROPOSED_PROMPT, "left-to-people", { them: nameForAgents(about.with), file: about.file, why: why ? ` What it said about it:\n${itsWords(why)}` : "" }, `Isoplan: the conflict with ${nameForAgents(about.with)} in ${about.file} is left to the people. Leave those lines as they are.`),
     notTaken: ({ file, instead }) => part(PROPOSED_PROMPT, "not-taken", { file, instead }, `Isoplan: what you said about the conflict in ${file} wasn't taken. ${instead}`),
     startsTurn(side) {
       const who = side.own ? `the agent in ${nameForPeople(side)}` : nameForAgents(side);
