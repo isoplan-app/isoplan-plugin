@@ -26,6 +26,8 @@ const flat = (codex: Screen) => codex.text(true).replace(/\s+/g, " ");
 const times = (text: string, of: string) => text.split(of).length - 1;
 /** Nothing that was written for an agent, no lines as git marks them, and no question. While the agent works, Codex itself says which tool was called. */
 const agentsText = /git can't merge|proposes the lines|<<<<<<<|(?<!Called isoplan\.)agree_on_conflict|Possible conflict|Allow/;
+/** The office hears of an edit as its call is made. A turn that is ended before the edit is in the file leaves nothing to compare. */
+const inItsFile = ({ kit }: WithKim) => expect.poll(() => fs.readFileSync(path.join(kit.computer.repo, "src", "cart.ts"), "utf8"), { timeout: 30_000 }).toContain(MINE);
 const isIdle = ({ kit }: WithKim) => expect.poll(() => [...kit.office.agents().values()][0]?.status, { timeout: 30_000 }).toBe("idle");
 /** The other side, whose agent changed the line last, proposes one that keeps both. */
 async function kimProposes({ kim, bothEdited, office }: WithKim): Promise<void> {
@@ -124,6 +126,7 @@ test.for(WINDOWS)("after Esc the agent is left alone, and has the proposal with 
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
+  await inItsFile(w);
   await codex.press(KEYS.esc);
   await expect.poll(() => [...w.kit.office.agents().values()][0]?.status, { timeout: 30_000 }).not.toBe("working");
   const before = w.kit.model.requests.length;
@@ -142,6 +145,7 @@ test("a menu of Isoplan's opened while the agent works ends its turn, and once i
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
+  await inItsFile(w);
   await codex.type("$isoplan:menu");
   await codex.until(/Acme · member[^]*Close/, { ms: 30_000 });
   await leave(codex);
