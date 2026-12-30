@@ -17,6 +17,7 @@ import { ConflictLinesSchema, MAX_CONFLICT_CHANGES, MAX_CONFLICT_UNSEALED_BYTES,
 import type { RunGit } from "../handoff/git.js";
 import { cantTell, type CannotTell } from "./cant-tell.js";
 import { changesSince, WAYS, type Changes } from "./changed-lines.js";
+import { editStillHere } from "./edit-still-here.js";
 import { createFileHistories, type FileHistory } from "./file-history.js";
 import { withGitApart, type GitApart } from "./git-apart.js";
 import { inGitsForm, isFileMode, textOf, type FileInGit } from "./git-form.js";
@@ -42,9 +43,10 @@ export interface LinesNow {
 export interface Comparisons {
   /** The secret of the repo `file` is in, for its hashes and its seal; null when it has none, so no conflict may be opened (repo-secret.ts). */
   secretOf(file: string): Promise<string | null>;
-  numbers(file: string): Promise<{ result: "numbers"; numbers: Numbers } | CannotTell>;
-  /** Answers the other side's `conflict-check` about `file`. */
-  compare(file: string, theirs: Pick<ConflictCheckMessage, "now" | "versions" | "history">): Promise<Compared>;
+  /** `edited`: when this side's agent changed the file, so it is asked whether that is still there; null when that is known. */
+  numbers(file: string, edited: number | null): Promise<{ result: "numbers"; numbers: Numbers } | CannotTell>;
+  /** Answers the other side's `conflict-check` about `file`. `edited` as for `numbers`: with it, both sides must have a change of their own. */
+  compare(file: string, theirs: Pick<ConflictCheckMessage, "now" | "versions" | "history">, edited: number | null): Promise<Compared>;
   /** The other side's lines beside this side's, as marked blocks an agent can read, theirs named `theirName`; none when git merges the two. */
   marked(file: string, theirs: ConflictLines, theirName: string): Promise<{ result: "marked"; blocks: string[] } | CannotTell>;
   /** What this side's file has now at `places`, the other side's or an earlier proposal's: what its agent proposes. A place grows over this side's own changes that touch it. */
@@ -65,12 +67,12 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
   const secrets = createRepoSecrets(run);
   const histories = createFileHistories();
 
-  const lookedAt = <T>(at: string, work: (looked: Looked) => Promise<T>): Promise<T | CannotTell> =>
+  const lookedAt = <T>(at: string, work: (looked: Looked) => Promise<T>, edited: number | null = null): Promise<T | CannotTell> =>
     withGitApart(at, { run, timeoutMs }, async (git) => {
       // The history of the file by the name it was given, which is nearly always how git spells it.
       const early = histories(git, git.file);
       early.catch(() => {});
-      const [secret, file] = await Promise.all([secrets.of(git, git.left()), inGitsForm(git)]);
+      const [secret, file] = await Promise.all([secrets.of(git, git.left()), inGitsForm(git), edited !== null && editStillHere(git, git.file, edited)]);
       if (!secret) cantTell("the repo's first commit isn't in this clone");
       return work({ git, secret, file, history: file.path === git.file ? await early : await histories(git, file.path) });
     });
@@ -93,7 +95,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
       return typeof found === "string" ? found : null;
     },
 
-    numbers: (at) =>
+    numbers: (at, edited) =>
       lookedAt(at, async ({ git, secret, file, history }) => {
         const versions = await versionsToTell(git, history, file.path);
         const changes = await changesSince(git, versions, file.id);
@@ -103,16 +105,21 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
           return changed && changed.length <= MAX_CONFLICT_CHANGES ? [{ version, changed }] : [];
         });
         return { result: "numbers", numbers: { now: nowHash(secret, file), versions: told, history: historySaid(history, file.path, secret) } };
-      }),
+      }, edited),
 
-    compare: (at, theirs) =>
+    compare: (at, theirs, edited) =>
       lookedAt<Compared>(at, async (looked) => {
         const { git, secret, file, history } = looked;
-        if (theirs.now === nowHash(secret, file)) return { result: "same" };
+        const isSame = theirs.now === nowHash(secret, file);
+        // The same as an earlier version, neither side has what its agent changed. A file no commit has yet is new.
+        if (isSame && (edited === null || !history.some((c) => c.version?.id === file.id))) return { result: "same" };
         const base = versionToMergeFrom(history, file.path, secret, theirs.history ?? cantTell("the other side didn't say which commits it has"));
         if (!isFileMode(base.mode)) cantTell("the two branches have it in common as something other than a file");
         const version = versionHash(secret, base.id);
         const theirChanges = theirs.versions.find((v) => v.version === version)?.changed ?? cantTell("the other side didn't say what it changed since the version the two have in common");
+        // Nothing of its own since what both have: whatever that side's agent changed isn't in the file.
+        if (edited !== null && (!theirChanges.length || file.id === base.id)) cantTell("one side's file has no change of its own, so what its agent changed is somewhere else");
+        if (isSame) return { result: "same" };
         // Git takes the version from its base as it is, so it has to be text there too.
         await textOf(git, base.id);
         const mine = await changesTo(looked, base.id);
@@ -120,7 +127,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
         const lines = { version, places: whereTheyTouch(held(secret, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
         if (!lines.places.length) cantTell("only some of git's ways to compare find that the two touch");
         return { result: "touches", lines: sendable(lines) };
-      }),
+      }, edited),
 
     marked: (at, theirs, theirName) =>
       lookedAt(at, async (looked) => {

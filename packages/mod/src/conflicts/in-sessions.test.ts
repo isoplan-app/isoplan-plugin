@@ -75,6 +75,18 @@ test("where git can merge the two, the agent is told so, with nothing to do, and
   expect(office.state).toBe(undefined);
 });
 
+test("the other agent committed its change and went on on another branch: nobody is told that git can merge the two", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "sam's 5\n");
+  sam.clone.commit();
+  git(sam.clone.dir, "switch", "-q", "main");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.opens(kim, sam);
+  await until(() => note(kim) || today(kim), "a note");
+  expect([note(kim), today(kim)]).toEqual([false, 1]);
+  expect(sam.log.join()).toContain("another branch was checked out since the agent's change");
+});
+
 test("the two hold the same: nothing to do", async () => {
   const { office, kim, sam } = await kimAndSam();
   await sam.edited("line 5\n", "same 5\n");
@@ -464,8 +476,9 @@ test("the other side's lines changed since they were shown: the two are compared
   office.note(kim);
   await until(() => note(kim), "the newer note");
   expect((await kim.given())[0]).toContain("kim's 5\n=======\nsam's newer 5\n");
-  // Sam's agent takes its change back: now git can merge the two, and there is nothing to agree on.
+  // Sam's agent makes room for Kim's: now git can merge the two, and there is nothing to agree on.
   await sam.edited("sam's newer 5\n", "line 5\n");
+  await sam.edited("line 15\n", "sam's 15\n");
   office.note(kim);
   await until(() => note(kim), "the last note");
   expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true, text: expect.stringMatching(/nothing to check in git/) });

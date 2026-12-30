@@ -48,8 +48,8 @@ test("over histories made at random, never clean or the same when git has a conf
     // What each app says, before anything is committed.
     const app = comparisons();
     const [later, other] = r.sometimes(50) ? [sides[0]!, sides[1]!] : [sides[1]!, sides[0]!];
-    const said = await app.numbers(later.file);
-    const compared = said.result === "numbers" ? await app.compare(other.file, said.numbers) : said;
+    const said = await app.numbers(later.file, null);
+    const compared = said.result === "numbers" ? await app.compare(other.file, said.numbers, null) : said;
 
     const truth = await merged(sides, store);
     if (truth === "conflict") expect(compared.result, `${what}: ${JSON.stringify(compared)}`).not.toMatch(/^(clean|same)$/);
@@ -60,8 +60,8 @@ test("over histories made at random, never clean or the same when git has a conf
       const agreed = await agreeing(app, store, compared.lines, later, other);
       if (agreed) {
         const both = agreed.later && agreed.other ? "both have the same lines" : "agreed, but told apart";
-        const again = await app.numbers(later.file);
-        const after = again.result === "numbers" ? await app.compare(other.file, again.numbers) : again;
+        const again = await app.numbers(later.file, null);
+        const after = again.result === "numbers" ? await app.compare(other.file, again.numbers, null) : again;
         const then = await merged(sides, store);
         if (then === "conflict") expect(after.result, `${what}, after agreeing`).not.toMatch(/^(clean|same)$/);
         count(`${both}: git ${then}, ${after.result}`);

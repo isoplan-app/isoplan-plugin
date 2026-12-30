@@ -90,10 +90,10 @@ export function gitMerges(kim: Clone, sam: Clone): "clean" | "conflict" {
   return status === 0 ? "clean" : "conflict";
 }
 
-/** What `other`'s app answers when `later`'s asks. */
-export async function asked(later: Clone, other: Clone, app = comparisons()): Promise<Compared> {
-  const said = await app.numbers(later.file);
-  return said.result === "numbers" ? app.compare(other.file, said.numbers) : said;
+/** What `other`'s app answers when `later`'s asks. `edited`: when each one's agent changed the file, where that is known. */
+export async function asked(later: Clone, other: Clone, app = comparisons(), edited: { later: number | null; other: number | null } = { later: null, other: null }): Promise<Compared> {
+  const said = await app.numbers(later.file, edited.later);
+  return said.result === "numbers" ? app.compare(other.file, said.numbers, edited.other) : said;
 }
 
 /** Every file of a checkout and of its repo, to the byte and with its time. */

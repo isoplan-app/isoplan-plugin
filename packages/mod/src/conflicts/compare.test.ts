@@ -177,9 +177,9 @@ describe("line endings and .gitattributes", () => {
     git(sam.dir, "config", "filter.vault.clean", `touch '${ran.replaceAll("\\", "/")}'; cat`);
     expect(await asked(kim, sam)).toEqual(cannotTell("the program vault turn the file"));
     const app = comparisons();
-    for (const file of ["a.lock", "a.bin"]) expect(await app.numbers(path.join(sam.dir, file))).toEqual(cannotTell("its own way to merge the file"));
+    for (const file of ["a.lock", "a.bin"]) expect(await app.numbers(path.join(sam.dir, file), null)).toEqual(cannotTell("its own way to merge the file"));
     git(kim.dir, "config", "merge.default", "ours-first");
-    expect(await app.numbers(kim.file)).toEqual(cannotTell("its own way to merge the file (ours-first)"));
+    expect(await app.numbers(kim.file, null)).toEqual(cannotTell("its own way to merge the file (ours-first)"));
     expect(fs.existsSync(ran)).toBe(false);
   });
 });
@@ -207,9 +207,9 @@ describe("what can't be told", () => {
       each.write(CART.replace("line 9\n", `line 9 ${path.basename(each.dir)}\n`), "src/basket.ts");
     }
     const app = comparisons();
-    const said = await app.numbers(path.join(kim.dir, "src/basket.ts"));
+    const said = await app.numbers(path.join(kim.dir, "src/basket.ts"), null);
     if (said.result !== "numbers") throw new Error(said.why);
-    expect(await app.compare(path.join(sam.dir, "src/basket.ts"), said.numbers)).toEqual(cannotTell("no version of the file in common"));
+    expect(await app.compare(path.join(sam.dir, "src/basket.ts"), said.numbers, null)).toEqual(cannotTell("no version of the file in common"));
   });
 
   test("a file new on both sides, unless both are the same", async () => {
@@ -217,9 +217,9 @@ describe("what can't be told", () => {
     for (const each of [kim, sam]) each.write("export {};\n", "src/new.ts");
     const app = comparisons();
     const compared = async () => {
-      const said = await app.numbers(path.join(kim.dir, "src/new.ts"));
+      const said = await app.numbers(path.join(kim.dir, "src/new.ts"), null);
       if (said.result !== "numbers") throw new Error(said.why);
-      return app.compare(path.join(sam.dir, "src/new.ts"), said.numbers);
+      return app.compare(path.join(sam.dir, "src/new.ts"), said.numbers, null);
     };
     expect(await compared()).toEqual({ result: "same" });
     sam.write("export {};\n\n", "src/new.ts");
@@ -233,9 +233,9 @@ describe("what can't be told", () => {
     const latin1 = Buffer.from("caf\xe9\n", "latin1");
     for (const [contents, why] of [[Buffer.from("a\0b\n"), "isn't text"], [latin1, "isn't text in UTF-8"], [Buffer.alloc(MAX_FILE_BYTES + 1, "a"), "too long"]] as const) {
       fs.writeFileSync(kim.file, contents);
-      expect(await app.numbers(kim.file)).toEqual(cannotTell(why));
+      expect(await app.numbers(kim.file, null)).toEqual(cannotTell(why));
     }
-    expect(await app.numbers(path.join(kim.dir, "src"))).toEqual(cannotTell("isn't a file"));
+    expect(await app.numbers(path.join(kim.dir, "src"), null)).toEqual(cannotTell("isn't a file"));
   });
 
   test("more lines than one side sends the other", async () => {
@@ -255,17 +255,17 @@ describe("what can't be told", () => {
     kim.commit();
     expect(() => git(kim.dir, "merge", "-q", "origin/main")).toThrow();
     const app = comparisons();
-    expect(await app.numbers(kim.file)).toEqual(cannotTell("a merge in this checkout"));
+    expect(await app.numbers(kim.file, null)).toEqual(cannotTell("a merge in this checkout"));
     fs.mkdirSync(path.join(root, "plain/src"), { recursive: true });
     const plain = cloneAt(path.join(root, "plain"));
     plain.write(CART);
-    expect(await app.numbers(plain.file)).toEqual(cannotTell("isn't in a git checkout"));
+    expect(await app.numbers(plain.file, null)).toEqual(cannotTell("isn't in a git checkout"));
     git(plain.dir, "init", "-q");
-    expect(await app.numbers(plain.file)).toEqual(cannotTell("no commit yet"));
+    expect(await app.numbers(plain.file, null)).toEqual(cannotTell("no commit yet"));
     expect(await app.secretOf(plain.file)).toBeNull();
-    expect(await comparisons({ timeoutMs: 0 }).numbers(main.file)).toEqual(cannotTell("took too long"));
+    expect(await comparisons({ timeoutMs: 0 }).numbers(main.file, null)).toEqual(cannotTell("took too long"));
     const none: RunGit = async () => ({ code: null, stdout: "", stderr: "spawn git ENOENT", timedOut: false });
-    expect(await comparisons({ run: none }).numbers(main.file)).toEqual(cannotTell("git couldn't be run"));
+    expect(await comparisons({ run: none }).numbers(main.file, null)).toEqual(cannotTell("git couldn't be run"));
   });
 
   // Each stops at another file, so src/cart.ts has no conflict in it, and what is still to come isn't in it either.
@@ -306,8 +306,51 @@ describe("what can't be told", () => {
     const shallow = cloneAt(path.join(root, "shallow"));
     const app = comparisons();
     expect(await app.secretOf(shallow.file)).toBeNull();
-    expect(await app.numbers(shallow.file)).toEqual(cannotTell("first commit isn't in this clone"));
+    expect(await app.numbers(shallow.file, null)).toEqual(cannotTell("first commit isn't in this clone"));
     expect(await app.secretOf(kim.file)).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("an agent's edit that isn't in its checkout's file", () => {
+  /** Sam's agent changed line 5, as Kim's did, and then `since`: what each side's app is told, whoever edited last. */
+  async function sams(since: (sam: Clone, main: Clone) => void) {
+    const { kim, sam, main } = twoClones();
+    kim.change("line 5\n", "kim's 5\n");
+    const at = Date.now();
+    sam.change("line 5\n", "sam's 5\n");
+    since(sam, main);
+    const app = comparisons();
+    return [await asked(kim, sam, app, { later: at, other: at }), await asked(sam, kim, app, { later: at, other: at })];
+  }
+
+  test.each<[name: string, since: (sam: Clone) => void]>([
+    ["committed, and another branch checked out", (sam) => (sam.commit(), git(sam.dir, "switch", "-q", "main"))],
+    ["committed, and another branch has its own change", (sam) => (sam.commit(), git(sam.dir, "switch", "-q", "-c", "other", "origin/main"), sam.change("line 15\n", "sam's 15\n"))],
+    ["in a stash", (sam) => git(sam.dir, "stash", "-q")],
+    ["in a stash, and the file changed since", (sam) => (git(sam.dir, "stash", "-q"), sam.change("line 15\n", "sam's 15\n"))],
+    ["on a branch that main went on without", (sam) => (sam.commit(), git(sam.dir, "branch", "kept"), git(sam.dir, "reset", "-q", "--hard", "origin/main"))],
+    ["taken back", (sam) => git(sam.dir, "checkout", "-q", "--", FILE)],
+  ])("%s", async (_, since) => {
+    expect((await sams(since)).map(({ result }) => result)).toEqual(["cannot-tell", "cannot-tell"]);
+  });
+
+  test.each<[name: string, since: (sam: Clone, main: Clone) => void]>([
+    ["committed", (sam) => sam.commit()],
+    ["taken along to a new branch", (sam) => git(sam.dir, "switch", "-q", "-c", "other")],
+    ["committed, and on a new branch made from it", (sam) => (sam.commit(), git(sam.dir, "switch", "-q", "-c", "other"))],
+    ["in a stash for a while", (sam) => (git(sam.dir, "stash", "-q"), git(sam.dir, "stash", "pop", "-q"))],
+    ["back on its branch, brought up to a newer main", (sam, main) => {
+      main.change("line 15\n", "main's 15\n");
+      main.commit("main moved");
+      git(main.dir, "push", "-q", "origin", "main");
+      sam.commit();
+      git(sam.dir, "switch", "-q", "main");
+      git(sam.dir, "pull", "-q", "origin", "main");
+      git(sam.dir, "switch", "-q", "sam");
+      git(sam.dir, "rebase", "-q", "main");
+    }],
+  ])("it still is there: %s", async (_, since) => {
+    expect((await sams(since)).map(({ result }) => result)).toEqual(["touches", "touches"]);
   });
 });
 
@@ -326,17 +369,17 @@ describe("which commits both have", () => {
       kim.commit();
     }
     const app = comparisons();
-    const said = await app.numbers(kim.file);
+    const said = await app.numbers(kim.file, null);
     if (said.result !== "numbers") throw new Error(said.why);
     expect([said.numbers.versions.length, said.numbers.history.commits.length, typeof said.numbers.history.older]).toEqual([MAX_CONFLICT_VERSIONS, MAX_CONFLICT_COMMITS, "string"]);
     sam.change("line 15\n", "line 15 sam\n");
-    expect(await app.compare(sam.file, said.numbers)).toEqual({ result: "clean" });
+    expect(await app.compare(sam.file, said.numbers, null)).toEqual({ result: "clean" });
     sam.change("line 9\n", "line 9 sam\n");
-    expect(linesOf(await app.compare(sam.file, said.numbers)).places).toEqual([{ from: 9, count: 1, lines: "line 9 sam\n" }]);
+    expect(linesOf(await app.compare(sam.file, said.numbers, null)).places).toEqual([{ from: 9, count: 1, lines: "line 9 sam\n" }]);
     // The commits it had no room for are another history's: where the two meet may be among them.
-    expect(await app.compare(sam.file, { ...said.numbers, history: { ...said.numbers.history, older: said.numbers.history.commits[0] } })).toEqual(cannotTell("older changes to the file that aren't in this one"));
+    expect(await app.compare(sam.file, { ...said.numbers, history: { ...said.numbers.history, older: said.numbers.history.commits[0] } }, null)).toEqual(cannotTell("older changes to the file that aren't in this one"));
     // An app that doesn't say which commits it has.
-    expect(await app.compare(sam.file, { ...said.numbers, history: undefined })).toEqual(cannotTell("which commits it has"));
+    expect(await app.compare(sam.file, { ...said.numbers, history: undefined }, null)).toEqual(cannotTell("which commits it has"));
   }, 120_000);
 
   test("two branches that meet in two places, with a change to the file in each", async () => {
@@ -411,7 +454,7 @@ describe("whatever the clone is", () => {
     sam.change("line 9 newer\n", "line 9 sam\n");
     partial.change("line 9 newer\n", "line 9 partial\n");
     const before = asItIs(partial.dir);
-    const said = await comparisons().numbers(partial.file);
+    const said = await comparisons().numbers(partial.file, null);
     expect(said).toMatchObject({ result: "numbers", numbers: { versions: [{ changed: [{ from: 9, count: 1 }] }] } });
     expect(asItIs(partial.dir)).toEqual(before);
     expect((await asked(partial, sam)).result).toBe("touches");
@@ -467,7 +510,7 @@ test("nothing of the repo changes, none of its hooks run and git starts no watch
   expect(await app.marked(kim.file, theirs, "Sam's agent")).toMatchObject({ result: "marked", blocks: [expect.any(String)] });
   expect(await app.linesNow(kim.file, theirs)).toMatchObject({ result: "lines" });
   expect(await app.holds(kim.file, theirs)).toMatchObject({ result: "holds", theSame: false });
-  expect((await app.numbers(path.join(kim.dir, "src/untracked.ts"))).result).toBe("numbers");
+  expect((await app.numbers(path.join(kim.dir, "src/untracked.ts"), null)).result).toBe("numbers");
   expect(fs.existsSync(ran)).toBe(false);
   expect([kim, sam].map((each) => asItIs(each.dir))).toEqual(before);
 });

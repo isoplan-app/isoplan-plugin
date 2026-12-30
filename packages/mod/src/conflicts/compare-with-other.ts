@@ -71,7 +71,7 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
     late = setTimeout(() => {
       if (!signal.aborted) today();
     }, here.compareMs());
-    const now = await here.comparisons.numbers(path);
+    const now = await here.comparisons.numbers(path, edit.at);
     if (signal.aborted) return;
     if (now.result === "cannot-tell") return cannotTell(now.why);
     longest = setTimeout(() => office.forget(id), ANSWER_MS);

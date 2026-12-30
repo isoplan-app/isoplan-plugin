@@ -59,7 +59,7 @@ test("it is read once for each repo, and asked for again when it couldn't be fou
 test("nothing that is said of a file names the first commit", async () => {
   const { kim } = twoClones();
   kim.change("line 9\n", "line 9 kim\n");
-  const said = JSON.stringify(await comparisons().numbers(kim.file));
+  const said = JSON.stringify(await comparisons().numbers(kim.file, null));
   const sha = git(kim.dir, "rev-list", "--max-parents=0", "HEAD");
   for (const known of [sha, git(kim.dir, "rev-parse", "HEAD:src/cart.ts"), "cart.ts", "line 9"]) expect(said).not.toContain(known);
 });
