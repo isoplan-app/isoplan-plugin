@@ -16828,8 +16828,7 @@ function offeredHandover(thread) {
 const READ_MS = 2e3;
 const OFFER_CHANGED_TEXT = "What Isoplan offers under the prompt has just changed. Read it, then type the number again.";
 const NOTHING_DRAWN = {
-	now: null,
-	last: null,
+	what: null,
 	since: 0
 };
 function offered(thread) {
@@ -16840,19 +16839,14 @@ function offered(thread) {
 /** The session's footer is drawn. */
 function offerDrawn(thread, at = Date.now()) {
 	const now = offered(thread);
-	const { last, since } = thread.drawnOffer;
-	thread.drawnOffer = now === null || now === last ? {
-		now,
-		last,
-		since
-	} : {
-		now,
-		last: now,
-		since: last === null ? 0 : at
+	const { what } = thread.drawnOffer;
+	if (now !== null && now !== what) thread.drawnOffer = {
+		what: now,
+		since: what === null ? 0 : at
 	};
 }
 /** What a number typed for what is offered comes to where its person may have read something else: it does nothing. Null where it counts. */
-const offerChanged = (thread, at = Date.now()) => offered(thread) === thread.drawnOffer.now && at - thread.drawnOffer.since >= READ_MS ? null : {
+const offerChanged = (thread, at = Date.now()) => offered(thread) === thread.drawnOffer.what && at - thread.drawnOffer.since >= READ_MS ? null : {
 	to: "person",
 	say: OFFER_CHANGED_TEXT
 };
@@ -17870,6 +17864,14 @@ function choiceIn(text) {
 //#region src/codex/ended-here.ts
 const endings = /* @__PURE__ */ new WeakMap();
 const endedHere = (shown, id) => endings.get(shown)?.get(id) ?? null;
+/** The key an end goes out with: the same each time it is asked for, so that it is one end however often it is sent. */
+const keys = /* @__PURE__ */ new WeakMap();
+function endKey(shown, id) {
+	const all = keys.get(shown) ?? /* @__PURE__ */ new Map();
+	keys.set(shown, all);
+	if (!all.has(id)) all.set(id, randomUUID());
+	return all.get(id);
+}
 /** Null: it goes on, as the office didn't take the end. */
 function setEndedHere(shown, id, stands) {
 	const all = endings.get(shown) ?? /* @__PURE__ */ new Map();
@@ -22527,7 +22529,7 @@ const connectCommand = (parts, connect = connectFromCodex) => async ({ thread, s
 //#region src/codex/install/find-codex.ts
 const run = promisify(execFile);
 const ASK_MS = 2e4;
-const ask$1 = async (file, args) => (await run(file, args, {
+const ask$2 = async (file, args) => (await run(file, args, {
 	windowsHide: true,
 	timeout: ASK_MS
 })).stdout.trim();
@@ -22536,7 +22538,7 @@ const ask$1 = async (file, args) => (await run(file, args, {
 * as there: a full path when another program started it, and just "codex" when a person typed that in a
 * terminal. `lsof` then lists the files it runs as code, as they lie in memory, the program itself first.
 */
-async function programOnMac(pid, asked = ask$1) {
+async function programOnMac(pid, asked = ask$2) {
 	const startedAs = await asked("/bin/ps", [
 		"-o",
 		"comm=",
@@ -22557,7 +22559,7 @@ async function programOnMac(pid, asked = ask$1) {
 /** The program process `pid` runs, by its full path; null when that can't be told. */
 async function programOf(pid, platform = process.platform) {
 	try {
-		const program = platform === "win32" ? await ask$1(path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+		const program = platform === "win32" ? await ask$2(path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
 			"-NoProfile",
 			"-NonInteractive",
 			"-Command",
@@ -25866,7 +25868,7 @@ const LOOK_MS$1 = 50;
 const waitMs = async ({ config }) => (await config()).codexMenuWaitSeconds * 1e3;
 const waitingOf = ({ shown }, id) => waitingHandovers(shown).find((handover) => handover.id === id);
 /** Why the app didn't do it, for the person; null when it is on it. */
-async function ask(parts, thread, message, instead) {
+async function ask$1(parts, thread, message, instead) {
 	if (thread.shown.app !== "up") return instead;
 	const said = await parts.askApp({
 		...message,
@@ -25888,7 +25890,7 @@ async function rejectHandover(parts, thread, id) {
 	const { what, from } = named$2(thread, id);
 	thread.shown.doing = REJECTING_TEXT;
 	try {
-		const why = await ask(parts, thread, {
+		const why = await ask$1(parts, thread, {
 			type: "reject",
 			id
 		}, COULDNT_REJECT_TEXT);
@@ -25902,7 +25904,7 @@ async function rejectHandover(parts, thread, id) {
 async function remindLater(parts, thread, id, choice, now = Date.now()) {
 	const { what } = named$2(thread, id);
 	const until = choice.until(now);
-	return await ask(parts, thread, {
+	return await ask$1(parts, thread, {
 		type: "remind-later",
 		ids: [id],
 		until
@@ -26376,21 +26378,14 @@ function howItStandsText(s) {
 const ENDING_TEXT = "Ending the multiplayer session…";
 const TAKING_BACK_TEXT = "Taking the invitation back…";
 async function endOne(parts, thread, fact) {
-	const { shown, settingsKey: personKey } = thread;
-	if (personKey === null) return NO_KEY_TEXT;
+	const { shown } = thread;
+	if (thread.settingsKey === null) return NO_KEY_TEXT;
 	const before = endedHere(shown, fact.id);
 	const doing = unanswered(fact) ? TAKING_BACK_TEXT : ENDING_TEXT;
 	shown.doing = doing;
 	setEndedHere(shown, fact.id, "asked");
 	try {
-		const signal = AbortSignal.timeout((await parts.config()).codexMenuWaitSeconds * 1e3);
-		const told = await askOffice(parts, thread, {
-			do: "end",
-			key: randomUUID(),
-			personKey,
-			server: fact.server,
-			multiplayer: fact.id
-		}, signal);
+		const told = await ask(parts, thread, fact);
 		setEndedHere(shown, fact.id, told.failed ? before === "held" ? before : null : told.held ? "held" : "ended");
 		const now = [...shown.multiplayer.values()].flat().find(({ id, state }) => id === fact.id && state !== "ended") ?? fact;
 		if (told.failed) return notEndedLine(now, told.text);
@@ -26403,6 +26398,28 @@ async function endOne(parts, thread, fact) {
 	} finally {
 		if (shown.doing === doing) shown.doing = null;
 	}
+}
+/** Asks once more for an end that waits for its office, of an app that may not know of it: what the person is told once it ended, null when it hasn't, or they were told. */
+async function endAgain(parts, thread, fact) {
+	const { shown } = thread;
+	const told = await ask(parts, thread, fact);
+	if (told.failed || told.held || endedHere(shown, fact.id) !== "held") return null;
+	setEndedHere(shown, fact.id, "ended");
+	tellNoMoreOf(thread, fact.id);
+	return unanswered(fact) ? endedHereLine(fact) : endedText({
+		role: fact.role,
+		other: fact.other
+	});
+}
+async function ask(parts, thread, { id, server }) {
+	const signal = AbortSignal.timeout((await parts.config()).codexMenuWaitSeconds * 1e3);
+	return askOffice(parts, thread, {
+		do: "end",
+		key: endKey(thread.shown, id),
+		personKey: thread.settingsKey ?? "",
+		server,
+		multiplayer: id
+	}, signal);
 }
 //#endregion
 //#region src/codex/menus/colleague-menu.ts
@@ -28393,6 +28410,12 @@ async function endAll(parts, thread, sessions) {
 	return said.join("\n");
 }
 //#endregion
+//#region src/codex/multiplayer/end-again.ts
+const endAgainOnceConnected = (parts) => (thread, line) => {
+	if (line.type !== "settings-key") return;
+	for (const fact of openHere(thread.shown).filter(({ id }) => endedHere(thread.shown, id) === "held")) endAgain(parts, thread, fact).then((said) => said !== null && tellPerson(thread, said), (err) => parts.log(`the end of ${fact.id} couldn't be asked for again: ${String(err?.stack ?? err)}`));
+};
+//#endregion
 //#region src/codex/take/waiting-handover.ts
 const waitingHandoverStep = (parts) => async (prompt) => {
 	if (numberIn(prompt.text) !== HANDOVER_NUMBERS.take || !offeredHandover(prompt.thread) || await prompt.typedBy() === "program") return null;
@@ -30244,6 +30267,7 @@ const onSession = (codex) => {
 	}).catch((err) => log(`Isoplan couldn't be put in place: ${String(err?.stack ?? err)}`)).then(nowInPlace);
 };
 const windows = createWindowOpen({ keptForMs: () => keptForMs(codexHome) });
+const askAgainToEnd = endAgainOnceConnected(parts);
 const sayOpen = createSayOpen({
 	askApp,
 	openAt: windows.openAt,
@@ -30281,6 +30305,7 @@ const link = createLink({
 	onLine: (thread, line) => {
 		heardForTools(thread, line);
 		sayOpen(thread, line);
+		askAgainToEnd(thread, line);
 	},
 	say: log
 });

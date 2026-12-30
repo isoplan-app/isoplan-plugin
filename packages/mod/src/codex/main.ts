@@ -60,6 +60,7 @@ import { isOlderInClaudeCode } from "./runner-link/older-in-claude-code.js";
 import { createFindApp } from "./runner-link/takes-codex.js";
 import { takeCommand } from "./take/take-command.js";
 import { multiplayerCommand } from "./multiplayer/command.js";
+import { endAgainOnceConnected } from "./multiplayer/end-again.js";
 import { waitingInvitationStep, whileJoiningStep } from "./join/waiting-invitation.js";
 import { waitingHandoverStep } from "./take/waiting-handover.js";
 import { createThreads, type Thread } from "./thread/thread.js";
@@ -127,6 +128,7 @@ const onSession = (codex: CodexClient) => {
 };
 
 const windows = createWindowOpen({ keptForMs: () => keptForMs(codexHome) });
+const askAgainToEnd = endAgainOnceConnected(parts);
 const sayOpen = createSayOpen({ askApp, openAt: windows.openAt, log });
 
 const link = createLink({
@@ -148,6 +150,7 @@ const link = createLink({
   onLine: (thread, line) => {
     heardForTools(thread, line);
     sayOpen(thread, line);
+    askAgainToEnd(thread, line);
   },
   say: log,
 });

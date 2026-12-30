@@ -4,7 +4,8 @@
 // The conversation stops being passed on from this computer at once (in-sessions.ts), and not only once
 // the office took it. While the office can't be reached the end is held, and sent again under the same
 // key (runner/outbox.ts). It is written down before its person is told that it will end, in <claude
-// dir>/isoplan/runner/multiplayer-held-ends.json, with no words of theirs: a restarted runner reads it
+// dir>/isoplan/runner/multiplayer-held-ends.json, with no words of theirs, and those of another coding
+// agent's sessions in a file beside it: a restarted runner reads it
 // before any session connects, passes nothing on for that multiplayer session either, and sends it again.
 // It is gone from there once the office answered it: a link refused for the computer's pairing, or an
 // office not in config.json for now, is no answer. One that couldn't be written holds only until the runner
@@ -59,40 +60,45 @@ export interface EndsOptions {
   log(text: string): void;
 }
 
+/** The one beside it for sessions of another coding agent than Claude Code: an Isoplan from before them would send each as Claude Code's, be refused, and forget it. */
+const othersFile = (file: string) => file.replace(/\.json$/, "-other-agents.json");
+
 const isEnd = (v: unknown): v is End => !!v && typeof v === "object" && (["session", "cwd", "server", "multiplayer", "key"] as const).every((k) => typeof (v as End)[k] === "string");
 
 export function createEnds(o: EndsOptions): Ends {
   const held = new Map<string, End>();
-  let read = false;
+  const read = new Set<string>();
+  const fileOf = ({ source }: Pick<End, "source">) => (source && source !== "claude-code" ? othersFile(o.file) : o.file);
   let writing = Promise.resolve();
 
-  async function load(): Promise<void> {
-    if (read) return;
-    const text = await fs.readFile(o.file, "utf8").catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? null : Promise.reject(err)));
+  async function load(file: string): Promise<void> {
+    if (read.has(file)) return;
+    const text = await fs.readFile(file, "utf8").catch((err: NodeJS.ErrnoException) => (err.code === "ENOENT" ? null : Promise.reject(err)));
     let listed: unknown = [];
     try {
       if (text !== null) listed = (JSON.parse(text) as { ends?: unknown } | null)?.ends;
     } catch {
-      o.log(`${o.file} isn't readable JSON, so a multiplayer session ended there may go on: end it on the floor`);
+      o.log(`${file} isn't readable JSON, so a multiplayer session ended there may go on: end it on the floor`);
     }
     for (const e of Array.isArray(listed) ? listed.filter(isEnd) : []) held.set(e.key, e);
-    read = true;
+    read.add(file);
   }
 
   // One write at a time, never over a file that couldn't be read: that would forget the ends it holds.
-  function change(make: () => void): Promise<void> {
+  function change(file: string, make: () => void): Promise<void> {
     const write = writing.then(async () => {
-      await load();
+      await load(file);
       make();
-      await writeJson(o.file, { about: ABOUT, version: 1, ends: [...held.values()] });
+      await writeJson(file, { about: ABOUT, version: 1, ends: [...held.values()].filter((end) => fileOf(end) === file) });
     });
     writing = write.catch(() => {});
     return write;
   }
-  const couldnt = (what: string) => (err: Error) => (o.log(`couldn't write ${what} ${o.file}: ${err.message}`), false);
-  const keep = ({ source, session, cwd, server, multiplayer, key }: End) => change(() => held.set(key, { ...(source && source !== "claude-code" && { source }), session, cwd, server, multiplayer, key })).then(() => true, couldnt("an end of a multiplayer session into"));
+  const couldnt = (what: string, file: string) => (err: Error) => (o.log(`couldn't write ${what} ${file}: ${err.message}`), false);
+  const keep = ({ source, session, cwd, server, multiplayer, key }: End) =>
+    change(fileOf({ source }), () => held.set(key, { ...(source && source !== "claude-code" && { source }), session, cwd, server, multiplayer, key })).then(() => true, couldnt("an end of a multiplayer session into", fileOf({ source })));
   // One left there is only sent once more, and the office says that it is over.
-  const forget = (key: string) => change(() => held.delete(key)).then(() => true, couldnt("that an end of a multiplayer session went into"));
+  const forget = (end: End) => change(fileOf(end), () => held.delete(end.key)).then(() => true, couldnt("that an end of a multiplayer session went into", fileOf(end)));
 
   const attempt = (end: End, state: { held: boolean; kept: boolean }) => async (): Promise<Sent> => {
     const { source, session, cwd, server, multiplayer, key } = end;
@@ -102,7 +108,7 @@ export function createEnds(o: EndsOptions): Ends {
       state.kept ||= await keep(end);
       return { text: answer.why, offline: true };
     }
-    if (state.kept) await forget(key);
+    if (state.kept) await forget(end);
     if (!("why" in answer) && answer.ok) return { text: "" };
     const why = "why" in answer ? unreachableText("end", answer.why) : notSentText("end", answer.instead!);
     // It had ended by itself by the time the office could be reached: what its person wanted. Anything
@@ -121,7 +127,7 @@ export function createEnds(o: EndsOptions): Ends {
       return state.kept ? { text: ENDS_ONCE_REACHED, held: true } : { text: END_NOT_KEPT, failed: true };
     },
     async resume() {
-      await load().catch((err: Error) => o.log(`couldn't read ${o.file}: ${err.message}`));
+      for (const file of [o.file, othersFile(o.file)]) await load(file).catch((err: Error) => o.log(`couldn't read ${file}: ${err.message}`));
       for (const end of held.values()) {
         o.sessions.ending(end.session, end.server, end.multiplayer, true);
         o.outbox.resume(WHAT, end.session, attempt(end, { held: true, kept: true }), { multiplayer: end.multiplayer });

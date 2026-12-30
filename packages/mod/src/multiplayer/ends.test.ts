@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { MultiplayerAnswerMessage, MultiplayerFact } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import { afterEach, expect, test } from "vitest";
 import type { SessionConversation } from "../data-layer/claude-code.js";
 import { tempRoot } from "../data-layer/fixture.js";
@@ -27,7 +28,7 @@ const down: Answer = { why: "no route", offline: true };
 const answered = (more: Partial<MultiplayerAnswerMessage>): Answer => ({ type: "multiplayer-answer", v: 1, key: "k", ok: false, ...more });
 
 /** One run of the runner; `file` is what it leaves for the next. */
-async function run(file: string, answer: () => Answer, retryMs = 20) {
+async function run(file: string, answer: () => Answer, retryMs = 20, source: Source = "claude-code") {
   const lines: DataLayerLine[] = [];
   const log: string[] = [];
   const asked: Exchange[] = [];
@@ -37,9 +38,9 @@ async function run(file: string, answer: () => Answer, retryMs = 20) {
   const exchange = async (e: Exchange) => (asked.push(e), answer());
   const ends = createEnds({ file, appDir: "", outbox, sessions, exchange, log: (t) => void log.push(t) });
   await ends.resume();
-  const requests = createMultiplayerRequests({ appDir: "", scan: async () => null, outbox, sessions, ends, invitations: { answer: () => ({ text: "" }) }, exchange });
+  const requests = createMultiplayerRequests({ appDir: "", scan: async () => null, outbox, sessions, ends, invitations: { answer: () => ({ text: "" }) }, sourceOf: () => source, exchange });
   const end = (key = "k") => requests({ type: "multiplayer", v: 1, token: "t", session: "s1", cwd: "C:/w", request: { do: "end", server: SERVER, key, personKey: "p", multiplayer: "mp-1" } }, true);
-  const part = sessions.forSession("s1", () => {});
+  const part = sessions.forSession("s1", () => {}, source);
   /** The session's link to the office opens, and the office says how it stands. */
   const connects = (sessionsNow: MultiplayerFact[]) => {
     const sent: Parameters<SendMultiplayer>[0][] = [];
@@ -56,6 +57,7 @@ const until = async (check: () => boolean) => {
   }
 };
 const kept = (file: string) => (JSON.parse(fs.readFileSync(file, "utf8")) as { ends: { key: string }[] }).ends;
+const othersOf = (file: string) => path.join(path.dirname(file), "multiplayer-held-ends-other-agents.json");
 const place = () => path.join(tempRoot(), "runner", "multiplayer-held-ends.json");
 
 test("the session's own link is back before the held end goes: nothing typed since is passed on", async () => {
@@ -153,4 +155,21 @@ test("an end the office takes at once leaves nothing behind, and its words are t
   const { end } = await run(file, () => answered({ ok: true, multiplayer: { ...fact, state: "ended" } }));
   expect(await end()).toEqual({ text: "" });
   expect(fs.existsSync(file)).toBe(false);
+});
+
+test("one of a Codex session is kept in a file that an Isoplan from before Codex doesn't read, which would forget it, and is sent again as Codex's", async () => {
+  const file = place();
+  const first = await run(file, () => down, 60_000, "codex");
+  expect(await first.end()).toEqual({ text: ENDS_ONCE_REACHED, held: true });
+  expect([fs.existsSync(file), kept(othersOf(file))]).toMatchObject([false, [{ key: "k", source: "codex" }]]);
+  first.outbox.stop();
+  // Claude Code's own are where they were, beside it.
+  const claudes = await run(file, () => down, 60_000);
+  await claudes.end("k2");
+  expect([kept(file).map(({ key }) => key), kept(othersOf(file)).map(({ key }) => key)]).toEqual([["k2"], ["k"]]);
+  claudes.outbox.stop();
+  const next = await run(file, () => answered({ ok: true }), 20, "codex");
+  await until(() => next.outbox.held() === 0);
+  expect(next.asked.map(({ key, source }) => [key, source ?? "claude-code"]).sort()).toEqual([["k", "codex"], ["k2", "claude-code"]]);
+  expect([kept(file), kept(othersOf(file))]).toEqual([[], []]);
 });

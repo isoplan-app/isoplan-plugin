@@ -8,6 +8,7 @@ import { numberOf, picking, testSession, type SessionOptions, type TestSession }
 import { takeLine } from "../runner-link/lines.js";
 import type { PersonsPrompt } from "../prompt/step.js";
 import { multiplayerCommand } from "./command.js";
+import { endAgainOnceConnected } from "./end-again.js";
 import { allowInvitation, invitationHeld, permission } from "./invitation.js";
 
 const SERVER = "wss://acme.example/data-layer";
@@ -250,4 +251,24 @@ test("the menu says how it stands and ends it once that is confirmed; an invitat
   await invited.type("$isoplan:menu");
   expect(await invited.type(numberOf(invited.thread, "Take it back"))).toEqual({ to: "person", say: "The invitation to Adam is taken back." });
   expect(requests(invited)).toMatchObject([{ do: "end", multiplayer: "mp-1" }]);
+});
+
+test("an end that waits for the office is asked of each app that has the session next, as the same end: the one from before may have lost it", async () => {
+  let answer: object = { text: "It waits.", held: true };
+  const s = await session([fact()], { app: (message) => (message.type === "agent-session" ? about : answer) as never });
+  await s.type("$isoplan:multiplayer end");
+  const appHasIt = () => endAgainOnceConnected(s.parts)(s.thread, { type: "settings-key", key: "k2" });
+  appHasIt();
+  await expect.poll(() => requests(s).length).toBe(2);
+  expect(footer(s)).toEqual(["Multiplayer with Adam · ends once your office can be reached"]);
+  answer = { text: "" };
+  appHasIt();
+  await expect.poll(() => toSay(s)).toEqual(["Your multiplayer session with Adam ended."]);
+  expect(new Set(requests(s).map(({ do: what, key }) => `${String(what)} ${String(key)}`)).size).toBe(1);
+  // Over, and one that goes on, are nothing to end.
+  appHasIt();
+  const goesOn = await session([fact()]);
+  endAgainOnceConnected(goesOn.parts)(goesOn.thread, { type: "settings-key", key: "k2" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect([requests(s).length, requests(goesOn)]).toEqual([3, []]);
 });

@@ -89,12 +89,14 @@ test("while it isn't known whether the office takes Codex's sessions, since it c
   expect(await first.end()).toEqual({ text: ENDS_ONCE_REACHED, held: true });
   expect(office.heard).toEqual([]);
   await closers.pop()!();
-  expect(JSON.parse(fs.readFileSync(file, "utf8")).ends).toMatchObject([{ session: THREAD, source: "codex" }]);
+  // In a file of Codex's own (ends.ts).
+  const kept = file.replace(".json", "-other-agents.json");
+  expect(JSON.parse(fs.readFileSync(kept, "utf8")).ends).toMatchObject([{ session: THREAD, source: "codex" }]);
 
   const next = app({ server: office.server, cwd, file, officeTakes: () => true });
   await next.ends.resume();
   await expect.poll(() => office.heard, { timeout: 20_000 }).toMatchObject([{ type: "hello", session: `codex:${THREAD}` }, { type: "multiplayer-end", key: "k2" }]);
-  await expect.poll(() => (JSON.parse(fs.readFileSync(file, "utf8")) as { ends: object[] }).ends, { timeout: 20_000 }).toEqual([]);
+  await expect.poll(() => (JSON.parse(fs.readFileSync(kept, "utf8")) as { ends: object[] }).ends, { timeout: 20_000 }).toEqual([]);
 });
 
 test("an end that waited here and was refused is said in the words of the agent it is in: how to try again there", () => {

@@ -47482,6 +47482,8 @@ const answeredInvitationText = (from, answer, place = "driven") => answer === "a
 const WHAT = "end of the multiplayer session";
 const ABOUT = "The multiplayer sessions you ended here that your office hasn't heard of yet. Written by Isoplan's runner, which sends each again until the office answers.";
 const heldEndsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-held-ends.json");
+/** The one beside it for sessions of another coding agent than Claude Code: an Isoplan from before them would send each as Claude Code's, be refused, and forget it. */
+const othersFile = (file) => file.replace(/\.json$/, "-other-agents.json");
 const isEnd = (v) => !!v && typeof v === "object" && [
 	"session",
 	"cwd",
@@ -47491,43 +47493,44 @@ const isEnd = (v) => !!v && typeof v === "object" && [
 ].every((k) => typeof v[k] === "string");
 function createEnds(o) {
 	const held = /* @__PURE__ */ new Map();
-	let read = false;
+	const read = /* @__PURE__ */ new Set();
+	const fileOf = ({ source }) => source && source !== "claude-code" ? othersFile(o.file) : o.file;
 	let writing = Promise.resolve();
-	async function load() {
-		if (read) return;
-		const text = await fs$1.readFile(o.file, "utf8").catch((err) => err.code === "ENOENT" ? null : Promise.reject(err));
+	async function load(file) {
+		if (read.has(file)) return;
+		const text = await fs$1.readFile(file, "utf8").catch((err) => err.code === "ENOENT" ? null : Promise.reject(err));
 		let listed = [];
 		try {
 			if (text !== null) listed = JSON.parse(text)?.ends;
 		} catch {
-			o.log(`${o.file} isn't readable JSON, so a multiplayer session ended there may go on: end it on the floor`);
+			o.log(`${file} isn't readable JSON, so a multiplayer session ended there may go on: end it on the floor`);
 		}
 		for (const e of Array.isArray(listed) ? listed.filter(isEnd) : []) held.set(e.key, e);
-		read = true;
+		read.add(file);
 	}
-	function change(make) {
+	function change(file, make) {
 		const write = writing.then(async () => {
-			await load();
+			await load(file);
 			make();
-			await writeJson(o.file, {
+			await writeJson(file, {
 				about: ABOUT,
 				version: 1,
-				ends: [...held.values()]
+				ends: [...held.values()].filter((end) => fileOf(end) === file)
 			});
 		});
 		writing = write.catch(() => {});
 		return write;
 	}
-	const couldnt = (what) => (err) => (o.log(`couldn't write ${what} ${o.file}: ${err.message}`), false);
-	const keep = ({ source, session, cwd, server, multiplayer, key }) => change(() => held.set(key, {
+	const couldnt = (what, file) => (err) => (o.log(`couldn't write ${what} ${file}: ${err.message}`), false);
+	const keep = ({ source, session, cwd, server, multiplayer, key }) => change(fileOf({ source }), () => held.set(key, {
 		...source && source !== "claude-code" && { source },
 		session,
 		cwd,
 		server,
 		multiplayer,
 		key
-	})).then(() => true, couldnt("an end of a multiplayer session into"));
-	const forget = (key) => change(() => held.delete(key)).then(() => true, couldnt("that an end of a multiplayer session went into"));
+	})).then(() => true, couldnt("an end of a multiplayer session into", fileOf({ source })));
+	const forget = (end) => change(fileOf(end), () => held.delete(end.key)).then(() => true, couldnt("that an end of a multiplayer session went into", fileOf(end)));
 	const attempt = (end, state) => async () => {
 		const { source, session, cwd, server, multiplayer, key } = end;
 		const answer = await o.exchange({
@@ -47552,7 +47555,7 @@ function createEnds(o) {
 				offline: true
 			};
 		}
-		if (state.kept) await forget(key);
+		if (state.kept) await forget(end);
 		if (!("why" in answer) && answer.ok) return { text: "" };
 		const why = "why" in answer ? unreachableText("end", answer.why) : notSentText("end", answer.instead);
 		if (!("why" in answer) && answer.code === "ended") return state.held ? { text: "" } : {
@@ -47587,7 +47590,7 @@ function createEnds(o) {
 			};
 		},
 		async resume() {
-			await load().catch((err) => o.log(`couldn't read ${o.file}: ${err.message}`));
+			for (const file of [o.file, othersFile(o.file)]) await load(file).catch((err) => o.log(`couldn't read ${file}: ${err.message}`));
 			for (const end of held.values()) {
 				o.sessions.ending(end.session, end.server, end.multiplayer, true);
 				o.outbox.resume(WHAT, end.session, attempt(end, {
