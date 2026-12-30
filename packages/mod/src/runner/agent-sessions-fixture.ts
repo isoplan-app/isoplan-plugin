@@ -56,11 +56,12 @@ export async function runner(claudeDir: string, over: Partial<AgentSessionsHereO
     pairLinks: createPairLinks(),
     titled: () => {},
     patterns: async () => [],
+    conflicts: { forSession: () => ({ pass: async () => false, connected() {}, took() {}, ended() {} }), ask: async () => ({ text: "" }), openFiles: () => [] },
     multiplayer: { sessions: inMultiplayer, colleagues, office, forks, request: async () => ({ text: "" }), said: { newestTurns: async () => ({ problem: "there is no Codex here" }), beganBy: async () => "person" }, ...multiplayer },
     log: (t) => void log.push(t),
     ...over,
   });
-  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentWindow: codex.windowOpen, agentNotes: ({ session, thread }) => codex.notesFor(session, thread), agentSession: codex.about });
+  pipe = await createPipeServer({ claudeDir, onChange: (session) => void codex.rehooked(session), ask: async () => ({ text: "" }), log: (t) => void log.push(t), agentEvent: codex.event, agentFooter: codex.footer, agentWindow: codex.windowOpen, agentNotes: ({ session, thread }) => codex.notesFor(session, thread), agentSession: codex.about, conflicts: ({ session, request }) => codex.conflicts(session, request) });
   const server = pipe;
   let stopped = false;
   const stop = async () => {
@@ -93,7 +94,7 @@ export async function runner(claudeDir: string, over: Partial<AgentSessionsHereO
     live,
     stop,
     /** The session's own connection, and the lines that came down it. */
-    async connect(session: string, cwd: string, more: { multiplayer?: true } = {}) {
+    async connect(session: string, cwd: string, more: { multiplayer?: true; agreesOnConflicts?: true } = {}) {
       const lines: Record<string, unknown>[] = [];
       const socket = (await openPipe(info, (line) => void lines.push(line as Record<string, unknown>)))!;
       writeLine(socket, { v: 1, token: info.token, type: "hello", session, source: "codex", cwd, since: 1, messages: false, root: "/plugin", version: "1.0.0", ...more });

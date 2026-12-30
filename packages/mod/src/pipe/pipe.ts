@@ -339,6 +339,8 @@ export interface AboutAgentSession {
   officesUnpaired?: string[];
   /** It is a fork that may hold a colleague's conversation: it isn't known now what it was made from (multiplayer/forks.ts). */
   mayBeACopy?: true;
+  /** The files, absolute, that its agent is settling with another agent through agree_on_conflict (isoplan-app#490). */
+  conflictFiles?: string[];
 }
 
 /** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
