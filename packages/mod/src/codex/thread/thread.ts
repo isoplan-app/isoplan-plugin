@@ -17,7 +17,7 @@ export interface Thread {
   readAt: number | null;
   /** What the footer Codex shows now says is being done (`Shown.doing`); it is up to a second old. */
   drawnDoing: string | null;
-  /** What that footer offers with its numbers. */
+  /** What its footer last offered with its numbers. */
   drawnOffer: DrawnOffer;
   /** A prompt of the person's has gone to the model, as this process saw it. */
   isPrompted: boolean;

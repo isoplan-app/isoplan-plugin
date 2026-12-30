@@ -8,7 +8,7 @@ import { invitationChoiceStep } from "../menus/invitation-choices.js";
 import { runSteps } from "../prompt/chain.js";
 import { waitingHandoverStep } from "../take/waiting-handover.js";
 import { codexSession } from "../tools/session-fixture.js";
-import { offerChanged, offerDrawn, OFFER_CHANGED_TEXT } from "./drawn-offer.js";
+import { NOTHING_DRAWN, offerChanged, offerDrawn, OFFER_CHANGED_TEXT } from "./drawn-offer.js";
 
 /** A session that is offered Sam's handover, and Adam's invitation while it waits. */
 async function offers() {
@@ -44,6 +44,9 @@ test("no number is carried out for an invitation that came while it was typed fo
   await all();
   offerDrawn(s.thread);
   await all();
+  // Nor for one that the footer hasn't shown yet at all.
+  s.thread.drawnOffer = { ...NOTHING_DRAWN };
+  await all();
   expect([s.heard(), s.told, s.thread.shown.doing]).toEqual([[], [], null]);
 }, 60000);
 
@@ -55,7 +58,7 @@ test("what was offered first counts at once, what took its place after two secon
   thread.shown.doing = "Rejecting…";
   offerDrawn(thread, 12_000);
   thread.shown.doing = null;
-  expect(later(12_500)).toBe(false);
+  expect(later(12_500)).toBe(true);
   offerDrawn(thread, 13_000);
   expect(later(13_000)).toBe(true);
   invited(true);

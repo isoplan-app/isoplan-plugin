@@ -13,14 +13,13 @@ const READ_MS = 2000;
 export const OFFER_CHANGED_TEXT = "What Isoplan offers under the prompt has just changed. Read it, then type the number again.";
 
 export interface DrawnOffer {
-  /** What the footer that Codex shows now offers; null for nothing. */
-  now: string | null;
-  /** The last thing it offered, and since when it offers that in place of another (ms): 0 for the first. */
-  last: string | null;
+  /** The last thing the footer offered; null while it has offered nothing. */
+  what: string | null;
+  /** Since when it offers that in place of another (ms): 0 for the first. */
   since: number;
 }
 
-export const NOTHING_DRAWN: DrawnOffer = { now: null, last: null, since: 0 };
+export const NOTHING_DRAWN: DrawnOffer = { what: null, since: 0 };
 
 function offered(thread: Thread): string | null {
   const invitation = offeredInvitation(thread);
@@ -31,10 +30,10 @@ function offered(thread: Thread): string | null {
 /** The session's footer is drawn. */
 export function offerDrawn(thread: Thread, at = Date.now()): void {
   const now = offered(thread);
-  const { last, since } = thread.drawnOffer;
-  thread.drawnOffer = now === null || now === last ? { now, last, since } : { now, last: now, since: last === null ? 0 : at };
+  const { what } = thread.drawnOffer;
+  if (now !== null && now !== what) thread.drawnOffer = { what: now, since: what === null ? 0 : at };
 }
 
 /** What a number typed for what is offered comes to where its person may have read something else: it does nothing. Null where it counts. */
 export const offerChanged = (thread: Thread, at = Date.now()): Used | null =>
-  offered(thread) === thread.drawnOffer.now && at - thread.drawnOffer.since >= READ_MS ? null : { to: "person", say: OFFER_CHANGED_TEXT };
+  offered(thread) === thread.drawnOffer.what && at - thread.drawnOffer.since >= READ_MS ? null : { to: "person", say: OFFER_CHANGED_TEXT };
