@@ -23,6 +23,8 @@ export interface Telling {
   held(about: About, note: ConflictMessage): void;
   /** The office's own note, as it was before the two could be compared: whoever shows it doesn't say so. */
   today(about: About, note: ConflictMessage): void;
+  /** The office's own note goes to the agent, if it is still held. */
+  unheld(about: About): void;
   /** The agent isn't given what waits any more. */
   drop(about: About): void;
   /** A line for the person. */
@@ -86,6 +88,12 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
     today(about, note) {
       wait(about, { today: note });
       say(note);
+    },
+    unheld({ id }) {
+      const waiting = notes.get(id)?.waiting;
+      if (!waiting || !("held" in waiting)) return;
+      notes.delete(id);
+      say(waiting.held);
     },
     drop({ server, id }) {
       if (notes.delete(id)) say({ type: "conflict-note-dropped", v: 1, server, id });

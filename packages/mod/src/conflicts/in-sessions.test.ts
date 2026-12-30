@@ -6,6 +6,7 @@ import { expect, test, vi } from "vitest";
 import { createEditedHere } from "./edited-here.js";
 import { cloneAt, FILE, git } from "./fixture.js";
 import type { ConflictsTaken } from "./messages.js";
+import { StandInOffice } from "./stand-in-office.js";
 import { appHere, KEY, kimAndSam, merges, sessionIn, until, type Session } from "./two-sessions.js";
 
 // Each one runs git some dozens of times.
@@ -533,6 +534,44 @@ test("two offices that both have the repo: one conflict is enough", async () => 
   // The first goes on.
   expect(kim.app.openFiles(kim.session)).toEqual([kim.clone.file]);
   expect(office.state).toBeDefined();
+});
+
+test("an office lets the repo go: its conflict is over, nobody's words wait for it, and the file has one in another office", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  sam.took = null;
+  const agreeing = sam.says({ outcome: "leave-to-people", file: "src/cart.ts", title: "Cart total", summary: "Sam wants both." });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  for (const s of [kim, sam]) s.of.letGo(office.server);
+  // Nothing goes to that office any more, so nothing may say that it does.
+  expect(await agreeing).toMatchObject({ failed: true, text: expect.stringMatching(/^Nothing was sent: Isoplan has no conflict open for you/) });
+  expect(await kim.read()).toEqual([expect.stringContaining("Sam's agent hasn't answered")]);
+  expect([kim.app.openFiles(kim.session), sam.app.openFiles(sam.session)]).toEqual([[], []]);
+
+  const other = new StandInOffice(KEY, "https://other.example");
+  const [kims, sams] = [kim, sam].map((s) => ({ session: s.session, person: s.person, agent: s.agent, took: (m: ConflictsTaken) => s.of.took(other.server, m) }));
+  kim.of.connected(other.server, other.sendOf(kims!));
+  sam.of.connected(other.server, other.sendOf(sams!));
+  other.opens(kims!, sams!);
+  await until(() => note(kim), "the note in the other office");
+  expect((await kim.given())[0]).toMatch(/both 5\n=======\nsam's 5/);
+});
+
+test("an office lets the repo go while the two are compared: the agent has the note as it always was", async () => {
+  const { office, kim, sam } = await kimAndSam();
+  await sam.edited("line 5\n", "sam's 5\n");
+  await kim.edited("line 5\n", "kim's 5\n");
+  office.silent = true;
+  office.opens(kim, sam);
+  await until(() => office.got.some((m) => m.type === "conflict-check"), "the comparison");
+  expect(today(kim)).toBe(0);
+  kim.of.letGo(office.server);
+  await until(() => today(kim), "today's note");
+  expect([today(kim), kim.lines.filter((l) => l.type === "conflict-note-dropped")]).toEqual([1, []]);
 });
 
 test("a repo that has no secret takes no part", async () => {

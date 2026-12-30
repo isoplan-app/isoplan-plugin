@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { Told } from "../pipe/pipe.js";
-import { agree, sayAgain } from "./agree.js";
+import { agree, lost, sayAgain } from "./agree.js";
 import { answerCheck } from "./answer-check.js";
 import { createAsCompared } from "./as-compared.js";
 import { compareAgreed } from "./compare-agreed.js";
@@ -42,6 +42,8 @@ export interface ConflictsOfSession {
   /** The office's connection said that it takes these messages. */
   connected(server: string, send: SendToOffice): void;
   took(server: string, message: ConflictsTaken): void;
+  /** The office says nothing more of its conflicts, and hears nothing: it doesn't take the repo any more, say. */
+  letGo(server: string): void;
   /** The session isn't reported any more: its window closed, say. */
   ended(): void;
 }
@@ -141,6 +143,15 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
           const office = officeOf(mine, server);
           if (mine.unread) mine.unread.push({ office, message });
           else took(session, office, message);
+        },
+        letGo(server) {
+          const office = mine.offices.get(server);
+          for (const conflict of office ? mine.open.all() : []) {
+            if (conflict.server !== server) continue;
+            // What it had to say of one that was being compared goes to the agent as it always did.
+            mine.telling.unheld(conflict);
+            lost(mine, office!, conflict);
+          }
         },
         ended() {
           // Another has it already: a hooks module that started over is reported afresh while this report still ends.

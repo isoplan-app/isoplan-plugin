@@ -193,8 +193,8 @@ export interface LinkOptions {
   onSharing?: (message: SessionSharingMessage | HandoversMessage) => void;
   /** Takes the server's messages about multiplayer sessions (isoplan-app#530); without it, logged as not handled. */
   onMultiplayer?: (message: ServerMultiplayerMessage) => void;
-  /** The session's part in conflicts with other agents, or a runner's for its closed sessions: `connected` once on each connection whose welcome says that the office takes part. Without it, its messages are logged as not handled. */
-  conflicts?: { connected(): void; took(message: ConflictsTaken): void };
+  /** The session's part in conflicts with other agents, or a runner's for its closed sessions: `connected` once on each connection whose welcome says that the office takes part, `letGo` when the office says nothing more of any. Without it, its messages are logged as not handled. */
+  conflicts?: { connected(): void; took(message: ConflictsTaken): void; letGo?(): void };
   /** The person answered the offer of a profile on their floor (isoplan-app#531); without it, logged as not handled. */
   onEndProfileOffer?: () => void;
   /** Takes the server's expert record messages; without it, logged as not handled. */
@@ -518,6 +518,8 @@ export function createLink({
         agreesOnConflicts = true;
         conflicts?.connected();
       }
+      // It was put back to a version from before these messages.
+      if (!message.agreesOnConflicts) conflicts?.letGo?.();
     } else if (message.type === "repair") {
       if (pacing) clearTimeout(pacing);
       pacing = null;
@@ -545,6 +547,7 @@ export function createLink({
       emit(message);
       if (message.type === "error" && message.code === "not-wanted") {
         isUnwanted = true;
+        conflicts?.letGo?.();
         onNotWanted?.();
       }
     } else if (onMessage && (message.type === "request" || message.type === "release" || message.type === "handoff" || message.type === "drop")) {

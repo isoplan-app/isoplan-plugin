@@ -39,6 +39,8 @@ export function agree(here: ConflictsHere, mine: SessionConflicts, office: (serv
     const answer = to.outcome(built);
     const now = await within(answer, officeMs);
     if (now) return answered(here, mine, to, conflict, said, now);
+    // The office let the repo go meanwhile.
+    if (mine.open.get(conflict.id) !== conflict) return refused(nothingOpen(said.file));
     void answer.then((late) => late && mine.open.inTurn(conflict.id, () => answeredLate(here, mine, to, conflict, late))).catch((err) => here.log(`conflict ${conflict.id}: ${String((err as Error)?.message ?? err)}`));
     return { text: `The Isoplan office can't be reached now. This is sent once it can be. ${CARRY_ON} You are told if there is anything left for you to do.` };
   });
@@ -141,8 +143,8 @@ async function answeredLate(here: ConflictsHere, mine: SessionConflicts, office:
   if (answer.conflict) await toldOf(here, mine, office, answer.conflict);
 }
 
-/** The office lost it, having started again. When this side's lines still waited for an answer, nobody is going to give one, which its person reads. */
-function lost(mine: SessionConflicts, office: Office, { id, server, state, proposed, unanswered, with: side }: OpenConflict): void {
+/** The office has it no more, having started again or let the repo go. When this side's lines still waited for an answer, nobody is going to give one, which its person reads. */
+export function lost(mine: SessionConflicts, office: Office, { id, server, state, proposed, unanswered, with: side }: OpenConflict): void {
   forgetConflict(mine, office, id);
   if (state !== "proposed" || proposed?.by !== mine.session || unanswered) return;
   const { title, severity, summary } = proposed.what;

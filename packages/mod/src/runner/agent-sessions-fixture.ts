@@ -56,7 +56,7 @@ export async function runner(claudeDir: string, over: Partial<AgentSessionsHereO
     pairLinks: createPairLinks(),
     titled: () => {},
     patterns: async () => [],
-    conflicts: { forSession: () => ({ pass: async () => false, connected() {}, took() {}, ended() {} }), ask: async () => ({ text: "" }), openFiles: () => [] },
+    conflicts: { forSession: () => ({ pass: async () => false, connected() {}, took() {}, letGo() {}, ended() {} }), ask: async () => ({ text: "" }), openFiles: () => [] },
     multiplayer: { sessions: inMultiplayer, colleagues, office, forks, request: async () => ({ text: "" }), said: { newestTurns: async () => ({ problem: "there is no Codex here" }), beganBy: async () => "person" }, ...multiplayer },
     log: (t) => void log.push(t),
     ...over,

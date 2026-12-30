@@ -233,6 +233,24 @@ test("link: a conflict between two agents goes to the session's own part in it, 
   expect(lines.slice(3)).toEqual([{ type: "log", text: expect.stringContaining("not an agent of this session") }]);
 });
 
+test("link: an office that doesn't take the repo any more, or was put back to a version from before conflicts between agents, has let go of the session's (isoplan-app#490)", async () => {
+  const s = await server();
+  const said: string[] = [];
+  const { link: l } = link(s.url, { retryBaseMs: 10, notWantedRetryMs: 10, conflicts: { connected: () => void said.push("connected"), took() {}, letGo: () => void said.push("let go") } });
+  l.update(facts("active"));
+  await until(() => s.got.length === 2);
+  const say = (message: object) => s.sockets.at(-1)!.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+  say({ type: "welcome", projects: [], agreesOnConflicts: true });
+  await until(() => said.length === 1);
+  say({ type: "error", code: "not-wanted", message: "This office doesn't have that repo." });
+  await until(() => said.length === 2);
+  s.sockets.at(-1)!.close();
+  await until(() => s.got.length === 4);
+  say({ type: "welcome", projects: [] });
+  await until(() => said.length === 3);
+  expect(said).toEqual(["connected", "let go", "let go"]);
+});
+
 test("link: a conflict note for an agent outside this session is not passed on", async () => {
   const s = await server();
   const { link: l, lines } = link(s.url, { minIntervalMs: 0 });

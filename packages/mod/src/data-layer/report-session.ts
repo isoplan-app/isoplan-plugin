@@ -624,6 +624,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         conflicts: {
           connected: c.guard(() => o.conflicts!.connected(server, (message) => link.sendLive(message))),
           took: c.guard((message: ConflictsTaken) => o.conflicts!.took(server, message)),
+          letGo: c.guard(() => o.conflicts!.letGo(server)),
         },
       }),
       answered: c.guard((id: string) => answered(id), false),
@@ -765,6 +766,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       const { server, label } = run.office;
       if (server === own) continue;
       run.gate.drop();
+      o.conflicts?.letGo(server);
       run.gate = createEmployeeBuilderSessionGate({ ours: false, open: (home, mayConnect) => openLink(run, home, mayConnect) });
       run.result = null;
       if (run.known && !run.dormant) run.emit({ type: "status", server, label, state: "not-approved" });
@@ -789,6 +791,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     }
     run.dormant = dormancy;
     run.known = true;
+    // Anything else that keeps it from this office may be over in a moment.
+    if (dormancy === "not-approved" || dormancy === "source-not-taken") o.conflicts?.letGo(server);
   };
   // Left alone while its hold-off from an earlier run lasts; once it has ended, asked again.
   const isHeldOff = (run: OfficeRun, now: number) => {
