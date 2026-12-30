@@ -32210,7 +32210,7 @@ function createCodexConversation({ session, transcript: transcriptNow, newestTur
 	}
 	function spokenIn({ id: turn, said }) {
 		let by = began.get(turn) ?? "unknown";
-		return said.flatMap(({ id, by: speaker, at, text }) => {
+		return said.flatMap(({ id, by: speaker, at, text, isUnsigned }) => {
 			const when = new Date(at).toISOString();
 			if (speaker === "agent") return text.trim() ? [{
 				id,
@@ -32218,8 +32218,8 @@ function createCodexConversation({ session, transcript: transcriptNow, newestTur
 				at: when,
 				text: text.trim()
 			}] : [];
-			const sent = by;
-			by = "person";
+			const sent = by ?? (isUnsigned ? "unknown" : "person");
+			by = null;
 			if (sent === "program" || sent === "unknown" && ISOPLANS.test(text)) return [];
 			return typedInCodex(text).map((words, i, all) => ({
 				id: all.length === 1 ? id : `${id}:${i + 1}`,
@@ -33561,6 +33561,75 @@ async function firstLine(file) {
 //#region src/codex/mcp/json-rpc.ts
 const isObject$5 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
 //#endregion
+//#region src/codex/prompt/typed-by.ts
+const BEGAN_BY = {
+	user: "person",
+	queue: "program",
+	exec: "program"
+};
+const TAILS = [
+	2 ** 18,
+	2 ** 22,
+	2 ** 26
+];
+/** Who began the turn `turn`, so who sent the first prompt in it. */
+const beganBy = (transcript, turn) => inTranscript(transcript, turn, ({ by }) => by);
+const bare$1 = (text) => text.replace(/\s+/g, "");
+/** Whether `prompt` is what the agent `wrote`: Codex puts what came in parts on lines of their own there, and together in the prompt. */
+const holds$1 = (wrote, prompt) => bare$1(prompt) !== "" && bare$1(wrote).includes(bare$1(prompt));
+async function inTranscript(transcript, turn, read) {
+	if (!transcript || !turn) return "unknown";
+	let file;
+	try {
+		file = await fs$1.open(transcript, "r");
+	} catch {
+		return "unknown";
+	}
+	try {
+		const { size } = await file.stat();
+		for (const tail of TAILS) {
+			const from = Math.max(0, size - tail);
+			const bytes = Buffer.alloc(size - from);
+			const { bytesRead } = await file.read(bytes, 0, bytes.length, from);
+			const beginning = beginningIn(bytes.toString("utf8", 0, bytesRead), turn);
+			if (beginning || from === 0) return beginning ? read(beginning) : "unknown";
+		}
+		return "unknown";
+	} catch {
+		return "unknown";
+	} finally {
+		await file.close().catch(() => {});
+	}
+}
+function beginningIn(lines, turn) {
+	let hasPrompt = false;
+	const wrote = [];
+	for (const line of lines.split("\n").reverse()) {
+		const [isBeginning, isPrompt, isWritten] = [
+			line.includes("\"task_started\""),
+			!hasPrompt && line.includes("\"UserMessage\""),
+			line.includes("\"send_input\"")
+		];
+		if (!isBeginning && !isPrompt && !isWritten || !line.includes(turn)) continue;
+		try {
+			const { type, payload } = JSON.parse(line);
+			if (type !== "event_msg" || payload?.turn_id !== turn) continue;
+			const { item, turn_attribution: attribution } = payload;
+			if (payload.type === "item_completed" && item?.type === "UserMessage") hasPrompt = true;
+			if (payload.type === "item_completed" && item?.type === "CollabAgentToolCall" && item.tool === "send_input" && Array.isArray(item.receiver_thread_ids) && typeof item.prompt === "string") wrote.push({
+				to: item.receiver_thread_ids,
+				text: item.prompt
+			});
+			if (payload.type === "task_started") return {
+				by: attribution?.parent_turn_id ? "program" : BEGAN_BY[String(attribution?.turn_trigger)] ?? "unknown",
+				hasPrompt,
+				wrote
+			};
+		} catch {}
+	}
+	return null;
+}
+//#endregion
 //#region src/codex/lines-of.ts
 function onLines(stream, line) {
 	let buffer = "";
@@ -33724,16 +33793,20 @@ function createSessionReader({ codex, timeoutMs = TIMEOUT_MS$1, idleMs = IDLE_MS
 			sortDirection: "desc",
 			itemsView: "full"
 		}, ({ data, nextCursor }) => Array.isArray(data) ? {
-			turns: data.filter(isObject$5).map(turnOf).reverse(),
+			turns: data.filter(isObject$5).map((turn) => turnOf(session, turn)).reverse(),
 			hasEarlier: typeof nextCursor === "string"
 		} : void 0),
 		stop
 	};
 }
-const turnOf = ({ id, items }) => ({
-	id: String(id),
-	said: (Array.isArray(items) ? items.filter(isObject$5) : []).flatMap(saidIn)
-});
+function turnOf(session, { id, items: listed }) {
+	const items = Array.isArray(listed) ? listed.filter(isObject$5) : [];
+	const wrote = items.flatMap(({ type, tool, receiverThreadIds: to, prompt }) => type === "collabAgentToolCall" && tool === "sendInput" && Array.isArray(to) && to.includes(session) && typeof prompt === "string" ? [prompt] : []);
+	return {
+		id: String(id),
+		said: items.flatMap(saidIn).filter(({ isUnsigned, text }) => !isUnsigned || !wrote.some((prompt) => holds$1(prompt, text)))
+	};
+}
 function saidIn(item) {
 	const by = item.type === "userMessage" ? "person" : item.type === "agentMessage" ? "agent" : null;
 	if (!by || typeof item.id !== "string") return [];
@@ -33746,6 +33819,7 @@ function saidIn(item) {
 		by,
 		at,
 		text,
+		...by === "person" && item.clientId === null && { isUnsigned: true },
 		...questions.length && { questions }
 	}];
 }
@@ -33758,61 +33832,6 @@ const typedIn = (content) => (Array.isArray(content) ? content.filter(isObject$5
 const MAX_ID = 100;
 /** The agent's messages have the ids their model's provider gave them, of any length. */
 const shortId = (id) => id.length <= MAX_ID ? id : `sha256-${createHash("sha256").update(id).digest("hex")}`;
-//#endregion
-//#region src/codex/prompt/typed-by.ts
-const BEGAN_BY = {
-	user: "person",
-	queue: "program",
-	exec: "program"
-};
-const TAILS = [
-	2 ** 18,
-	2 ** 22,
-	2 ** 26
-];
-/** Who began the turn `turn`, so who sent the first prompt in it. */
-const beganBy = (transcript, turn) => inTranscript(transcript, turn, ({ by }) => by);
-async function inTranscript(transcript, turn, read) {
-	if (!transcript || !turn) return "unknown";
-	let file;
-	try {
-		file = await fs$1.open(transcript, "r");
-	} catch {
-		return "unknown";
-	}
-	try {
-		const { size } = await file.stat();
-		for (const tail of TAILS) {
-			const from = Math.max(0, size - tail);
-			const bytes = Buffer.alloc(size - from);
-			const { bytesRead } = await file.read(bytes, 0, bytes.length, from);
-			const beginning = beginningIn(bytes.toString("utf8", 0, bytesRead), turn);
-			if (beginning || from === 0) return beginning ? read(beginning) : "unknown";
-		}
-		return "unknown";
-	} catch {
-		return "unknown";
-	} finally {
-		await file.close().catch(() => {});
-	}
-}
-function beginningIn(lines, turn) {
-	let hasPrompt = false;
-	for (const line of lines.split("\n").reverse()) {
-		const [isBeginning, isPrompt] = [line.includes("\"task_started\""), !hasPrompt && line.includes("\"UserMessage\"")];
-		if (!isBeginning && !isPrompt || !line.includes(turn)) continue;
-		try {
-			const { type, payload } = JSON.parse(line);
-			if (type !== "event_msg" || payload?.turn_id !== turn) continue;
-			if (payload.type === "item_completed" && payload.item?.type === "UserMessage") hasPrompt = true;
-			if (payload.type === "task_started") return {
-				by: BEGAN_BY[String(payload.turn_attribution?.turn_trigger)] ?? "unknown",
-				hasPrompt
-			};
-		} catch {}
-	}
-	return null;
-}
 //#endregion
 //#region src/codex/menus/own-footer.ts
 const OURS = new RegExp(`^[^#\\n]*\\bstatus_line_provider\\b\\s*(?:=\\s*\\{[^}\\n]*|\\]\\s*(?:\\n(?!\\s*\\[)[^\\n]*)*?\\n\\s*)\\bserver\\s*=\\s*["']${SERVER}["']`, "m");

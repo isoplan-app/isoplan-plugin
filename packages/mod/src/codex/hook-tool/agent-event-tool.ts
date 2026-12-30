@@ -24,6 +24,7 @@ import { readEvent } from "./read-event.js";
 import type { ReadsOnly } from "./reads-only.js";
 import { AGENT_STOPPED_TEXT, endOfTurn, isAddedToTurn, turnSeen } from "./running-turn.js";
 import { withOrigin } from "./with-origin.js";
+import { writesToItself } from "./writes-to-itself.js";
 
 export interface AgentEventToolOptions {
   threads: Threads;
@@ -71,7 +72,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
     seen(thread);
     if (event.event !== "UserPromptSubmit" || !isLeads) {
       if (isLeads) turnSeen(thread, event);
-      const why = event.event === "PreToolUse" ? await readsOnly(thread, event) : null;
+      const why = event.event === "PreToolUse" ? (writesToItself(event) ?? (await readsOnly(thread, event))) : null;
       // The app, which would take it for a change of a file, isn't told.
       if (why !== null) return refusedCall(why);
       return hookAnswer(event.event, await tell(thread, event));
@@ -81,7 +82,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
     personHasRead(thread.shown);
     const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
     let by: ReturnType<typeof typedBy> | null = null;
-    const typed = () => (by ??= typedBy(transcript, turn));
+    const typed = () => (by ??= typedBy(transcript, turn, { thread: event.thread, text }));
     if (typedIn && thread.readAt === null) void typed().then((who) => who === "person" && typedIn(thread));
     let hasGoneBack = false as boolean;
     const tellNow = async () => {

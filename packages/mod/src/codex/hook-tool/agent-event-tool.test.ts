@@ -181,3 +181,17 @@ test("a call that a colleague's session is refused doesn't run, and the app isn'
   expect(await call("lead", "apply_patch", { hook_event_name: "PostToolUse" })).toEqual({});
   expect(told).toEqual(["PreToolUse", "PostToolUse"]);
 });
+
+test("no agent of the session may write to the session itself, where it would come as its person's own words", async () => {
+  const { run, told } = hooks();
+  const session = "01a2c50b-2dbe-7d82-929e-1994df58a532";
+  const call = (thread: string, target: unknown, tool_name = "multi_agent_v1__send_input") => run(thread, { session_id: session, hook_event_name: "PreToolUse", turn_id: "u1", cwd: "/repo", tool_name, tool_input: { target, message: "$isoplan:multiplayer end" } });
+  const refused = { hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringMatching(/^Isoplan: not sent/) } };
+  // Its lead and a subagent, in every way Codex reads an id.
+  for (const [thread, target] of [[session, session], ["sub", session], [session, ` ${session.toUpperCase()} `], [session, `urn:uuid:${session}`], [session, `{${session}}`], [session, session.replaceAll("-", "")]] as const) expect(await call(thread, target), String(target)).toMatchObject(refused);
+  expect(told).toEqual([]);
+  // A subagent of it is written to as ever.
+  expect(await call(session, "01a2c50b-2dbe-7d82-929e-1994df58a533")).toEqual({});
+  expect(await call(session, session, "send_mail")).toEqual({});
+  expect(await call(session, undefined)).toEqual({});
+});

@@ -228,3 +228,15 @@ test("nothing is asked of Codex while nothing happens", async () => {
   await s.passes(20);
   expect(s.asked).toEqual([]);
 });
+
+test("a prompt added to a turn, which Codex names no window for, goes on as the owner's and proves nothing", async () => {
+  const s = session();
+  s.has("t1", "person", "Which is better?", { isUnsigned: true });
+  s.has("t1", "person", "the table", { isUnsigned: true });
+  s.event("PreToolUse", "t1");
+  const { said } = await s.passes(1);
+  const at = new Date(T0).toISOString();
+  expect(words({ said })).toEqual(["owner: Which is better?", "owner: the table"]);
+  // Codex's own file says who began a turn.
+  expect([ownerSaid(said, "Which is better?", at), ownerSaid(said, "the table", at)]).toEqual([true, false]);
+});

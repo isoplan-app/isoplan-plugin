@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import type { CodexRecord } from "../../runner/codex-record.js";
 import { isObject } from "../mcp/json-rpc.js";
+import { holds } from "../prompt/typed-by.js";
 import { openAppServer, type AppServer } from "./app-server.js";
 import { NoAnswer } from "./calls.js";
 
@@ -26,11 +27,13 @@ export interface Said {
   at: number | null;
   /** Of a question too, which Codex writes out with its choices. */
   text: string;
+  /** Codex doesn't say that a prompt came from a window of its. */
+  isUnsigned?: true;
   /** What the agent asks its person here, while it works on. */
   questions?: { title: string; options: string[] }[];
 }
 
-/** One turn, with all that was said in it, in order. Whether it still runs isn't told: Codex says of a turn in another program's window that it was interrupted, while it runs. */
+/** One turn, with all that was said in it, in order, but not what the session's own agent wrote to it (prompt/typed-by.ts). Whether it still runs isn't told: Codex says of a turn in another program's window that it was interrupted, while it runs. */
 export interface Turn {
   id: string;
   said: Said[];
@@ -104,12 +107,17 @@ export function createSessionReader({ codex, timeoutMs = TIMEOUT_MS, idleMs = ID
       }),
     newestTurns: (session, count) =>
       // Without `itemsView` it leaves out what the agent said between its tool calls.
-      ask("thread/turns/list", { threadId: session, limit: count, sortDirection: "desc", itemsView: "full" }, ({ data, nextCursor }) => (Array.isArray(data) ? { turns: data.filter(isObject).map(turnOf).reverse(), hasEarlier: typeof nextCursor === "string" } : undefined)),
+      ask("thread/turns/list", { threadId: session, limit: count, sortDirection: "desc", itemsView: "full" }, ({ data, nextCursor }) => (Array.isArray(data) ? { turns: data.filter(isObject).map((turn) => turnOf(session, turn)).reverse(), hasEarlier: typeof nextCursor === "string" } : undefined)),
     stop,
   };
 }
 
-const turnOf = ({ id, items }: Record<string, unknown>): Turn => ({ id: String(id), said: (Array.isArray(items) ? items.filter(isObject) : []).flatMap(saidIn) });
+function turnOf(session: string, { id, items: listed }: Record<string, unknown>): Turn {
+  const items = Array.isArray(listed) ? listed.filter(isObject) : [];
+  const wrote = items.flatMap(({ type, tool, receiverThreadIds: to, prompt }) => (type === "collabAgentToolCall" && tool === "sendInput" && Array.isArray(to) && to.includes(session) && typeof prompt === "string" ? [prompt] : []));
+  return { id: String(id), said: items.flatMap(saidIn).filter(({ isUnsigned, text }) => !isUnsigned || !wrote.some((prompt) => holds(prompt, text))) };
+}
+
 
 function saidIn(item: Record<string, unknown>): Said[] {
   const by = item.type === "userMessage" ? "person" : item.type === "agentMessage" ? "agent" : null;
@@ -118,7 +126,7 @@ function saidIn(item: Record<string, unknown>): Said[] {
   const questions = by === "agent" ? questionsIn(item.questions) : [];
   if (!text.trim() && !questions.length) return [];
   const at = [item.completedAtMs, item.startedAtMs].find((time) => typeof time === "number") ?? null;
-  return [{ id: shortId(item.id), by, at: at as number | null, text, ...(questions.length && { questions }) }];
+  return [{ id: shortId(item.id), by, at: at as number | null, text, ...(by === "person" && item.clientId === null && { isUnsigned: true as const }), ...(questions.length && { questions }) }];
 }
 
 const questionsIn = (asked: unknown): NonNullable<Said["questions"]> =>

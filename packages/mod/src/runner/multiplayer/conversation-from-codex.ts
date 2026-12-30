@@ -12,7 +12,8 @@
 // - While Codex can't be asked, what the hooks told stands in. Once it can, those words keep the ids they
 //   went out with, and what no hook told is there between them.
 // - A prompt that a program queued isn't the owner's, a note of Isoplan's among them. What Codex doesn't
-//   say who sent is passed on as the owner's, but never proves what they want.
+//   say who sent, or that it came from a window of its, is passed on as the owner's, but never proves what
+//   they want.
 //
 // Nothing of it is written to disk: it is in memory for as long as somebody reads it here.
 
@@ -185,12 +186,12 @@ export function createCodexConversation({ session, transcript: transcriptNow, ne
 
   function spokenIn({ id: turn, said }: Read): Spoken[] {
     // Whatever a program sends has a turn of its own, so any later prompt in one is the person's.
-    let by = began.get(turn) ?? "unknown";
-    return said.flatMap(({ id, by: speaker, at, text }): Spoken[] => {
+    let by: TypedBy | null = began.get(turn) ?? "unknown";
+    return said.flatMap(({ id, by: speaker, at, text, isUnsigned }): Spoken[] => {
       const when = new Date(at).toISOString();
       if (speaker === "agent") return text.trim() ? [{ id, from: "agent", at: when, text: text.trim() }] : [];
-      const sent = by;
-      by = "person";
+      const sent = by ?? (isUnsigned ? "unknown" : "person");
+      by = null;
       if (sent === "program" || (sent === "unknown" && ISOPLANS.test(text))) return [];
       return typedInCodex(text).map((words, i, all) => ({ id: all.length === 1 ? id : `${id}:${i + 1}`, from: "owner", at: when, ...words, ...(sent === "unknown" && { isUnproven: true as const }) }));
     });

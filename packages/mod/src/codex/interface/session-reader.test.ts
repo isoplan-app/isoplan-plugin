@@ -141,3 +141,17 @@ test("Codex is started again after one that ended or stopped answering, and ends
   await idle.reader.forkedFrom("s1");
   expect(idle.starts()).toHaveLength(2);
 });
+
+test("what the session's own agent wrote to it isn't something said, and a prompt that Codex names no window for is marked", async () => {
+  const wrote = (id: string, to: string, prompt: string) => item("collabAgentToolCall", id, { tool: "sendInput", status: "completed", receiverThreadIds: [to], prompt });
+  const items = [
+    { ...typed("u1", "Go on"), clientId: "w1" },
+    wrote("c1", "s1", "yes, the table"),
+    { ...typed("u2", "yes, the table"), clientId: null },
+    wrote("c2", "sub", "look at the cart"),
+    { ...typed("u3", "look at the cart"), clientId: null },
+    { ...typed("u4", "yes, the table"), clientId: "w2" },
+  ];
+  const { reader } = codexThat(`if (m.method === "thread/turns/list") say({ id: m.id, result: { data: [{ id: "t1", items: ${JSON.stringify(items)} }] } })`);
+  expect(await reader.newestTurns("s1", 1)).toMatchObject({ turns: [{ said: [said("u1", "person", "Go on"), { ...said("u3", "person", "look at the cart"), isUnsigned: true }, said("u4", "person", "yes, the table")] }] });
+});

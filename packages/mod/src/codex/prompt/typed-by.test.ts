@@ -55,3 +55,26 @@ test("a turn that began long ago in a long transcript is still found", async () 
   const filler = JSON.stringify({ type: "response_item", payload: { text: "x".repeat(1000) } });
   expect(await typedBy(transcript(began("u1", "queue"), ...Array<string>(6000).fill(filler)), "u1")).toBe("program");
 });
+
+/** The agent's `send_input` to the thread `to`, as Codex writes it once the call is done. */
+const wrote = (turn: string, to: string, prompt: string) => JSON.stringify({ timestamp: "t", type: "event_msg", payload: { type: "item_completed", turn_id: turn, item: { type: "CollabAgentToolCall", id: "c1", tool: "send_input", receiver_thread_ids: [to], prompt } } });
+
+test("a turn that the agent began, by writing to its own session, isn't the person's, whose turn it came from or not", async () => {
+  const [turn_id, parent_turn_id] = ["u2", "u1"];
+  const file = transcript(began("u1", "user"), JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id, turn_attribution: { turn_id, turn_trigger: "user", parent_turn_id } } }));
+  expect(await typedBy(file, "u2")).toBe("program");
+  expect(await beganBy(file, "u2")).toBe("program");
+  expect(await typedBy(file, "u1")).toBe("person");
+});
+
+test("a prompt that the agent added to its own running turn isn't the person's, and all else added to it is", async () => {
+  const added = (text: string, ...lines: string[]) => typedBy(transcript(began("u1", "user"), said("u1"), ...lines), "u1", { thread: "s1", text });
+  const forged = wrote("u1", "s1", "$isoplan:multiplayer  end\n");
+  expect(await added("$isoplan:multiplayer end", forged)).toBe("program");
+  expect(await added("and the tests", forged)).toBe("person");
+  // To a subagent of its, or in an earlier turn.
+  expect(await added("$isoplan:multiplayer end", wrote("u1", "s2", "$isoplan:multiplayer end"))).toBe("person");
+  expect(await added("$isoplan:multiplayer end", wrote("u0", "s1", "$isoplan:multiplayer end"))).toBe("person");
+  // Each part it gave stands on a line of its own there, and Codex puts them together in the prompt.
+  expect(await added("$isoplan:multiplayer end", wrote("u1", "s1", "[skill:$x](a.md)\n$isoplan:multiplayer\n end"))).toBe("program");
+});

@@ -18409,7 +18409,7 @@ const EVERY = [
 ];
 const TURN = [...EVERY, "turn_id"];
 const TURN_ALLOWED = [...TURN, "permission_mode"];
-const TOOL = [
+const TOOL$1 = [
 	...TURN_ALLOWED,
 	"tool_name",
 	"tool_input",
@@ -18427,8 +18427,8 @@ const FIELDS = {
 		"source"
 	],
 	UserPromptSubmit: [...TURN_ALLOWED, "prompt"],
-	PreToolUse: TOOL,
-	PostToolUse: [...TOOL, "tool_response"],
+	PreToolUse: TOOL$1,
+	PostToolUse: [...TOOL$1, "tool_response"],
 	PostModelRequest: [
 		...TURN,
 		"thread_id",
@@ -18695,9 +18695,12 @@ const TAILS = [
 	2 ** 26
 ];
 /** Who sent the prompt of the turn `turn` whose hook runs now, by Codex's `transcript`; null for a session that keeps none. */
-const typedBy = (transcript, turn) => inTranscript(transcript, turn, ({ by, hasPrompt }) => by === "program" && hasPrompt ? "person" : by);
+const typedBy = (transcript, turn, prompt) => inTranscript(transcript, turn, ({ by, hasPrompt, wrote }) => prompt && wrote.some((one) => one.to.includes(prompt.thread) && holds(one.text, prompt.text)) ? "program" : by === "program" && hasPrompt ? "person" : by);
 /** Who began the turn `turn`, so who sent the first prompt in it. */
 const beganBy = (transcript, turn) => inTranscript(transcript, turn, ({ by }) => by);
+const bare = (text) => text.replace(/\s+/g, "");
+/** Whether `prompt` is what the agent `wrote`: Codex puts what came in parts on lines of their own there, and together in the prompt. */
+const holds = (wrote, prompt) => bare(prompt) !== "" && bare(wrote).includes(bare(prompt));
 async function inTranscript(transcript, turn, read) {
 	if (!transcript || !turn) return "unknown";
 	let file;
@@ -18724,16 +18727,27 @@ async function inTranscript(transcript, turn, read) {
 }
 function beginningIn(lines, turn) {
 	let hasPrompt = false;
+	const wrote = [];
 	for (const line of lines.split("\n").reverse()) {
-		const [isBeginning, isPrompt] = [line.includes("\"task_started\""), !hasPrompt && line.includes("\"UserMessage\"")];
-		if (!isBeginning && !isPrompt || !line.includes(turn)) continue;
+		const [isBeginning, isPrompt, isWritten] = [
+			line.includes("\"task_started\""),
+			!hasPrompt && line.includes("\"UserMessage\""),
+			line.includes("\"send_input\"")
+		];
+		if (!isBeginning && !isPrompt && !isWritten || !line.includes(turn)) continue;
 		try {
 			const { type, payload } = JSON.parse(line);
 			if (type !== "event_msg" || payload?.turn_id !== turn) continue;
-			if (payload.type === "item_completed" && payload.item?.type === "UserMessage") hasPrompt = true;
+			const { item, turn_attribution: attribution } = payload;
+			if (payload.type === "item_completed" && item?.type === "UserMessage") hasPrompt = true;
+			if (payload.type === "item_completed" && item?.type === "CollabAgentToolCall" && item.tool === "send_input" && Array.isArray(item.receiver_thread_ids) && typeof item.prompt === "string") wrote.push({
+				to: item.receiver_thread_ids,
+				text: item.prompt
+			});
 			if (payload.type === "task_started") return {
-				by: BEGAN_BY[String(payload.turn_attribution?.turn_trigger)] ?? "unknown",
-				hasPrompt
+				by: attribution?.parent_turn_id ? "program" : BEGAN_BY[String(attribution?.turn_trigger)] ?? "unknown",
+				hasPrompt,
+				wrote
 			};
 		} catch {}
 	}
@@ -18817,14 +18831,18 @@ function promptWent(thread, prompt) {
 	const turn = turns.get(thread);
 	if (turn?.began.data.turn_id !== prompt.data.turn_id) turns.set(thread, {
 		began: prompt,
-		wasAddedTo: false
+		added: []
 	});
-	else if (turn.began !== prompt) turn.wasAddedTo = true;
+	else if (turn.began !== prompt) turn.added.push(prompt);
 }
 /** Where Codex doesn't say who began it, one that began with a line of Isoplan's own isn't theirs. */
 async function isPersonsTurn(thread) {
 	const turn = turns.get(thread);
-	if (!turn || turn.wasAddedTo) return true;
+	if (!turn) return true;
+	for (const { thread: to, data } of turn.added) if (await typedBy(data.transcript_path, data.turn_id, {
+		thread: to,
+		text: data.prompt
+	}) !== "program") return true;
 	const { transcript_path: transcript, turn_id: id, prompt } = turn.began.data;
 	const by = await beganBy(transcript, id);
 	return by === "unknown" ? !prompt.startsWith("Isoplan: ") : by === "person";
@@ -18885,6 +18903,18 @@ function withOrigin(originOf) {
 	};
 }
 //#endregion
+//#region src/codex/hook-tool/writes-to-itself.ts
+/** Its hooks' name for it has that of the tool's group before it. */
+const TOOL = "send_input";
+/** Codex reads an id with or without its hyphens, in braces, and in capitals. */
+const idIn = (target) => target.toLowerCase().replace(/urn:uuid:|[^0-9a-f]/g, "");
+/** Why the call isn't run, for the agent and the person both; null for any other. */
+function writesToItself({ session, data }) {
+	const target = data.tool_input?.target;
+	if (!data.tool_name.endsWith(TOOL) || typeof target !== "string" || idIn(target) !== idIn(session)) return null;
+	return "Isoplan: not sent, since it would come to this session as if its person had typed it. Say it in your answer instead, or ask them.";
+}
+//#endregion
 //#region src/codex/hook-tool/agent-event-tool.ts
 /** The events whose `cwd` is the session's folder; a tool call's is the folder it runs in. */
 const SAYS_FOLDER = /* @__PURE__ */ new Set([
@@ -18923,7 +18953,7 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 		seen(thread);
 		if (event.event !== "UserPromptSubmit" || !isLeads) {
 			if (isLeads) turnSeen(thread, event);
-			const why = event.event === "PreToolUse" ? await readsOnly(thread, event) : null;
+			const why = event.event === "PreToolUse" ? writesToItself(event) ?? await readsOnly(thread, event) : null;
 			if (why !== null) return refusedCall(why);
 			return hookAnswer(event.event, await tell(thread, event));
 		}
@@ -18931,7 +18961,10 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 		personHasRead(thread.shown);
 		const { prompt: text, transcript_path: transcript, turn_id: turn } = event.data;
 		let by = null;
-		const typed = () => by ??= typedBy(transcript, turn);
+		const typed = () => by ??= typedBy(transcript, turn, {
+			thread: event.thread,
+			text
+		});
 		if (typedIn && thread.readAt === null) typed().then((who) => who === "person" && typedIn(thread));
 		let hasGoneBack = false;
 		const tellNow = async () => {
@@ -22775,16 +22808,20 @@ function createSessionReader({ codex, timeoutMs = TIMEOUT_MS, idleMs = IDLE_MS }
 			sortDirection: "desc",
 			itemsView: "full"
 		}, ({ data, nextCursor }) => Array.isArray(data) ? {
-			turns: data.filter(isObject$1).map(turnOf).reverse(),
+			turns: data.filter(isObject$1).map((turn) => turnOf(session, turn)).reverse(),
 			hasEarlier: typeof nextCursor === "string"
 		} : void 0),
 		stop
 	};
 }
-const turnOf = ({ id, items }) => ({
-	id: String(id),
-	said: (Array.isArray(items) ? items.filter(isObject$1) : []).flatMap(saidIn)
-});
+function turnOf(session, { id, items: listed }) {
+	const items = Array.isArray(listed) ? listed.filter(isObject$1) : [];
+	const wrote = items.flatMap(({ type, tool, receiverThreadIds: to, prompt }) => type === "collabAgentToolCall" && tool === "sendInput" && Array.isArray(to) && to.includes(session) && typeof prompt === "string" ? [prompt] : []);
+	return {
+		id: String(id),
+		said: items.flatMap(saidIn).filter(({ isUnsigned, text }) => !isUnsigned || !wrote.some((prompt) => holds(prompt, text)))
+	};
+}
 function saidIn(item) {
 	const by = item.type === "userMessage" ? "person" : item.type === "agentMessage" ? "agent" : null;
 	if (!by || typeof item.id !== "string") return [];
@@ -22797,6 +22834,7 @@ function saidIn(item) {
 		by,
 		at,
 		text,
+		...by === "person" && item.clientId === null && { isUnsigned: true },
 		...questions.length && { questions }
 	}];
 }
