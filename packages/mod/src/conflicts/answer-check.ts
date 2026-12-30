@@ -25,7 +25,7 @@ export async function answerCheck({ comparisons, edited, patterns, log }: Pick<C
     if (compared.result !== "touches") return answer(compared.result);
     const secret = await comparisons.secretOf(mine.path);
     if (!secret) return cannotTell("the repo has no secret to seal with");
-    const lines = seal(compared.lines, { id, by: session, round: 0, what: "lines" }, secret, await patterns());
+    const lines = seal(compared.lines, { id, by: session, round: 0, what: "lines" }, secret, await patterns(), compared.around);
     if ("why" in lines) return cannotTell(`its lines weren't sealed: ${lines.why} (${lines.detail})`);
     answer("touches", lines.sealed);
   } catch (err) {

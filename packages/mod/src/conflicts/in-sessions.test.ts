@@ -154,6 +154,39 @@ test("a secret in the lines: nothing of them leaves, and the note is as it alway
   expect([note(kim), notice(sam), note(sam)]).toEqual([false, false, false]);
 });
 
+// Put together here, so that no scan of this repo takes them for secrets.
+const DASHES = "-".repeat(5);
+const pem = (body: string) => `${DASHES}BEGIN PRIVATE KEY${DASHES}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n${body}\nq83vEjRWeJCrze8SNFZ4kA==\n${DASHES}END PRIVATE KEY${DASHES}\n`;
+const setting = (value: string) => `const settings = {\n  apiKey:\n    ${value},\n};\n`;
+const VALUE = `"${"a1b2c3d4".repeat(3)}"`;
+
+test.each<[name: string, before: string, sams: string, kims: string]>([
+  ["a private key whose first line is as it was", pem("AAAA"), pem("BBBB"), pem("CCCC")],
+  ["a value whose name, a line above, is as it was", setting("null"), setting(VALUE), setting("undefined")],
+  ["what replaced a secret that both have", setting(VALUE), setting("process.env.KEY"), setting("undefined")],
+])("%s: nothing of it leaves either", async (_, before, sams, kims) => {
+  const { office, kim, sam } = await kimAndSam({}, { files: { "src/cart.ts": before } });
+  sam.clone.write(sams);
+  await sam.edited();
+  kim.clone.write(kims);
+  await kim.edited();
+  office.opens(kim, sam);
+  await until(() => today(kim) || note(kim), "a note");
+  expect(JSON.stringify(office.got)).not.toMatch(/sealed/);
+  expect([note(kim), today(kim)]).toEqual([false, 1]);
+});
+
+test("a proposal with a value whose name, a line above, is as it was, isn't sent", async () => {
+  const { office, kim, sam } = await kimAndSam({}, { files: { "src/cart.ts": setting("null") } });
+  await sam.edited("null", "undefined");
+  await kim.edited("null", "process.env.KEY");
+  office.opens(kim, sam);
+  await until(() => note(kim), "the note");
+  kim.clone.change("process.env.KEY", VALUE);
+  expect(await kim.says(proposal)).toMatchObject({ failed: true, text: expect.stringMatching(/look as if they have a secret in them \(assigned secret\)/) });
+  expect(office.got.some((m) => m.type === "conflict-outcome")).toBe(false);
+});
+
 test("a secret in the proposer's own lines, or words, isn't sent, and the agent is told what to do", async () => {
   const { office, kim } = await bothChanged();
   await until(() => note(kim), "the note");

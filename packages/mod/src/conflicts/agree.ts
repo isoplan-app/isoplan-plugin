@@ -12,6 +12,7 @@ import type { ConflictsHere, SessionConflicts } from "./here.js";
 import type { Office } from "./office.js";
 import type { OpenConflict, Proposed } from "./open-conflicts.js";
 import { nameForAgents, nameForPeople } from "./other-side.js";
+import type { Around } from "./secret-near.js";
 import { seal, type NotSealed, type SealedAs, type Unsealed } from "./seal.js";
 import { forgetConflict, linesBeside, toldOf } from "./told.js";
 import type { SaidOnConflict } from "./tool-arguments.js";
@@ -72,7 +73,7 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   if (hit !== null) return refused(patterns ? `Nothing was sent: what you wrote looks as if it has a secret in it (${hit}). Say it without that, and call it again.` : "Nothing was sent: Isoplan can't check for secrets on this computer, so nothing may leave it. Tell your person.");
   const secret = await here.comparisons.secretOf(path);
   if (!secret) return cantRead(here, conflict, "the repo has no secret to seal with");
-  const sealed = <W extends keyof Unsealed>(what: Unsealed[W], as: Pick<SealedAs<W>, "round" | "what">) => seal(what, { id, by: mine.session, ...as }, secret, patterns);
+  const sealed = <W extends keyof Unsealed>(what: Unsealed[W], as: Pick<SealedAs<W>, "round" | "what">, around?: readonly Around[]) => seal(what, { id, by: mine.session, ...as }, secret, patterns, around);
   const people = { title: said.title, summary: said.summary, severity: said.severity };
 
   if (said.outcome === "leave-to-people") {
@@ -89,7 +90,7 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   const now = await here.comparisons.linesNow(path, conflict.places);
   if (now.result === "cannot-tell") return cantRead(here, conflict, now.why);
   const round = conflictOutcomeRound("propose", conflict.round);
-  const words = sealed({ ...now.lines, ...people, why: said.why }, { round, what: "propose" });
+  const words = sealed({ ...now.lines, ...people, why: said.why }, { round, what: "propose" }, now.around);
   return "why" in words ? notSealed(here, conflict, words) : { ...message, round, holds: now.holds, sealed: words.sealed };
 }
 

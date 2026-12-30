@@ -122,9 +122,9 @@ export async function sessionIn(office: StandInOffice, name: string, clone: Clon
 }
 
 /** Kim, whose edit is the later one, and Sam, in clones of their own. */
-export async function kimAndSam(o: AppOptions & { sam?: AppOptions } = {}): Promise<{ office: StandInOffice; kim: Session; sam: Session }> {
+export async function kimAndSam(o: AppOptions & { sam?: AppOptions } = {}, repo: Parameters<typeof twoClones>[0] = {}): Promise<{ office: StandInOffice; kim: Session; sam: Session }> {
   const office = new StandInOffice(KEY);
-  const clones = twoClones();
+  const clones = twoClones(repo);
   const { sam: sams, ...kims } = o;
   return { office, kim: await sessionIn(office, "Kim", clones.kim, kims), sam: await sessionIn(office, "Sam", clones.sam, sams) };
 }

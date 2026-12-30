@@ -3,12 +3,14 @@
 // repo's secret (repo-secret.ts), so only a computer with a clone can open it, and only as what it was
 // sealed as: that conflict, that sender, that round.
 //
-// Nothing is sealed that wasn't checked for secrets first, by the check a handover's brief and commits get
-// (runner/scan.ts), and nothing opened is taken that isn't of the shape the protocol says.
+// Nothing is sealed that wasn't checked for secrets first, by the patterns a handover's brief and commits are
+// checked with (runner/scan.ts), and lines not alone but where they are in the file (secret-near.ts). And
+// nothing opened is taken that isn't of the shape the protocol says.
 
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { ConflictLeftToPeopleSchema, ConflictLinesSchema, ConflictProposalSchema, conflictSealedWith, MAX_CONFLICT_UNSEALED_BYTES, type ConflictLeftToPeople, type ConflictLines, type ConflictProposal } from "@isoplan/protocol";
 import { scan, type Pattern } from "../runner/scan.js";
+import { secretNear, type Around } from "./secret-near.js";
 
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
@@ -32,11 +34,11 @@ export type NotSealed = { why: "secret" | "too-long" | "invalid"; detail: string
 
 const keyOf = (secret: string, id: string) => Buffer.from(hkdfSync("sha256", secret, id, "isoplan-conflict", 32));
 
-/** `content` sealed, or why it may not leave this computer. `patterns` are the secret patterns, null when they can't be read. */
-export function seal<W extends keyof Unsealed>(content: Unsealed[W], as: SealedAs<W>, secret: string, patterns: Pattern[] | null): { sealed: string } | NotSealed {
+/** `content` sealed, or why it may not leave this computer. `patterns` are the secret patterns, null when they can't be read. `around`: the texts that its lines are part of. */
+export function seal<W extends keyof Unsealed>(content: Unsealed[W], as: SealedAs<W>, secret: string, patterns: Pattern[] | null, around: readonly Around[] = []): { sealed: string } | NotSealed {
   const parsed = SCHEMAS[as.what].safeParse(content);
   if (!parsed.success) return { why: "invalid", detail: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.code}`).join(", ") };
-  const hit = scan(textIn(parsed.data), patterns);
+  const hit = scan(textIn(parsed.data), patterns) ?? secretNear(around, patterns);
   if (hit !== null) return { why: "secret", detail: hit };
   const text = Buffer.from(JSON.stringify(parsed.data));
   if (text.length > MAX_CONFLICT_UNSEALED_BYTES) return { why: "too-long", detail: `${text.length} bytes` };

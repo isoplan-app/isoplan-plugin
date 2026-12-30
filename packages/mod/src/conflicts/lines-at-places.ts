@@ -30,6 +30,16 @@ export function linesAt(version: string, changes: readonly ConflictPlace[], plac
     });
 }
 
+/** The same places by the lines of the file itself, which `changes` made of the version. `places`: as `linesAt` gives them, so that a change is in one or far from it. */
+export function placesInFile(changes: readonly ConflictPlace[], places: readonly Place[]): Place[] {
+  const longer = (some: readonly ConflictPlace[]) => some.reduce((sum, change) => sum + linesOf(change.lines).length - change.count, 0);
+  return places.map((place) => {
+    const [first, last] = gapsOf(place);
+    const moved = longer(changes.filter((c) => gapsOf(c)[1] < first));
+    return placeAt(first + moved, last + moved + longer(changes.filter((c) => touch(c, place))));
+  });
+}
+
 /** `places` with those that `other` touches made one with it; unchanged when it touches none. */
 function joined(places: readonly Place[], other: Place): Place[] {
   const near = places.filter((place) => touch(place, other));

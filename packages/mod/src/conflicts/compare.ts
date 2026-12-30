@@ -22,21 +22,23 @@ import { createFileHistories, type FileHistory } from "./file-history.js";
 import { withGitApart, type GitApart } from "./git-apart.js";
 import { inGitsForm, isFileMode, textOf, type FileInGit } from "./git-form.js";
 import { linesHash, nowHash, versionHash } from "./hashes.js";
-import { linesAt, linesOf, withLinesAt } from "./lines-at-places.js";
+import { linesAt, linesOf, placesInFile, withLinesAt } from "./lines-at-places.js";
 import { gapsOf, placeAt, touch, whereTheyTouch, type HeldPlace } from "./lines-touch.js";
 import { markedLines } from "./marked-lines.js";
 import { historySaid, versionToMergeFrom } from "./merge-from.js";
 import { createRepoSecrets } from "./repo-secret.js";
+import { around, type Around } from "./secret-near.js";
 import { versionsToTell } from "./versions-to-tell.js";
 
 /** The later side's change in numbers, as a `conflict-check` has it. */
 export type Numbers = Required<Pick<ConflictCheckMessage, "now" | "versions" | "history">>;
-/** How the two changes compare. `touches` has this side's lines where they do, to be sealed (seal.ts). */
-export type Compared = { result: "same" | "clean" } | { result: "touches"; lines: ConflictLines } | CannotTell;
+/** How the two changes compare. `touches` has this side's lines where they do, to be sealed (seal.ts) with a look at what is `around` them. */
+export type Compared = { result: "same" | "clean" } | { result: "touches"; lines: ConflictLines; around: Around[] } | CannotTell;
 /** The lines this side's own file has at some places of a version, and their hash. */
 export interface LinesNow {
   result: "lines";
   lines: ConflictLines;
+  around: Around[];
   holds: string;
 }
 
@@ -85,9 +87,14 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
 
   const linesHeld = async (looked: Looked, { version, places }: Pick<ConflictLines, "version" | "places">): Promise<LinesNow> => {
     const id = named(looked, version);
-    const lines = { version, places: linesAt(await textOf(looked.git, id), (await changesTo(looked, id)).histogram, places) };
-    return { result: "lines", lines, holds: linesHash(looked.secret, lines) };
+    const text = await textOf(looked.git, id);
+    const { histogram } = await changesTo(looked, id);
+    const lines = { version, places: linesAt(text, histogram, places) };
+    return { result: "lines", lines, around: aroundThem(looked, text, histogram, lines.places), holds: linesHash(looked.secret, lines) };
   };
+
+  /** Both files that lines at `places` are part of: this side's own, which `changes` made of the version, and the version. */
+  const aroundThem = ({ file }: Looked, version: string, changes: readonly ConflictPlace[], places: readonly ConflictPlace[]) => [around(file.text, placesInFile(changes, places)), around(version, places)];
 
   return {
     async secretOf(at) {
@@ -121,12 +128,12 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
         if (edited !== null && (!theirChanges.length || file.id === base.id)) cantTell("one side's file has no change of its own, so what its agent changed is somewhere else");
         if (isSame) return { result: "same" };
         // Git takes the version from its base as it is, so it has to be text there too.
-        await textOf(git, base.id);
+        const text = await textOf(git, base.id);
         const mine = await changesTo(looked, base.id);
         if (!whereTheyTouch(heldPlaces(secret, version, mine), theirChanges).length) return { result: "clean" };
         const lines = { version, places: whereTheyTouch(held(secret, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
         if (!lines.places.length) cantTell("only some of git's ways to compare find that the two touch");
-        return { result: "touches", lines: sendable(lines) };
+        return { result: "touches", lines: sendable(lines), around: aroundThem(looked, text, mine.histogram, lines.places) };
       }, edited),
 
     marked: (at, theirs, theirName) =>
