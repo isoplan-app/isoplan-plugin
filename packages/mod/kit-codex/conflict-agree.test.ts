@@ -22,8 +22,8 @@ const EDIT = lineStep("line 10", MINE);
 
 const flat = (codex: Screen) => codex.text(true).replace(/\s+/g, " ");
 const times = (text: string, of: string) => text.split(of).length - 1;
-/** Nothing that was written for an agent, no lines as git marks them, and no question. */
-const agentsText = /git can't merge|proposes the lines|<<<<<<<|agree_on_conflict|Possible conflict|Allow/;
+/** Nothing that was written for an agent, no lines as git marks them, and no question. While the agent works, Codex itself says which tool was called. */
+const agentsText = /git can't merge|proposes the lines|<<<<<<<|(?<!Called isoplan\.)agree_on_conflict|Possible conflict|Allow/;
 const isIdle = ({ kit }: WithKim) => expect.poll(() => [...kit.office.agents().values()][0]?.status, { timeout: 30_000 }).toBe("idle");
 /** The other side, whose agent changed the line last, proposes one that keeps both. */
 async function kimProposes({ kim, bothEdited, office }: WithKim): Promise<void> {
@@ -35,7 +35,12 @@ async function kimProposes({ kim, bothEdited, office }: WithKim): Promise<void> 
   await expect.poll(() => office.sent.some(({ type, to }) => type === "conflict-told" && to.startsWith("codex:")), { timeout: 10_000 }).toBe(true);
   await sleep(1000);
 }
-const AGREES = [lineStep(MINE, BOTH), agreeStep({ outcome: "agree", file: "src/cart.ts" })];
+/** Still at work when both files were compared as a whole: a line for its person comes into the conversation then, and otherwise with their next prompt. */
+const onceResolved = (w: WithKim) => async () => {
+  await expect.poll(() => w.office.state, { timeout: 40_000 }).toBe("resolved");
+  await sleep(1500);
+};
+const agrees = (w: WithKim) => [lineStep(MINE, BOTH), agreeStep({ outcome: "agree", file: "src/cart.ts" }), { say: "Agreed to it.", after: onceResolved(w) }];
 
 test.for(WINDOWS)("the agent that edited last is given both sides' lines while it works, proposes one, and its person reads one line once Kim's agrees: a session %s", async ([, background]) => {
   const w = await withKim({ background }, () => ({
@@ -68,7 +73,7 @@ test.for(WINDOWS)("the agent that edited last is given both sides' lines while i
 });
 
 test.for(WINDOWS)("an agent that has stopped is started with one line its person can read, has the proposal whole with it, and agrees: a session %s", async ([, background]) => {
-  const w = await withKim({ background }, () => ({ edit: [EDIT], "Your agent is settling it": AGREES }));
+  const w = await withKim({ background }, (made) => ({ edit: [EDIT], "Your agent is settling it": agrees(made) }));
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
@@ -89,7 +94,7 @@ test.for(WINDOWS)("an agent that has stopped is started with one line its person
 });
 
 test.for(WINDOWS)("after Esc the agent is left alone, and has the proposal with its person's next prompt: a session %s", async ([, background]) => {
-  const w = await withKim({ background }, () => ({ edit: [EDIT, { say: "Never.", after: () => sleep(60_000) }], next: AGREES }));
+  const w = await withKim({ background }, (made) => ({ edit: [EDIT, { say: "Never.", after: () => sleep(60_000) }], next: agrees(made) }));
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
@@ -107,7 +112,7 @@ test.for(WINDOWS)("after Esc the agent is left alone, and has the proposal with 
 });
 
 test("a menu of Isoplan's opened while the agent works ends its turn, and once it is closed a proposal starts the agent as it would any other", async () => {
-  const w = await withKim({ background: true, approvals: "on-request" }, () => ({ edit: [EDIT, { ...shellStep("echo one"), after: () => sleep(4000) }, { say: "Never." }], "Your agent is settling it": AGREES }));
+  const w = await withKim({ background: true, approvals: "on-request" }, (made) => ({ edit: [EDIT, { ...shellStep("echo one"), after: () => sleep(4000) }, { say: "Never." }], "Your agent is settling it": agrees(made) }));
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
@@ -125,7 +130,7 @@ test("a menu of Isoplan's opened while the agent works ends its turn, and once i
 test("a subagent settles the conflict of its own edit, and the person reads its line in their session", async () => {
   const w = await withKim({}, () => ({
     lead: [subagentStep("RUN:helper"), waitForSubagentsStep(90_000)],
-    helper: [EDIT, { ...shellStep("echo on"), after: async () => (await w.edited((agent) => !agent.endsWith(":lead")), await w.bothEdited("codex")) }, lineStep(MINE, BOTH), agreeStep(PROPOSED), { say: "Fitted.", after: () => w.kimAgrees(KIMS, BOTH) }],
+    helper: [EDIT, { ...shellStep("echo on"), after: async () => (await w.edited((agent) => !agent.endsWith(":lead")), await w.bothEdited("codex")) }, lineStep(MINE, BOTH), agreeStep(PROPOSED), { say: "Fitted.", after: async () => (await w.kimAgrees(KIMS, BOTH), await onceResolved(w)()) }],
   }));
   await w.kim.edited("line 10", KIMS);
   const codex = await w.kit.open();
