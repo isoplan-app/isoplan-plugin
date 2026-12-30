@@ -24,9 +24,9 @@ const same = (a: string, b: string) => a.replace("-", "").toUpperCase() === b.re
 export const takeCommand =
   (parts: CodexParts): CommandDone =>
   async (prompt, args) => {
-    if (!args) return { to: "person", say: MISSING };
+    if (!args) return { to: "person", say: MISSING, agentGoesOn: true };
     const asked = takeAsked(args);
-    if (!asked) return { to: "person", say: NOT_ONE };
+    if (!asked) return { to: "person", say: NOT_ONE, agentGoesOn: true };
     // Whose it is, and what it is called, is known only of one that waits for this person; the office's answer doesn't say.
     const known = waitingHandovers(prompt.thread.shown).find((w) => same(w.code, asked.code));
     return takeForPerson(parts, prompt, { code: asked.code, office: asked.office ?? known?.server ?? null, from: known?.from ?? "", title: known?.title, isCommand: true });

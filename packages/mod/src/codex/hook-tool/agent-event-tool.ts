@@ -22,7 +22,7 @@ import { hookAnswer, NOTHING, refusedCall, usedUp } from "./hook-answer.js";
 import { HOOK_TOOL } from "./hook-entries.js";
 import { readEvent } from "./read-event.js";
 import type { ReadsOnly } from "./reads-only.js";
-import { AGENT_STOPPED_TEXT, endOfTurn, isAddedToTurn, turnSeen } from "./running-turn.js";
+import { AGENT_GOES_ON_TEXT, AGENT_STOPPED_TEXT, endOfTurn, isAddedToTurn, turnSeen } from "./running-turn.js";
 import { withOrigin } from "./with-origin.js";
 import { writesToItself } from "./writes-to-itself.js";
 
@@ -99,6 +99,7 @@ export function agentEventTool({ threads, steps, seen, typedIn, originOf = async
     hasGoneBack = used?.to === "person";
     if (used?.to === "person") {
       await footerCaughtUp(thread, call.signal);
+      if (used.agentGoesOn && isAddedToTurn(thread, event)) return hookAnswer(event.event, { notice: used.say, context: AGENT_GOES_ON_TEXT });
       const end = endOfTurn(thread, event);
       if (!end) return usedUp(used.say);
       await tell(thread, end);

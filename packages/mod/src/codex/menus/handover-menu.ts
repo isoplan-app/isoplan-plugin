@@ -39,6 +39,7 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, also = [],
   const asItCanBe = (handover: WaitingHandover): WaitingHandover => (waitsForPairing(shown, handover) ? { ...handover, here: false, rejectable: undefined } : handover);
   const model = createHandoverMenu(() => ({ waiting: waitingHandovers(shown).map(asItCanBe), fresh: isFresh(thread), rejected: shown.rejected, remindChoices: shown.remindChoices, taking: new Set(), rejecting: new Set() }));
   const kept: string[] = [];
+  let isRemindedLater = false;
   // As it was drawn last: what waits may change meanwhile, and the choices with it.
   const draw = () => {
     const now = model.shown();
@@ -70,6 +71,7 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, also = [],
         return item.open(prompt);
       }
       const action = model.pick(item as HandoverMenuItem);
+      isRemindedLater = action?.do === "remind";
       redraw();
       switch (action?.do) {
         case "take": {
@@ -98,6 +100,7 @@ export function handoverMenu(parts: CodexParts, thread: Thread, { at, also = [],
       }
       return null;
     },
+    agentGoesOn: () => isRemindedLater,
     kept: () => kept.splice(0),
   };
   model.open();

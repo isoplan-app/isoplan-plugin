@@ -60,6 +60,13 @@ test("one that couldn't be declined still waits, and the person reads why", asyn
   expect(session.thread.shown.list!.screen.title).toBe("Decline Adam's invitation?");
 });
 
+test("a reminder picked with the arrow keys asks nothing of an agent at work; a menu closed with nothing done stops it, as it had to wait", async () => {
+  const later = await invited({ approvals: "on-request", arrows: picking("Remind me later", "15 min") });
+  expect(await later.type("$isoplan:menu")).toMatchObject({ to: "person", say: expect.stringContaining("Isoplan will remind you"), agentGoesOn: true });
+  const left = await invited({ approvals: "on-request", arrows: picking("Remind me later", "Back", null) });
+  expect(await left.type("$isoplan:menu")).toEqual({ to: "person", say: "The invitation still waits for you." });
+});
+
 test("with the arrow keys, all of it is in the one prompt, and Esc leaves the invitation waiting", async () => {
   const declines = await invited({ approvals: "on-request", arrows: picking("Decline", "Yes") });
   expect(await declines.type("$isoplan:menu")).toMatchObject({ to: "person", say: expect.stringContaining("Declined") });

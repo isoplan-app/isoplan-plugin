@@ -9,8 +9,7 @@ import { offerChanged } from "../footer/drawn-offer.js";
 import { INVITATION_NUMBERS, offeredInvitation } from "../footer/offered-invitation.js";
 import type { CodexParts } from "../parts.js";
 import { listStep } from "../menus/as-list.js";
-import { isEndOf } from "../multiplayer/command.js";
-import { commandIn, numberIn, type CommandName } from "../prompt/for-isoplan.js";
+import { asksHowItStands, commandIn, numberIn, type CommandName } from "../prompt/for-isoplan.js";
 import type { PromptStep } from "../prompt/step.js";
 import type { WaitingInvitation } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
@@ -26,7 +25,7 @@ const OF_THE_PERSONS = new Set<CommandName>(["settings", "people", "repos", "con
 function goesAhead(text: string): boolean {
   const command = commandIn(text);
   // How it stands, and stopping it.
-  return command !== null && (OF_THE_PERSONS.has(command.name) || (command.name === "multiplayer" && (!command.args || isEndOf(command.args))));
+  return command !== null && (OF_THE_PERSONS.has(command.name) || asksHowItStands(command));
 }
 
 /** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */

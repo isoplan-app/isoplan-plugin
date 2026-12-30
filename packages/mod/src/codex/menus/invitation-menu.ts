@@ -44,6 +44,7 @@ export function invitationMenu(parts: CodexParts, thread: Thread, { at = "action
   const { shown } = thread;
   const kept: string[] = [];
   let view: View | null = at;
+  let isRemindedLater = false;
   // By its id, as what waits may change meanwhile. Those it can join come first, as in the footer.
   const all = () => [...new Set([...joinableInvitations(thread), ...waitingInvitations(thread)])];
   let id = all()[0]?.id;
@@ -100,6 +101,7 @@ export function invitationMenu(parts: CodexParts, thread: Thread, { at = "action
       if (typeof value === "object") {
         to(null);
         kept.push(remindOfInvitation(thread, invitation, value));
+        isRemindedLater = true;
         return null;
       }
       switch (value) {
@@ -134,6 +136,7 @@ export function invitationMenu(parts: CodexParts, thread: Thread, { at = "action
       }
       return null;
     },
+    agentGoesOn: () => isRemindedLater,
     kept: () => kept.splice(0),
   };
   return menu;

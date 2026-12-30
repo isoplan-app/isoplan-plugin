@@ -32,9 +32,10 @@ export interface PersonsPrompt {
 
 /**
  * What became of a prompt that was for Isoplan. `person`: it is used up: the model never sees it, and the
- * person is shown `say`. `model`: it goes on to the model, which is given `context` with it; the person is
+ * person is shown `say`. With `agentGoesOn` it only told them something: typed while their agent works, it
+ * goes on to the model, which Codex would stop for good otherwise, and is told that it was answered. `model`: it goes on to the model, which is given `context` with it; the person is
  * shown `say`. `on`: it goes on as any other prompt, and the person is shown `say`.
  */
-export type Used = { to: "person"; say: string } | { to: "model"; context: string; say?: string } | { to: "on"; say: string };
+export type Used = { to: "person"; say: string; agentGoesOn?: true } | { to: "model"; context: string; say?: string } | { to: "on"; say: string };
 
 export type PromptStep = (prompt: PersonsPrompt) => Promise<Used | null> | Used | null;

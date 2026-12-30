@@ -17224,6 +17224,10 @@ function commandIn(prompt) {
 		args: rest.trim()
 	} : null;
 }
+/** Whether what follows `$isoplan:multiplayer` ends one. */
+const isEndOf = (args) => /^end\.?$/i.test(args);
+/** Whether a command is `$isoplan:multiplayer` alone, or with `end`: Isoplan answers it, and it asks nothing of the agent. */
+const asksHowItStands = ({ name, args }) => name === "multiplayer" && (!args || isEndOf(args));
 /** The number a prompt is, alone; null when it is anything else. */
 function numberIn(prompt) {
 	const [, digits] = /^\s*(\d{1,3})\s*$/.exec(prompt) ?? [];
@@ -18846,7 +18850,7 @@ async function footerCaughtUp(thread, signal, mostMs = MOST_MS) {
 /** The person's prompt is used up. */
 const usedUp = (say) => JSON.stringify({
 	decision: "block",
-	reason: say
+	reason: named$5(say)
 });
 /** The agent's call isn't run. The model is told why, and Codex shows the person the same. */
 const refusedCall = (why) => JSON.stringify({ hookSpecificOutput: {
@@ -18854,8 +18858,8 @@ const refusedCall = (why) => JSON.stringify({ hookSpecificOutput: {
 	permissionDecision: "deny",
 	permissionDecisionReason: why
 } });
-/** Each line with whose it is, but one that says so itself. */
-const named$5 = (notice) => notice.split("\n").map((line) => /^Isoplan\b/.test(line) ? line : `Isoplan · ${line}`).join("\n");
+/** Each line with whose it is, but one that says so itself, or that is indented, which goes with the one above it. */
+const named$5 = (notice) => notice.split("\n").map((line) => /^(Isoplan\b|\s)/.test(line) ? line : `Isoplan · ${line}`).join("\n");
 /** What Isoplan's app had to say back to `event`. */
 function hookAnswer(event, { context, notice, hold }) {
 	const shown = notice && { systemMessage: named$5(notice) };
@@ -18930,6 +18934,8 @@ async function isPersonsTurn(thread) {
 //#endregion
 //#region src/codex/hook-tool/running-turn.ts
 const AGENT_STOPPED_TEXT = "Your agent stopped for this: type \"go on\" when you want it to continue.";
+/** What the agent is told of a prompt it isn't stopped for: the person was answered, and it sees what they typed. */
+const AGENT_GOES_ON_TEXT = "Isoplan: what your person just typed was for Isoplan, and Isoplan has answered it. It asks nothing of you: go on with what you were doing, and don't answer it or mention it.";
 /** The turn each session's last hook was of, once something was asked of its model in it. */
 const running = /* @__PURE__ */ new WeakMap();
 /** A hook of the session's own thread, which goes on to the app. */
@@ -19078,6 +19084,10 @@ function agentEventTool({ threads, steps, seen, typedIn, originOf = async () => 
 		hasGoneBack = used?.to === "person";
 		if (used?.to === "person") {
 			await footerCaughtUp(thread, call.signal);
+			if (used.agentGoesOn && isAddedToTurn(thread, event)) return hookAnswer(event.event, {
+				notice: used.say,
+				context: AGENT_GOES_ON_TEXT
+			});
 			const end = endOfTurn(thread, event);
 			if (!end) return usedUp(used.say);
 			await tell(thread, end);
@@ -23599,7 +23609,7 @@ function listText({ screen, confirm }) {
 		].filter((note) => !!note),
 		...[...choices, wayOut].map(({ text }) => text),
 		field ? TYPE_OR_NUMBER_TEXT : TYPE_A_NUMBER_TEXT
-	].map((line) => oneLine$1(line)).join("\n");
+	].map((line) => oneLine$1(line)).join("\n  ");
 }
 //#endregion
 //#region src/codex/menus/one-time-code.ts
@@ -26070,12 +26080,14 @@ const same = (a, b) => a.replace("-", "").toUpperCase() === b.replace("-", "").t
 const takeCommand = (parts) => async (prompt, args) => {
 	if (!args) return {
 		to: "person",
-		say: MISSING
+		say: MISSING,
+		agentGoesOn: true
 	};
 	const asked = takeAsked(args);
 	if (!asked) return {
 		to: "person",
-		say: NOT_ONE
+		say: NOT_ONE,
+		agentGoesOn: true
 	};
 	const known = waitingHandovers(prompt.thread.shown).find((w) => same(w.code, asked.code));
 	return takeForPerson(parts, prompt, {
@@ -26205,6 +26217,7 @@ function handoverMenu(parts, thread, { at, also = [], take } = {}) {
 		rejecting: /* @__PURE__ */ new Set()
 	}));
 	const kept = [];
+	let isRemindedLater = false;
 	const draw = () => {
 		const now = model.shown();
 		if (!now) return null;
@@ -26239,6 +26252,7 @@ function handoverMenu(parts, thread, { at, also = [], take } = {}) {
 				return item.open(prompt);
 			}
 			const action = model.pick(item);
+			isRemindedLater = action?.do === "remind";
 			redraw();
 			switch (action?.do) {
 				case "take": {
@@ -26270,6 +26284,7 @@ function handoverMenu(parts, thread, { at, also = [], take } = {}) {
 			}
 			return null;
 		},
+		agentGoesOn: () => isRemindedLater,
 		kept: () => kept.splice(0)
 	};
 	model.open();
@@ -26335,6 +26350,7 @@ function invitationMenu(parts, thread, { at = "actions", also = [], join } = {})
 	const { shown } = thread;
 	const kept = [];
 	let view = at;
+	let isRemindedLater = false;
 	const all = () => [.../* @__PURE__ */ new Set([...joinableInvitations(thread), ...waitingInvitations(thread)])];
 	let id = all()[0]?.id;
 	const now = () => all().find((invitation) => invitation.id === id);
@@ -26397,6 +26413,7 @@ function invitationMenu(parts, thread, { at = "actions", also = [], join } = {})
 			if (typeof value === "object") {
 				to(null);
 				kept.push(remindOfInvitation(thread, invitation, value));
+				isRemindedLater = true;
 				return null;
 			}
 			switch (value) {
@@ -26430,6 +26447,7 @@ function invitationMenu(parts, thread, { at = "actions", also = [], join } = {})
 			}
 			return null;
 		},
+		agentGoesOn: () => isRemindedLater,
 		kept: () => kept.splice(0)
 	};
 	return menu;
@@ -26519,7 +26537,8 @@ async function showMenu(parts, prompt, menu, { before = [], inFooter }) {
 		const done = await workAsForms(menu, prompt, before);
 		if (done !== "unseen") return done ?? {
 			to: "person",
-			say: [...before, ...menu.kept()].join("\n") || menu.leftText
+			say: [...before, ...menu.kept()].join("\n") || menu.leftText,
+			...menu.agentGoesOn?.() && { agentGoesOn: true }
 		};
 	}
 	if (prompt.signal.aborted) menu.close();
@@ -26788,11 +26807,10 @@ async function whyNot(thread, ms, signal) {
 //#region src/codex/multiplayer/command.ts
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3e3;
-/** Whether what follows the command ends one. */
-const isEndOf = (args) => /^end\.?$/i.test(args);
 const answer = (say) => ({
 	to: "person",
-	say
+	say,
+	agentGoesOn: true
 });
 const multiplayerCommand = (parts) => async (prompt, args) => {
 	const { thread } = prompt;
@@ -26825,7 +26843,10 @@ const multiplayerCommand = (parts) => async (prompt, args) => {
 function onlyThePerson$1({ owed }) {
 	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
 	if (!owed.includes(told)) owed.push(told);
-	return answer(ONLY_THE_PERSON_TEXT);
+	return {
+		to: "person",
+		say: ONLY_THE_PERSON_TEXT
+	};
 }
 /** The person gives up on joining one; joined in that very moment, it is ended. */
 async function stopText(parts, thread) {
@@ -26852,6 +26873,7 @@ function joiningMenu(parts, thread, also) {
 	};
 	const kept = [];
 	let isOpen = true;
+	let hasStopped = false;
 	const shut = () => {
 		isOpen = false;
 		redrawList(thread, menu);
@@ -26880,9 +26902,11 @@ function joiningMenu(parts, thread, also) {
 		async pick(picked, prompt) {
 			shut();
 			if (isAlso(picked, also)) return picked.open(prompt);
-			if (picked === stop) kept.push(await stopText(parts, thread));
+			hasStopped = picked === stop;
+			if (hasStopped) kept.push(await stopText(parts, thread));
 			return null;
 		},
+		agentGoesOn: () => hasStopped,
 		kept: () => kept.splice(0)
 	};
 	return menu;
@@ -26914,6 +26938,7 @@ function ownerMenu(parts, thread, also) {
 	];
 	const kept = [];
 	let view = "actions";
+	let hasEnded = false;
 	function draw() {
 		const [one] = ownersOpen(shown);
 		if (!view || !one) return null;
@@ -26960,9 +26985,11 @@ function ownerMenu(parts, thread, also) {
 			const [fact] = ownersOpen(shown);
 			if (picked === end || picked === keep) to(picked === end ? "end" : "actions");
 			else to(null);
-			if ((picked === confirm || picked === takeBack) && fact) kept.push(await endOne(parts, thread, fact));
+			hasEnded = (picked === confirm || picked === takeBack) && !!fact;
+			if (hasEnded) kept.push(await endOne(parts, thread, fact));
 			return null;
 		},
+		agentGoesOn: () => hasEnded,
 		kept: () => kept.splice(0)
 	};
 	return menu;
@@ -27847,7 +27874,7 @@ const OF_THE_PERSONS = /* @__PURE__ */ new Set([
 ]);
 function goesAhead(text) {
 	const command = commandIn(text);
-	return command !== null && (OF_THE_PERSONS.has(command.name) || command.name === "multiplayer" && (!command.args || isEndOf(command.args)));
+	return command !== null && (OF_THE_PERSONS.has(command.name) || asksHowItStands(command));
 }
 /** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
 const whileJoiningStep = (parts) => async (prompt) => {

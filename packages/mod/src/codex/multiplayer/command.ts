@@ -14,6 +14,7 @@ import { endedHere } from "../ended-here.js";
 import type { CodexParts } from "../parts.js";
 import { MULTIPLAYER_SKILL } from "../plugin-files.js";
 import type { CommandDone } from "../prompt/commands.js";
+import { isEndOf } from "../prompt/for-isoplan.js";
 import type { Used } from "../prompt/step.js";
 import { toldWhileYouWork } from "../prompt/while-you-work.js";
 import type { Thread } from "../thread/thread.js";
@@ -26,10 +27,7 @@ import { alreadyWithText, colleaguesSessionText, HOW_TO_TEXT, howItStandsText, N
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3000;
 
-/** Whether what follows the command ends one. */
-export const isEndOf = (args: string): boolean => /^end\.?$/i.test(args);
-
-const answer = (say: string): Used => ({ to: "person", say });
+const answer = (say: string): Used => ({ to: "person", say, agentGoesOn: true });
 
 export const multiplayerCommand =
   (parts: CodexParts): CommandDone =>
@@ -66,7 +64,7 @@ export const multiplayerCommand =
 function onlyThePerson({ owed }: Thread): Used {
   const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
   if (!owed.includes(told)) owed.push(told);
-  return answer(ONLY_THE_PERSON_TEXT);
+  return { to: "person", say: ONLY_THE_PERSON_TEXT };
 }
 
 /** The person gives up on joining one; joined in that very moment, it is ended. */

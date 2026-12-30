@@ -19,6 +19,12 @@ export function commandIn(prompt: string): Command | null {
   return name ? { name, args: rest.trim() } : null;
 }
 
+/** Whether what follows `$isoplan:multiplayer` ends one. */
+export const isEndOf = (args: string): boolean => /^end\.?$/i.test(args);
+
+/** Whether a command is `$isoplan:multiplayer` alone, or with `end`: Isoplan answers it, and it asks nothing of the agent. */
+export const asksHowItStands = ({ name, args }: Command): boolean => name === "multiplayer" && (!args || isEndOf(args));
+
 /** The number a prompt is, alone; null when it is anything else. */
 export function numberIn(prompt: string): number | null {
   const [, digits] = /^\s*(\d{1,3})\s*$/.exec(prompt) ?? [];

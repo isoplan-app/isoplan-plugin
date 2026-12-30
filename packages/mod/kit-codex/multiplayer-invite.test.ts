@@ -88,6 +88,29 @@ test("the bare command says how it stands and `end` ends it, with no turn of the
   expect(kit.model.requests).toHaveLength(then);
 });
 
+test("how it stands and an end, typed while the agent works, are answered with Isoplan's name and don't stop it", async () => {
+  const adam = invitedOffice();
+  const kit = await codexKit({ office: adam.office }, { "$isoplan:multiplayer adam": [invites("adam"), { say: "Invited." }], busy: [{ ...shellStep("echo one"), after: () => sleep(9000) }, { say: "Never." }] });
+  const codex = await kit.open();
+  await codex.type("$isoplan:multiplayer adam");
+  await codex.until(/Invited\./, { ms: 40_000 });
+  adam.joins(kit.office);
+  await expect.poll(() => codex.footer(), long).toMatch(IS_LIVE);
+  await codex.type("RUN:busy");
+  await sleep(2500);
+  await codex.type("$isoplan:multiplayer");
+  await sleep(1000);
+  await codex.type("$isoplan:multiplayer end");
+  await codex.until(/Hook · Isoplan · This session is multiplayer with Adam\.[^]*Hook · Isoplan · [^]*Done\./, { ms: 60_000 });
+  expect(kit.model.wasTold("Isoplan has answered it")).toBe(true);
+  expect(kit.office.sent.filter(({ type }) => type === "multiplayer-end")).toHaveLength(1);
+  expect(codex.text(true)).not.toMatch(/Blocked by hook|Your agent stopped/);
+  // What was typed for Isoplan isn't said to Adam's agent.
+  expect(adam.heard(kit.office).filter((words) => words.startsWith("owner"))).toEqual(["owner: RUN:busy"]);
+  await codex.type("$isoplan:multiplayer end");
+  await codex.until(/Blocked by hook\s+└ Isoplan · [^]*nothing to end/);
+});
+
 test("the menu ends it, once asked again, and takes back an invitation at once", async () => {
   const adam = invitedOffice();
   const kit = await codexKit({ approvals: "on-request", office: adam.office }, { "$isoplan:multiplayer adam": [invites("adam"), { say: "Invited." }] });

@@ -20,7 +20,7 @@ export async function showMenu(parts: CodexParts, prompt: PersonsPrompt, menu: O
   closeList(prompt.thread);
   if (prompt.thread.snapshot?.approvals !== "never") {
     const done = await workAsForms(menu, prompt, before);
-    if (done !== "unseen") return done ?? { to: "person", say: [...before, ...menu.kept()].join("\n") || menu.leftText };
+    if (done !== "unseen") return done ?? { to: "person", say: [...before, ...menu.kept()].join("\n") || menu.leftText, ...(menu.agentGoesOn?.() && { agentGoesOn: true }) };
   }
   // Stopped, with nobody there to see a list.
   if (prompt.signal.aborted) menu.close();

@@ -39,6 +39,7 @@ export function ownerMenu(parts: CodexParts, thread: Thread, also: readonly Also
   const [end, takeBack, close, keep, confirm] = [item(END_LABEL), item(TAKE_BACK_LABEL), item(CLOSE_LABEL), item(KEEP_SESSION_LABEL), item(CONFIRM_END_LABEL)];
   const kept: string[] = [];
   let view: "actions" | "end" | null = "actions";
+  let hasEnded = false;
 
   function draw(): MenuScreen | null {
     const [one] = ownersOpen(shown);
@@ -69,9 +70,11 @@ export function ownerMenu(parts: CodexParts, thread: Thread, also: readonly Also
       const [fact] = ownersOpen(shown);
       if (picked === end || picked === keep) to(picked === end ? "end" : "actions");
       else to(null);
-      if ((picked === confirm || picked === takeBack) && fact) kept.push(await endOne(parts, thread, fact));
+      hasEnded = (picked === confirm || picked === takeBack) && !!fact;
+      if (hasEnded) kept.push(await endOne(parts, thread, fact!));
       return null;
     },
+    agentGoesOn: () => hasEnded,
     kept: () => kept.splice(0),
   };
   return menu;

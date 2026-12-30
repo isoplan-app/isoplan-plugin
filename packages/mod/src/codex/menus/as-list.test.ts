@@ -159,7 +159,7 @@ test("a list too long for the footer has a number that shows its next page, and 
   whole.office.repos = session.office.repos;
   await said(whole, "$isoplan:settings");
   await pick(whole, "Acme");
-  expect(await pick(whole, "Repos")).toMatch(/12\. team\/service-12\n13\. Add repo\n0\. Back\n/);
+  expect(await pick(whole, "Repos")).toMatch(/12\. team\/service-12\n  13\. Add repo\n  0\. Back\n/);
   expect(await said(whole, "14")).toContain("type a number from 0 to 13.");
 });
 
@@ -206,7 +206,7 @@ test("an email and a repo are typed as one line, each confirmed with a code befo
 
 test("a person with a footer of their own gets the whole list in the prompt's line, the code too; where Codex doesn't say who typed, none of it", async () => {
   const session = await testSession({ footer: false });
-  expect(await said(session, "$isoplan:settings")).toMatch(/1\. Acme[^]*0\. Close\nType a number, then Enter\./);
+  expect(await said(session, "$isoplan:settings")).toMatch(/1\. Acme[^]*0\. Close\n  Type a number, then Enter\./);
   await pick(session, "Acme");
   await pick(session, "Repos");
   await pick(session, "Add repo");

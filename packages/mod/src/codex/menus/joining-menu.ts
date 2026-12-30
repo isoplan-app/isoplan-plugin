@@ -20,6 +20,7 @@ export function joiningMenu(parts: CodexParts, thread: Thread, also: readonly Al
   const close: MenuItem = { label: CLOSE_LABEL, settingChange: null };
   const kept: string[] = [];
   let isOpen = true;
+  let hasStopped = false;
 
   const shut = () => {
     isOpen = false;
@@ -42,9 +43,11 @@ export function joiningMenu(parts: CodexParts, thread: Thread, also: readonly Al
     async pick(picked, prompt) {
       shut();
       if (isAlso(picked, also)) return picked.open(prompt);
-      if (picked === stop) kept.push(await stopText(parts, thread));
+      hasStopped = picked === stop;
+      if (hasStopped) kept.push(await stopText(parts, thread));
       return null;
     },
+    agentGoesOn: () => hasStopped,
     kept: () => kept.splice(0),
   };
   return menu;

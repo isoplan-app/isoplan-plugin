@@ -1,7 +1,9 @@
 // A prompt of a Codex session, as its person would say what they typed. Two kinds come in a form of
 // Codex's own: the answer to a question the agent asked while it worked, which Codex sends it as JSON in a
-// tag, and a skill picked from a list, which is a link to the skill's file on this computer.
+// tag, and a skill picked from a list, which is a link to the skill's file on this computer. A command that
+// asks Isoplan how it stands isn't said to the agent, though Codex has it when it was typed while that works.
 
+import { asksHowItStands, commandIn } from "../../codex/prompt/for-isoplan.js";
 import type { Spoken } from "../../multiplayer/conversation.js";
 
 type Words = Pick<Spoken, "text" | "own">;
@@ -14,6 +16,8 @@ export function typedInCodex(prompt: string): Words[] {
   const [, answered] = ANSWERED.exec(prompt) ?? [];
   const answers = answered === undefined ? null : answersIn(answered);
   if (answers) return answers;
+  const command = commandIn(prompt);
+  if (command && asksHowItStands(command)) return [];
   const text = prompt.replace(PICKED_SKILL, "$1").trim();
   return text ? [{ text }] : [];
 }

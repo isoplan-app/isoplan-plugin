@@ -35,6 +35,8 @@ export interface OpenMenu {
    * does; null for any other pick.
    */
   pick(item: MenuItem, prompt: PersonsPrompt): Promise<Used | null>;
+  /** Whether its last pick asks nothing of an agent at work, which goes on then: one that is ended, or that the person is reminded of later. */
+  agentGoesOn?(): boolean;
   /** What the person is to keep of it once it is closed, such as an invite's link: each line once. */
   kept(): string[];
 }

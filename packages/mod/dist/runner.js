@@ -32028,6 +32028,32 @@ function createLeftBehind({ open, invitationWaiting, tookPlaceOf, send }) {
 	};
 }
 //#endregion
+//#region src/codex/prompt/for-isoplan.ts
+/** Isoplan's commands in Codex: the plugin's skills (codex/skill-texts). */
+const COMMANDS = [
+	"handover",
+	"take",
+	"connect",
+	"settings",
+	"menu",
+	"people",
+	"repos",
+	"multiplayer"
+];
+/** The command a prompt starts with, when it is one of Isoplan's; null otherwise. */
+function commandIn(prompt) {
+	const [, linked, plain, rest = ""] = /^\s*(?:\[\$isoplan:([\w-]+)\]\([^)]*\)|\$isoplan:([\w-]+))(?:\s+([^]*))?$/i.exec(prompt) ?? [];
+	const name = COMMANDS.find((c) => c === (linked ?? plain)?.toLowerCase());
+	return name ? {
+		name,
+		args: rest.trim()
+	} : null;
+}
+/** Whether what follows `$isoplan:multiplayer` ends one. */
+const isEndOf = (args) => /^end\.?$/i.test(args);
+/** Whether a command is `$isoplan:multiplayer` alone, or with `end`: Isoplan answers it, and it asks nothing of the agent. */
+const asksHowItStands = ({ name, args }) => name === "multiplayer" && (!args || isEndOf(args));
+//#endregion
 //#region src/runner/multiplayer/typed-in-codex.ts
 const ANSWERED = /^\s*<send_user_message_question_reply>([^]*)<\/send_user_message_question_reply>\s*$/;
 const PICKED_SKILL = /\[(\$[\w:-]+)\]\([^)]*\)/g;
@@ -32036,6 +32062,8 @@ function typedInCodex(prompt) {
 	const [, answered] = ANSWERED.exec(prompt) ?? [];
 	const answers = answered === void 0 ? null : answersIn(answered);
 	if (answers) return answers;
+	const command = commandIn(prompt);
+	if (command && asksHowItStands(command)) return [];
 	const text = prompt.replace(PICKED_SKILL, "$1").trim();
 	return text ? [{ text }] : [];
 }

@@ -32,7 +32,7 @@ test("an event goes to the app under its own names, and only its session, thread
 
 test("a prompt Isoplan uses never reaches the model, and the app isn't told a turn began", async () => {
   const { told, run, threads } = hooks([({ text }) => (text === "1" ? { to: "person", say: "Taken." } : null)]);
-  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Taken." });
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Isoplan · Taken." });
   expect(told).toEqual([]);
   expect(threads.of("lead").isPrompted).toBe(false);
   expect(await run("lead", prompt("Fix the login"))).toEqual({});
@@ -96,15 +96,25 @@ test("a prompt that goes on with something for the model gives it to the model a
 test("a prompt used up while the agent works ends its turn, as Codex does then: the person and the app are told so, once", async () => {
   const { told, run } = hooks([({ text }) => (text === "1" ? { to: "person", say: "Settings" } : null)]);
   await run("lead", prompt("Fix the login"));
-  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: expect.stringMatching(/^Settings\nYour agent stopped/) });
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: expect.stringMatching(/^Isoplan · Settings\nIsoplan · Your agent stopped/) });
   // Told apart from an Esc, after which the agent is left alone.
   expect(told.at(-1)).toMatchObject({ event: "Interrupt", data: { turn_id: "u1", usedUp: true } });
   expect(told.at(-1)!.data).not.toHaveProperty("prompt");
   // Typed with the first, before either was taken.
-  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Settings" });
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Isoplan · Settings" });
   // A turn of its own stops nothing.
-  expect(await run("lead", { ...prompt("1"), turn_id: "u2" })).toEqual({ decision: "block", reason: "Settings" });
+  expect(await run("lead", { ...prompt("1"), turn_id: "u2" })).toEqual({ decision: "block", reason: "Isoplan · Settings" });
   expect(told).toHaveLength(2);
+});
+
+test("one that only tells its person something doesn't stop an agent at work: they read the answer, the agent that Isoplan gave it, and the app nothing", async () => {
+  const { told, run } = hooks([({ text }) => (text === "$isoplan:multiplayer" ? { to: "person", say: "Adam reads along.", agentGoesOn: true } : null)]);
+  const answered = { systemMessage: "Isoplan · Adam reads along.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: expect.stringMatching(/^Isoplan: .*Isoplan has answered it.*go on with what you were doing/) } };
+  // With no agent at work it begins no turn.
+  expect(await run("lead", prompt("$isoplan:multiplayer"))).toEqual({ decision: "block", reason: "Isoplan · Adam reads along." });
+  await run("lead", prompt("Fix the login"));
+  for (const _ of [1, 2]) expect(await run("lead", prompt("$isoplan:multiplayer"))).toEqual(answered);
+  expect(told.map(({ event }) => event)).toEqual(["UserPromptSubmit"]);
 });
 
 test("a prompt that goes on beside a line for the person is told to the app as any other, and what the app says goes with it, each line naming Isoplan once", async () => {

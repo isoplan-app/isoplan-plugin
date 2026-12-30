@@ -194,11 +194,11 @@ const asks = ({ asked }: Awaited<ReturnType<typeof invited>>) => asked.map(({ re
 test("while the office gives no answer the person can stop it: the app ends what may have been joined, the session goes on, and isn't offered it again", async () => {
   const s = await invited([silent()], { codexJoinWaitSeconds: 0.2 });
   expect(await s.type("1")).toEqual({ to: "person", say: SLOW });
-  expect(await s.type("$isoplan:multiplayer")).toEqual({ to: "person", say: SLOW });
+  expect(await s.type("$isoplan:multiplayer")).toEqual({ to: "person", say: SLOW, agentGoesOn: true });
   // Nor does a program stop it.
   expect(await s.type("$isoplan:multiplayer end", undefined, { typedBy: async () => "program" })).toMatchObject({ say: expect.stringContaining("Only this session's person") });
   expect(asks(s)).toEqual(["answer-invitation"]);
-  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: `You're not joining Adam any more. ${GOES_ON}` });
+  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: `You're not joining Adam any more. ${GOES_ON}`, agentGoesOn: true });
   await expect.poll(() => asks(s)).toEqual(["answer-invitation", "stop-joining"]);
   expect(s.asked[1]).toMatchObject({ session: THREAD, cwd: s.clone, request: { do: "stop-joining", server: s.office.server, personKey: "key-1", multiplayer: "mp-1" } });
   expect([doingNow(s.thread.shown), s.thread.shown.said, offeredInvitation(s.thread), s.thread.shown.colleagueOf]).toEqual([null, null, null, null]);

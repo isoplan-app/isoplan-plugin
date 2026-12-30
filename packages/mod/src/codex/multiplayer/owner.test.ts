@@ -33,15 +33,15 @@ const toSay = ({ thread }: TestSession) => thread.toSay.splice(0);
 
 test("the command with a name goes on to the model, which may invite one person then; alone, it says how to begin or how it stands", async () => {
   const s = await session();
-  expect(await s.type("$isoplan:multiplayer")).toEqual({ to: "person", say: expect.stringMatching(/^Bring in a colleague while you work: \$isoplan:multiplayer and their name or email/) });
+  expect(await s.type("$isoplan:multiplayer")).toEqual({ to: "person", say: expect.stringMatching(/^Bring in a colleague while you work: \$isoplan:multiplayer and their name or email/), agentGoesOn: true });
   expect(permission(s.thread)).toBeNull();
   expect(await s.type("$isoplan:multiplayer Adam the refund limits")).toBeNull();
   expect(permission(s.thread)).toEqual({ typed: "Adam the refund limits", busy: false });
-  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "This session isn't multiplayer, so there is nothing to end." });
+  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "This session isn't multiplayer, so there is nothing to end.", agentGoesOn: true });
 
   const live = await session([fact()]);
-  expect(await live.type("$isoplan:multiplayer")).toEqual({ to: "person", say: "This session is multiplayer with Adam. Adam's agent reads what you and your agent write to each other, without tool output. To end it: $isoplan:multiplayer end" });
-  expect(await live.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session is multiplayer with Adam already. To end that first: $isoplan:multiplayer end" });
+  expect(await live.type("$isoplan:multiplayer")).toEqual({ to: "person", say: "This session is multiplayer with Adam. Adam's agent reads what you and your agent write to each other, without tool output. To end it: $isoplan:multiplayer end", agentGoesOn: true });
+  expect(await live.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session is multiplayer with Adam already. To end that first: $isoplan:multiplayer end", agentGoesOn: true });
   expect(await (await session([fact({ otherAway: true })])).type("$isoplan:multiplayer")).toMatchObject({ say: expect.stringContaining("Adam's session is closed or offline now, so their agent isn't reading along.") });
   for (const [stands, says] of [["writing", "your agent is writing them a short brief"], ["invited", "hasn't joined yet"], ["starting", "Adam accepted"]] as const)
     expect(await (await session([fact({ state: stands })])).type("$isoplan:multiplayer")).toMatchObject({ say: expect.stringContaining(says) });
@@ -59,7 +59,7 @@ test("typed into a turn that runs, the command goes to the model with its skill'
 
 test("the lines people read end with a full stop, so `end.` ends it too", async () => {
   const s = await session([fact()]);
-  expect(await s.type("$isoplan:multiplayer end.")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended." });
+  expect(await s.type("$isoplan:multiplayer end.")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended.", agentGoesOn: true });
 });
 
 test("only what the person typed invites or ends: a program's is refused and its agent told, and so is one Codex says nothing of", async () => {
@@ -76,12 +76,12 @@ test("only what the person typed invites or ends: a program's is refused and its
 test("without an office that can, the person reads why; as a session's first prompt it goes on, since no office knows of the session yet", async () => {
   const s = await session();
   s.thread.shown.multiplayer.clear();
-  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session isn't connected to your office yet. Try again in a few seconds." });
+  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session isn't connected to your office yet. Try again in a few seconds.", agentGoesOn: true });
   takeLine(s.thread, { type: "status", state: "connected", server: SERVER, label: "Acme" });
-  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part." });
+  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part.", agentGoesOn: true });
   // One from before Codex takes none of its sessions, so it never says that this one is connected.
   takeLine(s.thread, { type: "status", state: "source-not-taken", server: SERVER, label: "Acme" });
-  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part." });
+  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "Your office needs updating before Codex can take part.", agentGoesOn: true });
   s.thread.shown.app = "down";
   expect(await s.type("$isoplan:multiplayer Sam")).toMatchObject({ say: expect.stringContaining("can't be reached") });
   s.thread.shown.isConnected = false;
@@ -104,7 +104,7 @@ test("in a repo no office takes, an admin is offered to add it first", async () 
 test("a colleague's session, and a copy of one, is there to read: nobody is invited into it, and it can be ended", async () => {
   const s = await session();
   takeLine(s.thread, { type: "multiplayer-colleague-session", owner: "Adam" });
-  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session looks at Adam's work, so nobody can be invited into it. For work of your own, open a new Codex session." });
+  expect(await s.type("$isoplan:multiplayer Sam")).toEqual({ to: "person", say: "This session looks at Adam's work, so nobody can be invited into it. For work of your own, open a new Codex session.", agentGoesOn: true });
   state(s, [fact({ role: "colleague" })]);
   expect(await s.type("$isoplan:multiplayer")).toMatchObject({ say: expect.stringMatching(/^This session looks at Adam's work in a multiplayer session\. Your agent reads .* To end it: \$isoplan:multiplayer end$/) });
   expect(await s.type("$isoplan:multiplayer end")).toMatchObject({ to: "person", say: expect.stringContaining("Your multiplayer session with Adam ended.") });
@@ -113,14 +113,14 @@ test("a colleague's session, and a copy of one, is there to read: nobody is invi
 
 test("end ends it at once and is said once, also with the office's own word of it; an invitation is taken back", async () => {
   const s = await session([fact()]);
-  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended." });
+  expect(await s.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended.", agentGoesOn: true });
   expect(footer(s)).toEqual([]);
   state(s, [fact({ state: "ended", news: true })]);
   expect(toSay(s)).toEqual([]);
   expect(requests(s)).toHaveLength(1);
 
   const invited = await session([fact({ state: "invited" })]);
-  expect(await invited.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "The invitation to Adam is taken back." });
+  expect(await invited.type("$isoplan:multiplayer end")).toEqual({ to: "person", say: "The invitation to Adam is taken back.", agentGoesOn: true });
 });
 
 test("an end that waits for the office is said to, there and in the footer, and that it ended once the office has it; refused, it goes on", async () => {
@@ -236,7 +236,7 @@ test("once its person has ended it, that the other person joined is told no more
 
 test("the menu says how it stands and ends it once that is confirmed; an invitation is taken back at once", async () => {
   const s = await session([fact()], { approvals: "on-request", arrows: picking("End it", "Yes, end it") });
-  expect(await s.type("$isoplan:menu")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended." });
+  expect(await s.type("$isoplan:menu")).toEqual({ to: "person", say: "Your multiplayer session with Adam ended.", agentGoesOn: true });
   expect(s.forms.map(({ message }) => message)).toEqual([
     "Multiplayer with Adam\nAdam's agent reads what you and your agent write to each other, without tool output.",
     "End the multiplayer session with Adam?\nIt ends for both of you, and can't be started again: it takes a new invitation.",
