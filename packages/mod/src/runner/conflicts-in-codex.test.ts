@@ -40,7 +40,7 @@ async function computer() {
     forSession(session, to) {
       expect(session).toBe("codex:s1");
       tell = to;
-      return { pass: async () => true, connected() {}, took() {}, letGo() {}, ended: () => void (tell = null) };
+      return { pass: async () => true, connected() {}, took() {}, disconnected() {}, letGo() {}, ended: () => void (tell = null) };
     },
     closed() {},
     ask: async (_session, request) => (asked.push(request), { text: "Proposed to Sam's agent." }),

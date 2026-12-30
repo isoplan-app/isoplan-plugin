@@ -625,7 +625,7 @@ test("an open session's conflicts with other agents are let go once the runner's
   const approved = createApproved({ server: o.url, file: approvedPath(v.claudeDir, o.url), refreshMs: 5 * 60000, maxAgeMs: 15 * 60000, log: () => {} });
   const pairing = { token: async () => undefined, refused: async () => {}, close: async () => {} };
   const letGo: string[] = [];
-  const r = v.hooked("0.3.0", { shared: () => ({ pairing, approved }), conflicts: { pass: async () => true, connected() {}, took() {}, letGo: (server) => void letGo.push(server), ended() {} } });
+  const r = v.hooked("0.3.0", { shared: () => ({ pairing, approved }), conflicts: { pass: async () => true, connected() {}, took() {}, disconnected() {}, letGo: (server) => void letGo.push(server), ended() {} } });
   await until(() => r.lines().some((l) => l.type === "status" && (l as { state?: string }).state === "connected"));
   expect(letGo).toEqual([]);
   o.state.repos = ["github.com/team/other"];

@@ -15,8 +15,10 @@ export type Tell = (line: ConflictsLine | ConflictMessage) => void;
 export type Notice = Omit<ConflictNoticeLine, "type" | "v" | "server" | "id" | "revision">;
 
 export interface Telling {
-  /** Who shows it from now on, who is told all that waits; null: nobody does. */
+  /** Who shows it from now on, who is told all that waits; null: nobody does. After that the notes wait no more, since each may be about how a conflict stood days ago. */
   to(tell: Tell | null): void;
+  /** Whether a note of this conflict was missed like that, for the office's next word on it: asked once. */
+  missed(about: About): boolean;
   /** A note for the agent, in place of one that waits. Done once it was said. */
   note(about: About, note: Pick<ConflictNoteLine, "agent" | "text" | "starts" | "revision" | "quiet">): Promise<void>;
   /** The office's own note, held while the two are compared. */
@@ -49,6 +51,8 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
   let files: string[] | null = null;
   const notes = new Map<string, About & { waiting: Waiting }>();
   const notices = new Map<string, ConflictNoticeLine>();
+  const missed = new Set<string>();
+  let away = false; // it was told, and isn't any more
   let saying: Promise<void> = Promise.resolve();
 
   const say = (line: ConflictsLine | ConflictMessage) => tell?.(line);
@@ -68,6 +72,8 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
 
   return {
     to(now) {
+      if (away) for (const [id, { waiting }] of notes) if ("line" in waiting) (notes.delete(id), missed.add(id));
+      away = !now;
       tell = now;
       if (!now) return;
       if (files) say({ type: "conflicts-open", v: 1, files });
@@ -77,6 +83,7 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
       }
       for (const line of notices.values()) say(line);
     },
+    missed: ({ id }) => missed.delete(id),
     note(about, note) {
       wait(about, { said: "", line: { type: "conflict-note", v: 1, server: about.server, id: about.id, ...note } });
       return sayNote(about.id);
@@ -96,6 +103,7 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
       say(waiting.held);
     },
     drop({ server, id }) {
+      missed.delete(id);
       if (notes.delete(id)) say({ type: "conflict-note-dropped", v: 1, server, id });
     },
     notice({ server, id }, revision, notice) {

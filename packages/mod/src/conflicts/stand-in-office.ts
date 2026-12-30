@@ -74,7 +74,7 @@ export class StandInOffice {
   }
 
   /** The note alone, to either side, for the conflict that is open. */
-  note(to: Side, between: { shownBefore?: true } = {}): void {
+  note(to: Side, between: { shownBefore?: true; again?: true } = {}): void {
     const [me, other] = this.sidesOf(to.session);
     this.send(me.side, {
       type: "conflict",

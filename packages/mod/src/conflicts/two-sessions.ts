@@ -48,6 +48,8 @@ export interface Session extends Side {
   restarts(o?: AppOptions & { meanwhile?: () => Promise<unknown>; officeFirst?: boolean; computerFirst?: boolean }): Promise<void>;
   /** The window closes; its computer's app stays connected. */
   closes(): void;
+  /** And opens again: what it was shown before isn't in it. Nothing is connected yet. */
+  opensAgain(): void;
   says(said: Record<string, unknown>): Promise<{ text: string; failed?: true }>;
   /** What the agent was given, and hadn't been before: whoever gives it says so. */
   given(): Promise<string[]>;
@@ -103,6 +105,12 @@ export async function sessionIn(office: StandInOffice, name: string, clone: Clon
     s.of.ended();
     s.closed = true;
     s.took = (message) => s.app.closed(office.server, message, office.sendOf(s));
+  };
+  s.opensAgain = () => {
+    s.closed = false;
+    s.lines = [];
+    s.of = s.app.forSession(session, (line) => void s.lines.push(line));
+    s.took = (message) => s.of.took(office.server, message);
   };
   s.says = (said) => s.app.ask(session, { do: "agree-on-conflict", key: `toolu_${++calls}`, said });
   const take = async <L extends ConflictNoteLine | ConflictNoticeLine>(type: L["type"]) => {

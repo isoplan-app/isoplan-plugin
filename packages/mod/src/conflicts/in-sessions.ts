@@ -42,6 +42,8 @@ export interface ConflictsOfSession {
   /** The office's connection said that it takes these messages. */
   connected(server: string, send: SendToOffice): void;
   took(server: string, message: ConflictsTaken): void;
+  /** Its connection dropped. */
+  disconnected(server: string): void;
   /** The office says nothing more of its conflicts, and hears nothing: it doesn't take the repo any more, say. */
   letGo(server: string): void;
   /** The session isn't reported any more: its window closed, say. */
@@ -91,7 +93,8 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     const known = sessions.get(session);
     if (known) return known;
     const telling = createTelling({ whoHears: (agent) => here.edited.whoHears(session, agent), forLead: here.notes.forLead });
-    const mine: SessionHere = { session, open: createOpenConflicts(), compared: createAsCompared(), telling, offices: new Map<string, Office>(), unread: [] };
+    const offices = new Map<string, Office>();
+    const mine: SessionHere = { session, open: createOpenConflicts(), compared: createAsCompared(), telling, offices, isConnected: (server) => !!offices.get(server)?.isConnected(), unread: [] };
     sessions.set(session, mine);
     return mine;
   };
@@ -143,6 +146,10 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
           const office = officeOf(mine, server);
           if (mine.unread) mine.unread.push({ office, message });
           else took(session, office, message);
+        },
+        disconnected(server) {
+          // The connection of a report that another has taken over from.
+          if (mine.tell === tell) mine.offices.get(server)?.disconnected();
         },
         letGo(server) {
           const office = mine.offices.get(server);

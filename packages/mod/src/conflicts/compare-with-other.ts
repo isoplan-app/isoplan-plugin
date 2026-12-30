@@ -30,7 +30,7 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
   // Asked again while it is being compared, the same comparison answers.
   if (before?.comparing) return;
   // Its connection was gone for a while, and this app wasn't.
-  if (again && before) return;
+  if (again && before && !telling.missed(about)) return;
 
   let told = !!shownBefore;
   /** The note as it always was, once. The agent that has had it isn't given it again. */
@@ -56,8 +56,8 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
   if (!edit) return cannotTell("this app doesn't know where the file is");
   const { path } = edit;
   if (here.edited.shares(path, note.key!, other.session)) return cannotTell("both sessions are in one folder, so they share the file");
-  // Two offices may both have the repo, and each its own note about the same other session: one is enough.
-  const elsewhere = open.all().find((c) => c.server !== office.server && c.path === path && !["resolved", "for-people"].includes(c.state));
+  // Two offices may both have the repo, and each its own note about the same other session: one is enough, while that office can be reached.
+  const elsewhere = open.all().find((c) => c.server !== office.server && mine.isConnected(c.server) && c.path === path && !["resolved", "for-people"].includes(c.state));
   if (elsewhere) return cannotTell("the session has a conflict about this file in another office", elsewhere.with.session === other.session);
 
   const comparing = new AbortController();

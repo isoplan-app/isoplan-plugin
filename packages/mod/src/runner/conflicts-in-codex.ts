@@ -112,7 +112,7 @@ export function createConflictsInCodex(o: ConflictsInCodexOptions): ConflictsInC
         ...of,
         ended() {
           of.ended();
-          // The app says its own notes again once the session is reported again. It may have nothing to say by then of one that was being compared.
+          // The app says its own notes again once the session is reported again and the office says that they still stand. It may have nothing to say by then of one that was being compared.
           const kept = [...held.values()];
           held.clear();
           inTurn(() => o.dropNotes(session, (key) => key.startsWith(CONFLICT_KEY) && !key.endsWith(`:${OFFICES}`)));

@@ -488,6 +488,38 @@ test("a proposal that wasn't shown yet when the app started again is a note agai
   expect(await sam.given()).toHaveLength(1);
 });
 
+test("a window that was closed before its agent was given what there was: opened again, that waits until the office says that it still stands", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 300));
+  kim.closes();
+  kim.opensAgain();
+  await quiet();
+  expect(note(kim)).toBe(false);
+  kim.of.connected(office.server, office.sendOf(kim));
+  office.note(kim, { again: true });
+  await until(() => note(kim), "the note, found anew");
+  await kim.given();
+  // One that it was given isn't compared again for that.
+  office.note(kim, { again: true });
+  await quiet();
+  expect(note(kim)).toBe(false);
+
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  sam.closes();
+  // The change goes on without its window: what the proposal is shown beside is the file as it is by then.
+  sam.clone.change("sam's 5\n", "sam's newer 5\n");
+  sam.opensAgain();
+  sam.of.connected(office.server, office.sendOf(sam));
+  await quiet();
+  expect(note(sam)).toBe(false);
+  office.tellAgain(sam);
+  await until(() => note(sam), "the proposal, again");
+  expect((await sam.given())[0]).toContain("sam's newer 5\n=======\nboth 5\n");
+});
+
 test("an agent agreed while the office couldn't be reached, and its app started again before it could: its file has the lines, so it still counts", async () => {
   const { office, kim, sam } = await bothChanged();
   await until(() => note(kim), "the note");
@@ -590,6 +622,19 @@ test("an office lets the repo go while the two are compared: the agent has the n
   kim.of.letGo(office.server);
   await until(() => today(kim), "today's note");
   expect([today(kim), kim.lines.filter((l) => l.type === "conflict-note-dropped")]).toEqual([1, []]);
+});
+
+test("two offices that both have the repo, and the first can't be reached: the second's conflict begins", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.of.disconnected(office.server);
+  const other = new StandInOffice(KEY, "https://other.example");
+  const [kims, sams] = [kim, sam].map((s) => ({ session: s.session, person: s.person, agent: s.agent, took: (m: ConflictsTaken) => s.of.took(other.server, m) }));
+  kim.of.connected(other.server, other.sendOf(kims!));
+  sam.of.connected(other.server, other.sendOf(sams!));
+  other.opens(kims!, sams!);
+  await until(() => note(kim), "the note in the other office");
 });
 
 test("a repo that has no secret takes no part", async () => {

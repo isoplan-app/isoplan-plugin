@@ -29,8 +29,8 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   const about = { server: office.server, id };
   const ack = () => void (inAnswer || shownBefore || office.send({ type: "conflict-told-shown", v: 1, id, session, revision }));
   if (known && revision < known.revision) return;
-  // Told again: it waits to be shown, or was, and the office hasn't heard that.
-  if (known && revision === known.revision && !inAnswer && !shownBefore) {
+  // Told again: it waits to be shown, or was, and the office hasn't heard that. What a closed window missed is made anew.
+  if (known && revision === known.revision && !inAnswer && !shownBefore && !telling.missed(about)) {
     if (state === "agreed") return void ((await sayWhatItHolds(here, known, session, office.send)) ?? ack());
     return void (telling.waits(id, revision) || ack());
   }

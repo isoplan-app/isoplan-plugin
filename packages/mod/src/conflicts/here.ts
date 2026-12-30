@@ -27,6 +27,8 @@ export interface SessionConflicts {
   open: OpenConflicts;
   compared: AsCompared;
   telling: Telling;
+  /** Whether it is connected to this office now. */
+  isConnected(server: string): boolean;
 }
 
 /** The longest an edit's call waits to be written, for its person to allow it, say. The office waits five minutes for a comparison. */
