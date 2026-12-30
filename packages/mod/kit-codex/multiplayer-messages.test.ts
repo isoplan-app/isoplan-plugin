@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { filesHolding } from "./isoplans-files.js";
 import { isoplanToolStep, shellStep, sleep, type CodexKit, type KitOptions } from "./kit.js";
 import { ownersSession } from "./owners-session.js";
 
@@ -20,12 +21,6 @@ const ONE = "mpp-000000000001";
 const outcome = (args: object) => isoplanToolStep("multiplayer_give_outcome", { point: ONE, ...args });
 const outcomes = ({ office }: CodexKit) => office.sent.filter(({ type }) => type === "multiplayer-give-outcome");
 const shown = ({ office }: CodexKit) => office.sent.filter(({ type }) => type === "multiplayer-point-shown").map(({ point, revision }) => [point, revision]);
-/** The files that Isoplan keeps on the computer with `text` in them. */
-function keeping({ computer }: CodexKit, text: string): string[] {
-  const folder = path.join(computer.claudeDir, "isoplan");
-  const files = (fs.readdirSync(folder, { recursive: true }) as string[]).map((file) => path.join(folder, file));
-  return files.filter((file) => fs.statSync(file).isFile() && fs.readFileSync(file, "utf8").includes(text));
-}
 /** Where Codex leaves what a hook gave its agent, when that was too long for it. */
 const cutShort = (id: string) => fs.existsSync(path.join(os.tmpdir(), "hook_outputs", id));
 
@@ -40,7 +35,7 @@ test.each(HOWS)("one that comes once the agent has stopped starts it, and it say
   expect(kit.model.wasTold("The payment API refuses it.")).toBe(true);
   // How it is to be answered is for the agent alone.
   expect(codex.text(true)).not.toMatch(/Check the reason now|Its id, for/);
-  expect([keeping(kit, "hasn't settled"), cutShort(id)]).toEqual([[], false]);
+  expect([filesHolding(kit.computer.claudeDir, "hasn't settled"), cutShort(id)]).toEqual([[], false]);
   await sleep(12_000);
   expect(codex.text(true).match(/Adam: You can't do that/g)).toHaveLength(1);
   expect(codex.text(true).match(/a message from Adam has come/g)).toHaveLength(1);
@@ -78,7 +73,7 @@ test("more than fits with one answer of a tool's comes in parts, whole, and none
   await codex.until(/Read it all\./, { ms: 60_000 });
   for (let i = 1; i <= 7; i++) await expect.poll(() => [kit.model.wasTold(`ends ${i}`), kit.model.wasTold(`so ${i}`)], soon).toEqual([true, true]);
   expect(cutShort(id)).toBe(false);
-  expect(keeping(kit, "longer longer")).toEqual([]);
+  expect(filesHolding(kit.computer.claudeDir, "longer longer")).toEqual([]);
 });
 
 test("a choice is the owner's: their agent asks, and only words they typed count, however it quotes them", async () => {

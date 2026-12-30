@@ -2,10 +2,9 @@
 // (isoplan-app#530), in real Codex: from when they joined, without what tools print, and with the owner's
 // words that no hook tells of, such as an answer to a question. A secret in it is held back.
 
-import fs from "node:fs";
-import path from "node:path";
 import { expect, test } from "vitest";
-import { KEYS, shellStep, sleep, type CodexKit } from "./kit.js";
+import { filesHolding } from "./isoplans-files.js";
+import { KEYS, shellStep, sleep } from "./kit.js";
 import { ownersSession } from "./owners-session.js";
 
 const WINDOWS = [
@@ -13,13 +12,6 @@ const WINDOWS = [
   ["in a window of its own", false],
 ] as const;
 const soon = { timeout: 20_000, interval: 200 };
-
-/** Every file that Isoplan keeps on the computer. */
-function isoplansFiles({ computer }: CodexKit): string[] {
-  const folder = path.join(computer.claudeDir, "isoplan");
-  return (fs.readdirSync(folder, { recursive: true }) as string[]).map((file) => path.join(folder, file)).filter((file) => fs.statSync(file).isFile());
-}
-const holding = (kit: CodexKit, text: string) => isoplansFiles(kit).filter((file) => fs.readFileSync(file, "utf8").includes(text));
 
 test.each(WINDOWS)("it goes on as the turn runs, a prompt added to it too, and nothing from before they joined or of what a tool printed: a session %s", async (_, background) => {
   let goOn = () => {};
@@ -34,7 +26,7 @@ test.each(WINDOWS)("it goes on as the turn runs, a prompt added to it too, and n
   expect(adam.heard(kit.office)).toHaveLength(5);
   for (const words of ["PRINTED", "from before Adam"]) expect(JSON.stringify(adam.heard(kit.office))).not.toContain(words);
   // It is passed on, and never kept.
-  expect(holding(kit, "I will use a table.")).toEqual([]);
+  expect(filesHolding(kit.computer.claudeDir, "I will use a table.")).toEqual([]);
 });
 
 test("a question the agent asks and what its person picks are both passed on", async () => {
