@@ -11,6 +11,7 @@
 // Codex doesn't say who did, nothing is done either.
 
 import { CODEX_WORDS } from "../../agent-words.js";
+import { howJoiningStands, stopJoining } from "../join/join-for-person.js";
 import { endsOnceReachedLine, invitationWaitsLine } from "../../hooks/multiplayer-notes.js";
 import { endedHere } from "../ended-here.js";
 import type { CodexParts } from "../parts.js";
@@ -29,6 +30,9 @@ const OFFICE_BACK_MS = 3000;
 
 const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
 
+/** Whether what follows the command ends one. */
+export const isEndOf = (args: string): boolean => /^end\.?$/i.test(args);
+
 const answer = (say: string): Used => ({ to: "person", say });
 
 export const multiplayerCommand =
@@ -40,9 +44,12 @@ export const multiplayerCommand =
     const stands = (s: InOffice) => (endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s));
     const by = await prompt.typedBy();
     if (by === "program") return onlyThePerson(thread);
-    const isEnd = /^end\.?$/i.test(args);
+    const isEnd = isEndOf(args);
     const waits = heldInvitation(thread);
     if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
+    const joining = howJoiningStands(thread);
+    if (joining !== null && !args) return answer(joining);
+    if (joining !== null && isEnd) return answer(await stopText(parts, thread));
     if (isEnd && now.length) return answer(await endAll(parts, thread, now));
     if (waits !== null) return answer(invitationWaitsLine(waits));
     if (isEnd) return answer(NOTHING_TO_END_TEXT);
@@ -69,6 +76,12 @@ function onlyThePerson({ owed }: Thread): Used {
   const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
   if (!owed.includes(told)) owed.push(told);
   return answer(ONLY_THE_PERSON_TEXT);
+}
+
+/** The person gives up on joining one; joined in that very moment, it is ended. */
+export async function stopText(parts: CodexParts, thread: Thread): Promise<string> {
+  const stopped = await stopJoining(thread);
+  return typeof stopped === "string" ? stopped : stopped ? endOne(parts, thread, stopped) : NOTHING_TO_END_TEXT;
 }
 
 async function endAll(parts: CodexParts, thread: Thread, sessions: readonly InOffice[]): Promise<string> {

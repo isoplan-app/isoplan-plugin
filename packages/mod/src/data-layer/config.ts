@@ -103,6 +103,8 @@ export interface Config {
   codexFirstPromptWaitSeconds: number;
   /** How long a person who joins a multiplayer session in their Codex session waits for its office before they are told that it is slow, and then for a look at the owner's branch. */
   codexJoinWaitSeconds: number;
+  /** How long Isoplan goes on trying to join one whose office gives no answer, before the session goes on without. */
+  codexJoinGiveUpMinutes: number;
   /** While one waits, how often Codex is asked whether such a person has opened a session that could take it. */
   codexPopupLookSeconds: number;
   /** The Isoplan accounts address a person's profile lives on (isoplan-app#531). */

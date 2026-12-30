@@ -41,6 +41,8 @@ export interface End {
   multiplayer: string;
   /** The one its person's request came with, so the office takes it once however often it is sent. */
   key: string;
+  /** It is the end of a join its person gave up on while its office hadn't answered, so there may be nothing to end, and what comes of it is no news to them. */
+  joining?: true;
 }
 
 export interface Ends {
@@ -95,8 +97,8 @@ export function createEnds(o: EndsOptions): Ends {
     return write;
   }
   const couldnt = (what: string, file: string) => (err: Error) => (o.log(`couldn't write ${what} ${file}: ${err.message}`), false);
-  const keep = ({ source, session, cwd, server, multiplayer, key }: End) =>
-    change(fileOf({ source }), () => held.set(key, { ...(source && source !== "claude-code" && { source }), session, cwd, server, multiplayer, key })).then(() => true, couldnt("an end of a multiplayer session into", fileOf({ source })));
+  const keep = ({ source, session, cwd, server, multiplayer, key, joining }: End) =>
+    change(fileOf({ source }), () => held.set(key, { ...(source && source !== "claude-code" && { source }), session, cwd, server, multiplayer, key, ...(joining && { joining }) })).then(() => true, couldnt("an end of a multiplayer session into", fileOf({ source })));
   // One left there is only sent once more, and the office says that it is over.
   const forget = (end: End) => change(fileOf(end), () => held.delete(end.key)).then(() => true, couldnt("that an end of a multiplayer session went into", fileOf(end)));
 
@@ -109,7 +111,7 @@ export function createEnds(o: EndsOptions): Ends {
       return { text: answer.why, offline: true };
     }
     if (state.kept) await forget(end);
-    if (!("why" in answer) && answer.ok) return { text: "" };
+    if ((!("why" in answer) && answer.ok) || end.joining) return { text: "" };
     const why = "why" in answer ? unreachableText("end", answer.why) : notSentText("end", answer.instead!);
     // It had ended by itself by the time the office could be reached: what its person wanted. Anything
     // else means they are still being read, after they were told it would end.

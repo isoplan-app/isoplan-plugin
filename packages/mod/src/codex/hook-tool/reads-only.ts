@@ -23,6 +23,7 @@ import type { Config } from "../../data-layer/config.js";
 import { isAbsolute } from "../../data-layer/git.js";
 import { whyRefused, type Folders } from "../../hooks/multiplayer-why-refused.js";
 import { colleagueSessionsPath, createColleagueSessions, type ColleagueSessions } from "../../multiplayer/colleague-sessions.js";
+import { endedHere } from "../ended-here.js";
 import type { OriginOf } from "../interface/origin.js";
 import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
@@ -50,6 +51,11 @@ const refusal = (owner: string, why: string, isLive: boolean) =>
   `Trying something out in the system's temporary folder works, with a shell command.` +
   (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
 
+/** The same, unless the person here ended it, or gave up on joining it. */
+const partGoingOn = (shown: Shown) => {
+  const part = livePart(shown);
+  return part && endedHere(shown, part.id) === null ? part : undefined;
+};
 /** What an office says of the multiplayer session that this one is a colleague's in, until it ends. */
 const livePart = ({ multiplayer }: Shown) => [...multiplayer.values()].flat().find(({ role, state }) => role === "colleague" && state !== "ended");
 
@@ -98,7 +104,7 @@ export function readsOnly({ claudeDir, config, originOf, transcriptOf, machine =
 
   return async ({ shown }, event) => {
     const failed = (what: string) => (err: unknown) => (log(`${what} failed: ${String((err as Error)?.stack ?? err)}`), undefined);
-    const owner = (await ownerOf(event).catch(failed("the look-up of a colleague's session"))) ?? known.get(event.session) ?? shown.colleagueOf ?? livePart(shown)?.other ?? null;
+    const owner = (await ownerOf(event).catch(failed("the look-up of a colleague's session"))) ?? known.get(event.session) ?? shown.colleagueOf ?? partGoingOn(shown)?.other ?? null;
     if (owner === null) return null;
     const reason = await why(event).catch(failed("the check of a colleague's command"));
     if (reason === null) return null;

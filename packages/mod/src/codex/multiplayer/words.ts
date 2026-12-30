@@ -9,6 +9,8 @@ const COMMAND = CODEX_WORDS.multiplayerCommand;
 const END = `${COMMAND} end`;
 
 export const HOW_TO_END_TEXT = `To end it: ${END}`;
+/** While a join is on its way. */
+export const STOP_JOINING_TEXT = `To stop: ${END}`;
 export const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND} and their name or email, then what you want their view on, if anything. For example: ${COMMAND} Sam, is the refund flow right?`;
 export const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
 export const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";

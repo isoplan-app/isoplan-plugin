@@ -15,7 +15,7 @@ export interface Thread {
   /** Codex's last footer read of it, and when that was; null while its footer isn't Isoplan's, or isn't on a screen. */
   snapshot: Snapshot | null;
   readAt: number | null;
-  /** What the footer Codex shows now says is being done (`Shown.doing`); it is up to a second old. */
+  /** What the footer Codex shows now says is being done (footer/doing-line.ts); it is up to a second old. */
   drawnDoing: string | null;
   /** What its footer last offered with its numbers. */
   drawnOffer: DrawnOffer;

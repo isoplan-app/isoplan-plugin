@@ -11,6 +11,7 @@
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import { waitingHandovers, type Shown } from "../thread/shown.js";
 import { isFresh, isLead, type Thread } from "../thread/thread.js";
+import { doingNow } from "./doing-line.js";
 import { isHeldUp } from "./held-up.js";
 import { offeredInvitation } from "./offered-invitation.js";
 
@@ -36,8 +37,8 @@ export const heldUpHandovers = (thread: Thread): WaitingHandover[] => handoversH
 
 /** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
 export function offeredHandover(thread: Thread): OfferedHandover | null {
-  const { app, hooks, list, doing, remindChoices } = thread.shown;
-  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
+  const { app, hooks, list, remindChoices } = thread.shown;
+  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doingNow(thread.shown) || offeredInvitation(thread)) return null;
   const [handover] = takeableHandovers(thread);
   if (!handover) return null;
   return { handover, canRemindLater: !!handover.id && remindChoices.length > 0, canReject: !!handover.id && !!handover.rejectable };

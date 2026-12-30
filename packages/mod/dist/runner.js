@@ -46899,7 +46899,8 @@ const MULTIPLAYER_DOINGS = /* @__PURE__ */ new Set([
 	"give-outcome",
 	"point-shown",
 	"end",
-	"answer-invitation"
+	"answer-invitation",
+	"stop-joining"
 ]);
 const isMultiplayer = (m) => m.type === "multiplayer" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.request && typeof m.request === "object" && MULTIPLAYER_DOINGS.has(m.request.do);
 const isClose = (m) => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === void 0 || m.remove === true);
@@ -47426,7 +47427,7 @@ const KIND_WORDS = {
 	question: "A question"
 };
 /** What a person asks for themselves: its answers are read by them, never by an agent. */
-const forItsPerson = (doing) => doing === "end" || doing === "answer-invitation";
+const forItsPerson = (doing) => doing === "end" || doing === "answer-invitation" || doing === "stop-joining";
 const NAMES = {
 	invite: "invitation",
 	"write-brief": "brief",
@@ -47434,7 +47435,8 @@ const NAMES = {
 	"give-outcome": "outcome",
 	"point-shown": "note",
 	end: "request",
-	"answer-invitation": "answer"
+	"answer-invitation": "answer",
+	"stop-joining": "request"
 };
 const said$1 = (doing, text) => forItsPerson(doing) ? text : `Isoplan: ${text}`;
 const OFFICE_NEEDS_UPDATING = "Your office needs updating before a session can be multiplayer.";
@@ -47531,13 +47533,14 @@ function createEnds(o) {
 		return write;
 	}
 	const couldnt = (what, file) => (err) => (o.log(`couldn't write ${what} ${file}: ${err.message}`), false);
-	const keep = ({ source, session, cwd, server, multiplayer, key }) => change(fileOf({ source }), () => held.set(key, {
+	const keep = ({ source, session, cwd, server, multiplayer, key, joining }) => change(fileOf({ source }), () => held.set(key, {
 		...source && source !== "claude-code" && { source },
 		session,
 		cwd,
 		server,
 		multiplayer,
-		key
+		key,
+		...joining && { joining }
 	})).then(() => true, couldnt("an end of a multiplayer session into", fileOf({ source })));
 	const forget = (end) => change(fileOf(end), () => held.delete(end.key)).then(() => true, couldnt("that an end of a multiplayer session went into", fileOf(end)));
 	const attempt = (end, state) => async () => {
@@ -47565,7 +47568,7 @@ function createEnds(o) {
 			};
 		}
 		if (state.kept) await forget(end);
-		if (!("why" in answer) && answer.ok) return { text: "" };
+		if (!("why" in answer) && answer.ok || end.joining) return { text: "" };
 		const why = "why" in answer ? unreachableText("end", answer.why) : notSentText("end", answer.instead);
 		if (!("why" in answer) && answer.code === "ended") return state.held ? { text: "" } : {
 			text: why,
@@ -48055,10 +48058,21 @@ function createJoins(o) {
 	const now = o.now ?? Date.now;
 	const taking = /* @__PURE__ */ new Set();
 	const joins = /* @__PURE__ */ new Map();
+	const stopped = /* @__PURE__ */ new Map();
 	const keyOf = (server, multiplayer, session) => `${server}\n${multiplayer}\n${session}`;
 	const unreachable = () => ({
 		text: INVITATION_UNREACHABLE,
 		failed: true
+	});
+	const isAbout = ({ server, multiplayer, source, session }, at, message) => server === at && multiplayer === message.multiplayer && sessionId(source, session) === message.session;
+	const endStopped = ({ server, multiplayer, source, session, cwd }) => void o.end({
+		source,
+		session,
+		cwd,
+		server,
+		multiplayer,
+		key: randomUUID(),
+		joining: true
 	});
 	function send(join) {
 		const { server, multiplayer, source, session } = join.about;
@@ -48123,6 +48137,13 @@ function createJoins(o) {
 			joins.set(key, join);
 			return told;
 		},
+		stop(about) {
+			const key = keyOf(about.server, about.multiplayer, about.session);
+			joins.get(key)?.settle(unreachable());
+			joins.delete(key);
+			stopped.set(key, about);
+			endStopped(about);
+		},
 		linked(server, { joinsFromSession }) {
 			if (joinsFromSession) taking.add(server);
 			else taking.delete(server);
@@ -48140,7 +48161,9 @@ function createJoins(o) {
 			for (const join of joins.values()) if (join.about.server === server) join.isSent = false;
 		},
 		joined(server, message) {
-			const [key, join] = [...joins].find(([, { about }]) => about.server === server && about.multiplayer === message.multiplayer && sessionId(about.source, about.session) === message.session) ?? [];
+			const [key, join] = [...joins].find(([, { about }]) => isAbout(about, server, message)) ?? [];
+			const givenUp = [...stopped.values()].find((about) => isAbout(about, server, message));
+			if (!join && givenUp && message.start) return endStopped(givenUp);
 			if (!join) return o.log(`${server} answered an accept of ${message.multiplayer} that nobody here waits for`);
 			joins.delete(key);
 			answered(join, message);
@@ -48156,10 +48179,20 @@ function createMultiplayerRequests(o) {
 	return async ({ session, cwd, request }, keyed) => {
 		const doing = request.do;
 		const source = o.sourceOf?.(session) ?? "claude-code";
-		if ((doing === "invite" || doing === "end" || doing === "answer-invitation") && !keyed) return {
+		if ((doing === "invite" || forItsPerson(doing)) && !keyed) return {
 			text: personOnlyText(source),
 			failed: true
 		};
+		if (doing === "stop-joining") {
+			o.invitations.stopJoining?.({
+				server: request.server,
+				multiplayer: request.multiplayer,
+				source,
+				session,
+				cwd
+			});
+			return { text: "" };
+		}
 		if (doing === "invite" && !request.servers?.length) return {
 			text: OFFICE_NEEDS_UPDATING,
 			failed: true
@@ -50808,18 +50841,22 @@ async function worker() {
 		end: (end) => void ends.end(end).catch((err) => log(`couldn't end ${end.multiplayer} for session ${end.session}: ${err.message}`)),
 		log
 	});
+	const answers = {
+		answer: (server, { from, ...a }) => from ? joins.join({
+			server,
+			multiplayer: a.multiplayer,
+			...a.again && { again: true },
+			...from
+		}) : invitations.answer(server, a),
+		stopJoining: joins.stop
+	};
 	const multiplayerRequests = createMultiplayerRequests({
 		appDir,
 		scan: scanText,
 		outbox,
 		sessions: sessionsMultiplayer,
 		ends,
-		invitations: { answer: (server, { from, ...a }) => from ? joins.join({
-			server,
-			multiplayer: a.multiplayer,
-			...a.again && { again: true },
-			...from
-		}) : invitations.answer(server, a) },
+		invitations: answers,
 		sourceOf,
 		exchange: exchangeAs
 	});

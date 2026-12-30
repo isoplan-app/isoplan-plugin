@@ -20,7 +20,7 @@ export const KIND_WORDS: Record<MultiplayerPointKind, string> = {
 };
 
 /** What a person asks for themselves: its answers are read by them, never by an agent. */
-export const forItsPerson = (doing: Doing) => doing === "end" || doing === "answer-invitation";
+export const forItsPerson = (doing: Doing) => doing === "end" || doing === "answer-invitation" || doing === "stop-joining";
 
 // What each request sends, as a sentence names it, and what it is when it isn't sent.
 const NAMES: Record<Doing, string> = {
@@ -31,6 +31,7 @@ const NAMES: Record<Doing, string> = {
   "point-shown": "note",
   end: "request",
   "answer-invitation": "answer",
+  "stop-joining": "request",
 };
 
 const said = (doing: Doing, text: string) => (forItsPerson(doing) ? text : `Isoplan: ${text}`);

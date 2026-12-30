@@ -6,6 +6,7 @@ import type { HooksState, ShownList } from "../thread/shown.js";
 import { isLead, type Thread } from "../thread/thread.js";
 import { codexItems, type FolderInGit } from "./codex-items.js";
 import { conflictPieces } from "./conflict-line.js";
+import { doingNow, doingPieces } from "./doing-line.js";
 import { flow, theirs, type Piece, type Size } from "./flow.js";
 import { elsewherePieces, heldUpPieces, rejectedPieces, takePieces } from "./handover-line.js";
 import { invitationPieces } from "./invitation-line.js";
@@ -25,7 +26,8 @@ export interface DrawOptions {
 /** Isoplan's part while no menu is open; empty outside every office, where it shows nothing of itself. */
 function isoplanPieces(thread: Thread): Piece[] {
   const { shown } = thread;
-  if (shown.doing !== null) return [{ text: theirs(shown.doing, Infinity), isMust: true }];
+  const doing = doingPieces(shown);
+  if (doing) return doing;
   const said: Piece[] = shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }];
   const blocked = inTheWay(thread);
   if (blocked) return [...said, blocked];
@@ -48,7 +50,7 @@ export const drawFooter =
     // A subagent's own thread, on the screen for a look at it, is reported with its lead's session.
     const isLeads = isLead(thread);
     // Open, a menu takes what is typed, so it is shown whatever else there is.
-    if (isLeads && thread.shown.doing === null && canPick(thread.shown.list, thread)) return drawList(thread.shown.list, items, size);
+    if (isLeads && doingNow(thread.shown) === null && canPick(thread.shown.list, thread)) return drawList(thread.shown.list, items, size);
     const { tree, shown } = flow(isLeads ? isoplanPieces(thread) : [], items, size);
     for (const piece of shown) if ("rejection" in piece) (piece as ReturnType<typeof rejectedPieces>[number]).rejection.isSeen = true;
     return tree;

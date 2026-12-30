@@ -77,6 +77,8 @@ export interface Shown {
   // how the last thing went, until the person's next prompt.
   doing: string | null;
   said: string | null;
+  // From join/: whose multiplayer session it is on its way into, which goes on while other things are done.
+  joining: { from: string; isSlow: boolean } | null;
 
   // From tools/.
   /** The last conflict its agent settled, until the person's next prompt. */
@@ -102,6 +104,7 @@ export const nothingShown = (): Shown => ({
   list: null,
   doing: null,
   said: null,
+  joining: null,
   conflict: null,
 });
 

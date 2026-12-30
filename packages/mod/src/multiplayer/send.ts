@@ -39,7 +39,7 @@ import { notTaken } from "../handoff/offices-here.js";
 import type { Told } from "../pipe/pipe.js";
 import type { Outbox, Sent } from "../runner/outbox.js";
 import { HELD_FOR_ITS_PERSON, type HeldKind } from "../task/text.js";
-import { notSentText, OFFICE_NEEDS_UPDATING, OWNER_DIDNT_SAY, personOnlyText, POINT_NOT_HERE, secretText, takenText, unreachableText } from "./answer-text.js";
+import { forItsPerson, notSentText, OFFICE_NEEDS_UPDATING, OWNER_DIDNT_SAY, personOnlyText, POINT_NOT_HERE, secretText, takenText, unreachableText } from "./answer-text.js";
 import type { Ends } from "./ends.js";
 import type { SessionsMultiplayer } from "./in-sessions.js";
 import type { Invitations } from "./invitations.js";
@@ -62,7 +62,11 @@ export interface MultiplayerRequestsOptions {
   outbox: Pick<Outbox, "send">;
   sessions: Pick<SessionsMultiplayer, "ownerSaid" | "shown" | "awaitsOffice">;
   ends: Pick<Ends, "end">;
-  invitations: { answer(server: string, a: Parameters<Invitations["answer"]>[1] & { from?: JoiningSession; again?: true }): Told | Promise<Told> };
+  invitations: {
+    answer(server: string, a: Parameters<Invitations["answer"]>[1] & { from?: JoiningSession; again?: true }): Told | Promise<Told>;
+    /** Gives up on an accept that joins in the session that asks. */
+    stopJoining?(about: { server: string; multiplayer: string } & JoiningSession): void;
+  };
   /** The coding agent a session runs in, by its bare id: Claude Code's by default. */
   sourceOf?(session: string): Source;
   /** Sends one message to one office as the session and gives its answer; by default on a link of its own. */
@@ -76,7 +80,11 @@ export function createMultiplayerRequests(o: MultiplayerRequestsOptions): (reque
     const doing = request.do;
     // Known now: a request held for its office may outlast the session's window.
     const source = o.sourceOf?.(session) ?? "claude-code";
-    if ((doing === "invite" || doing === "end" || doing === "answer-invitation") && !keyed) return { text: personOnlyText(source), failed: true };
+    if ((doing === "invite" || forItsPerson(doing)) && !keyed) return { text: personOnlyText(source), failed: true };
+    if (doing === "stop-joining") {
+      o.invitations.stopJoining?.({ server: request.server, multiplayer: request.multiplayer, source, session, cwd });
+      return { text: "" };
+    }
     if (doing === "invite" && !request.servers?.length) return { text: OFFICE_NEEDS_UPDATING, failed: true };
     for (const [field, text] of stringsOf(request)) {
       const pattern = await o.scan(text);
@@ -149,7 +157,7 @@ const FIELD_WORDS: Record<string, string> = { ownerSaid: "owner's words" };
 const inWords = (field: string) => FIELD_WORDS[field] ?? field;
 
 /** The request's message, checked against the protocol; `problem` says what to put right. */
-function messageOf(request: MultiplayerRequest): { message: Message } | { problem: string } {
+function messageOf(request: Exclude<MultiplayerRequest, { do: "stop-joining" }>): { message: Message } | { problem: string } {
   const base = { v: PROTOCOL_VERSION };
   const { schema, fields } = (() => {
     switch (request.do) {

@@ -186,7 +186,7 @@ const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChan
 /** What a change without its session's settings key is told in Claude Code: the band's person makes it there. */
 export const KEYS_ONLY_TEXT = CLAUDE_CODE_WORDS.settingsByThePersonAlone;
 
-const MULTIPLAYER_DOINGS = new Set(["invite", "write-brief", "send-point", "give-outcome", "point-shown", "end", "answer-invitation"]);
+const MULTIPLAYER_DOINGS = new Set(["invite", "write-brief", "send-point", "give-outcome", "point-shown", "end", "answer-invitation", "stop-joining"]);
 // What each asks for is checked where it is carried out (multiplayer/send.ts).
 const isMultiplayer = (m: { type?: unknown; session?: unknown; cwd?: unknown; request?: { do?: unknown } }): m is PipeMultiplayer =>
   m.type === "multiplayer" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.request && typeof m.request === "object" && MULTIPLAYER_DOINGS.has(m.request.do as string);

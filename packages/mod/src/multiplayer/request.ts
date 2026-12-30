@@ -30,7 +30,9 @@ type MultiplayerRequestToItsOffice =
   | { do: "end"; key: string; personKey: string; multiplayer: string }
   // `here`: an accept that joins in the very session that asks, which its office opens no other for.
   // `again`: the app asked before stopped with no answer, so its office may have taken it.
-  | { do: "answer-invitation"; personKey: string; multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace; here?: true; again?: true };
+  | { do: "answer-invitation"; personKey: string; multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace; here?: true; again?: true }
+  // Its person gave up on an accept of theirs that joins in this session, which the office may have taken.
+  | { do: "stop-joining"; personKey: string; multiplayer: string };
 
 /** A MultiplayerRequest on the runner's pipe, from the hooks module of `session`. */
 export interface PipeMultiplayer {

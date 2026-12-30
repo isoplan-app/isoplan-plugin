@@ -32,6 +32,8 @@ export interface JoiningSession {
 export interface Joins {
   /** Joins `multiplayer` of the office at `server` in this session: `start` is what it joined, or `failed` with why not. `again`: the accept may have gone out before. */
   join(about: { server: string; multiplayer: string; again?: true } & JoiningSession): Promise<Told>;
+  /** Whoever asked gave up on it. The office may have taken it, or take it yet, so the session's part in it is ended there. */
+  stop(about: { server: string; multiplayer: string } & JoiningSession): void;
   /** The office's invitations came: on a new connection, what it hasn't answered is sent again. */
   linked(server: string, message: Pick<MultiplayerInvitationsMessage, "joinsFromSession">): void;
   /** The runner's link to it closed. */
@@ -45,8 +47,8 @@ export interface JoinsOptions {
   colleagues: Pick<ColleagueSessions, "add" | "tell">;
   /** What the session's lines go to, or null. */
   hooked(session: string): Parameters<ColleagueSessions["tell"]>[1];
-  /** Ends the session's part in one that couldn't be written down. */
-  end(end: { server: string; multiplayer: string; key: string } & JoiningSession): unknown;
+  /** Ends the session's part in one that couldn't be written down, or, with `joining`, that was given up on. */
+  end(end: { server: string; multiplayer: string; key: string; joining?: true } & JoiningSession): unknown;
   log(text: string): void;
   now?: () => number;
 }
@@ -63,8 +65,12 @@ export function createJoins(o: JoinsOptions): Joins {
   const now = o.now ?? Date.now;
   const taking = new Set<string>();
   const joins = new Map<string, Join>();
+  const stopped = new Map<string, Parameters<Joins["stop"]>[0]>();
   const keyOf = (server: string, multiplayer: string, session: string) => `${server}\n${multiplayer}\n${session}`;
   const unreachable = (): Told => ({ text: INVITATION_UNREACHABLE, failed: true });
+
+  const isAbout = ({ server, multiplayer, source, session }: Parameters<Joins["stop"]>[0], at: string, message: MultiplayerJoinedMessage) => server === at && multiplayer === message.multiplayer && sessionId(source, session) === message.session;
+  const endStopped = ({ server, multiplayer, source, session, cwd }: Parameters<Joins["stop"]>[0]) => void o.end({ source, session, cwd, server, multiplayer, key: randomUUID(), joining: true });
 
   function send(join: Join): boolean {
     const { server, multiplayer, source, session } = join.about;
@@ -99,6 +105,13 @@ export function createJoins(o: JoinsOptions): Joins {
       joins.set(key, join);
       return told;
     },
+    stop(about) {
+      const key = keyOf(about.server, about.multiplayer, about.session);
+      joins.get(key)?.settle(unreachable());
+      joins.delete(key);
+      stopped.set(key, about);
+      endStopped(about);
+    },
     linked(server, { joinsFromSession }) {
       if (joinsFromSession) taking.add(server);
       else taking.delete(server);
@@ -116,7 +129,10 @@ export function createJoins(o: JoinsOptions): Joins {
       for (const join of joins.values()) if (join.about.server === server) join.isSent = false;
     },
     joined(server, message) {
-      const [key, join] = [...joins].find(([, { about }]) => about.server === server && about.multiplayer === message.multiplayer && sessionId(about.source, about.session) === message.session) ?? [];
+      const [key, join] = [...joins].find(([, { about }]) => isAbout(about, server, message)) ?? [];
+      const givenUp = [...stopped.values()].find((about) => isAbout(about, server, message));
+      // Its end may have come to the office before the accept did.
+      if (!join && givenUp && message.start) return endStopped(givenUp);
       if (!join) return o.log(`${server} answered an accept of ${message.multiplayer} that nobody here waits for`);
       joins.delete(key!);
       void answered(join, message);

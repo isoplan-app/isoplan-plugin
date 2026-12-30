@@ -44,6 +44,7 @@ function open(answer: (e: Exchange) => Answer = () => ok(), said: boolean | null
   const log: string[] = [];
   const shown: unknown[] = [];
   const joined: unknown[] = [];
+  const stopped: unknown[] = [];
   const ending: boolean[] = []; // whether nothing more is passed on, each time that changed
   const link = { awaited: false }; // whether the session's own link to the office is still to come back
   const outbox = createOutbox({ hooked: () => ({ send: (l) => void lines.push(l) }), log: (t) => void log.push(t), retryMs: 20 });
@@ -55,12 +56,12 @@ function open(answer: (e: Exchange) => Answer = () => ok(), said: boolean | null
     outbox,
     sessions: { ownerSaid: async () => said, shown: (...a) => (shown.push(a), true), awaitsOffice: () => link.awaited },
     ends: createEnds({ file: path.join(tempRoot(), "ends.json"), appDir: "", outbox, sessions: { ending: (_session, _server, _multiplayer, on) => void ending.push(on) }, exchange, log: (t) => void log.push(t) }),
-    invitations: { answer: (s, a): Told => (joined.push([s, a]), { text: "Joining." }) },
+    invitations: { answer: (s, a): Told => (joined.push([s, a]), { text: "Joining." }), stopJoining: (a) => void stopped.push(a) },
     exchange,
     ...(source && { sourceOf: () => source }),
   });
   const ask = (request: MultiplayerRequest, keyed = true) => run({ type: "multiplayer", v: 1, token: "t", session: "s1", cwd: "C:/w", request }, keyed);
-  return { run, ask, sent, lines, log, shown, joined, ending, link, outbox };
+  return { run, ask, sent, lines, log, shown, joined, stopped, ending, link, outbox };
 }
 
 const until = async (check: () => boolean) => {
@@ -352,4 +353,14 @@ test("a person who joins in the session they ask in is asked for by that session
   await run({ type: "multiplayer", v: 1, token: "t", session: "s1", cwd: "C:/w", request: { ...join, session: "codex:other" } as MultiplayerRequest }, true);
   expect(joined.map((j) => (j as [string, { from?: unknown }])[1].from)).toEqual([{ source: "claude-code", session: "s1", cwd: "C:/w" }, undefined]);
   expect(joined[0]).toMatchObject([server, { again: true }]);
+});
+
+test("a person who gives up on joining is asked for by the session they asked in, at once", async () => {
+  const { ask, stopped, sent } = open();
+  const stop = { do: "stop-joining" as const, server, personKey: "k", multiplayer: "mp-1" };
+  expect(await ask(stop, false)).toEqual({ text: personOnlyText(), failed: true });
+  expect(stopped).toEqual([]);
+  expect(await ask(stop)).toEqual({ text: "" });
+  expect(stopped).toEqual([{ server, multiplayer: "mp-1", source: "claude-code", session: "s1", cwd: "C:/w" }]);
+  expect(sent).toEqual([]);
 });

@@ -23,6 +23,7 @@ import { readCodexRecord } from "../runner/codex-record.js";
 import { openAppOutsideCaller, startOutsideCaller } from "../runner/start-outside-caller.js";
 import { GOES_ON_PROMPT, THE_REST_PROMPT } from "../texts-that-fit.js";
 import { drawFooter } from "./footer/draw.js";
+import { doingNow } from "./footer/doing-line.js";
 import { offerDrawn } from "./footer/drawn-offer.js";
 import { footerResource, footerTool } from "./footer/footer.js";
 import { createFolderInGit } from "./footer/git-folder.js";
@@ -200,7 +201,7 @@ const send = openStdio({
 const server = createMcpServer({
   version: plugin.version,
   tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, readsOnly: readsOnly({ claudeDir, config, originOf, transcriptOf: (session) => transcriptOf(codexHome, session), log }), tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
-  resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = thread.shown.doing), offerDrawn(thread), draw(thread)), seen: footerSeen, log })],
+  resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = doingNow(thread.shown)), offerDrawn(thread), draw(thread)), seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,
   onSession,

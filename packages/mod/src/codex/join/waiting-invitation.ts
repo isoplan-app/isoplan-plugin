@@ -8,7 +8,9 @@
 import { offerChanged } from "../footer/drawn-offer.js";
 import { INVITATION_NUMBERS, offeredInvitation } from "../footer/offered-invitation.js";
 import type { CodexParts } from "../parts.js";
-import { numberIn } from "../prompt/for-isoplan.js";
+import { listStep } from "../menus/as-list.js";
+import { isEndOf } from "../multiplayer/command.js";
+import { commandIn, numberIn, type CommandName } from "../prompt/for-isoplan.js";
 import type { PromptStep } from "../prompt/step.js";
 import type { WaitingInvitation } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
@@ -19,11 +21,20 @@ const picked = new WeakMap<Thread, WaitingInvitation>();
 /** The person picked to join it, with no prompt there. */
 export const joinWithNextPrompt = (thread: Thread, invitation: WaitingInvitation): void => void picked.set(thread, invitation);
 
+/** What changes nothing of the session, so it needn't wait. */
+const OF_THE_PERSONS = new Set<CommandName>(["settings", "people", "repos", "connect", "menu"]);
+function goesAhead(text: string): boolean {
+  const command = commandIn(text);
+  // How it stands, and stopping it.
+  return command !== null && (OF_THE_PERSONS.has(command.name) || (command.name === "multiplayer" && (!command.args || isEndOf(command.args))));
+}
+
 /** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
 export const whileJoiningStep =
   (parts: CodexParts): PromptStep =>
-  (prompt) => {
-    if (isJoining(prompt.thread)) return typedWhileJoining(parts, prompt);
+  async (prompt) => {
+    // An open menu has what is typed.
+    if (isJoining(prompt.thread)) return (await listStep(parts)(prompt)) ?? (goesAhead(prompt.text) ? null : typedWhileJoining(parts, prompt));
     const invitation = picked.get(prompt.thread);
     picked.delete(prompt.thread);
     return invitation ? joinForPerson(parts, prompt, invitation) : null;

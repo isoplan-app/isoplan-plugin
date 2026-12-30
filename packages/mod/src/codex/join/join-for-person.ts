@@ -6,7 +6,7 @@
 //   slow, it goes on by itself, and the footer says once it has joined. The brief then goes to the agent
 //   with the person's next message.
 // - What they type while it is on its way waits for it too, so nothing is ever asked of a session that
-//   turns into a colleague's in the middle of it.
+//   turns into a colleague's in the middle of it. They can stop it, and the settings open meanwhile.
 // - The app is told of the prompt before the brief is made, which may ask a remote: the owner sees at once
 //   that their colleague is there. By then the app has the session on record as a colleague's, and tells
 //   no other office of it.
@@ -16,6 +16,8 @@ import { createRunGit } from "../../handoff/git.js";
 import { onALine } from "../../multiplayer/colleague-start.js";
 import { GOES_ON_PROMPT, textsThatFit, THE_REST_PROMPT } from "../../texts-that-fit.js";
 import { theirs } from "../footer/flow.js";
+import type { InOffice } from "../multiplayer/open-here.js";
+import { STOP_JOINING_TEXT } from "../multiplayer/words.js";
 import { PROMPT_CONTEXT_MAX_BYTES } from "../hook-tool/context-limit.js";
 import { NOT_READY_TEXT } from "../menus/text.js";
 import type { CodexParts } from "../parts.js";
@@ -24,17 +26,16 @@ import { aboutSession } from "../runner-link/about-session.js";
 import { briefForLater } from "../take/after-esc.js";
 import type { WaitingInvitation } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
-import { askToJoin, type Joined } from "./ask-to-join.js";
+import { askToJoin, type Asking, type Joined } from "./ask-to-join.js";
 import { COLLEAGUE_PROMPT, joinedBrief } from "./joined-brief.js";
 
 const LATER_PROMPT = "prompts/joined-after-esc.md";
 
-const joiningText = (from: string) => `Joining ${from}…`;
 const joinedText = ({ owner, title }: Pick<MultiplayerStart, "owner" | "title">) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
 const fromNowOnText = (owner: string) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
 /** First, where a narrow footer cuts the rest. */
 const BEGIN_TEXT = "Type anything to begin.";
-const slowText = (from: string) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
+const slowText = (from: string) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined. ${STOP_JOINING_TEXT}. To work on something else meanwhile, open a new Codex session.`;
 const hadTurnsText = ({ from, repo }: WaitingInvitation) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
 
 /** One that is on its way, or done with nobody there to give it to. */
@@ -42,6 +43,8 @@ interface Joining {
   /** Whose invitation it is. */
   from: string;
   folder: string;
+  server: string;
+  asking: Asking;
   joined: Promise<Joined>;
   /** Once it is known. */
   result: Joined | null;
@@ -58,17 +61,38 @@ const all = new WeakMap<Thread, Joining>();
 /** Whether a join of this session's is on its way. */
 export const isJoining = (thread: Thread): boolean => all.has(thread);
 
+/** How the one that is on its way stands, for its person; null with none. */
+export function howJoiningStands(thread: Thread): string | null {
+  const joining = all.get(thread);
+  return joining ? slowText(joining.from) : null;
+}
+
+/** The person gives it up: what they are told, or what they joined when it came through just then. */
+export async function stopJoining(thread: Thread): Promise<string | InOffice | null> {
+  const joining = all.get(thread);
+  if (!joining) return null;
+  joining.asking.stop();
+  const result = await joining.joined;
+  await joining.later;
+  thread.shown.said = null;
+  return "why" in result ? result.why : { id: result.start.id, server: joining.server, role: "colleague", other: result.start.owner, state: "live", listening: true };
+}
+
 export async function joinForPerson(parts: CodexParts, prompt: Prompt, invitation: WaitingInvitation): Promise<Used> {
   const { thread, folder } = prompt;
   const from = theirs(invitation.from, Infinity);
-  thread.shown.doing = joiningText(from);
+  // Picked in a menu that was open before one was on its way.
+  if (all.has(thread)) return { to: "person", say: howJoiningStands(thread)! };
+  thread.shown.joining = { from, isSlow: false };
   const about = await aboutSession(parts.askApp, thread.session);
   const why = !about || thread.settingsKey === null ? NOT_READY_TEXT : !about.isNew ? hadTurnsText(invitation) : null;
   if (why !== null || prompt.signal.aborted) {
-    thread.shown.doing = null;
+    thread.shown.joining = null;
     return { to: "person", say: why ?? "" };
   }
-  const joining: Joining = { from, folder: about!.folder ?? folder, joined: askToJoin(parts, thread, about!.folder ?? folder, invitation), result: null, prompt: null, later: null };
+  const { codexJoinGiveUpMinutes } = await parts.config();
+  const asking = askToJoin(parts, thread, about!.folder ?? folder, invitation, codexJoinGiveUpMinutes * 60_000);
+  const joining: Joining = { from, folder: about!.folder ?? folder, server: invitation.server, asking, joined: asking.joined, result: null, prompt: null, later: null };
   all.set(thread, joining);
   void joining.joined.then((result) => {
     joining.result = result;
@@ -99,6 +123,7 @@ async function waitFor(parts: CodexParts, prompt: Prompt, joining: Joining): Pro
   if (result) return joined(parts, prompt, joining, result);
   // Known in the very moment that the prompt was given up on.
   if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
+  if (prompt.thread.shown.joining) prompt.thread.shown.joining.isSlow = true;
   return { to: "person", say: slowText(joining.from) };
 }
 
@@ -164,5 +189,5 @@ async function begun(parts: CodexParts, { thread, tellApp }: Prompt, { folder }:
 
 function done(thread: Thread): void {
   all.delete(thread);
-  thread.shown.doing = null;
+  thread.shown.joining = null;
 }

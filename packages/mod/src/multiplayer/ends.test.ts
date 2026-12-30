@@ -48,7 +48,7 @@ async function run(file: string, answer: () => Answer, retryMs = 20, source: Sou
     part.took({ server: SERVER }, { type: "multiplayer-state", v: 1, sessions: sessionsNow }, send);
     return { sent, send };
   };
-  return { lines, log, asked, outbox, part, end, connects };
+  return { lines, log, asked, outbox, sessions, ends, part, end, connects };
 }
 const until = async (check: () => boolean) => {
   for (let i = 0; !check(); i++) {
@@ -172,4 +172,21 @@ test("one of a Codex session is kept in a file that an Isoplan from before Codex
   await until(() => next.outbox.held() === 0);
   expect(next.asked.map(({ key, source }) => [key, source ?? "claude-code"]).sort()).toEqual([["k", "codex"], ["k2", "claude-code"]]);
   expect([kept(file), kept(othersOf(file))]).toEqual([[], []]);
+});
+
+test("the end of a join that its person gave up on is no news to them, whatever the office says of it, also after a restart; and nothing is passed on for it", async () => {
+  const notJoined = () => answered({ ok: false, code: "not-yours", instead: "It isn't yours." });
+  const file = place();
+  const about = { source: "codex" as const, session: "s1", cwd: "C:/w", server: SERVER, multiplayer: "mp-1", joining: true as const };
+  const at = await run(file, notJoined, 20, "codex");
+  expect(await at.ends.end({ ...about, key: "k" })).toEqual({ text: "" });
+  expect(at.sessions.isEnding("s1", SERVER, "mp-1")).toBe(true);
+
+  const away = await run(file, () => down, 60_000, "codex");
+  await away.ends.end({ ...about, key: "k2" });
+  away.outbox.stop();
+  const next = await run(file, notJoined, 20, "codex");
+  await until(() => next.outbox.held() === 0);
+  expect(next.lines).toEqual([]);
+  expect(kept(othersOf(file))).toEqual([]);
 });

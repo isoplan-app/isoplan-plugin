@@ -116,3 +116,22 @@ test("a session that can't be written down doesn't join: its part is ended at th
   expect(await told).toEqual({ text: NOT_WRITTEN_DOWN, failed: true });
   expect(ended).toEqual([{ source: "codex", session, cwd: "C:/w", server: "ws://a", multiplayer: "mp-1", key: expect.any(String) }]);
 });
+
+test("a join its person gave up on is ended at the office, which may have taken it: at once, and again where the office answers it only later", async () => {
+  const { joins, ended, recorded } = open();
+  const end = { source: "codex", session, cwd: "C:/w", server: "ws://a", multiplayer: "mp-1", key: expect.any(String), joining: true };
+  joins.linked("ws://a", invitations());
+  const told = joins.join(about);
+  joins.stop(about);
+  expect(await told).toMatchObject({ failed: true });
+  expect(ended).toEqual([end]);
+  joins.joined("ws://a", joined({ start: undefined, problem: "This isn't open any more." }));
+  expect(ended).toHaveLength(1);
+  joins.joined("ws://a", joined());
+  expect(ended).toEqual([end, end]);
+  // An app that started since knows nothing of it.
+  const next = open();
+  next.joins.stop(about);
+  expect(next.ended).toEqual([end]);
+  expect([...recorded, ...next.recorded]).toEqual([]);
+});

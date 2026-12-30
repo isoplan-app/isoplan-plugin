@@ -9,6 +9,7 @@
 
 import type { Shown, WaitingInvitation } from "../thread/shown.js";
 import { isFresh, isLead, type Thread } from "../thread/thread.js";
+import { doingNow } from "./doing-line.js";
 import { isHeldUp } from "./held-up.js";
 
 /** What to type for each. They never change place: where one can't be done, its number is left out. */
@@ -31,7 +32,7 @@ export const joinableInvitations = (thread: Thread, now?: number): WaitingInvita
 
 /** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
 export function offeredInvitation(thread: Thread, now?: number): WaitingInvitation | null {
-  const { app, hooks, list, doing } = thread.shown;
-  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+  const { app, hooks, list } = thread.shown;
+  if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doingNow(thread.shown)) return null;
   return joinableInvitations(thread, now)[0] ?? null;
 }

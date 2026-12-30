@@ -556,7 +556,7 @@ async function worker(): Promise<number> {
   await ends.resume();
   // Those joined in a session its person has open, where nothing is opened for them.
   const joins = createJoins({ send: answerInvitation, colleagues: colleagueSessions, hooked: (session) => pipe?.hooked(session) ?? null, end: (end) => void ends.end(end).catch((err: Error) => log(`couldn't end ${end.multiplayer} for session ${end.session}: ${err.message}`)), log });
-  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession; again?: true }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...(a.again && { again: true }), ...from }) : invitations.answer(server, a)) };
+  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession; again?: true }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...(a.again && { again: true }), ...from }) : invitations.answer(server, a)), stopJoining: joins.stop };
   const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations: answers, sourceOf, exchange: exchangeAs });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,

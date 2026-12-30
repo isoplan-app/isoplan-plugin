@@ -16755,6 +16755,7 @@ const nothingShown = () => ({
 	list: null,
 	doing: null,
 	said: null,
+	joining: null,
 	conflict: null
 });
 /** The person has sent a prompt: what was there to be read under it has been. */
@@ -16768,6 +16769,308 @@ function rejectionsRead(shown) {
 }
 /** The handovers waiting, every office's together. */
 const waitingHandovers = (shown) => [...shown.waiting?.values() ?? []].flat();
+const cut$1 = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
+/** `text` as quoted data: each line after "> ". */
+const quote = (text) => cut$1(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
+//#endregion
+//#region src/hooks/multiplayer-state.ts
+/** An invitation nobody has answered: taking it back ends nothing. */
+const unanswered = (s) => s.state === "writing" || s.state === "invited";
+//#endregion
+//#region src/hooks/multiplayer-notes.ts
+/** Each kind of message, as people read it. */
+const KIND_WORDS = {
+	"heads-up": "Be aware of this",
+	blocker: "You can't do that",
+	"different-approach": "I'd do it differently",
+	question: "A question"
+};
+const endsByItself = (owner) => `If ${owner} stays away for days, the multiplayer session ends by itself.`;
+const HOW_TO_END$1 = "To end it: /isoplan:multiplayer end. While your agent works, press 0 twice at the empty prompt instead and choose End it, under Multiplayer session if a handover is listed first.";
+/** The other person joined just now. `howToEnd`: as its person does that in the agent the session runs in. */
+const joinedLine = (other, howToEnd = HOW_TO_END$1) => `${other} joined. ${other}'s agent now reads what you and your agent write to each other, without tool output. ${howToEnd}`;
+/** The session was multiplayer already when this window came to know of it: its person is told that they are read, too. */
+const alreadyLine = (other, howToEnd = HOW_TO_END$1) => `This session is multiplayer with ${other}. ${other}'s agent reads what you and your agent write to each other, without tool output. ${howToEnd}`;
+const invitedLine = (other) => `You invited ${other}. Once they join, their agent reads what you and your agent write to each other, without tool output. Either of you can end it at any time.`;
+/** Their invitation waits on this computer until the office can be reached. */
+const invitationHeldLine = (person) => `Your office can't be reached now. Once it can, your invitation goes to ${person}.`;
+/** The command, while it waits there. */
+const invitationWaitsLine = (person) => `Your invitation to ${person} waits until your office can be reached. Before that, you can't take it back or invite someone else.`;
+/** The process went on under a new session id while it waits. */
+const invitationLeftBehindLine = (person) => `Your invitation to ${person} stays with your earlier conversation, and goes to them once your office can be reached. To go back to it: /resume.`;
+/** A colleague's message, as it comes. */
+const pointLine = (p) => `${p.from}: ${KIND_WORDS[p.kind]}. ${onOneLine$1(p.text)}`;
+const onOneLine$1 = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+const staysReadOnly = (role) => role === "colleague" ? " This window stays read-only: for changes of your own, open a new one." : "";
+/** It ended, as the office says it. */
+const endedLine = (fact) => `Your multiplayer session with ${fact.other} ended${fact.ended ? `: ${fact.ended}` : "."}${staysReadOnly(fact.role)}`;
+/** Its person ended it here, or took their invitation back. */
+const endedHereLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back.` : `Your multiplayer session with ${s.other} has ended.${staysReadOnly(s.role)}`;
+/** They asked for that, and it couldn't be done. */
+const notEndedLine = (s, why) => unanswered(s) ? `The invitation to ${s.other} couldn't be taken back. ${why}` : `The multiplayer session with ${s.other} couldn't be ended. ${why}`;
+/** Their end of it waits on this computer until the office can be reached. */
+const endsOnceReachedLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back as soon as your office can be reached.` : `Your multiplayer session with ${s.other} ends as soon as your office can be reached. Nothing is passed on until then.`;
+/** The process went on under a new session id while this one took part: it goes on without this window, until someone ends it. */
+function leftBehindLine({ role, state, other }, command = "/isoplan:multiplayer") {
+	const back = "To go back to it: /resume.";
+	if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. ${back} To take the invitation back there: ${command} end.`;
+	return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${back} To end it there: ${command} end.`;
+}
+/** Whether the other person's agent and this one's read along in a live one, for whoever asks. */
+function readsLine({ role, other, listening, otherAway }) {
+	if (role === "colleague") return otherAway ? ownerAwayLine(other) : `Your agent reads what ${other} and their agent write to each other.`;
+	return listening && !otherAway ? `${other}'s agent reads what you and your agent write to each other, without tool output.` : `${other}'s session is closed or offline now, so their agent isn't reading along.`;
+}
+/** The first the colleague hears of it, while the owner's session isn't connected. */
+const ownerAwayLine = (owner) => `${owner}'s session is closed or offline now. What you send reaches ${owner}'s agent once it is connected again. ${endsByItself(owner)}`;
+/** The owner answered a colleague's question here, in these words. `held`: it waits on this computer until the office can be reached. */
+const answeredLine = (other, words, held = false) => held ? `Your office can't be reached now. Once it can, ${other} gets your answer: ${onOneLine$1(words)}` : `${other} has your answer: ${onOneLine$1(words)}`;
+/** The owner decided on a colleague's message here: the choice they took, or their own words. `held` as for an answer. */
+const choseLine = (other, choice, held = false) => held ? `Your office can't be reached now. Once it can, ${other} is told you chose: ${onOneLine$1(choice)}` : `${other} is told you chose: ${onOneLine$1(choice)}`;
+/** Isoplan's suggestion to bring someone in. */
+const suggestionLine = (s, command = "/isoplan:multiplayer") => `${onOneLine$1(s.text)} To bring ${s.person} in: ${command} ${s.person}`;
+//#endregion
+//#region src/codex/multiplayer/words.ts
+const COMMAND$1 = CODEX_WORDS.multiplayerCommand;
+const END$1 = `${COMMAND$1} end`;
+const HOW_TO_END_TEXT = `To end it: ${END$1}`;
+/** While a join is on its way. */
+const STOP_JOINING_TEXT = `To stop: ${END$1}`;
+const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND$1} and their name or email, then what you want their view on, if anything. For example: ${COMMAND$1} Sam, is the refund flow right?`;
+const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
+const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";
+/** The command came from a program, most likely the session's own agent. */
+const ONLY_THE_PERSON_TEXT = "Only this session's person can invite someone or end a multiplayer session.";
+/** Codex didn't say who sent it, which is no reason to let an agent do it. */
+const WHO_TYPED_TEXT = "Isoplan can't tell in this session whether you typed that yourself, so nothing was done. You can do the same on the Isoplan floor.";
+const APP_AWAY_TEXT = "Isoplan on this computer can't be reached, so neither can your office. Try again in a moment.";
+const OFFICE_NOT_YET_TEXT = "This session isn't connected to your office yet. Try again in a few seconds.";
+const OFFICE_TOO_OLD_TEXT = "Your office needs updating before Codex can take part.";
+/** What the command is answered with in a colleague's session. */
+const colleaguesSessionText = (owner) => `This session looks at ${owner}'s work, so nobody can be invited into it. For work of your own, open a new Codex session.`;
+const alreadyWithText = (other) => `This session is multiplayer with ${other} already. To end that first: ${END$1}`;
+const thenInviteText = (s) => `${endsOnceReachedLine(s)} After that you can invite someone.`;
+/** Who it is with, where it is, and how to end it. */
+function howItStandsText(s) {
+	const { other } = s;
+	if (s.role === "colleague") return `This session looks at ${other}'s work in a multiplayer session. ${s.state === "live" ? readsLine(s) : "It is opening."} ${HOW_TO_END_TEXT}`;
+	switch (s.state) {
+		case "writing": return `You invited ${other}, and your agent is writing them a short brief. To take it back: ${END$1}`;
+		case "invited": return `You invited ${other}, who hasn't joined yet. To take it back: ${END$1}`;
+		case "starting": return `${other} accepted, and their session is opening. ${HOW_TO_END_TEXT}`;
+		default: return `This session is multiplayer with ${other}. ${readsLine(s)} ${HOW_TO_END_TEXT}`;
+	}
+}
+//#endregion
+//#region src/band/isoplan-blue.ts
+/** What leads Isoplan's first row, in Isoplan blue, so it reads as Isoplan's and not as the last message. */
+const BAND_LABEL = "Isoplan";
+/** Isoplan blue: the darker on a light theme, the lighter on any other, an unknown one too. */
+const ISOPLAN_BLUE = {
+	light: "#2e64c8",
+	dark: "#7aa7f5"
+};
+/** The blue for a theme's name (Claude Code's `light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
+const isoplanBlue = (theme) => typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark;
+//#endregion
+//#region src/band/text-width.ts
+const PLAIN$1 = /^[\x20-\x7e]*$/;
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** What a person sees as one character each. */
+const charactersOf = (text) => PLAIN$1.test(text) ? [...text] : [...graphemes.segment(text)].map((s) => s.segment);
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f000}-\u{1faff}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\ufe0f/u;
+const NOTHING = /^[\p{M}\p{Cf}]+$/u;
+const textWidth = (text) => PLAIN$1.test(text) ? text.length : widthOf(charactersOf(text));
+const widthOf = (characters) => characters.reduce((sum, c) => sum + (NOTHING.test(c) ? 0 : WIDE.test(c) ? 2 : 1), 0);
+/** The longest start of `text` that takes at most `width` columns. */
+function startOf$2(text, width) {
+	let start = "";
+	let used = 0;
+	for (const c of charactersOf(text)) {
+		used += textWidth(c);
+		if (used > width) break;
+		start += c;
+	}
+	return start;
+}
+/** `text`, or as much of it as `width` columns hold with an ellipsis at its end. */
+const cutTo = (text, width) => textWidth(text) <= width ? text : startOf$2(text, Math.max(0, width - 1)).trimEnd() + "…";
+const numbered = (number, label) => ({
+	number,
+	text: oneLine$1(`${number}. ${label}`)
+});
+/** The screen's choices with the way out, its last, as 0 and first. */
+function numberedChoices({ items }) {
+	return items.map((_, i) => i ? numbered(i, items[i - 1].label) : numbered(0, items.at(-1).label));
+}
+/** The choice of this number; undefined for none. */
+const choiceOf = ({ items }, number) => number === 0 ? items.at(-1) : items.slice(0, -1)[number - 1];
+/** Which page it is, from 1, and what turns it: after the last comes the first again. */
+const pageText = (at, of) => `page ${at} of ${of}`;
+const pageTurner = ({ items }, at, of) => numbered(items.length, at < of ? "Next" : "First");
+/** What a choice is called, and what is said of it after that. */
+function nameAndRest(text) {
+	const at = text.indexOf(" · ");
+	return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)];
+}
+/** `choices` in pages of rows, each of them as full as it can be. */
+function pagesOf(choices, { rows, columns, narrowColumns, gap }) {
+	const all = [];
+	let [whole, least] = [Infinity, Infinity];
+	for (const choice of choices) {
+		const [name, rest] = nameAndRest(choice.text);
+		const [width, narrow] = [textWidth(choice.text), textWidth(name) + (rest ? 1 : 0)];
+		whole += gap + width;
+		least += gap + narrow;
+		if (whole <= columns && least <= narrowColumns) all.at(-1).push(choice);
+		else {
+			all.push([choice]);
+			[whole, least] = [width, narrow];
+		}
+	}
+	return Array.from({ length: Math.max(1, Math.ceil(all.length / rows)) }, (_, i) => all.slice(i * rows, (i + 1) * rows));
+}
+const oneLine$1 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+//#endregion
+//#region src/codex/footer/flow.ts
+const NO_BREAK = "\xA0";
+/** `text` as one word, so it isn't spread over two rows: a number with what it does. */
+const together = (text) => text.replaceAll(" ", NO_BREAK);
+/** Isoplan's name, before all else. */
+const LABEL = {
+	type: "text",
+	props: {
+		color: isoplanBlue(null),
+		weight: "bold"
+	},
+	children: [BAND_LABEL]
+};
+const MAX_ROWS = 4;
+const SHORTEST_START = 16;
+/** What someone else wrote, on one line, which it can neither break nor turn round. */
+const theirs = (text, columns) => cutTo(oneLine$1(text), columns);
+/** `text` with each web address in it as a link that shows the address, as not every terminal lets a person open one. */
+function withLinks(text) {
+	return text.split(/(https?:\/\/[^\s"<>]*[^\s"<>.,;:!?)])/).flatMap((part, i) => !part ? [] : i % 2 ? [{
+		type: "link",
+		props: { href: part },
+		children: [part]
+	}] : [part]);
+}
+/** The rows `text` takes at this width, broken as Codex breaks it: between words, and inside one only where it is longer than a row. */
+function rowsOf(text, columns) {
+	let rows = 1;
+	let used = 0;
+	for (const word of text.split(" ")) {
+		const width = textWidth(word);
+		const next = used ? used + 1 + width : width;
+		if (next <= columns) {
+			used = next;
+			continue;
+		}
+		if (used) rows++;
+		rows += Math.max(0, Math.ceil(width / columns) - 1);
+		used = width % columns || Math.min(width, columns);
+	}
+	return rows;
+}
+/** The columns of the wider window, on whose last row are Codex's own items. */
+const widerColumns = ({ rows, columns }) => Math.floor(rows * columns / Math.max(1, rows - 1));
+const inText = (texts) => [BAND_LABEL, ...texts].join("\xA0 ");
+const widerRows = (texts, size) => rowsOf(inText(texts), widerColumns(size));
+/** Whether `texts`, one after another after Isoplan's name, leave the items their row on the wider window. */
+const leavesItemsRow = (texts, size) => widerRows(texts, size) <= Math.max(1, size.rows - 1);
+/** Whether they do, and are whole on the narrow one. */
+const fits = (texts, size) => leavesItemsRow(texts, size) && rowsOf(inText(texts), size.columns) <= size.rows;
+/** The whole footer, and the pieces that found room in it. `items`: Codex's own, one text. */
+function flow(pieces, items, size) {
+	const shown = [];
+	const texts = [];
+	const children = [LABEL];
+	/** With it the last piece is longer than the room, and Codex cuts it after so many rows. */
+	let cutAfter = null;
+	for (const [i, piece] of pieces.entries()) {
+		const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => other.shorter ?? other.text);
+		const hasRoom = (text) => piece.isMust ? widerRows([
+			...texts,
+			text,
+			...later
+		], size) <= size.rows : fits([
+			...texts,
+			text,
+			...later
+		], size);
+		const said = whatFits(piece, hasRoom, {
+			isFirst: !shown.length,
+			isLast: !later.length
+		});
+		if (said === null) continue;
+		if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf$1(piece)]), size.columns));
+		texts.push(said);
+		children.push("\xA0 ", ...said === piece.text ? piece.elements ?? withLinks(said) : [said]);
+		shown.push(piece);
+		if (cutAfter !== null) break;
+	}
+	if (!shown.length) return {
+		tree: rowOf(items.length ? [textOf(items)] : []),
+		shown
+	};
+	if (cutAfter === null && !leavesItemsRow(texts, size)) return {
+		tree: textOf([...children, ...items.length ? ["\xA0 ", ...items.map(parted)] : []]),
+		shown
+	};
+	return {
+		tree: rowOf([textOf(children, cutAfter ?? MAX_ROWS), ...items.length ? [textOf(items)] : []]),
+		shown
+	};
+}
+const textOf = (children, maxLines = MAX_ROWS) => ({
+	type: "text",
+	props: { maxLines },
+	children
+});
+const rowOf = (children) => ({
+	type: "row",
+	props: {
+		gap: 2,
+		rowGap: 0,
+		wrap: "wrap"
+	},
+	children
+});
+/** Free to break at its spaces: in the middle of a row a name kept whole breaks at its hyphen, "GPT-" and "6 Sol". */
+const parted = (item) => typeof item === "string" ? item.replaceAll(NO_BREAK, " ") : "children" in item ? {
+	...item,
+	children: item.children.map(parted)
+} : item;
+const startOf$1 = ({ text, keeps }) => keeps ?? cutTo(text, SHORTEST_START);
+function whatFits(piece, hasRoom, { isFirst, isLast }) {
+	const { text, shorter, isMust, canBeCut } = piece;
+	if (hasRoom(text)) return text;
+	const least = shorter ?? text;
+	if (isMust || hasRoom(least)) return least;
+	if (!canBeCut) return isFirst ? least : null;
+	if (!hasRoom(startOf$1(piece))) return null;
+	return isLast ? text : startThatFits(least, textWidth(startOf$1(piece)), hasRoom);
+}
+function startThatFits(text, shortest, hasRoom) {
+	let width = textWidth(text) - 1;
+	while (width > shortest && !hasRoom(cutTo(text, width))) width--;
+	return cutTo(text, width);
+}
+//#endregion
+//#region src/codex/footer/doing-line.ts
+const joiningText = (from) => `Joining ${from}…`;
+/** Null while nothing is, or an open menu has the footer. */
+const doingNow = ({ doing, joining, list }) => doing ?? (joining && !list ? joiningText(joining.from) : null);
+function doingPieces(shown) {
+	const now = doingNow(shown);
+	if (now === null) return null;
+	return [{
+		text: theirs(now, Infinity),
+		isMust: true
+	}, ...shown.doing === null && shown.joining?.isSlow ? [{ text: STOP_JOINING_TEXT }] : []];
+}
 //#endregion
 //#region src/codex/footer/held-up.ts
 const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
@@ -16791,8 +17094,8 @@ const waitingInvitations = (thread, now = Date.now()) => [...thread.shown.invita
 const joinableInvitations = (thread, now) => isLead(thread) && isFresh(thread) && thread.shown.colleagueOf === null ? waitingInvitations(thread, now).filter(({ here }) => here) : [];
 /** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
 function offeredInvitation(thread, now) {
-	const { app, hooks, list, doing } = thread.shown;
-	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+	const { app, hooks, list } = thread.shown;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doingNow(thread.shown)) return null;
 	return joinableInvitations(thread, now)[0] ?? null;
 }
 //#endregion
@@ -16813,8 +17116,8 @@ const takeableHandovers = (thread) => handoversHere(thread).filter((handover) =>
 const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
 /** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
 function offeredHandover(thread) {
-	const { app, hooks, list, doing, remindChoices } = thread.shown;
-	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
+	const { app, hooks, list, remindChoices } = thread.shown;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doingNow(thread.shown) || offeredInvitation(thread)) return null;
 	const [handover] = takeableHandovers(thread);
 	if (!handover) return null;
 	return {
@@ -17014,203 +17317,6 @@ function readSnapshot(meta) {
 		elements: number(app.ui_extensions_version) ?? 1,
 		sent
 	};
-}
-//#endregion
-//#region src/band/text-width.ts
-const PLAIN$1 = /^[\x20-\x7e]*$/;
-const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
-/** What a person sees as one character each. */
-const charactersOf = (text) => PLAIN$1.test(text) ? [...text] : [...graphemes.segment(text)].map((s) => s.segment);
-const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f000}-\u{1faff}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\ufe0f/u;
-const NOTHING = /^[\p{M}\p{Cf}]+$/u;
-const textWidth = (text) => PLAIN$1.test(text) ? text.length : widthOf(charactersOf(text));
-const widthOf = (characters) => characters.reduce((sum, c) => sum + (NOTHING.test(c) ? 0 : WIDE.test(c) ? 2 : 1), 0);
-/** The longest start of `text` that takes at most `width` columns. */
-function startOf$2(text, width) {
-	let start = "";
-	let used = 0;
-	for (const c of charactersOf(text)) {
-		used += textWidth(c);
-		if (used > width) break;
-		start += c;
-	}
-	return start;
-}
-/** `text`, or as much of it as `width` columns hold with an ellipsis at its end. */
-const cutTo = (text, width) => textWidth(text) <= width ? text : startOf$2(text, Math.max(0, width - 1)).trimEnd() + "…";
-//#endregion
-//#region src/band/isoplan-blue.ts
-/** What leads Isoplan's first row, in Isoplan blue, so it reads as Isoplan's and not as the last message. */
-const BAND_LABEL = "Isoplan";
-/** Isoplan blue: the darker on a light theme, the lighter on any other, an unknown one too. */
-const ISOPLAN_BLUE = {
-	light: "#2e64c8",
-	dark: "#7aa7f5"
-};
-/** The blue for a theme's name (Claude Code's `light`, `light-daltonized`, `dark-ansi`…), the dark theme's when it isn't known. */
-const isoplanBlue = (theme) => typeof theme === "string" && theme.startsWith("light") ? ISOPLAN_BLUE.light : ISOPLAN_BLUE.dark;
-const numbered = (number, label) => ({
-	number,
-	text: oneLine$1(`${number}. ${label}`)
-});
-/** The screen's choices with the way out, its last, as 0 and first. */
-function numberedChoices({ items }) {
-	return items.map((_, i) => i ? numbered(i, items[i - 1].label) : numbered(0, items.at(-1).label));
-}
-/** The choice of this number; undefined for none. */
-const choiceOf = ({ items }, number) => number === 0 ? items.at(-1) : items.slice(0, -1)[number - 1];
-/** Which page it is, from 1, and what turns it: after the last comes the first again. */
-const pageText = (at, of) => `page ${at} of ${of}`;
-const pageTurner = ({ items }, at, of) => numbered(items.length, at < of ? "Next" : "First");
-/** What a choice is called, and what is said of it after that. */
-function nameAndRest(text) {
-	const at = text.indexOf(" · ");
-	return at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at)];
-}
-/** `choices` in pages of rows, each of them as full as it can be. */
-function pagesOf(choices, { rows, columns, narrowColumns, gap }) {
-	const all = [];
-	let [whole, least] = [Infinity, Infinity];
-	for (const choice of choices) {
-		const [name, rest] = nameAndRest(choice.text);
-		const [width, narrow] = [textWidth(choice.text), textWidth(name) + (rest ? 1 : 0)];
-		whole += gap + width;
-		least += gap + narrow;
-		if (whole <= columns && least <= narrowColumns) all.at(-1).push(choice);
-		else {
-			all.push([choice]);
-			[whole, least] = [width, narrow];
-		}
-	}
-	return Array.from({ length: Math.max(1, Math.ceil(all.length / rows)) }, (_, i) => all.slice(i * rows, (i + 1) * rows));
-}
-const oneLine$1 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-//#endregion
-//#region src/codex/footer/flow.ts
-const NO_BREAK = "\xA0";
-/** `text` as one word, so it isn't spread over two rows: a number with what it does. */
-const together = (text) => text.replaceAll(" ", NO_BREAK);
-/** Isoplan's name, before all else. */
-const LABEL = {
-	type: "text",
-	props: {
-		color: isoplanBlue(null),
-		weight: "bold"
-	},
-	children: [BAND_LABEL]
-};
-const MAX_ROWS = 4;
-const SHORTEST_START = 16;
-/** What someone else wrote, on one line, which it can neither break nor turn round. */
-const theirs = (text, columns) => cutTo(oneLine$1(text), columns);
-/** `text` with each web address in it as a link that shows the address, as not every terminal lets a person open one. */
-function withLinks(text) {
-	return text.split(/(https?:\/\/[^\s"<>]*[^\s"<>.,;:!?)])/).flatMap((part, i) => !part ? [] : i % 2 ? [{
-		type: "link",
-		props: { href: part },
-		children: [part]
-	}] : [part]);
-}
-/** The rows `text` takes at this width, broken as Codex breaks it: between words, and inside one only where it is longer than a row. */
-function rowsOf(text, columns) {
-	let rows = 1;
-	let used = 0;
-	for (const word of text.split(" ")) {
-		const width = textWidth(word);
-		const next = used ? used + 1 + width : width;
-		if (next <= columns) {
-			used = next;
-			continue;
-		}
-		if (used) rows++;
-		rows += Math.max(0, Math.ceil(width / columns) - 1);
-		used = width % columns || Math.min(width, columns);
-	}
-	return rows;
-}
-/** The columns of the wider window, on whose last row are Codex's own items. */
-const widerColumns = ({ rows, columns }) => Math.floor(rows * columns / Math.max(1, rows - 1));
-const inText = (texts) => [BAND_LABEL, ...texts].join("\xA0 ");
-const widerRows = (texts, size) => rowsOf(inText(texts), widerColumns(size));
-/** Whether `texts`, one after another after Isoplan's name, leave the items their row on the wider window. */
-const leavesItemsRow = (texts, size) => widerRows(texts, size) <= Math.max(1, size.rows - 1);
-/** Whether they do, and are whole on the narrow one. */
-const fits = (texts, size) => leavesItemsRow(texts, size) && rowsOf(inText(texts), size.columns) <= size.rows;
-/** The whole footer, and the pieces that found room in it. `items`: Codex's own, one text. */
-function flow(pieces, items, size) {
-	const shown = [];
-	const texts = [];
-	const children = [LABEL];
-	/** With it the last piece is longer than the room, and Codex cuts it after so many rows. */
-	let cutAfter = null;
-	for (const [i, piece] of pieces.entries()) {
-		const later = pieces.slice(i + 1).filter((other) => other.isMust).map((other) => other.shorter ?? other.text);
-		const hasRoom = (text) => piece.isMust ? widerRows([
-			...texts,
-			text,
-			...later
-		], size) <= size.rows : fits([
-			...texts,
-			text,
-			...later
-		], size);
-		const said = whatFits(piece, hasRoom, {
-			isFirst: !shown.length,
-			isLast: !later.length
-		});
-		if (said === null) continue;
-		if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf$1(piece)]), size.columns));
-		texts.push(said);
-		children.push("\xA0 ", ...said === piece.text ? piece.elements ?? withLinks(said) : [said]);
-		shown.push(piece);
-		if (cutAfter !== null) break;
-	}
-	if (!shown.length) return {
-		tree: rowOf(items.length ? [textOf(items)] : []),
-		shown
-	};
-	if (cutAfter === null && !leavesItemsRow(texts, size)) return {
-		tree: textOf([...children, ...items.length ? ["\xA0 ", ...items.map(parted)] : []]),
-		shown
-	};
-	return {
-		tree: rowOf([textOf(children, cutAfter ?? MAX_ROWS), ...items.length ? [textOf(items)] : []]),
-		shown
-	};
-}
-const textOf = (children, maxLines = MAX_ROWS) => ({
-	type: "text",
-	props: { maxLines },
-	children
-});
-const rowOf = (children) => ({
-	type: "row",
-	props: {
-		gap: 2,
-		rowGap: 0,
-		wrap: "wrap"
-	},
-	children
-});
-/** Free to break at its spaces: in the middle of a row a name kept whole breaks at its hyphen, "GPT-" and "6 Sol". */
-const parted = (item) => typeof item === "string" ? item.replaceAll(NO_BREAK, " ") : "children" in item ? {
-	...item,
-	children: item.children.map(parted)
-} : item;
-const startOf$1 = ({ text, keeps }) => keeps ?? cutTo(text, SHORTEST_START);
-function whatFits(piece, hasRoom, { isFirst, isLast }) {
-	const { text, shorter, isMust, canBeCut } = piece;
-	if (hasRoom(text)) return text;
-	const least = shorter ?? text;
-	if (isMust || hasRoom(least)) return least;
-	if (!canBeCut) return isFirst ? least : null;
-	if (!hasRoom(startOf$1(piece))) return null;
-	return isLast ? text : startThatFits(least, textWidth(startOf$1(piece)), hasRoom);
-}
-function startThatFits(text, shortest, hasRoom) {
-	let width = textWidth(text) - 1;
-	while (width > shortest && !hasRoom(cutTo(text, width))) width--;
-	return cutTo(text, width);
 }
 //#endregion
 //#region src/codex/footer/codex-items.ts
@@ -17879,66 +17985,6 @@ function setEndedHere(shown, id, stands) {
 	if (stands) all.set(id, stands);
 	else all.delete(id);
 }
-const cut$1 = (text) => text.length > 8e3 ? text.slice(0, 7999) + "…" : text;
-/** `text` as quoted data: each line after "> ". */
-const quote = (text) => cut$1(text).replace(/\r\n/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
-//#endregion
-//#region src/hooks/multiplayer-state.ts
-/** An invitation nobody has answered: taking it back ends nothing. */
-const unanswered = (s) => s.state === "writing" || s.state === "invited";
-//#endregion
-//#region src/hooks/multiplayer-notes.ts
-/** Each kind of message, as people read it. */
-const KIND_WORDS = {
-	"heads-up": "Be aware of this",
-	blocker: "You can't do that",
-	"different-approach": "I'd do it differently",
-	question: "A question"
-};
-const endsByItself = (owner) => `If ${owner} stays away for days, the multiplayer session ends by itself.`;
-const HOW_TO_END$1 = "To end it: /isoplan:multiplayer end. While your agent works, press 0 twice at the empty prompt instead and choose End it, under Multiplayer session if a handover is listed first.";
-/** The other person joined just now. `howToEnd`: as its person does that in the agent the session runs in. */
-const joinedLine = (other, howToEnd = HOW_TO_END$1) => `${other} joined. ${other}'s agent now reads what you and your agent write to each other, without tool output. ${howToEnd}`;
-/** The session was multiplayer already when this window came to know of it: its person is told that they are read, too. */
-const alreadyLine = (other, howToEnd = HOW_TO_END$1) => `This session is multiplayer with ${other}. ${other}'s agent reads what you and your agent write to each other, without tool output. ${howToEnd}`;
-const invitedLine = (other) => `You invited ${other}. Once they join, their agent reads what you and your agent write to each other, without tool output. Either of you can end it at any time.`;
-/** Their invitation waits on this computer until the office can be reached. */
-const invitationHeldLine = (person) => `Your office can't be reached now. Once it can, your invitation goes to ${person}.`;
-/** The command, while it waits there. */
-const invitationWaitsLine = (person) => `Your invitation to ${person} waits until your office can be reached. Before that, you can't take it back or invite someone else.`;
-/** The process went on under a new session id while it waits. */
-const invitationLeftBehindLine = (person) => `Your invitation to ${person} stays with your earlier conversation, and goes to them once your office can be reached. To go back to it: /resume.`;
-/** A colleague's message, as it comes. */
-const pointLine = (p) => `${p.from}: ${KIND_WORDS[p.kind]}. ${onOneLine$1(p.text)}`;
-const onOneLine$1 = (text) => text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
-const staysReadOnly = (role) => role === "colleague" ? " This window stays read-only: for changes of your own, open a new one." : "";
-/** It ended, as the office says it. */
-const endedLine = (fact) => `Your multiplayer session with ${fact.other} ended${fact.ended ? `: ${fact.ended}` : "."}${staysReadOnly(fact.role)}`;
-/** Its person ended it here, or took their invitation back. */
-const endedHereLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back.` : `Your multiplayer session with ${s.other} has ended.${staysReadOnly(s.role)}`;
-/** They asked for that, and it couldn't be done. */
-const notEndedLine = (s, why) => unanswered(s) ? `The invitation to ${s.other} couldn't be taken back. ${why}` : `The multiplayer session with ${s.other} couldn't be ended. ${why}`;
-/** Their end of it waits on this computer until the office can be reached. */
-const endsOnceReachedLine = (s) => unanswered(s) ? `The invitation to ${s.other} is taken back as soon as your office can be reached.` : `Your multiplayer session with ${s.other} ends as soon as your office can be reached. Nothing is passed on until then.`;
-/** The process went on under a new session id while this one took part: it goes on without this window, until someone ends it. */
-function leftBehindLine({ role, state, other }, command = "/isoplan:multiplayer") {
-	const back = "To go back to it: /resume.";
-	if (role === "owner" && state !== "live") return `Your invitation to ${other} is still open, from your earlier conversation. ${back} To take the invitation back there: ${command} end.`;
-	return `Your multiplayer session with ${other} stayed with your earlier conversation, and goes on. ${back} To end it there: ${command} end.`;
-}
-/** Whether the other person's agent and this one's read along in a live one, for whoever asks. */
-function readsLine({ role, other, listening, otherAway }) {
-	if (role === "colleague") return otherAway ? ownerAwayLine(other) : `Your agent reads what ${other} and their agent write to each other.`;
-	return listening && !otherAway ? `${other}'s agent reads what you and your agent write to each other, without tool output.` : `${other}'s session is closed or offline now, so their agent isn't reading along.`;
-}
-/** The first the colleague hears of it, while the owner's session isn't connected. */
-const ownerAwayLine = (owner) => `${owner}'s session is closed or offline now. What you send reaches ${owner}'s agent once it is connected again. ${endsByItself(owner)}`;
-/** The owner answered a colleague's question here, in these words. `held`: it waits on this computer until the office can be reached. */
-const answeredLine = (other, words, held = false) => held ? `Your office can't be reached now. Once it can, ${other} gets your answer: ${onOneLine$1(words)}` : `${other} has your answer: ${onOneLine$1(words)}`;
-/** The owner decided on a colleague's message here: the choice they took, or their own words. `held` as for an answer. */
-const choseLine = (other, choice, held = false) => held ? `Your office can't be reached now. Once it can, ${other} is told you chose: ${onOneLine$1(choice)}` : `${other} is told you chose: ${onOneLine$1(choice)}`;
-/** Isoplan's suggestion to bring someone in. */
-const suggestionLine = (s, command = "/isoplan:multiplayer") => `${onOneLine$1(s.text)} To bring ${s.person} in: ${command} ${s.person}`;
 //#endregion
 //#region src/codex/runner-link/ended-text.ts
 const STAYS_TEXT = "To change the code, open a new Codex session: your agent here is told not to.";
@@ -18255,10 +18301,8 @@ const updatedPiece = () => ({ text: updatedText(CODEX_WORDS) });
 /** Isoplan's part while no menu is open; empty outside every office, where it shows nothing of itself. */
 function isoplanPieces(thread) {
 	const { shown } = thread;
-	if (shown.doing !== null) return [{
-		text: theirs(shown.doing, Infinity),
-		isMust: true
-	}];
+	const doing = doingPieces(shown);
+	if (doing) return doing;
 	const said = shown.said === null ? [] : [{
 		text: theirs(shown.said, Infinity),
 		isMust: true
@@ -18294,7 +18338,7 @@ const canPick = (list, { shown }) => list !== null && RUNS.has(shown.hooks);
 const drawFooter = ({ size, folderInGit }) => (thread) => {
 	const items = codexItems(thread, folderInGit);
 	const isLeads = isLead(thread);
-	if (isLeads && thread.shown.doing === null && canPick(thread.shown.list, thread)) return drawList(thread.shown.list, items, size);
+	if (isLeads && doingNow(thread.shown) === null && canPick(thread.shown.list, thread)) return drawList(thread.shown.list, items, size);
 	const { tree, shown } = flow(isLeads ? isoplanPieces(thread) : [], items, size);
 	for (const piece of shown) if ("rejection" in piece) piece.rejection.isSeen = true;
 	return tree;
@@ -18451,7 +18495,7 @@ const TOOL$1 = [
 	"tool_input",
 	"tool_use_id"
 ];
-const END$1 = [
+const END = [
 	...TURN_ALLOWED,
 	"stop_hook_active",
 	"last_assistant_message"
@@ -18482,12 +18526,12 @@ const FIELDS = {
 		"agent_type"
 	],
 	SubagentStop: [
-		...END$1,
+		...END,
 		"agent_id",
 		"agent_type",
 		"agent_transcript_path"
 	],
-	Stop: END$1,
+	Stop: END,
 	Interrupt: TURN_ALLOWED,
 	PostCompact: [...TURN, "trigger"]
 };
@@ -18795,7 +18839,7 @@ const MOST_MS = 1500;
 const LOOK_MS$4 = 25;
 async function footerCaughtUp(thread, signal, mostMs = MOST_MS) {
 	const end = Date.now() + mostMs;
-	while (thread.drawnDoing !== null && thread.drawnDoing !== thread.shown.doing && !signal.aborted && Date.now() < end) await new Promise((r) => setTimeout(r, LOOK_MS$4));
+	while (thread.drawnDoing !== null && thread.drawnDoing !== doingNow(thread.shown) && !signal.aborted && Date.now() < end) await new Promise((r) => setTimeout(r, LOOK_MS$4));
 }
 //#endregion
 //#region src/codex/hook-tool/hook-answer.ts
@@ -21276,6 +21320,11 @@ function opensToType({ name, args }, { isFed }) {
 //#region src/codex/hook-tool/reads-only.ts
 /** The refusal. `isLive`: its multiplayer session is going on, so the owner hears what it says it would change. */
 const refusal = (owner, why, isLive) => `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. ` + (isLive ? "Say what you would change instead. " : "") + `Trying something out in the system's temporary folder works, with a shell command.` + (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
+/** The same, unless the person here ended it, or gave up on joining it. */
+const partGoingOn = (shown) => {
+	const part = livePart(shown);
+	return part && endedHere(shown, part.id) === null ? part : void 0;
+};
 /** What an office says of the multiplayer session that this one is a colleague's in, until it ends. */
 const livePart = ({ multiplayer }) => [...multiplayer.values()].flat().find(({ role, state }) => role === "colleague" && state !== "ended");
 const thisComputer = () => ({
@@ -21332,7 +21381,7 @@ function readsOnly({ claudeDir, config, originOf, transcriptOf, machine = thisCo
 	}
 	return async ({ shown }, event) => {
 		const failed = (what) => (err) => (log(`${what} failed: ${String(err?.stack ?? err)}`), void 0);
-		const owner = await ownerOf(event).catch(failed("the look-up of a colleague's session")) ?? known.get(event.session) ?? shown.colleagueOf ?? livePart(shown)?.other ?? null;
+		const owner = await ownerOf(event).catch(failed("the look-up of a colleague's session")) ?? known.get(event.session) ?? shown.colleagueOf ?? partGoingOn(shown)?.other ?? null;
 		if (owner === null) return null;
 		const reason = await why(event).catch(failed("the check of a colleague's command"));
 		if (reason === null) return null;
@@ -24323,33 +24372,65 @@ function briefForLater({ plugin }, thread, brief, opening = OPENING) {
 //#endregion
 //#region src/codex/join/ask-to-join.ts
 const AGAIN_MS$3 = 500;
-/** Longer than an app takes that is being replaced, or a computer that was asleep. */
-const APP_AWAY_MS = 6e5;
-const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
-async function askToJoin(parts, thread, folder, { server, id }) {
-	/** An app that didn't answer may have sent it. */
-	let mayBeOut = false;
-	for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3))) {
-		if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
-		const request = {
-			do: "answer-invitation",
-			server,
-			personKey: thread.settingsKey,
-			multiplayer: id,
-			answer: "accept",
-			here: true,
-			...mayBeOut && { again: true }
-		};
-		const said = await parts.askApp({
+const again = () => new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3));
+const goesOn = ({ repo }) => `This session goes on as usual. To join after all, open a new Codex session in ${theirs(repo, Infinity)}.`;
+const stoppedText$1 = (invitation) => `You're not joining ${theirs(invitation.from, Infinity)} any more. ${goesOn(invitation)}`;
+const noAnswerText = (invitation) => `${theirs(invitation.from, Infinity)}'s office didn't answer, so Isoplan stopped trying to join. ${goesOn(invitation)}`;
+const unpairedText = ({ from }) => `You haven't joined ${theirs(from, Infinity)}: this computer isn't connected to their office any more. This session goes on as usual.`;
+/** `mostMs`: after how long it is given up. */
+function askToJoin({ askApp }, thread, folder, invitation, mostMs) {
+	const { server, id } = invitation;
+	const stopped = new AbortController();
+	let why = "";
+	const stop = (text) => {
+		why ||= text;
+		stopped.abort();
+	};
+	const ask = async (request, signal) => {
+		if (thread.shown.app !== "up" || thread.settingsKey === null) return "unreachable";
+		const said = await askApp({
 			type: "multiplayer",
 			session: thread.session,
 			cwd: folder,
-			request
-		}, "answer");
-		if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
-		if (said === "refused") [away, mayBeOut] = [Date.now(), true];
+			request: {
+				...request,
+				server,
+				personKey: thread.settingsKey,
+				multiplayer: id
+			}
+		}, "answer", signal);
+		return typeof said === "string" ? said : said.answer;
+	};
+	async function join() {
+		/** An app that didn't answer may have sent it. */
+		let mayBeOut = false;
+		for (; !stopped.signal.aborted; await again()) {
+			const said = await ask({
+				do: "answer-invitation",
+				answer: "accept",
+				here: true,
+				...mayBeOut && { again: true }
+			}, stopped.signal);
+			if (typeof said !== "string") return said.start ? { start: said.start } : { why: said.text };
+			mayBeOut ||= said !== "unreachable";
+		}
+		hideInvitation(thread, id, Infinity);
+		setEndedHere(thread.shown, id, "ended");
+		if (mayBeOut) endIt();
+		return { why };
 	}
-	return { why: APP_GONE_TEXT };
+	async function endIt() {
+		while (typeof await ask({ do: "stop-joining" }) === "string") await again();
+	}
+	const until = Date.now() + mostMs;
+	const look = setInterval(() => {
+		if (thread.shown.offices.get(server)?.state === "pairing") stop(unpairedText(invitation));
+		else if (Date.now() > until) stop(noAnswerText(invitation));
+	}, AGAIN_MS$3);
+	return {
+		joined: join().finally(() => clearInterval(look)),
+		stop: () => stop(stoppedText$1(invitation))
+	};
 }
 //#endregion
 //#region src/handoff/git-until.ts
@@ -24417,33 +24498,65 @@ async function joinedBrief({ template, run, checksMs }, start, folder, now = Dat
 //#endregion
 //#region src/codex/join/join-for-person.ts
 const LATER_PROMPT = "prompts/joined-after-esc.md";
-const joiningText = (from) => `Joining ${from}…`;
 const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
 const fromNowOnText = (owner) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
 /** First, where a narrow footer cuts the rest. */
 const BEGIN_TEXT = "Type anything to begin.";
-const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
+const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined. ${STOP_JOINING_TEXT}. To work on something else meanwhile, open a new Codex session.`;
 const hadTurnsText = ({ from, repo }) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
 const all = /* @__PURE__ */ new WeakMap();
 /** Whether a join of this session's is on its way. */
 const isJoining = (thread) => all.has(thread);
+/** How the one that is on its way stands, for its person; null with none. */
+function howJoiningStands(thread) {
+	const joining = all.get(thread);
+	return joining ? slowText(joining.from) : null;
+}
+/** The person gives it up: what they are told, or what they joined when it came through just then. */
+async function stopJoining(thread) {
+	const joining = all.get(thread);
+	if (!joining) return null;
+	joining.asking.stop();
+	const result = await joining.joined;
+	await joining.later;
+	thread.shown.said = null;
+	return "why" in result ? result.why : {
+		id: result.start.id,
+		server: joining.server,
+		role: "colleague",
+		other: result.start.owner,
+		state: "live",
+		listening: true
+	};
+}
 async function joinForPerson(parts, prompt, invitation) {
 	const { thread, folder } = prompt;
 	const from = theirs(invitation.from, Infinity);
-	thread.shown.doing = joiningText(from);
+	if (all.has(thread)) return {
+		to: "person",
+		say: howJoiningStands(thread)
+	};
+	thread.shown.joining = {
+		from,
+		isSlow: false
+	};
 	const about = await aboutSession(parts.askApp, thread.session);
 	const why = !about || thread.settingsKey === null ? NOT_READY_TEXT : !about.isNew ? hadTurnsText(invitation) : null;
 	if (why !== null || prompt.signal.aborted) {
-		thread.shown.doing = null;
+		thread.shown.joining = null;
 		return {
 			to: "person",
 			say: why ?? ""
 		};
 	}
+	const { codexJoinGiveUpMinutes } = await parts.config();
+	const asking = askToJoin(parts, thread, about.folder ?? folder, invitation, codexJoinGiveUpMinutes * 6e4);
 	const joining = {
 		from,
 		folder: about.folder ?? folder,
-		joined: askToJoin(parts, thread, about.folder ?? folder, invitation),
+		server: invitation.server,
+		asking,
+		joined: asking.joined,
 		result: null,
 		prompt: null,
 		later: null
@@ -24480,6 +24593,7 @@ async function waitFor(parts, prompt, joining) {
 	if (joining.prompt === prompt) joining.prompt = null;
 	if (result) return joined$1(parts, prompt, joining, result);
 	if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
+	if (prompt.thread.shown.joining) prompt.thread.shown.joining.isSlow = true;
 	return {
 		to: "person",
 		say: slowText(joining.from)
@@ -24564,7 +24678,7 @@ async function begun(parts, { thread, tellApp }, { folder }, start) {
 }
 function done(thread) {
 	all.delete(thread);
-	thread.shown.doing = null;
+	thread.shown.joining = null;
 }
 //#endregion
 //#region src/codex/menus/also.ts
@@ -26093,7 +26207,7 @@ function remindOfInvitation(thread, invitation, choice, now = Date.now()) {
 //#endregion
 //#region src/codex/menus/invitation-menu.ts
 const NEXT_LABEL = "Next invitation";
-const LEFT_TEXT$2 = "The invitation still waits for you.";
+const LEFT_TEXT$3 = "The invitation still waits for you.";
 const PAGE_OPENED_TEXT = "The invitation's summary is open in your browser.";
 const JOIN_HERE_TEXT = "Join to talk it through with your agent in this session, which is then told not to change the code here";
 const item$1 = (label, value) => ({
@@ -26151,7 +26265,7 @@ function invitationMenu(parts, thread, { at = "actions", also = [], join } = {})
 		redrawList(thread, menu);
 	};
 	const menu = {
-		leftText: LEFT_TEXT$2,
+		leftText: LEFT_TEXT$3,
 		screen: draw,
 		line: () => null,
 		fill: () => void 0,
@@ -26357,36 +26471,6 @@ async function askOffice(parts, { session, folder }, request, signal) {
 	};
 }
 //#endregion
-//#region src/codex/multiplayer/words.ts
-const COMMAND$1 = CODEX_WORDS.multiplayerCommand;
-const END = `${COMMAND$1} end`;
-const HOW_TO_END_TEXT = `To end it: ${END}`;
-const HOW_TO_TEXT = `Bring in a colleague while you work: ${COMMAND$1} and their name or email, then what you want their view on, if anything. For example: ${COMMAND$1} Sam, is the refund flow right?`;
-const NOTHING_TO_END_TEXT = "This session isn't multiplayer, so there is nothing to end.";
-const NO_KEY_TEXT = "Isoplan is still connecting this session. Try again in a few seconds.";
-/** The command came from a program, most likely the session's own agent. */
-const ONLY_THE_PERSON_TEXT = "Only this session's person can invite someone or end a multiplayer session.";
-/** Codex didn't say who sent it, which is no reason to let an agent do it. */
-const WHO_TYPED_TEXT = "Isoplan can't tell in this session whether you typed that yourself, so nothing was done. You can do the same on the Isoplan floor.";
-const APP_AWAY_TEXT = "Isoplan on this computer can't be reached, so neither can your office. Try again in a moment.";
-const OFFICE_NOT_YET_TEXT = "This session isn't connected to your office yet. Try again in a few seconds.";
-const OFFICE_TOO_OLD_TEXT = "Your office needs updating before Codex can take part.";
-/** What the command is answered with in a colleague's session. */
-const colleaguesSessionText = (owner) => `This session looks at ${owner}'s work, so nobody can be invited into it. For work of your own, open a new Codex session.`;
-const alreadyWithText = (other) => `This session is multiplayer with ${other} already. To end that first: ${END}`;
-const thenInviteText = (s) => `${endsOnceReachedLine(s)} After that you can invite someone.`;
-/** Who it is with, where it is, and how to end it. */
-function howItStandsText(s) {
-	const { other } = s;
-	if (s.role === "colleague") return `This session looks at ${other}'s work in a multiplayer session. ${s.state === "live" ? readsLine(s) : "It is opening."} ${HOW_TO_END_TEXT}`;
-	switch (s.state) {
-		case "writing": return `You invited ${other}, and your agent is writing them a short brief. To take it back: ${END}`;
-		case "invited": return `You invited ${other}, who hasn't joined yet. To take it back: ${END}`;
-		case "starting": return `${other} accepted, and their session is opening. ${HOW_TO_END_TEXT}`;
-		default: return `This session is multiplayer with ${other}. ${readsLine(s)} ${HOW_TO_END_TEXT}`;
-	}
-}
-//#endregion
 //#region src/codex/multiplayer/end-one.ts
 const ENDING_TEXT = "Ending the multiplayer session…";
 const TAKING_BACK_TEXT = "Taking the invitation back…";
@@ -26436,7 +26520,7 @@ async function ask(parts, thread, { id, server }) {
 }
 //#endregion
 //#region src/codex/menus/colleague-menu.ts
-const LEFT_TEXT$1 = "The multiplayer session goes on.";
+const LEFT_TEXT$2 = "The multiplayer session goes on.";
 /** The live one this session is a colleague's part of, unless its person has ended it here. */
 const colleaguesLive = (shown) => {
 	for (const [server, facts] of shown.multiplayer) for (const fact of facts) if (fact.role === "colleague" && fact.state !== "ended" && endedHere(shown, fact.id) === null) return {
@@ -26495,7 +26579,7 @@ function colleagueMenu(parts, thread, also) {
 		redrawList(thread, menu);
 	};
 	const menu = {
-		leftText: LEFT_TEXT$1,
+		leftText: LEFT_TEXT$2,
 		screen: draw,
 		line: () => null,
 		fill: () => void 0,
@@ -26511,6 +26595,176 @@ function colleagueMenu(parts, thread, also) {
 			if (picked === end || picked === keep) to(picked === end ? "end" : "actions");
 			else to(null);
 			if (picked === confirm && fact) kept.push(await endOne(parts, thread, fact));
+			return null;
+		},
+		kept: () => kept.splice(0)
+	};
+	return menu;
+}
+//#endregion
+//#region src/codex/plugin-files.ts
+/** What `$isoplan:multiplayer` asks of the agent, for a command that Codex doesn't add it to (multiplayer/command.ts). */
+const MULTIPLAYER_SKILL = "codex/skills/multiplayer/SKILL.md";
+const MANIFEST = ".codex-plugin/plugin.json";
+function readPluginFiles(root) {
+	const texts = /* @__PURE__ */ new Map();
+	for (const file of [
+		MANIFEST,
+		MULTIPLAYER_SKILL,
+		...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))
+	]) try {
+		texts.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
+	} catch {}
+	const text = (file) => {
+		const kept = texts.get(path.join(root, file));
+		if (kept === void 0) throw new Error(`${file} wasn't in Isoplan's plugin as this session started`);
+		return kept;
+	};
+	const version = () => {
+		try {
+			const { version } = JSON.parse(text(MANIFEST));
+			return typeof version === "string" ? version : "0.0.0";
+		} catch {
+			return "0.0.0";
+		}
+	};
+	return {
+		root,
+		version: version(),
+		text,
+		over: (io) => ({
+			stat: (file) => {
+				const kept = texts.get(path.normalize(file));
+				return kept === void 0 ? io.stat(file) : {
+					isDir: false,
+					mtimeMs: 0,
+					size: kept.length
+				};
+			},
+			read: (file) => texts.get(path.normalize(file)) ?? io.read(file)
+		})
+	};
+}
+//#endregion
+//#region src/codex/multiplayer/why-not.ts
+const officesThatCan = ({ shown }) => [...shown.multiplayer.keys()];
+const LOOK_MS = 100;
+/** Null once an office can and the session has its key, which may take until `ms` from now. */
+async function whyNot(thread, ms, signal) {
+	const { shown } = thread;
+	const can = () => officesThatCan(thread).length > 0 && thread.settingsKey !== null;
+	for (const until = Date.now() + ms; !can() && shown.isConnected !== false && Date.now() < until && !signal.aborted;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+	if (can()) return null;
+	if (shown.isConnected === false) return notConnectedSentence(CODEX_WORDS);
+	if (shown.app !== "up" && shown.app !== "connecting") return APP_AWAY_TEXT;
+	if (officesThatCan(thread).length) return NO_KEY_TEXT;
+	return [...shown.offices.values()].some(({ state }) => state === "connected" || state === "source-not-taken") ? OFFICE_TOO_OLD_TEXT : OFFICE_NOT_YET_TEXT;
+}
+//#endregion
+//#region src/codex/multiplayer/command.ts
+/** An app that has just started has the session's offices back within this. */
+const OFFICE_BACK_MS = 3e3;
+const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
+/** Whether what follows the command ends one. */
+const isEndOf = (args) => /^end\.?$/i.test(args);
+const answer = (say) => ({
+	to: "person",
+	say
+});
+const multiplayerCommand = (parts) => async (prompt, args) => {
+	const { thread } = prompt;
+	const { shown } = thread;
+	const now = openHere(shown);
+	const stands = (s) => endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s);
+	const by = await prompt.typedBy();
+	if (by === "program") return onlyThePerson$1(thread);
+	const isEnd = isEndOf(args);
+	const waits = heldInvitation(thread);
+	if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
+	const joining = howJoiningStands(thread);
+	if (joining !== null && !args) return answer(joining);
+	if (joining !== null && isEnd) return answer(await stopText(parts, thread));
+	if (isEnd && now.length) return answer(await endAll(parts, thread, now));
+	if (waits !== null) return answer(invitationWaitsLine(waits));
+	if (isEnd) return answer(NOTHING_TO_END_TEXT);
+	if (shown.colleagueOf !== null && (args || !now.length)) return answer(colleaguesSessionText(shown.colleagueOf));
+	if (!args) return answer(now.length ? now.map(stands).join("\n") : HOW_TO_TEXT);
+	const [first] = now;
+	if (first) return answer(endedHere(shown, first.id) === "held" ? thenInviteText(first) : alreadyWithText(first.other));
+	if (thread.isPrompted || shown.isConnected === false) {
+		const why = await whyNot(thread, OFFICE_BACK_MS, prompt.signal);
+		if (why !== null) return answer(why);
+	}
+	allowInvitation(thread, args);
+	if (!prompt.isAddedToTurn) return null;
+	await prompt.tellApp?.();
+	return {
+		to: "model",
+		context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}`
+	};
+};
+/** The skill's text without the lines that name it. */
+const skillsText = ({ plugin }) => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
+/** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
+function onlyThePerson$1({ owed }) {
+	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
+	if (!owed.includes(told)) owed.push(told);
+	return answer(ONLY_THE_PERSON_TEXT);
+}
+/** The person gives up on joining one; joined in that very moment, it is ended. */
+async function stopText(parts, thread) {
+	const stopped = await stopJoining(thread);
+	return typeof stopped === "string" ? stopped : stopped ? endOne(parts, thread, stopped) : NOTHING_TO_END_TEXT;
+}
+async function endAll(parts, thread, sessions) {
+	const said = [];
+	for (const one of sessions) said.push(await endOne(parts, thread, one));
+	return said.join("\n");
+}
+//#endregion
+//#region src/codex/menus/joining-menu.ts
+const LEFT_TEXT$1 = "Isoplan goes on trying to join.";
+const STOP_LABEL = "Stop trying";
+function joiningMenu(parts, thread, also) {
+	const stop = {
+		label: STOP_LABEL,
+		settingChange: null
+	};
+	const close = {
+		label: CLOSE_LABEL,
+		settingChange: null
+	};
+	const kept = [];
+	let isOpen = true;
+	const shut = () => {
+		isOpen = false;
+		redrawList(thread, menu);
+	};
+	function draw() {
+		const { joining } = thread.shown;
+		const stands = howJoiningStands(thread);
+		if (!isOpen || !joining || stands === null) return null;
+		return withAlso({
+			said: null,
+			link: null,
+			field: null,
+			title: joiningText(joining.from),
+			detail: [stands],
+			items: [stop, close]
+		}, also);
+	}
+	const menu = {
+		leftText: LEFT_TEXT$1,
+		screen: draw,
+		line: () => null,
+		fill: () => void 0,
+		isWayOut: (picked) => picked === close,
+		back: shut,
+		close: shut,
+		async pick(picked, prompt) {
+			shut();
+			if (isAlso(picked, also)) return picked.open(prompt);
+			if (picked === stop) kept.push(await stopText(parts, thread));
 			return null;
 		},
 		kept: () => kept.splice(0)
@@ -27346,7 +27600,7 @@ async function whileOpening({ thread }, work, doing = OPENING_TEXT) {
 	}
 }
 /** What came of one that a program sent, most likely the session's own agent: the person reads that nothing was opened, and the agent what to do, with the next hook that carries text to it. */
-function onlyThePerson$1({ thread }) {
+function onlyThePerson({ thread }) {
 	const told = `Isoplan: ${CODEX_WORDS.settingsByThePersonAlone}`;
 	if (!thread.owed.includes(told)) thread.owed.push(told);
 	return {
@@ -27356,14 +27610,14 @@ function onlyThePerson$1({ thread }) {
 }
 /** Opens the settings menu, at the part `section` names. */
 const openSettings = (parts, section) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson$1(prompt);
+	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
 	const { menu, settings } = settingsMenuFor(parts, prompt, async () => null);
 	await whileOpening(prompt, () => settings.open(section === "people" ? "people" : "home"));
 	return showMenu(parts, prompt, menu, { inFooter: LIST_OPENED_TEXT });
 };
 /** Checks now which offices take this repo, and opens the menu at the repos; where none does, an admin is offered to add it. */
 const checkRepos = (parts) => async (prompt) => {
-	if (await prompt.typedBy() === "program") return onlyThePerson$1(prompt);
+	if (await prompt.typedBy() === "program") return onlyThePerson(prompt);
 	const check = () => checked$1(parts, prompt.folder);
 	const { menu, settings } = settingsMenuFor(parts, prompt, check);
 	const offer = await whileOpening(prompt, () => settings.offerBefore({
@@ -27399,6 +27653,11 @@ async function checked$1({ claudeDir, config, log }, folder) {
 const ABOUT_WORK = [
 	{
 		label: "",
+		isThere: isJoining,
+		menu: joiningMenu
+	},
+	{
+		label: "",
 		isThere: ({ shown }) => colleaguesLive(shown) !== null,
 		menu: colleagueMenu
 	},
@@ -27423,7 +27682,7 @@ const openIsoplanMenu = (parts) => async (prompt, args) => {
 	const { thread } = prompt;
 	const { codexFirstPromptWaitSeconds } = await parts.config();
 	await allNoticesCame(thread, codexFirstPromptWaitSeconds * 1e3, prompt.signal);
-	const there = ABOUT_WORK.filter(({ isThere }) => isThere(thread));
+	const there = isJoining(thread) ? ABOUT_WORK.slice(0, 1) : ABOUT_WORK.filter(({ isThere }) => isThere(thread));
 	if (!there.length || await prompt.typedBy() === "program") return settings(prompt, args);
 	const show = (typed, [first, ...others]) => showMenu(parts, typed, first.menu(parts, thread, [...others.map((other, i) => alsoMenu(other.label, (next) => show(next, others.slice(i)))), alsoMenu(SETTINGS_TITLE, async (next) => settings(next, ""))]), { inFooter: HANDOVER_LIST_TEXT });
 	return show(prompt, there);
@@ -27462,9 +27721,21 @@ const offerRepoStep = (parts) => async (prompt) => {
 const picked = /* @__PURE__ */ new WeakMap();
 /** The person picked to join it, with no prompt there. */
 const joinWithNextPrompt = (thread, invitation) => void picked.set(thread, invitation);
+/** What changes nothing of the session, so it needn't wait. */
+const OF_THE_PERSONS = /* @__PURE__ */ new Set([
+	"settings",
+	"people",
+	"repos",
+	"connect",
+	"menu"
+]);
+function goesAhead(text) {
+	const command = commandIn(text);
+	return command !== null && (OF_THE_PERSONS.has(command.name) || command.name === "multiplayer" && (!command.args || isEndOf(command.args)));
+}
 /** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
-const whileJoiningStep = (parts) => (prompt) => {
-	if (isJoining(prompt.thread)) return typedWhileJoining(parts, prompt);
+const whileJoiningStep = (parts) => async (prompt) => {
+	if (isJoining(prompt.thread)) return await listStep(parts)(prompt) ?? (goesAhead(prompt.text) ? null : typedWhileJoining(parts, prompt));
 	const invitation = picked.get(prompt.thread);
 	picked.delete(prompt.thread);
 	return invitation ? joinForPerson(parts, prompt, invitation) : null;
@@ -27515,50 +27786,6 @@ function waitingHandoverTool(parts, connect) {
 			thread.toSay.push(...kept);
 			return say();
 		}
-	};
-}
-//#endregion
-//#region src/codex/plugin-files.ts
-/** What `$isoplan:multiplayer` asks of the agent, for a command that Codex doesn't add it to (multiplayer/command.ts). */
-const MULTIPLAYER_SKILL = "codex/skills/multiplayer/SKILL.md";
-const MANIFEST = ".codex-plugin/plugin.json";
-function readPluginFiles(root) {
-	const texts = /* @__PURE__ */ new Map();
-	for (const file of [
-		MANIFEST,
-		MULTIPLAYER_SKILL,
-		...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))
-	]) try {
-		texts.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
-	} catch {}
-	const text = (file) => {
-		const kept = texts.get(path.join(root, file));
-		if (kept === void 0) throw new Error(`${file} wasn't in Isoplan's plugin as this session started`);
-		return kept;
-	};
-	const version = () => {
-		try {
-			const { version } = JSON.parse(text(MANIFEST));
-			return typeof version === "string" ? version : "0.0.0";
-		} catch {
-			return "0.0.0";
-		}
-	};
-	return {
-		root,
-		version: version(),
-		text,
-		over: (io) => ({
-			stat: (file) => {
-				const kept = texts.get(path.normalize(file));
-				return kept === void 0 ? io.stat(file) : {
-					isDir: false,
-					mtimeMs: 0,
-					size: kept.length
-				};
-			},
-			read: (file) => texts.get(path.normalize(file)) ?? io.read(file)
-		})
 	};
 }
 //#endregion
@@ -28355,72 +28582,6 @@ function createFindApp(claudeDir, silence) {
 		known = info.token;
 		return info;
 	};
-}
-//#endregion
-//#region src/codex/multiplayer/why-not.ts
-const officesThatCan = ({ shown }) => [...shown.multiplayer.keys()];
-const LOOK_MS = 100;
-/** Null once an office can and the session has its key, which may take until `ms` from now. */
-async function whyNot(thread, ms, signal) {
-	const { shown } = thread;
-	const can = () => officesThatCan(thread).length > 0 && thread.settingsKey !== null;
-	for (const until = Date.now() + ms; !can() && shown.isConnected !== false && Date.now() < until && !signal.aborted;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
-	if (can()) return null;
-	if (shown.isConnected === false) return notConnectedSentence(CODEX_WORDS);
-	if (shown.app !== "up" && shown.app !== "connecting") return APP_AWAY_TEXT;
-	if (officesThatCan(thread).length) return NO_KEY_TEXT;
-	return [...shown.offices.values()].some(({ state }) => state === "connected" || state === "source-not-taken") ? OFFICE_TOO_OLD_TEXT : OFFICE_NOT_YET_TEXT;
-}
-//#endregion
-//#region src/codex/multiplayer/command.ts
-/** An app that has just started has the session's offices back within this. */
-const OFFICE_BACK_MS = 3e3;
-const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
-const answer = (say) => ({
-	to: "person",
-	say
-});
-const multiplayerCommand = (parts) => async (prompt, args) => {
-	const { thread } = prompt;
-	const { shown } = thread;
-	const now = openHere(shown);
-	const stands = (s) => endedHere(shown, s.id) === "held" ? endsOnceReachedLine(s) : howItStandsText(s);
-	const by = await prompt.typedBy();
-	if (by === "program") return onlyThePerson(thread);
-	const isEnd = /^end\.?$/i.test(args);
-	const waits = heldInvitation(thread);
-	if (by !== "person" && args) return answer(WHO_TYPED_TEXT);
-	if (isEnd && now.length) return answer(await endAll(parts, thread, now));
-	if (waits !== null) return answer(invitationWaitsLine(waits));
-	if (isEnd) return answer(NOTHING_TO_END_TEXT);
-	if (shown.colleagueOf !== null && (args || !now.length)) return answer(colleaguesSessionText(shown.colleagueOf));
-	if (!args) return answer(now.length ? now.map(stands).join("\n") : HOW_TO_TEXT);
-	const [first] = now;
-	if (first) return answer(endedHere(shown, first.id) === "held" ? thenInviteText(first) : alreadyWithText(first.other));
-	if (thread.isPrompted || shown.isConnected === false) {
-		const why = await whyNot(thread, OFFICE_BACK_MS, prompt.signal);
-		if (why !== null) return answer(why);
-	}
-	allowInvitation(thread, args);
-	if (!prompt.isAddedToTurn) return null;
-	await prompt.tellApp?.();
-	return {
-		to: "model",
-		context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}`
-	};
-};
-/** The skill's text without the lines that name it. */
-const skillsText = ({ plugin }) => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
-/** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
-function onlyThePerson({ owed }) {
-	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
-	if (!owed.includes(told)) owed.push(told);
-	return answer(ONLY_THE_PERSON_TEXT);
-}
-async function endAll(parts, thread, sessions) {
-	const said = [];
-	for (const one of sessions) said.push(await endOne(parts, thread, one));
-	return said.join("\n");
 }
 //#endregion
 //#region src/codex/multiplayer/end-again.ts
@@ -30423,7 +30584,7 @@ const server = createMcpServer({
 	],
 	resources: [footerResource({
 		threads,
-		draw: (thread) => (thread.drawnDoing = thread.shown.doing, offerDrawn(thread), draw(thread)),
+		draw: (thread) => (thread.drawnDoing = doingNow(thread.shown), offerDrawn(thread), draw(thread)),
 		seen: footerSeen,
 		log
 	})],
