@@ -222,6 +222,29 @@ test("an idle session on a screen is started with the sentence alone, once, and 
   expect(await said(lead.done())).toEqual(NOTHING);
 });
 
+test("a note that comes while a queued sentence isn't back yet goes in with that one, and starts nothing of its own; one whose sentence never comes back doesn't keep the next waiting", async () => {
+  const { notes, said, shows, queued, at, lead } = await editing();
+  await said(lead.stop());
+  await notes.add("s1", "s1", REPLY);
+  await shows();
+  await notes.add("s1", "s1", { line: LINE, text: NOTE });
+  await shows();
+  expect(await said(lead.prompt(REPLY.line))).toEqual({ context: `${REPLY.text}\n\n${NOTE}` });
+  await said(lead.stop());
+  await shows();
+  expect(queued).toEqual([REPLY.line]);
+
+  // The next one's never comes back, as when Codex lost it.
+  await notes.add("s1", "s1", { line: "Isoplan: a second reply.", text: "S" });
+  await shows();
+  await notes.add("s1", "s1", { line: LINE, text: "Possible conflict: total.ts" });
+  await shows();
+  expect(queued.slice(1)).toEqual(["Isoplan: a second reply."]);
+  at(lead.now() + 60_000);
+  await shows();
+  expect(queued.slice(2)).toEqual([LINE]);
+});
+
 test("a queued sentence that comes back after the note was given is told that nothing is left", async () => {
   const { notes, said, shows, lead } = await editing();
   await said(lead.stop());

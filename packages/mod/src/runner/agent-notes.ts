@@ -13,7 +13,8 @@
 //   for the turn to end (`holds: false`): the agent has no tool to ask for it with;
 // - while the lead has nothing to do, with a prompt: that same sentence is queued as the session's next
 //   prompt, and the note follows as it comes back. The prompt coming back is the only sign it went in;
-//   that it could be queued says nothing.
+//   that it could be queued says nothing. What comes until then goes in with it: a sentence of its own
+//   would start another turn, for something that was over by then.
 // A quiet note (one with no sentence) goes only with a tool call's answer or a prompt, after the others.
 //
 // It queues only for a session that is open on a screen now: in one that was just closed the sentence
@@ -80,6 +81,8 @@ export interface AgentNotes {
 }
 
 const MAX_QUEUED = 20;
+/** The longest a queued sentence may take to come back, once the agent has nothing to do: Codex looks for one every ten seconds. */
+const COMES_BACK_MS = 30_000;
 
 /** Whether the sentence is all there is to it. */
 const isWhole = (note: WaitingNote) => note.text === note.line;
@@ -92,6 +95,8 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   const going = new Set<string>();
   const heldBack = new Set<string>();
   const queueing = new Set<string>();
+  /** When a sentence was last queued for a session, until it came back. */
+  const queuedAt = new Map<string, number>();
   // Those it couldn't be started for, by note: how often, and when last. Codex refuses at times what it takes a
   // moment later, as while its background server is slow, so each is tried again: a few times, not at each footer.
   const notQueued = new Map<string, { times: number; at: number }>();
@@ -155,6 +160,8 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     const { turn } = leadOf(state);
     const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy !== null;
     const isStopped = !turn.open && turn.closedBy === "interrupt";
+    const last = queuedAt.get(session);
+    if (last !== undefined && now() - Math.max(last, turn.closedAt) < COMES_BACK_MS) return null;
     const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
     return isOver && isAsked.length ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
   }
@@ -170,7 +177,9 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
       const mark = (asked: WaitingNote["asked"]) => (n: WaitingNote) => (ids.has(n.id) ? { ...n, asked } : n);
       // Before it is queued: it may come back as a prompt before the command that queued it has ended.
       await keep(session, mark("queued"), [...sessions.notes(session).queued.filter((l) => l !== line), line].slice(-MAX_QUEUED));
+      queuedAt.set(session, now());
       if (await queue(session, line)) return;
+      queuedAt.delete(session);
       for (const id of ids) notQueued.set(id, { times: (notQueued.get(id)?.times ?? 0) + 1, at: now() });
       // The note waits for the next try, and for the agent's next tool call or prompt, or the end of its next turn.
       await keep(session, mark(null), sessions.notes(session).queued.filter((l) => l !== line));
@@ -212,6 +221,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
         const { queued } = sessions.notes(session);
         const isQueued = queued.includes(prompt);
         const stillQueued = queued.filter((l) => l !== prompt);
+        if (isQueued) queuedAt.delete(session);
         // The agent was started for all that waited then, and may be given only some of it now: it is started again for the rest.
         if (isQueued) await keep(session, (n) => (n.asked === "queued" && !stillQueued.length ? { ...n, asked: null } : n), stillQueued);
         const note = await give(session, waitingFor(session, session), maxBytes.prompt);
