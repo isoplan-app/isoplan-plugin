@@ -10,7 +10,9 @@ import { choose, chooseByNumber, codeShown, leave } from "./work-menus.js";
 
 async function open(o: KitOptions, scripts: Record<string, Step[]> = {}) {
   const office = adminOffice();
-  const kit = await codexKit({ office: { answer: office.answer }, ...o }, scripts);
+  // As an office does, it says who invites this person, even no one: with a footer of their own a first prompt waits for that.
+  const replies = { runner: () => ({ type: "multiplayer-invitations", waiting: [], joinsFromSession: true }) };
+  const kit = await codexKit({ office: { answer: office.answer, replies }, ...o }, scripts);
   const codex = await kit.open();
   return { kit, codex, office };
 }
