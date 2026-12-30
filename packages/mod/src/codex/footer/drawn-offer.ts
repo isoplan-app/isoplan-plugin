@@ -24,7 +24,8 @@ export const NOTHING_DRAWN: DrawnOffer = { what: null, since: 0 };
 function offered(thread: Thread): string | null {
   const invitation = offeredInvitation(thread);
   const handover = invitation ? null : offeredHandover(thread)?.handover;
-  return invitation ? `invitation ${invitation.id}` : handover ? `handover ${handover.code}` : null;
+  // A handover whose take failed waits on under a new code: it is still the one that was read.
+  return invitation ? `invitation ${invitation.id}` : handover ? `handover ${handover.id ?? handover.code}` : null;
 }
 
 /** The session's footer is drawn. */

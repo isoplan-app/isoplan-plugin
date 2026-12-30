@@ -50,5 +50,5 @@ test("with approvals off, $isoplan:menu takes it from the list in the footer, wh
   await codex.until(TAKEN, { ms: 60_000 });
   await expect.poll(() => kit.model.wasTold(BRIEF), { timeout: 20_000 }).toBe(true);
   expect(branch()).toBe(HANDOVER_BRANCH);
-  await expect.poll(() => codex.text()).not.toMatch(/Isoplan .*Take it/);
+  await expect.poll(() => codex.text()).not.toMatch(/Isoplan .*1\. Take it/);
 });

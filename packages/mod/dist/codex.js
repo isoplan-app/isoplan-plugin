@@ -17137,7 +17137,7 @@ const NOTHING_DRAWN = {
 function offered(thread) {
 	const invitation = offeredInvitation(thread);
 	const handover = invitation ? null : offeredHandover(thread)?.handover;
-	return invitation ? `invitation ${invitation.id}` : handover ? `handover ${handover.code}` : null;
+	return invitation ? `invitation ${invitation.id}` : handover ? `handover ${handover.id ?? handover.code}` : null;
 }
 /** The session's footer is drawn. */
 function offerDrawn(thread, at = Date.now()) {

@@ -66,3 +66,15 @@ test("what was offered first counts at once, what took its place after two secon
   offerDrawn(thread, 15_000);
   expect([later(15_900), later(16_000)]).toEqual([false, true]);
 }, 60000);
+
+test("a handover whose take failed waits under a new code: it is the one its person read, and a number counts for it at once", async () => {
+  const { thread, office } = await offers();
+  const waits = thread.shown.waiting!.get(office.server)!;
+  const under = (code: string) => void thread.shown.waiting!.set(office.server, waits.map((w) => ({ ...w, id: "h7k2", code })));
+  under("K4P9-2QXA");
+  offerDrawn(thread, 11_000);
+  under("M3TR-7VWB");
+  expect(offerChanged(thread, 11_500)).toBe(null);
+  offerDrawn(thread, 12_000);
+  expect(offerChanged(thread, 12_100)).toBe(null);
+}, 60000);
