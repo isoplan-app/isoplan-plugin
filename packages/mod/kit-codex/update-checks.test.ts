@@ -14,7 +14,7 @@ import { addAnotherPlugin } from "./another-plugin.js";
 import { isoplanApp } from "./isoplan-app.js";
 import { codexKit, sleep, type CodexKit } from "./kit.js";
 import type { Computer } from "./made-up-computer.js";
-import { appsVersion, hasUpdated, NEW, publish, UPDATE, used, versionsHere, WARNING } from "./new-version.js";
+import { appsVersion, hasMerged, hasUpdated, merge, NEW, pluginHere, publish, UPDATE, used, versionsHere, WARNING } from "./new-version.js";
 import { processesHere } from "./processes.js";
 import { runCodex } from "./run-codex.js";
 import { onGitHub, unreachable } from "./stage-plugin.js";
@@ -106,6 +106,22 @@ test("with no Codex open: it changes what Codex's own command changes and no mor
   await codex.until(/Isoplan\s+Acme ✓/, { ms: 60_000 });
   expect(codex.text(true)).not.toMatch(/Hooks need review/);
   expect(codex.text()).not.toMatch(UPDATE);
+});
+
+test("a merge that is no release: a check fetches it, and leaves the plugin as it was", { timeout: 300_000 }, async () => {
+  const kit = await codexKit({ fromGit: { answersInMs: 0 }, app: false });
+  await hasBeenOpened(kit.computer);
+  merge(kit);
+  const before = filesOf(pluginHere(kit));
+  checkOften(kit);
+  await kit.app.start();
+  await expect.poll(() => checks(kit)[0], NEXT_LOOK).toMatch(/Upgraded marketplace `isoplan`/);
+  expect(changed(before, filesOf(pluginHere(kit)))).toEqual([]);
+  // The next has nothing to fetch, until there is a release.
+  await expect.poll(() => checks(kit)[1], NEXT_LOOK).toMatch(/already up to date\./);
+  publish(kit);
+  await expect.poll(() => versionsHere(kit), NEXT_LOOK).toEqual([NEW]);
+  expect(hasMerged(kit)).toBe(true);
 });
 
 test("two Isoplan apps, each with a folder of its own, and one Codex: one of them looks at a time, and the plugin is up to date after that", { timeout: 300_000 }, async () => {

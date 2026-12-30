@@ -175,6 +175,8 @@ With more than one `$CODEX_HOME` on a computer each has Isoplan's plugin and par
 
 The Isoplan app on this computer looks for a new version of the plugin about three minutes after it starts (unless it did in the last ten minutes) and every `updateCheckHours` (6) after that, with an office or without one. It runs Codex's own command for it, `codex plugin marketplace upgrade isoplan`, in the background, hidden, for each `$CODEX_HOME` that has the plugin on, one check at a time on the computer. With an Isoplan app for each of several `CLAUDE_CONFIG_DIR`s and one `$CODEX_HOME`, one of them checks it at a time too: `.tmp/isoplan-update.lock` in that folder is there while it does. As in Claude Code the command never prompts, and is stopped after five minutes. Your other plugins and marketplaces, `config.toml` and `hooks.json` stay as they are. If you remove the plugin while a check runs, it stays removed. Sessions that are open keep the version they have, and Isoplan says under the prompt to close Codex and open it again; the next Codex has the new version, with nothing to approve again. What each check came to is a line in `~/.claude/isoplan/logs/runner.log`, and one that fails, as when you are offline, is said nowhere else: the next comes at its usual time. To look at once, run that command in a terminal yourself.
 
+A new version is a release, as in Claude Code (see [Release](#release)): what is merged on `main` without one reaches nobody.
+
 Codex looks too, as its background server starts: with the first Codex after the computer was started, or after Codex itself was updated, and not each time you open one. A session you open just then goes on with the new version. So that the two don't meet, Isoplan's app waits until `codexOwnUpdateCheckSeconds` (180) after the last Codex started, and after it started itself. If they do meet, just when there is a new version, Codex says in its window that it could not update the marketplace, and the new version is there all the same.
 
 Set `updateCheckHours` to `0` in `~/.claude/isoplan/config.json` to stop Isoplan's checks, in Codex and in Claude Code. Codex documents no setting that stops its own. Isoplan also leaves alone a Codex whose `config.toml` has `auto_update = false` under `[marketplaces.isoplan]`, a setting that Codex 0.180.0 knows but doesn't act on. A marketplace you added from a folder isn't checked, and one you added with `--ref` stays at that ref: a branch is followed, a commit never changes.
@@ -628,7 +630,8 @@ The desktop app reports its own errors, those its main process doesn't catch and
 | `packages/mod/kit-codex/` | The tests that run the built plugin in a real Codex, with a folder and a model of their own. `check-this-mac.sh` runs them on a Mac, with one line in Terminal ([docs/mac-test.md](docs/mac-test.md#codex-by-hand)). |
 | `packages/mod/` | The plugin, for Claude Code and Codex. Its bundle in `dist/` is committed, so the plugin runs from a checkout with no install step; rebuild it with every change to `src/`. |
 | `packages/protocol/` | The wire protocol, published to npm as [`@isoplan/protocol`](https://www.npmjs.com/package/@isoplan/protocol). |
-| `.claude-plugin/marketplace.json` | The marketplace listing. |
+| `.claude-plugin/marketplace.json` | The marketplace listing, for Claude Code. |
+| `.agents/plugins/marketplace.json`, `released-for-codex/` | Codex's own marketplace listing, and what it installs from there: the plugin as it was last released. Only a release changes that folder: change `packages/mod` instead. |
 
 ## Develop
 
@@ -644,7 +647,25 @@ pnpm isoplan-install / pnpm isoplan-uninstall
 
 ## Release
 
-The plugin's version in `packages/mod/.claude-plugin/plugin.json` is the release gate: commits on main reach nobody in Claude Code until it changes. In Codex they do: Codex puts each new commit in place, whatever its version, at its own look or Isoplan's (see Updates in Codex), and tells nobody of it, so main has to be fit to run at every commit. Once a change has run on the dogfooding machine, release it: bump that `version`, and the same in `packages/mod/.codex-plugin/plugin.json`, which is Codex's (and `packages/mod/package.json`'s to match, which neither reads), rebuild `dist/`, and merge to main. Every install picks it up within `updateCheckHours`, through the plugin's own check or Claude Code's auto-update (see Updates and Updates in Codex). Set the version only in `plugin.json`, never in the plugin's entry in `.claude-plugin/marketplace.json` too: Claude Code takes `plugin.json`'s without a warning, so a second copy only goes stale. Rebuild `dist/` with every change to `src/`, since the plugin runs it as committed.
+Commits on main reach nobody until there is a release. Once a change has run on the dogfooding machine, release it, on a branch that has all of main:
+
+```
+pnpm release-plugin <version>
+```
+
+Commit all it changed and merge that to main: with the merge it is out. Every install picks it up within `updateCheckHours`, through the plugin's own check, Claude Code's auto-update or Codex's own look (see Updates and Updates in Codex). If main moved on meanwhile, or something changed on the branch, run the same line again before the merge.
+
+The command sets the version for both agents, rebuilds `dist/`, and copies the plugin to `released-for-codex/`. Claude Code installs what is on main when the version in `packages/mod/.claude-plugin/plugin.json` changes. Codex installs what is on main at each new commit, whatever its version, so its marketplace listing names that copy. `pnpm test` fails on a branch that has a new version and not the same in the copy, or that changes the copy without a new version. Rebuild `dist/` with every change to `src/`, since the plugin runs it as committed. The version is only in `plugin.json`, never in a marketplace listing too: Claude Code takes `plugin.json`'s without a warning, so a second one only goes stale.
+
+To run what is on main in Codex before its release, leave its own listing out as you add the marketplace, and it takes Claude Code's:
+
+```
+codex plugin marketplace remove isoplan
+codex plugin marketplace add isoplan-app/isoplan-plugin --sparse .claude-plugin --sparse packages/mod
+codex plugin add isoplan@isoplan
+```
+
+Each merge then reaches that Codex, a branch with `--ref <branch>`. To go back, the same three lines without `--sparse`.
 
 To release the protocol, set its version in `packages/protocol/package.json`, and publish a GitHub release for the tag `protocol-v<version>`, such as `protocol-v0.3.0`. That runs `.github/workflows/publish-protocol.yml`, which fails unless the tag matches the package's version, waits for approval if the `npm-publish` environment asks for it, and publishes `@isoplan/protocol` to npm unless that version is there already. It uses npm trusted publishing, so no npm token is stored in the repository, and each version carries a provenance statement. Releases for other tags publish nothing.
 

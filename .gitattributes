@@ -10,3 +10,7 @@ packages/mod/codex/** text eol=lf
 
 # A person's Mac runs it straight from GitHub: LF, also when it is changed on Windows.
 packages/mod/kit-codex/check-this-mac.sh text eol=lf
+
+# A copy of the plugin, written at a release (scripts/release-plugin.mjs): the same bytes on every computer,
+# and nothing to read in a pull request.
+released-for-codex/** text=auto eol=lf linguist-generated

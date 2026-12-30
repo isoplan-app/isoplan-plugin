@@ -6,8 +6,9 @@
 // What it does, tested with Codex 0.178.0 and 0.180.0, or where it says so read in their source:
 // - It asks the marketplace's git repo for its newest commit, and does nothing more when it has that one.
 //   Else it fetches the marketplace anew and puts the plugin's folder in place, also where only the commit is
-//   new and not the version. config.toml and hooks.json stay as they are, so the person's approval of the
-//   hooks holds.
+//   new and not the version. What it puts there is the last release (scripts/codex-release.mjs), so a merge
+//   that isn't one changes nothing. config.toml and hooks.json stay as they are, so the person's approval of
+//   the hooks holds.
 // - One pinned to a ref (`ref` in config.toml) stays at that ref, whatever is newer (source).
 // - One added from a folder isn't upgraded, and the command fails, so it isn't run there (source).
 // - Two at once: the later one to finish finds the marketplace changed and fails (source). Where that is

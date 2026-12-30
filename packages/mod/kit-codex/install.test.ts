@@ -12,6 +12,7 @@ import { HOOK_ENTRIES } from "../src/codex/hook-tool/hook-entries.js";
 import { codexKit, trustAll, type CodexKit, type KitOptions } from "./kit.js";
 import { withWindows } from "./processes.js";
 import { runCodex } from "./run-codex.js";
+import { releaseForCodex } from "./stage-plugin.js";
 
 const CONNECTED: KitOptions = { hooks: "none", footer: "none", installs: true };
 const REVIEW = /Hooks need review/;
@@ -51,11 +52,12 @@ test.each([
 
 /** A new version of the plugin comes to Codex's folder, as Codex itself installs one in the background. */
 function update(kit: CodexKit): void {
-  const plugin = path.join(kit.computer.root, "market", "packages", "mod");
+  const market = path.join(kit.computer.root, "market");
   for (const folder of [".claude-plugin", ".codex-plugin"]) {
-    const file = path.join(plugin, folder, "plugin.json");
+    const file = path.join(market, "packages", "mod", folder, "plugin.json");
     fs.writeFileSync(file, JSON.stringify({ ...(JSON.parse(fs.readFileSync(file, "utf8")) as object), version: "99.0.0" }, null, 2));
   }
+  releaseForCodex(market);
   runCodex(kit.computer, "plugin", "add", "isoplan@isoplan");
 }
 const versionsHere = (kit: CodexKit) => fs.readdirSync(path.join(kit.computer.codexHome, "plugins", "cache", "isoplan", "isoplan"));
