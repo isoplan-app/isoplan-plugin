@@ -116,7 +116,7 @@ async function answered(here: ConflictsHere, mine: SessionConflicts, office: Off
   const them = nameForAgents(conflict.with);
   if (answer.conflict) await toldOf(here, mine, office, answer.conflict, { inAnswer: true });
   if (answer.ok) {
-    if (said.outcome === "agree") return { text: `Agreed: both files have the same lines there, or will once ${them} has put them back. The people are told. ${CARRY_ON}` };
+    if (said.outcome === "agree") return { text: `Agreed. It is resolved once the other file has those lines too and git can merge the rest of the two: Isoplan tells the people then, so don't say yet that it is. ${CARRY_ON}` };
     if (said.outcome === "leave-to-people") return { text: `The people are told. ${CARRY_ON} Leave those lines as they are unless your person says otherwise.` };
     return { text: `Proposed to ${them}. ${CARRY_ON} Don't wait for an answer: you are told when there is anything left for you to do.` };
   }

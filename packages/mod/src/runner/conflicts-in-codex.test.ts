@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 const soon = { timeout: 20000 };
 const LEAD = "codex:s1:lead";
-const STARTS = "Isoplan: Sam's agent changed the same lines. See to the conflict as Isoplan's note says.";
+const STARTS = "Isoplan: Sam's agent and yours changed the same lines of a file. Your agent is settling it with the other one now.";
 const about = { v: 1, server: "ws://office", id: "cf-1" } as const;
 const note = (more: Partial<ConflictNoteLine> = {}): ConflictNoteLine => ({ type: "conflict-note", ...about, agent: LEAD, text: "SAMS LINES. Call agree_on_conflict.", starts: STARTS, ...more });
 const notice = (more: Partial<ConflictNoticeLine> = {}): ConflictNoticeLine => ({ type: "conflict-notice", ...about, revision: 3, how: "resolved", with: "Sam", title: "Cart total", severity: "medium", summary: "The discount comes off first.", ...more });

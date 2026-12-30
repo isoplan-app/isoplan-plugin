@@ -15,7 +15,7 @@ const WINDOWS = [
 ] as const;
 /** Longer than Codex takes to look for a queued line, which is every ten seconds in a window of its own. */
 const LOOKED_MS = 12_000;
-const STARTS = "Isoplan: Kim's agent changed the same lines. See to the conflict as Isoplan's note says.";
+const STARTS = "Isoplan: Kim's agent and yours changed the same lines of a file. Your agent is settling it with the other one now.";
 const RESOLVED = "Conflict resolved with Kim's agent · Cart total · medium";
 const [KIMS, MINE, BOTH] = ["line 10, Kim's", "line 10, Sam's", "line 10, both's"];
 const EDIT = lineStep("line 10", MINE);
@@ -68,14 +68,14 @@ test.for(WINDOWS)("the agent that edited last is given both sides' lines while i
 });
 
 test.for(WINDOWS)("an agent that has stopped is started with one line its person can read, has the proposal whole with it, and agrees: a session %s", async ([, background]) => {
-  const w = await withKim({ background }, () => ({ edit: [EDIT], "See to the conflict": AGREES }));
+  const w = await withKim({ background }, () => ({ edit: [EDIT], "Your agent is settling it": AGREES }));
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();
   await isIdle(w);
   const before = w.kit.model.requests.length;
   await kimProposes(w);
-  await codex.until(/› Isoplan: Kim's agent changed the same lines\./, { ms: 40_000 });
+  await codex.until(/› Isoplan: Kim's agent and yours changed the same lines/, { ms: 40_000 });
   await expect.poll(() => w.office.state, { timeout: 40_000 }).toBe("resolved");
   await codex.until(/Hook · Isoplan · Conflict resolved with/);
   await isIdle(w);
@@ -107,7 +107,7 @@ test.for(WINDOWS)("after Esc the agent is left alone, and has the proposal with 
 });
 
 test("a menu of Isoplan's opened while the agent works ends its turn, and once it is closed a proposal starts the agent as it would any other", async () => {
-  const w = await withKim({ background: true, approvals: "on-request" }, () => ({ edit: [EDIT, { ...shellStep("echo one"), after: () => sleep(4000) }, { say: "Never." }], "See to the conflict": AGREES }));
+  const w = await withKim({ background: true, approvals: "on-request" }, () => ({ edit: [EDIT, { ...shellStep("echo one"), after: () => sleep(4000) }, { say: "Never." }], "Your agent is settling it": AGREES }));
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await w.edited();

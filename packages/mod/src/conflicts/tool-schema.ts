@@ -16,8 +16,8 @@ export const AGREE_TOOL_DESCRIPTION = [
   "Settle a git conflict between your change to a file and another agent's, after an Isoplan note that the two conflict. Isoplan reads the lines from your own file, so change that first, and never write the lines in the call.",
   "- propose: your file now has lines that keep both changes; they go to the other agent. Give title, severity, summary and why.",
   "- agree: the other agent proposed lines, and your file now has exactly those. Give only the file.",
-  "- leave-to-people: the two changes want opposite things. Give a title and a summary of what there is to decide.",
-  "Your person and theirs read the title and the summary. Never a password or a key.",
+  "- leave-to-people: no lines can keep both, your person chose the lines you would have to give up, or you can't tell what the other change is for. Leave your file as it is, and give a title and a summary of what there is to decide.",
+  "Your person and theirs read the title and the summary: never a password or a key. Isoplan tells them how it ends; until then it isn't settled, so don't say that it is.",
 ].join("\n");
 
 /** What conflict_resolved answers about a file that is settled with agree_on_conflict: its people are told once both agents agree. */
@@ -31,7 +31,7 @@ export const AGREE_TOOL_SCHEMA = {
     outcome: { type: "string", enum: [...OUTCOMES], description: "What you say about the conflict." },
     file: { type: "string", description: "The file's path, as the Isoplan note names it." },
     title: text(`At most ${LIMITS.title} characters, plain words for a person, such as "Cart rounding".`, LIMITS.title),
-    severity: { type: "string", enum: [...SEVERITIES], description: "low: overlapping lines, easy to fit together; medium: you changed your approach to fit theirs; high: the lines keep both, but the people should still look at it together." },
+    severity: { type: "string", enum: [...SEVERITIES], description: "low: overlapping lines, easy to fit together; medium: you changed your approach to fit theirs; high: the lines keep both, but Isoplan asks both people to check them together." },
     summary: text(`At most ${LIMITS.summary} characters: one short sentence for the people on both sides, in plain words, on what the lines do now, or what there is to decide.`, LIMITS.summary),
     why: text("For the other agent, in a few sentences: what you kept of its change, and why the lines are as they are.", LIMITS.why),
   },

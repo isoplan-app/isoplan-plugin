@@ -29,7 +29,7 @@ async function bothChanged(o: Parameters<typeof kimAndSam>[0] = {}) {
 test("the later agent proposes, the other agrees once it has the lines, and both people read one line", async () => {
   const { office, kim, sam } = await bothChanged();
   await until(() => note(kim), "the conflict's note");
-  expect(kim.lines).toContainEqual(expect.objectContaining({ type: "conflict-note", starts: expect.stringMatching(/^Isoplan: Sam's agent changed the same lines\. /) }));
+  expect(kim.lines).toContainEqual(expect.objectContaining({ type: "conflict-note", starts: expect.stringMatching(/^Isoplan: Sam's agent and yours changed the same lines of a file\. /) }));
   const [found] = await kim.given();
   expect(found).toMatch(/^Isoplan: Sam's agent changed the same lines of src\/cart\.ts as you/);
   expect(found).toContain("kim's 5\n=======\nsam's 5\n");
@@ -49,7 +49,8 @@ test("the later agent proposes, the other agrees once it has the lines, and both
   expect(early).toMatchObject({ failed: true, text: expect.stringMatching(/doesn't have the proposed lines/) });
   expect(office.state).toBe("proposed");
   sam.clone.change("sam's 5\n", "both 5\n");
-  expect(await sam.says({ outcome: "agree", file: "src/cart.ts" })).toEqual({ text: expect.stringMatching(/^Agreed/) });
+  // Nobody has been told anything yet, and it doesn't say so.
+  expect(await sam.says({ outcome: "agree", file: "src/cart.ts" })).toEqual({ text: expect.stringMatching(/^Agreed\. It is resolved once [^]* Isoplan tells the people then, so don't say yet that it is\. Go on with your work\.$/) });
   await until(() => notice(kim) && notice(sam), "both lines");
   expect(office.state).toBe("resolved");
   expect(await kim.read()).toEqual(["Conflict resolved with Sam's agent · Cart total · medium | The discount comes off before the rounding."]);
@@ -71,7 +72,7 @@ test("where git can merge the two, the agent is told so, with nothing to do, and
   await until(() => note(kim), "the note");
   expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true });
   const [text] = await kim.given();
-  expect(text).toMatch(/^Sam's agent edited src\/cart\.ts just now\.[^]*Isoplan: git can merge your change to src\/cart\.ts and theirs as the two files are now, so there is nothing to check in git/);
+  expect(text).toMatch(/^Sam's agent edited src\/cart\.ts just now\.[^]*Isoplan: git can merge your change to src\/cart\.ts and theirs as the two files are now\./);
   expect([notice(kim), notice(sam), note(sam), today(kim)]).toEqual([false, false, false, 0]);
   expect(office.state).toBe(undefined);
 });
@@ -94,7 +95,7 @@ test("the two hold the same: nothing to do", async () => {
   await kim.edited("line 5\n", "same 5\n");
   office.opens(kim, sam);
   await until(() => note(kim), "the note");
-  expect((await kim.given())[0]).toMatch(/nothing to check in git/);
+  expect((await kim.given())[0]).toMatch(/git can merge your change/);
 });
 
 test("nothing is compared before the edit is in the file", async () => {
@@ -598,7 +599,7 @@ test("the other side's lines changed since they were shown: the two are compared
   await sam.edited("line 15\n", "sam's 15\n");
   office.note(kim);
   await until(() => note(kim), "the last note");
-  expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true, text: expect.stringMatching(/nothing to check in git/) });
+  expect(kim.lines.find((l) => l.type === "conflict-note")).toMatchObject({ quiet: true, text: expect.stringMatching(/git can merge your change/) });
   expect(kim.app.openFiles(kim.session)).toEqual([]);
   expect(kim.lines.findLast((l) => l.type === "conflicts-open")).toMatchObject({ files: [] });
   expect(await kim.says(proposal)).toMatchObject({ failed: true });

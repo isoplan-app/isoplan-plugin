@@ -78,8 +78,9 @@ export function createNotesForAgents(read: (file: string) => Promise<string>): N
       part(PROPOSED_PROMPT, "left-to-people", { them: nameForAgents(about.with), file: about.file, why: why ? ` What it said about it:\n${itsWords(why)}` : "" }, `Isoplan: the conflict with ${nameForAgents(about.with)} in ${about.file} is left to the people. Leave those lines as they are.`),
     notTaken: ({ file, instead }) => part(PROPOSED_PROMPT, "not-taken", { file, instead }, `Isoplan: what you said about the conflict in ${file} wasn't taken. ${instead}`),
     startsTurn(side) {
-      const who = side.own ? `the agent in ${nameForPeople(side)}` : nameForAgents(side);
-      return part(FOUND_PROMPT, "starts-a-turn", { who }, `Isoplan: ${who} changed the same lines. See to the conflict as Isoplan's note says.`);
+      if (!side.own) return part(FOUND_PROMPT, "starts-a-turn", { who: nameForAgents(side) }, `Isoplan: ${nameForAgents(side)} and yours changed the same lines of a file. Your agent is settling it with the other one now.`);
+      const who = `the agent in ${nameForPeople(side)}`;
+      return part(FOUND_PROMPT, "starts-a-turn-own-session", { who }, `Isoplan: ${who} changed the same lines of a file as this one. The two agents are settling it now.`);
     },
     forLead: (task) => part(FOUND_PROMPT, "from-a-subagent", { subagent: task ? ` (${JSON.stringify(oneLine(task))})` : "" }, "Isoplan: the next note is about a change that one of your subagents made, which has finished."),
   };

@@ -8,7 +8,7 @@ import type { ConflictNoteLine, ConflictNoticeLine } from "../conflicts/lines.js
 import type { ConflictRequest } from "../conflicts/request.js";
 import type { Host, On, ToolCallResult } from "./host.js";
 
-const STARTS = "Isoplan: Sam's agent changed the same lines of src/cart.ts. See to the conflict as Isoplan's note says.";
+const STARTS = "Isoplan: Sam's agent and yours changed the same lines of a file. Your agent is settling it with the other one now.";
 const LEAD = "claude-code:s1:lead";
 const about = { v: 1, server: "wss://office.example/data-layer", id: "cf-1" } as const;
 const found: ConflictNoteLine = { type: "conflict-note", ...about, agent: LEAD, text: "Isoplan: git can't merge the two. Call agree_on_conflict.", starts: STARTS };
