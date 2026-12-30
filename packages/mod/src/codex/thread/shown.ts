@@ -83,6 +83,10 @@ export interface Shown {
   // From tools/.
   /** The last conflict its agent settled, alone or with the other agent (conflicts/notices.ts), until the person's next prompt. */
   conflict: (Omit<ConflictReport, "file"> & { file?: string }) | null;
+
+  // From conflicts/notices.ts.
+  /** The line on each conflict with another agent that asks something of the person, by its id, until they have read it; and in few words. */
+  conflictsLeft: Map<string, { text: string; shorter: string }>;
 }
 
 export const nothingShown = (): Shown => ({
@@ -106,12 +110,14 @@ export const nothingShown = (): Shown => ({
   said: null,
   joining: null,
   conflict: null,
+  conflictsLeft: new Map(),
 });
 
 /** The person has sent a prompt: what was there to be read under it has been. */
 export function personHasRead(shown: Shown): void {
   shown.said = null;
   shown.conflict = null;
+  shown.conflictsLeft.clear();
 }
 
 /** That prompt wasn't for Isoplan. One that is may be to open the handovers of theirs that were rejected ($isoplan:menu), so these stay until then. */

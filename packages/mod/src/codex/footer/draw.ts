@@ -28,7 +28,9 @@ function isoplanPieces(thread: Thread): Piece[] {
   const { shown } = thread;
   const doing = doingPieces(shown);
   if (doing) return doing;
-  const said: Piece[] = shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }];
+  // What a conflict asks of the person is said first, whatever else came in the same moment.
+  const conflictsLeft = [...shown.conflictsLeft.values()].map(({ text, shorter }): Piece => ({ text: theirs(text, Infinity), shorter: theirs(shorter, Infinity), isMust: true }));
+  const said: Piece[] = [...conflictsLeft, ...(shown.said === null ? [] : [{ text: theirs(shown.said, Infinity), isMust: true }])];
   const blocked = inTheWay(thread);
   if (blocked) return [...said, blocked];
   // What the person has to act on goes before a notice of what is done.

@@ -17164,12 +17164,14 @@ const nothingShown = () => ({
 	doing: null,
 	said: null,
 	joining: null,
-	conflict: null
+	conflict: null,
+	conflictsLeft: /* @__PURE__ */ new Map()
 });
 /** The person has sent a prompt: what was there to be read under it has been. */
 function personHasRead(shown) {
 	shown.said = null;
 	shown.conflict = null;
+	shown.conflictsLeft.clear();
 }
 /** That prompt wasn't for Isoplan. One that is may be to open the handovers of theirs that were rejected ($isoplan:menu), so these stay until then. */
 function rejectionsRead(shown) {
@@ -18721,10 +18723,14 @@ function isoplanPieces(thread) {
 	const { shown } = thread;
 	const doing = doingPieces(shown);
 	if (doing) return doing;
-	const said = shown.said === null ? [] : [{
+	const said = [...[...shown.conflictsLeft.values()].map(({ text, shorter }) => ({
+		text: theirs(text, Infinity),
+		shorter: theirs(shorter, Infinity),
+		isMust: true
+	})), ...shown.said === null ? [] : [{
 		text: theirs(shown.said, Infinity),
 		isMust: true
-	}];
+	}]];
 	const blocked = inTheWay(thread);
 	if (blocked) return [...said, blocked];
 	const toActOn = [
@@ -29227,10 +29233,8 @@ function createConflictNotices(askApp) {
 				if (before.isSaid) shown(thread, line);
 				return;
 			}
-			if (before && !before.isSaid) {
-				thread.toSay.splice(0, thread.toSay.length, ...thread.toSay.filter((text) => text !== before.text));
-				if (thread.shown.said === before.text) thread.shown.said = null;
-			}
+			if (before && !before.isSaid) thread.toSay.splice(0, thread.toSay.length, ...thread.toSay.filter((text) => text !== before.text));
+			thread.shown.conflictsLeft.delete(line.id);
 			const { text: words, summary } = wordsForPeople(line);
 			const isDone = line.how === "resolved" && line.severity !== "high";
 			const text = isDone || !summary ? words : `${words} ${summary}`;
@@ -29239,14 +29243,18 @@ function createConflictNotices(askApp) {
 				text,
 				isSaid: false
 			});
-			if (!isDone) return tellPerson(thread, text);
-			thread.shown.conflict = line;
-			thread.toSay.push(text);
+			if (isDone) thread.shown.conflict = line;
+			else thread.shown.conflictsLeft.set(line.id, {
+				text,
+				shorter: words
+			});
+			if (!thread.toSay.includes(text)) thread.toSay.push(text);
 		},
 		said(thread, lines) {
 			for (const notice of of(thread).values()) {
 				if (notice.isSaid || !lines.includes(notice.text)) continue;
 				notice.isSaid = true;
+				thread.shown.conflictsLeft.delete(notice.line.id);
 				shown(thread, notice.line);
 			}
 		}

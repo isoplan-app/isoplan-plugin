@@ -9,7 +9,6 @@
 import type { ConflictNoticeLine } from "../../conflicts/lines.js";
 import type { ConflictRequest } from "../../conflicts/request.js";
 import { wordsForPeople } from "../../conflicts/words-for-people.js";
-import { tellPerson } from "../multiplayer/tell-person.js";
 import type { AskApp } from "../runner-link/ask-app.js";
 import type { Thread } from "../thread/thread.js";
 
@@ -43,23 +42,23 @@ export function createConflictNotices(askApp: AskApp): ConflictNotices {
         if (before.isSaid) shown(thread, line);
         return;
       }
-      if (before && !before.isSaid) {
-        thread.toSay.splice(0, thread.toSay.length, ...thread.toSay.filter((text) => text !== before.text));
-        if (thread.shown.said === before.text) thread.shown.said = null;
-      }
+      if (before && !before.isSaid) thread.toSay.splice(0, thread.toSay.length, ...thread.toSay.filter((text) => text !== before.text));
+      thread.shown.conflictsLeft.delete(line.id);
       const { text: words, summary } = wordsForPeople(line);
       // Nothing is left to do: the footer has the rest, with its colour.
       const isDone = line.how === "resolved" && line.severity !== "high";
       const text = isDone || !summary ? words : `${words} ${summary}`;
       of(thread).set(line.id, { line, text, isSaid: false });
-      if (!isDone) return tellPerson(thread, text);
-      thread.shown.conflict = line;
-      thread.toSay.push(text);
+      if (isDone) thread.shown.conflict = line;
+      else thread.shown.conflictsLeft.set(line.id, { text, shorter: words });
+      if (!thread.toSay.includes(text)) thread.toSay.push(text);
     },
     said(thread, lines) {
       for (const notice of of(thread).values()) {
         if (notice.isSaid || !lines.includes(notice.text)) continue;
         notice.isSaid = true;
+        // It stays in the conversation, so the footer lets go of it.
+        thread.shown.conflictsLeft.delete(notice.line.id);
         shown(thread, notice.line);
       }
     },

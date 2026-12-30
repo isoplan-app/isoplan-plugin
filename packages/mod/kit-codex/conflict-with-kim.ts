@@ -48,7 +48,7 @@ export async function withKim(o: KitOptions, scripts: (w: WithKim) => Record<str
   const office = new StandInOffice(KEY);
   const replies = Object.fromEntries(["conflict-check", "conflict-checked", "conflict-changed", "conflict-outcome", "conflict-told-shown"].map((type) => [type, took]));
   const w = {} as WithKim;
-  const kit = await codexKit({ approvals: "never", sandbox: "workspace-write", ...o, office: { welcome: { agreesOnConflicts: true }, replies, ...o.office } }, scripts(w));
+  const kit = await codexKit({ approvals: "never", sandbox: "workspace-write", ...o, office: { ...o.office, welcome: { agreesOnConflicts: true, ...(o.office && o.office.welcome) }, replies: { ...(o.office && o.office.replies), ...replies } } }, scripts(w));
   const { computer } = kit;
   fs.mkdirSync(path.join(computer.repo, "src"));
   fs.writeFileSync(path.join(computer.repo, "src", "cart.ts"), CART);

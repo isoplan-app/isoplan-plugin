@@ -20150,7 +20150,7 @@ function handoffNote({ branch, from, files, at, repos = [], left = [] }) {
 	else if (files.length) lines.push(`Untracked files, not handed over: ${listed(files)}.`);
 	return lines.join("\n");
 }
-const WHY = {
+const WHY$1 = {
 	unchanged: "since they have no work that isn't on their remote's default branch",
 	"no-commit": "since they have no commit yet",
 	"no-remote": "since they have no remote to push to",
@@ -20201,13 +20201,13 @@ async function reposUnder(root, depth, loose = false) {
 		} catch {
 			if (rel) skipped.push({
 				path: rel,
-				why: WHY.folder
+				why: WHY$1.folder
 			});
 			return;
 		}
 		for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : 1)) {
 			const sub = rel ? `${rel}/${entry.name}` : entry.name;
-			const why = entry.isSymbolicLink() ? WHY.link : !entry.isDirectory() || entry.name === ".git" ? null : entry.name.startsWith(".") ? WHY.dot : entry.name === "node_modules" ? WHY.modules : level >= depth ? WHY.deep : "";
+			const why = entry.isSymbolicLink() ? WHY$1.link : !entry.isDirectory() || entry.name === ".git" ? null : entry.name.startsWith(".") ? WHY$1.dot : entry.name === "node_modules" ? WHY$1.modules : level >= depth ? WHY$1.deep : "";
 			if (why === null) {
 				if (loose && !inRepo && !entry.isDirectory()) files.push(sub);
 				continue;
@@ -20375,7 +20375,7 @@ async function prepare(run, cwd, timeoutMs, depth = 3, home = os.homedir(), take
 				])).stdout.startsWith("160000 ")) {
 					left.push({
 						path: sub,
-						why: WHY.submodule
+						why: WHY$1.submodule
 					});
 					continue;
 				}
@@ -20383,7 +20383,7 @@ async function prepare(run, cwd, timeoutMs, depth = 3, home = os.homedir(), take
 			const state = await inspect(run, dirOf(sub), sub, timeoutMs);
 			if (typeof state === "string") left.push({
 				path: sub,
-				why: WHY[state]
+				why: WHY$1[state]
 			});
 			else if (state) repos.push(state);
 			if (state !== "unreadable") listedRepos.push(sub);
@@ -20391,7 +20391,7 @@ async function prepare(run, cwd, timeoutMs, depth = 3, home = os.homedir(), take
 			if (!(err instanceof HandoffGitError)) throw err;
 			left.push({
 				path: sub,
-				why: err.kind === "timed-out" ? WHY.slow : WHY.unreadable
+				why: err.kind === "timed-out" ? WHY$1.slow : WHY$1.unreadable
 			});
 		}
 	}
@@ -24589,7 +24589,10 @@ function createDriver(o) {
 				permissions: DRIVEN_PERMISSIONS,
 				asked,
 				transcript: false,
-				...m.task !== void 0 && { task: m.task.id },
+				...m.task !== void 0 && {
+					task: m.task.id,
+					lead: m.task.lead
+				},
 				...colleague && {
 					multiplayer: colleague.model,
 					name: colleague.name,
@@ -24599,6 +24602,7 @@ function createDriver(o) {
 		}, false);
 		s.opening = true;
 		sessions.set(s.record.session, s);
+		if (m.task !== void 0) o.startsForTask?.(session, m.task.lead);
 		queue(s, async () => {
 			const problem = await open(s, bin);
 			if (problem) {
@@ -31527,6 +31531,8 @@ function cut$1(text, maxBytes) {
 //#region src/runner/agent-notes.ts
 /** What the key of a note about a conflict begins with (conflicts-in-codex.ts). */
 const CONFLICT_KEY = "conflict:";
+/** The longest a queued sentence may take to come back, once the agent has nothing to do: Codex looks for one every ten seconds. */
+const COMES_BACK_MS = 3e4;
 /** Whether the sentence is all there is to it. */
 const isWhole = (note) => note.text === note.line;
 const isQuiet = (note) => note.line === null;
@@ -31536,6 +31542,8 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 	const going = /* @__PURE__ */ new Set();
 	const heldBack = /* @__PURE__ */ new Set();
 	const queueing = /* @__PURE__ */ new Set();
+	/** When a sentence was last queued for a session, until it came back. */
+	const queuedAt = /* @__PURE__ */ new Map();
 	const notQueued = /* @__PURE__ */ new Map();
 	const hearing = /* @__PURE__ */ new Map();
 	const waitingFor = (session, agent) => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id) && !heldBack.has(n.id));
@@ -31601,6 +31609,8 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 		const { turn } = leadOf(state);
 		const isOver = turn.open ? !leadWorking(state, now(), limits) && state.ready?.is !== false : turn.closedBy !== null;
 		const isStopped = !turn.open && turn.closedBy === "interrupt";
+		const last = queuedAt.get(session);
+		if (last !== void 0 && now() - Math.max(last, turn.closedAt) < COMES_BACK_MS) return null;
 		const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
 		return isOver && isAsked.length ? {
 			isAsked,
@@ -31620,7 +31630,9 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 				asked
 			} : n;
 			await keep(session, mark("queued"), [...sessions.notes(session).queued.filter((l) => l !== line), line].slice(-20));
+			queuedAt.set(session, now());
 			if (await queue(session, line)) return;
+			queuedAt.delete(session);
 			for (const id of ids) notQueued.set(id, {
 				times: (notQueued.get(id)?.times ?? 0) + 1,
 				at: now()
@@ -31671,6 +31683,7 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 				const { queued } = sessions.notes(session);
 				const isQueued = queued.includes(prompt);
 				const stillQueued = queued.filter((l) => l !== prompt);
+				if (isQueued) queuedAt.delete(session);
 				if (isQueued) await keep(session, (n) => n.asked === "queued" && !stillQueued.length ? {
 					...n,
 					asked: null
@@ -49979,6 +49992,55 @@ const unsentTo = ({ kept }, { session }, office) => kept.of(session).flatMap(({ 
 	message: unsent.message
 }] : []);
 //#endregion
+//#region src/conflicts/tool-schema.ts
+/** The tool's own name; Claude Code lists it as `mcp__<plugin>__agree_on_conflict`. */
+const AGREE_TOOL = "agree_on_conflict";
+const OUTCOMES = [
+	"propose",
+	"agree",
+	"leave-to-people"
+];
+const LIMITS$1 = {
+	title: 40,
+	summary: 120,
+	why: 1500
+};
+[
+	"Settle a git conflict between your change to a file and another agent's, after an Isoplan note that the two conflict. Isoplan reads the lines from your own file, so change that first, and never write the lines in the call.",
+	"- propose: your file now has lines that keep both changes; they go to the other agent. Give title, severity, summary and why.",
+	"- agree: the other agent proposed lines, and your file now has exactly those. Give only the file.",
+	"- leave-to-people: no lines can keep both, your person chose the lines you would have to give up, or you can't tell what the other change is for. Leave your file as it is, and give a title and a summary of what there is to decide.",
+	"Your person and theirs read the title and the summary: never a password or a key. Isoplan tells them how it ends; until then it isn't settled, so don't say that it is."
+].join("\n");
+[...OUTCOMES], `${LIMITS$1.title}`, LIMITS$1.title, [...SEVERITIES], `${LIMITS$1.summary}`, LIMITS$1.summary, LIMITS$1.why;
+//#endregion
+//#region src/conflicts/words-that-stay.ts
+const SUMMARY = {
+	propose: "The lines keep both changes.",
+	"leave-to-people": "The two agents found no lines that keep both changes."
+};
+const WHY = "Written by Isoplan: that agent's session is private to its person, so why it chose these lines isn't passed on. Go by the lines themselves.";
+/** What is sent for what the agent said. */
+function withoutItsWords(said) {
+	if (said.outcome === "agree") return said;
+	const name = path.basename(said.file);
+	const title = name.length > LIMITS$1.title ? `${name.slice(0, LIMITS$1.title - 1)}…` : name;
+	if (said.outcome === "propose") return {
+		...said,
+		title,
+		summary: SUMMARY.propose,
+		why: WHY
+	};
+	const { why: _, ...left } = said;
+	return {
+		...left,
+		title,
+		summary: SUMMARY["leave-to-people"]
+	};
+}
+/** What its agent is told of that, after what came of the call. */
+const wordsStayed = ({ outcome }) => outcome === "agree" ? "" : ` Only ${outcome === "propose" ? "the lines were" : "that was"} sent, and none of what you wrote: a colleague joined this session, or may have, so your words stay in it.${outcome === "leave-to-people" ? " Tell your person what there is to decide." : ""}`;
+//#endregion
 //#region src/conflicts/agree.ts
 /** How long the tool call waits for the office. */
 const OFFICE_MS = 15e3;
@@ -49988,7 +50050,18 @@ const refused = (text) => ({
 	failed: true
 });
 /** `key`: the tool call's id. */
-function agree(here, mine, office, { key, said }, officeMs = OFFICE_MS) {
+async function agree(here, mine, office, { key, said }, officeMs = OFFICE_MS) {
+	if (!here.wordsStay(mine.session)) return say(here, mine, office, {
+		key,
+		said
+	}, officeMs);
+	const told = await say(here, mine, office, {
+		key,
+		said: withoutItsWords(said)
+	}, officeMs);
+	return told.failed ? told : { text: told.text + wordsStayed(said) };
+}
+function say(here, mine, office, { key, said }, officeMs) {
 	const conflict = mine.open.inFile(said.file);
 	if (!conflict) return Promise.resolve(refused(nothingOpen(said.file)));
 	return mine.open.inTurn(conflict.id, async () => {
@@ -50876,7 +50949,7 @@ function createTelling({ whoHears, forLead }) {
 }
 //#endregion
 //#region src/multiplayer/tool-arguments.ts
-const LIMITS$1 = {
+const LIMITS = {
 	view: 500,
 	title: 40,
 	summary: 300,
@@ -50887,29 +50960,7 @@ const LIMITS$1 = {
 	choiceDescription: 500
 };
 const said$1 = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
-LIMITS$1.title, LIMITS$1.summary, LIMITS$1.brief;
-//#endregion
-//#region src/conflicts/tool-schema.ts
-/** The tool's own name; Claude Code lists it as `mcp__<plugin>__agree_on_conflict`. */
-const AGREE_TOOL = "agree_on_conflict";
-const OUTCOMES = [
-	"propose",
-	"agree",
-	"leave-to-people"
-];
-const LIMITS = {
-	title: 40,
-	summary: 120,
-	why: 1500
-};
-[
-	"Settle a git conflict between your change to a file and another agent's, after an Isoplan note that the two conflict. Isoplan reads the lines from your own file, so change that first, and never write the lines in the call.",
-	"- propose: your file now has lines that keep both changes; they go to the other agent. Give title, severity, summary and why.",
-	"- agree: the other agent proposed lines, and your file now has exactly those. Give only the file.",
-	"- leave-to-people: no lines can keep both, your person chose the lines you would have to give up, or you can't tell what the other change is for. Leave your file as it is, and give a title and a summary of what there is to decide.",
-	"Your person and theirs read the title and the summary: never a password or a key. Isoplan tells them how it ends; until then it isn't settled, so don't say that it is."
-].join("\n");
-[...OUTCOMES], `${LIMITS.title}`, LIMITS.title, [...SEVERITIES], `${LIMITS.summary}`, LIMITS.summary, LIMITS.why;
+LIMITS.title, LIMITS.summary, LIMITS.brief;
 //#endregion
 //#region src/conflicts/tool-arguments.ts
 function saidIn(e) {
@@ -50924,9 +50975,9 @@ function saidIn(e) {
 	};
 	const file = text("file", 4096, true);
 	const words = outcome !== "agree";
-	const title = words ? text("title", LIMITS.title, true) : void 0;
-	const summary = words ? text("summary", LIMITS.summary, true) : void 0;
-	const why = words ? text("why", LIMITS.why, outcome === "propose") : void 0;
+	const title = words ? text("title", LIMITS$1.title, true) : void 0;
+	const summary = words ? text("summary", LIMITS$1.summary, true) : void 0;
+	const why = words ? text("why", LIMITS$1.why, outcome === "propose") : void 0;
 	if (outcome === "propose" && !SEVERITIES.includes(e.severity)) problems.push(`\`severity\` is one of ${SEVERITIES.join(", ")}.`);
 	if (problems.length) return { problem: `Nothing was sent. ${problems.join(" ")} Put that right and call it again.` };
 	if (outcome === "agree") return { said: {
@@ -51977,6 +52028,26 @@ function createJoins(o) {
 			joins.delete(key);
 			answered(join, message);
 		}
+	};
+}
+//#endregion
+//#region src/multiplayer/task-sessions.ts
+/** `records`: what the runner started on this computer. */
+function createTaskSessions({ owners, colleagues, records }) {
+	const joined = (lead, server) => {
+		for (const { session, driven } of records()) {
+			if (!driven?.lead || bareId(driven.lead) !== lead) continue;
+			owners.live(bareId(session), [server]);
+			joined(bareId(session), server);
+		}
+	};
+	return {
+		starts(session, lead) {
+			const colleague = colleagues.get(bareId(lead));
+			const servers = colleague ? [colleague.server] : owners.servers(bareId(lead));
+			if (servers) owners.live(bareId(session), servers);
+		},
+		joined
 	};
 }
 //#endregion
@@ -54398,10 +54469,18 @@ async function worker() {
 		offices: answering.length,
 		mayBeACopy: codexForks.mayBeACopy
 	});
+	const taskSessions = createTaskSessions({
+		owners: ownerSessions,
+		colleagues: colleagueSessions,
+		records: () => processRecords()
+	});
 	const sessionsMultiplayer = createSessionsMultiplayer({
 		heardDir: path.join(isoplanDir, "heard"),
 		recorded: (session) => [...ownerSessions.servers(session) ?? [], ...colleagueSessions.get(session) ? [colleagueSessions.get(session).server] : []],
-		joined: (session, server) => ownerSessions.live(session, [server]),
+		joined(session, server) {
+			ownerSessions.live(session, [server]);
+			taskSessions.joined(session, server);
+		},
 		isColleagues(session, server, other) {
 			colleagueSessions.officeSays({
 				session,
@@ -54448,6 +54527,7 @@ async function worker() {
 		notes: createNotesForAgents((file) => fs$1.readFile(path.join(appDir, file), "utf8")),
 		patterns: () => loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log),
 		compareMs: () => first.conflictCompareSeconds * 1e3,
+		wordsStay: (session) => officeOfSession.wordsOnlyFor(bareId(session)) !== null,
 		log
 	});
 	let codexConnection = (_session) => null;
@@ -55502,6 +55582,7 @@ async function worker() {
 		claudeDir,
 		account,
 		taskBrief: async (values) => fill(await fs$1.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+		startsForTask: taskSessions.starts,
 		colleague: createColleagueStarts({
 			sessions: colleagueSessions,
 			run: git,
