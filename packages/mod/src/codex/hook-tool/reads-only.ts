@@ -47,8 +47,7 @@ export interface ReadsOnlyOptions {
 /** The refusal. `isLive`: its multiplayer session is going on, so the owner hears what it says it would change. */
 const refusal = (owner: string, why: string, isLive: boolean) =>
   `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. ` +
-  (isLive ? "Say what you would change instead. " : "") +
-  `Trying something out in the system's temporary folder works, with a shell command.` +
+  `The agent here can ${isLive ? "say what it would change instead, and " : ""}try something out in the system's temporary folder, with a shell command.` +
   (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
 
 /** The same, unless the person here ended it, or gave up on joining it. */

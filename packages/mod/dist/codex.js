@@ -21861,7 +21861,7 @@ function opensToType({ name, args }, { isFed }) {
 //#endregion
 //#region src/codex/hook-tool/reads-only.ts
 /** The refusal. `isLive`: its multiplayer session is going on, so the owner hears what it says it would change. */
-const refusal = (owner, why, isLive) => `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. ` + (isLive ? "Say what you would change instead. " : "") + `Trying something out in the system's temporary folder works, with a shell command.` + (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
+const refusal = (owner, why, isLive) => `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. The agent here can ${isLive ? "say what it would change instead, and " : ""}try something out in the system's temporary folder, with a shell command.` + (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
 /** The same, unless the person here ended it, or gave up on joining it. */
 const partGoingOn = (shown) => {
 	const part = livePart(shown);

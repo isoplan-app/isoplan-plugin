@@ -33,7 +33,7 @@ test("a patch, and a command that changes a file, are refused in a colleague's s
   const { call, hasNoors } = computer();
   hasNoors();
   expect(await call(NOORS, "apply_patch", PATCH)).toBe(
-    "Isoplan: not run, since this session is there to read Adam's work, not to change it: the apply_patch tool changes files. Trying something out in the system's temporary folder works, with a shell command. For changes of their own, the person here opens a new Codex session.",
+    "Isoplan: not run, since this session is there to read Adam's work, not to change it: the apply_patch tool changes files. The agent here can try something out in the system's temporary folder, with a shell command. For changes of their own, the person here opens a new Codex session.",
   );
   expect(await call(NOORS, "apply_patch", PATCH, "sub")).toContain("not run");
   // Codex says `Bash` for PowerShell too, whose own commands these are.
@@ -62,7 +62,7 @@ test("while it is live the agent is told to say what it would change, which the 
   const { call, hasNoors, threads } = computer();
   hasNoors();
   threads.of(NOORS).shown.multiplayer.set("https://acme.example", [{ id: "m1", role: "colleague", other: "Adam", state: "live", listening: true }]);
-  expect(await call(NOORS, "apply_patch", PATCH)).toBe("Isoplan: not run, since this session is there to read Adam's work, not to change it: the apply_patch tool changes files. Say what you would change instead. Trying something out in the system's temporary folder works, with a shell command.");
+  expect(await call(NOORS, "apply_patch", PATCH)).toBe("Isoplan: not run, since this session is there to read Adam's work, not to change it: the apply_patch tool changes files. The agent here can say what it would change instead, and try something out in the system's temporary folder, with a shell command.");
 });
 
 test("an ordinary session is never refused, with a record of others, with none and with a damaged one", async () => {

@@ -16,7 +16,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 const soon = { timeout: 20000 };
-const LINE = "Isoplan: there is news of what you sent Adam. Read it and say what it is.";
+const LINE = "Isoplan: there is news of what you sent Adam. Your agent will say what it is.";
 
 const state = (more: object = {}): Message => ({ type: "multiplayer-state", v: 1, sessions: [{ id: "mp-1", role: "colleague", other: "Adam", state: "live", listening: true, liveSeconds: 0, ...more }] });
 const heard = (...said: [id: string, text: string][]): Message => ({ type: "multiplayer-heard", v: 1, multiplayer: "mp-1", said: said.map(([id, text], i) => ({ id, from: i % 2 ? "agent" : "owner", at: new Date(Date.parse("2026-12-29T12:00:00Z") + Number(id.slice(1)) * 1000).toISOString(), text })) });

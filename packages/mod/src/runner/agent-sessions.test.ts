@@ -106,7 +106,7 @@ test("a late reply to the agent's question starts it with one plain sentence, an
   o.say({ ...asked, state: "answered", answer: "For the audit." });
   await expect.poll(() => r.sessions.notes("s1").waiting.length, { timeout: 10000 }).toBe(1);
   await r.say({ type: "agent-footer", source: "codex", session: "s1", name: null, contextWindow: 258400, used: true, at: Date.now() });
-  await expect.poll(() => r.queued, { timeout: 10000 }).toEqual(["Isoplan: a reply to your question to the earlier session has come. Read it and go on."]);
+  await expect.poll(() => r.queued, { timeout: 10000 }).toEqual(["Isoplan: a reply to your question to the earlier session has come. Your agent is reading it now."]);
   expect(r.read).toEqual([]);
   const told = (await r.event(lead.prompt(r.queued[0]!)))!.context as string;
   expect(told).toMatch(/late reply to your question q1[^]*> For the audit\./);

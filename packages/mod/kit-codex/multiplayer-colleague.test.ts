@@ -18,7 +18,7 @@ const LOOKED_MS = 12_000;
 /** For what the office said to have reached Isoplan's app: nothing shows when it has. */
 const CAME_MS = 1500;
 const IN_IT = /Isoplan\s+Multiplayer with Adam/;
-const NEWS = "Isoplan: there is news of what you sent Adam. Read it and say what it is.";
+const NEWS = "Isoplan: there is news of what you sent Adam. Your agent will say what it is.";
 
 async function joined(scripts: Record<string, Step[]> = {}, o: KitOptions = {}) {
   const adam = invitationOffice();
@@ -100,7 +100,7 @@ test("what the person says goes to the owner's agent, and what became of it star
   expect(adam.points()).toMatchObject([{ kind: "blocker", text: "Orders lock after an hour.", reason: "orders.ts line 12" }]);
   await isIdle(kit);
   adam.outcome(adam.points()[0]!.id, { state: "used", by: "agent", words: "MOVED-IT-BEFORE-THE-LOCK", proof: "read orders.ts" });
-  await codex.until(/› Isoplan: there is news of what you sent Adam\. Read it and say what it is\.[^]*Adam's agent moved it before the lock\./, { ms: 60_000 });
+  await codex.until(/› Isoplan: there is news of what you sent Adam\. Your agent will say what it is\.[^]*Adam's agent moved it before the lock\./, { ms: 60_000 });
   expect(kit.model.wasTold("MOVED-IT-BEFORE-THE-LOCK")).toBe(true);
   expect(kit.model.toolOutputs().at(-1)).toContain("Ask your person first");
   expect(adam.points()).toHaveLength(1);

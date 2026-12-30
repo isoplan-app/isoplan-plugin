@@ -2,28 +2,28 @@ The line that starts an agent in Codex for something in its multiplayer session.
 
 ## brief
 
-Isoplan: write the short brief {{person}} starts from, then go on.
+Isoplan: your agent writes the short brief {{person}} starts from, then goes on.
 
 ## message
 
-Isoplan: a message from {{person}} has come. Read it and answer it.
+Isoplan: a message from {{person}} has come. Your agent is answering it now.
 
 ## reminder
 
-Isoplan: {{person}} is still waiting for an answer. Give it, then go on.
+Isoplan: {{person}} is still waiting for an answer. Your agent is giving it now.
 
 ## decided
 
-Isoplan: what to do about {{person}}'s message is decided. Read it and go on.
+Isoplan: what to do about {{person}}'s message is decided. Your agent is going on with it.
 
 ## to-decide
 
-Isoplan: {{person}}'s message needs a decision from the person here. Ask them.
+Isoplan: {{person}}'s message needs a decision from you. Your agent will ask you.
 
 ## outcome
 
-Isoplan: there is news of what you sent {{person}}. Read it and say what it is.
+Isoplan: there is news of what you sent {{person}}. Your agent will say what it is.
 
 ## refused
 
-Isoplan: your office refused what waited to be sent. Read why and put it right.
+Isoplan: your office refused what waited to be sent. Your agent is putting it right.

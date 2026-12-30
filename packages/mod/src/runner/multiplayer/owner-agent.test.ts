@@ -91,13 +91,13 @@ function agent() {
   };
 }
 const MINUTE = 60_000;
-const REMINDER = "Isoplan: Adam is still waiting for an answer. Give it, then go on.";
+const REMINDER = "Isoplan: Adam is still waiting for an answer. Your agent is giving it now.";
 
 test("invited on the floor, the agent is asked for the brief once each time, also after an Esc, and no more once it is written", async () => {
   const a = agent();
   const writing = fact({ state: "writing", view: "is the limit right", briefAsked: "2026-12-29T12:01:00.000Z" });
   await a.took(state(writing), state(writing));
-  expect(a.waiting()).toMatchObject([{ line: "Isoplan: write the short brief Adam starts from, then go on.", holds: false, fromItsPerson: true, isNeverSaved: true }]);
+  expect(a.waiting()).toMatchObject([{ line: "Isoplan: your agent writes the short brief Adam starts from, then goes on.", holds: false, fromItsPerson: true, isNeverSaved: true }]);
   expect(a.waiting()[0]!.text).toMatch(/is the limit right[^]*multiplayer_write_brief/);
   expect(a.waiting()[0]!.text).not.toMatch(/ToolSearch|\{\{/);
   a.goesIn();
@@ -116,7 +116,7 @@ test("a message starts the agent with a plain line, with the message beside it, 
   // It may come before the state it belongs to.
   await a.took(came(), state(fact()));
   const [note] = a.waiting();
-  expect(note).toMatchObject({ line: "Isoplan: a message from Adam has come. Read it and answer it.", holds: false, isNeverSaved: true });
+  expect(note).toMatchObject({ line: "Isoplan: a message from Adam has come. Your agent is answering it now.", holds: false, isNeverSaved: true });
   expect(note!.key).not.toMatch(/locked/);
   expect(note!.text).toMatch(/sent you a message, written by their agent[^]*Orders are locked after an hour\.[^]*Check the reason now[^]*mpp-1/);
   expect(note!.text).not.toMatch(/ToolSearch/);
@@ -145,7 +145,7 @@ test("what the owner chose on the floor starts the agent, also after an Esc; wha
   await a.took(came({ kind: "different-approach", revision: 2, state: "waiting-for-owner", by: "agent" }));
   expect(a.waiting()).toEqual([]);
   await a.took(came({ kind: "different-approach", revision: 3, state: "used", by: "owner", choice: "Use a table" }));
-  expect(a.waiting()).toMatchObject([{ line: "Isoplan: what to do about Adam's message is decided. Read it and go on.", fromItsPerson: true, holds: false }]);
+  expect(a.waiting()).toMatchObject([{ line: "Isoplan: what to do about Adam's message is decided. Your agent is going on with it.", fromItsPerson: true, holds: false }]);
   expect(a.waiting()[0]!.text).toMatch(/Your person chose:\n> Use a table/);
   a.goesIn();
   await a.took(came({ id: "mpp-2", revision: 2, state: "used", by: "owner", ownerSaid: "the table" }));
@@ -207,7 +207,7 @@ test("one with an outcome is reminded of no more, whether the office took it or 
   await a.after(5 * MINUTE);
   expect(a.lines()).toEqual([]);
   await a.took({ type: "held-ended", what: "outcome", point: "mpp-1", text: "Isoplan: it was refused: no proof." });
-  expect(a.lines()).toEqual(["Isoplan: your office refused what waited to be sent. Read why and put it right."]);
+  expect(a.lines()).toEqual(["Isoplan: your office refused what waited to be sent. Your agent is putting it right."]);
   expect(await a.turn()).toEqual(["Isoplan: it was refused: no proof."]);
   await a.after(MINUTE);
   expect(a.lines()).toEqual([REMINDER]);
@@ -223,7 +223,7 @@ test("a held outcome that the office took and leaves to the owner has the agent 
   await a.turn();
   a.it.asked({ do: "give-outcome", server, key: "k", point: "mpp-1", outcome: "owner-chooses", words: "w" }, { text: "held", held: true });
   await a.took({ type: "multiplayer-outcome-taken", point: "mpp-1", text: "Isoplan: ask them." });
-  expect(a.waiting()).toMatchObject([{ line: "Isoplan: Adam's message needs a decision from the person here. Ask them.", text: "Isoplan: ask them.", holds: false }]);
+  expect(a.waiting()).toMatchObject([{ line: "Isoplan: Adam's message needs a decision from you. Your agent will ask you.", text: "Isoplan: ask them.", holds: false }]);
   a.goesIn();
   await a.after(5 * MINUTE);
   expect(a.lines()).toEqual([]);
@@ -273,5 +273,5 @@ test("while the owner's end of it waits for the office, messages wait too, and g
   expect(a.waiting()).toEqual([]);
   a.ending.delete("mp-1");
   await a.after(1000);
-  expect(a.lines()).toEqual(["Isoplan: a message from Adam has come. Read it and answer it."]);
+  expect(a.lines()).toEqual(["Isoplan: a message from Adam has come. Your agent is answering it now."]);
 });

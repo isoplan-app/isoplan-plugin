@@ -56,7 +56,7 @@ test("what is wrong with one is said, and nothing is sent; the office's own refu
 });
 
 test("in a turn the person neither began nor spoke in, the agent is to ask them first", async () => {
-  const LINE = "Isoplan: there is news of what you sent Adam. Read it and say what it is.";
+  const LINE = "Isoplan: there is news of what you sent Adam. Your agent will say what it is.";
   const ask = { text: "Ask your person first: this turn wasn't started by them. Put it to them in your answer, and send it only once they say yes.", failed: true };
   const woken = await colleagues({ began: "queue", prompt: LINE });
   expect(await woken.call(BLOCKER)).toEqual(ask);

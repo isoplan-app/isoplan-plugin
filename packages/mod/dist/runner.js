@@ -31548,6 +31548,8 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 	const queueing = /* @__PURE__ */ new Set();
 	/** When a sentence was last queued for a session, until it came back. */
 	const queuedAt = /* @__PURE__ */ new Map();
+	/** When a session's last prompt came. Until its turn is taken in the lead still looks idle, and what waits is on its way with it. */
+	const promptAt = /* @__PURE__ */ new Map();
 	const notQueued = /* @__PURE__ */ new Map();
 	const hearing = /* @__PURE__ */ new Map();
 	const waitingFor = (session, agent) => sessions.notes(session).waiting.filter((n) => n.agent === agent && !going.has(n.id) && !heldBack.has(n.id));
@@ -31615,6 +31617,8 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 		const isStopped = !turn.open && turn.closedBy === "interrupt";
 		const last = queuedAt.get(session);
 		if (last !== void 0 && now() - Math.max(last, turn.closedAt) < COMES_BACK_MS) return null;
+		const came = promptAt.get(session) ?? 0;
+		if (Math.max(turn.openedAt, turn.closedAt) < came && now() - came < COMES_BACK_MS) return null;
 		const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
 		return isOver && isAsked.length ? {
 			isAsked,
@@ -31680,6 +31684,7 @@ function createAgentNotes({ sessions, config, queue, nothingLeft, parts, maxByte
 			const isLead = thread === session;
 			if (event.event === "PostToolUse") return give(session, waitingFor(session, thread), maxBytes.tool);
 			if (event.event === "UserPromptSubmit" && isLead) {
+				promptAt.set(session, event.at);
 				const since = now() - (await config()).lightsOffHours * 36e5;
 				const isStale = (n) => (n.key === void 0 || n.key.startsWith("conflict:")) && n.at < since;
 				if (sessions.notes(session).waiting.some(isStale)) await keep(session, (n) => isStale(n) ? null : n);
@@ -32452,7 +32457,7 @@ function saidText(said, owner) {
 //#region src/runner/multiplayer/lines-in-codex.ts
 const LINES_PROMPT = "prompts/multiplayer-lines-in-codex.md";
 /** While the file can't be read. Every line of Isoplan's begins with its name (conversation-from-codex.ts). */
-const NO_FILE = "Isoplan: there is news about this multiplayer session. Read it and go on.";
+const NO_FILE = "Isoplan: there is news about this multiplayer session. Your agent is reading it now.";
 const lineFor = (file, what, person = "your colleague") => filled(partOf(file, what), { person }) || NO_FILE;
 //#endregion
 //#region src/runner/multiplayer/colleague-agent.ts

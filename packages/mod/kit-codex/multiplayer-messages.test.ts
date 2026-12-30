@@ -28,7 +28,7 @@ test.each(HOWS)("one that comes once the agent has stopped starts it, and it say
   const { kit, codex, adam, id } = await ownersSession(how, { "a message from Adam has come": [outcome({ outcome: "used", words: "The button shows only on settled orders.", proof: "payments.test.ts" }), { say: "I took that in." }] });
   await sleep(3000);
   adam.sends(kit.office, { kind: "blocker", text: "You can't refund an order that hasn't settled.", reason: "The payment API refuses it." });
-  await codex.until(/Isoplan: a message from Adam has come\. Read it and answer it\.[^]*I took that in\./, { ms: 60_000 });
+  await codex.until(/Isoplan: a message from Adam has come\. Your agent is answering it now\.[^]*I took that in\./, { ms: 60_000 });
   await codex.until(/Isoplan · Adam: You can't do that\. You can't refund an order that hasn't settled\./);
   expect(outcomes(kit)).toEqual([expect.objectContaining({ point: ONE, outcome: "used", words: "The button shows only on settled orders.", proof: "payments.test.ts" })]);
   expect(shown(kit)).toEqual([[ONE, 1]]);
@@ -56,7 +56,7 @@ test("one that comes while the agent works reaches it with its next tool call, o
   await codex.until(/Adam: Be aware of this\. The refund table is renamed on Monday\./);
   await codex.until(/Adam: A question\. Does it work for guests\?/);
   await sleep(12_000);
-  expect(codex.text(true)).not.toContain("has come. Read it");
+  expect(codex.text(true)).not.toContain("has come. Your agent");
 });
 
 test("more than fits with one answer of a tool's comes in parts, whole, and none of it is left on the computer", async () => {

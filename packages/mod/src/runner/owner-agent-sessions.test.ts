@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 const soon = { timeout: 20000 };
 const aWhile = () => new Promise((resolve) => setTimeout(resolve, 1500));
-const LINE = "Isoplan: a message from Adam has come. Read it and answer it.";
+const LINE = "Isoplan: a message from Adam has come. Your agent is answering it now.";
 
 const state = (more: object = {}): Message => ({ type: "multiplayer-state", v: 1, sessions: [{ id: "mp-1", role: "owner", other: "Adam", state: "live", listening: true, liveSeconds: 0, ...more }] });
 const point = (more: object = {}): Message => ({ type: "multiplayer-point", v: 1, point: { id: "mpp-1", multiplayer: "mp-1", kind: "question", from: "Adam", text: "ADAMS WORDS", round: 1, revision: 1, state: "sent", at: new Date().toISOString(), ...more } });
@@ -81,7 +81,7 @@ test("a colleague's message starts the owner's agent, its office hears that it h
   await expect.poll(() => o.of("multiplayer-point-shown").length, soon).toBe(2);
   expect((await again.event(o.lead.done()))!.context).toBeUndefined();
   await again.event(o.lead.stop());
-  await startedWith(again, "Isoplan: Adam is still waiting for an answer. Give it, then go on.");
+  await startedWith(again, "Isoplan: Adam is still waiting for an answer. Your agent is giving it now.");
   expect(again.queued).not.toContain(LINE);
   // Its outcome, given meanwhile, ends that.
   again.codex.askedMultiplayer("s1", { do: "give-outcome", server: o.office.url, key: "k", point: "mpp-1", outcome: "answered", words: "Yes." }, { text: "told" });
@@ -116,7 +116,7 @@ test("what waited here for the office and was refused reaches the agent of a Cod
   for (const e of [o.lead.start(), o.lead.prompt("Add a limit"), o.lead.stop()]) await r.event(e);
   r.codex.telling("s1")!.send({ type: "held-ended", what: "invitation", key: "k", text: "Isoplan: nobody by that name." });
   await expect.poll(() => lines, soon).toContainEqual({ type: "held-ended", what: "invitation", key: "k", text: "Isoplan: nobody by that name." });
-  const line = "Isoplan: your office refused what waited to be sent. Read why and put it right.";
+  const line = "Isoplan: your office refused what waited to be sent. Your agent is putting it right.";
   await startedWith(r, line);
   expect((await r.event(o.lead.prompt(line)))!.context).toBe("Isoplan: nobody by that name.");
 });

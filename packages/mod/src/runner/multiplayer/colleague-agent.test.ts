@@ -18,7 +18,7 @@ const came = (more: Partial<MultiplayerPoint> = {}, line: object = {}): DataLaye
   ({ type: "multiplayer-point", v: 1, server, point: { id: "mpp-1", multiplayer: "mp-1", kind: "blocker", from: "Noor", text: "Orders lock.", reason: "orders.ts", round: 1, revision: 1, state: "sent", at: "2026-12-29T12:00:00.000Z", ...more }, ...line }) as DataLayerLine;
 const say = (id: string, text = `text ${id}`, from: MultiplayerSaid["from"] = "owner"): MultiplayerSaid => ({ id, from, at: "2026-12-29T12:00:00.000Z", text });
 const heard = (said: MultiplayerSaid[], more: object = {}): DataLayerLine => ({ type: "multiplayer-heard", server, multiplayer: "mp-1", said, file: "f", ...more }) as DataLayerLine;
-const LINE = "Isoplan: there is news of what you sent Adam. Read it and say what it is.";
+const LINE = "Isoplan: there is news of what you sent Adam. Your agent will say what it is.";
 
 function agent(toldBefore: string[] = []) {
   const waiting = new Map<string, { note: NoteToAdd; had?: () => void }>();
@@ -201,7 +201,7 @@ test("once its person ended it, or asked to while the office is away, nothing mo
 test("a message that waited for the office and was refused is told to the agent, who can put it right", async () => {
   const a = agent();
   await a.took(state(fact()), { type: "held-ended", what: "message", text: "Isoplan: not sent, it is too long." });
-  expect(a.waiting()).toMatchObject([{ line: "Isoplan: your office refused what waited to be sent. Read why and put it right.", text: "Isoplan: not sent, it is too long." }]);
+  expect(a.waiting()).toMatchObject([{ line: "Isoplan: your office refused what waited to be sent. Your agent is putting it right.", text: "Isoplan: not sent, it is too long." }]);
   await a.took({ type: "held-ended", what: "outcome", text: "Isoplan: not taken." });
   expect(a.waiting()).toHaveLength(1);
 });

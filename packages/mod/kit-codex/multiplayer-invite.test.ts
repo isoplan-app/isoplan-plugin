@@ -140,7 +140,7 @@ test.each(WINDOWS)("an invitation made on the floor has the agent write the brie
   let goOn = () => {};
   const held = new Promise<void>((resolve) => (goOn = resolve));
   const adam = invitedOffice();
-  const kit = await codexKit({ background, office: adam.office }, { "write the short brief Adam starts from": [writes, { say: "WROTE IT." }], busy: [{ ...shellStep("echo one"), after: () => held }, writes, { say: "AND ON." }] });
+  const kit = await codexKit({ background, office: adam.office }, { "the short brief Adam starts from": [writes, { say: "WROTE IT." }], busy: [{ ...shellStep("echo one"), after: () => held }, writes, { say: "AND ON." }] });
   await tellWhereCodexIs(kit.computer);
   const codex = await kit.open();
   await codex.type("hello");
@@ -149,7 +149,7 @@ test.each(WINDOWS)("an invitation made on the floor has the agent write the brie
   await expect.poll(() => kit.office.heard(session), long).toBe(true);
   await sleep(3000);
   adam.invitedOnTheFloor(kit.office, session, "Is the flow right?");
-  await codex.until(/write the short brief Adam starts from[^]*WROTE IT\./, { ms: 60_000 });
+  await codex.until(/the short brief Adam starts from[^]*WROTE IT\./, { ms: 60_000 });
   const briefs = () => kit.office.sent.filter(({ type }) => type === "multiplayer-brief");
   expect(briefs()).toEqual([expect.objectContaining({ multiplayer: MULTIPLAYER, ...BRIEFED })]);
   expect(kit.model.wasTold("Is the flow right?")).toBe(true);
@@ -166,7 +166,7 @@ test.each(WINDOWS)("an invitation made on the floor has the agent write the brie
   await codex.until(/AND ON\./, { ms: 40_000 });
   expect(briefs()).toHaveLength(2);
   await sleep(12_000);
-  expect(codex.text(true).match(/write the short brief Adam starts from/g)).toHaveLength(1);
+  expect(codex.text(true).match(/the short brief Adam starts from/g)).toHaveLength(1);
 });
 
 test("the command typed into a turn that runs reaches the agent with what it is to do", async () => {
