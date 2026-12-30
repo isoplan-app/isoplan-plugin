@@ -202,6 +202,7 @@ test("once the colleague asked to end it, nothing more they heard goes to their 
   await new Promise((r) => setTimeout(r, 30));
   expect(ids(second.lines)).toEqual([]);
   hub.ending("s1", OFFICE.server, "mp-1", false);
+  await until(() => heardLines(second.lines).length > 0);
   expect(ids(second.lines)).toEqual(["s1", "s2", "s3"]);
   // Asked to end before the first of it came.
   const early = connect("s2");
@@ -211,6 +212,7 @@ test("once the colleague asked to end it, nothing more they heard goes to their 
   await new Promise((r) => setTimeout(r, 60));
   expect(ids(early.lines)).toEqual([]);
   hub.ending("s2", OFFICE.server, "mp-1", false);
+  await until(() => heardLines(early.lines).length > 0);
   expect(ids(early.lines)).toEqual(["s1"]);
 });
 
