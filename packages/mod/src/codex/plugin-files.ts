@@ -16,13 +16,14 @@ export interface PluginFiles {
   over(io: ConfigIo): ConfigIo;
 }
 
-/** What `$isoplan:multiplayer` asks of the agent, for a command that Codex doesn't add it to (multiplayer/command.ts). */
+/** What `$isoplan:multiplayer` and `$isoplan:handover` ask of the agent, for one that Codex doesn't add it to (prompt/while-you-work.ts). */
 export const MULTIPLAYER_SKILL = "codex/skills/multiplayer/SKILL.md";
+export const HANDOVER_SKILL = "codex/skills/handover/SKILL.md";
 const MANIFEST = ".codex-plugin/plugin.json";
 
 export function readPluginFiles(root: string): PluginFiles {
   const texts = new Map<string, string>();
-  for (const file of [MANIFEST, MULTIPLAYER_SKILL, ...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))]) {
+  for (const file of [MANIFEST, MULTIPLAYER_SKILL, HANDOVER_SKILL, ...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))]) {
     try {
       texts.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
     } catch {

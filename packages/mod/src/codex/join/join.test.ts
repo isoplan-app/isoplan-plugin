@@ -58,7 +58,7 @@ async function invited(says: Says[] = [{ start: START }], config: object = {}) {
   parts.config = async () => ({ ...(await defaults()), ...config });
   const told: string[] = [];
   const settings = async (): Promise<Used> => ({ to: "person", say: "The settings." });
-  const steps = [whileJoiningStep(parts), waitingInvitationStep(parts), commandsStep({ settings, people: settings, repos: settings, connect: settings, take: settings, menu: openIsoplanMenu(parts), multiplayer: multiplayerCommand(parts) })];
+  const steps = [whileJoiningStep(parts), waitingInvitationStep(parts), commandsStep({ handover: settings, settings, people: settings, repos: settings, connect: settings, take: settings, menu: openIsoplanMenu(parts), multiplayer: multiplayerCommand(parts) })];
   const type = (text: string, signal?: AbortSignal, more: Partial<PersonsPrompt> = {}) =>
     runSteps(steps, { ...s.prompt(text, signal), tellApp: async () => (told.push(text), void (thread.isPrompted = true)), ...more }, (why) => {
       throw new Error(why);

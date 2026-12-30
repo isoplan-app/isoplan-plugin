@@ -26714,14 +26714,16 @@ function colleagueMenu(parts, thread, also) {
 }
 //#endregion
 //#region src/codex/plugin-files.ts
-/** What `$isoplan:multiplayer` asks of the agent, for a command that Codex doesn't add it to (multiplayer/command.ts). */
+/** What `$isoplan:multiplayer` and `$isoplan:handover` ask of the agent, for one that Codex doesn't add it to (prompt/while-you-work.ts). */
 const MULTIPLAYER_SKILL = "codex/skills/multiplayer/SKILL.md";
+const HANDOVER_SKILL = "codex/skills/handover/SKILL.md";
 const MANIFEST = ".codex-plugin/plugin.json";
 function readPluginFiles(root) {
 	const texts = /* @__PURE__ */ new Map();
 	for (const file of [
 		MANIFEST,
 		MULTIPLAYER_SKILL,
+		HANDOVER_SKILL,
 		...RUNNER_FILES.filter((f) => !f.startsWith("dist/"))
 	]) try {
 		texts.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
@@ -26757,6 +26759,17 @@ function readPluginFiles(root) {
 	};
 }
 //#endregion
+//#region src/codex/prompt/while-you-work.ts
+/** Puts `skill` (a file of the plugin's) to the agent with the prompt, for one that joins a turn; null for one that begins its own, which Codex sees to. */
+async function toldWhileYouWork(plugin, prompt, skill, command) {
+	if (!prompt.isAddedToTurn) return null;
+	await prompt.tellApp?.();
+	return {
+		to: "model",
+		context: `Isoplan: your person typed ${command} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.\n\n${plugin.text(skill).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim()}`
+	};
+}
+//#endregion
 //#region src/codex/multiplayer/why-not.ts
 const officesThatCan = ({ shown }) => [...shown.multiplayer.keys()];
 const LOOK_MS = 100;
@@ -26775,7 +26788,6 @@ async function whyNot(thread, ms, signal) {
 //#region src/codex/multiplayer/command.ts
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3e3;
-const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
 /** Whether what follows the command ends one. */
 const isEndOf = (args) => /^end\.?$/i.test(args);
 const answer = (say) => ({
@@ -26807,15 +26819,8 @@ const multiplayerCommand = (parts) => async (prompt, args) => {
 		if (why !== null) return answer(why);
 	}
 	allowInvitation(thread, args);
-	if (!prompt.isAddedToTurn) return null;
-	await prompt.tellApp?.();
-	return {
-		to: "model",
-		context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}`
-	};
+	return toldWhileYouWork(parts.plugin, prompt, MULTIPLAYER_SKILL, CODEX_WORDS.multiplayerCommand);
 };
-/** The skill's text without the lines that name it. */
-const skillsText = ({ plugin }) => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
 /** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
 function onlyThePerson$1({ owed }) {
 	const told = `Isoplan: nothing was done. ${ONLY_THE_PERSON_TEXT}`;
@@ -27912,8 +27917,11 @@ const INTRODUCED = /* @__PURE__ */ new Set([
 const commandsStep = (commands) => (prompt) => {
 	const command = commandIn(prompt.text);
 	if (command && INTRODUCED.has(command.name)) prompt.thread.shown.isFirst = false;
-	return command && command.name !== "handover" ? commands[command.name](prompt, command.args) : null;
+	return command ? commands[command.name](prompt, command.args) : null;
 };
+//#endregion
+//#region src/codex/prompt/handover-command.ts
+const handoverCommand = ({ plugin }) => async (prompt) => prompt.isAddedToTurn && await prompt.typedBy() !== "program" ? toldWhileYouWork(plugin, prompt, HANDOVER_SKILL, CODEX_WORDS.handoverCommand) : null;
 //#endregion
 //#region src/codex/runner-link/app-silence.ts
 function createAppSilence({ afterMs, changed, log }) {
@@ -30651,6 +30659,7 @@ const promptSteps = [
 	waitingHandoverStep(parts),
 	offerRepoStep(parts),
 	commandsStep({
+		handover: handoverCommand(parts),
 		settings: openSettings(parts, "settings"),
 		menu: openIsoplanMenu(parts),
 		people: openSettings(parts, "people"),

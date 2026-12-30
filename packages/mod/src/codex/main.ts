@@ -52,6 +52,7 @@ import type { CodexParts } from "./parts.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { runSteps } from "./prompt/chain.js";
 import { commandsStep } from "./prompt/commands.js";
+import { handoverCommand } from "./prompt/handover-command.js";
 import { createAppSilence } from "./runner-link/app-silence.js";
 import { createAskApp } from "./runner-link/ask-app.js";
 import { createEvents } from "./runner-link/events.js";
@@ -185,7 +186,7 @@ const promptSteps = [
   waitingInvitationStep(parts),
   waitingHandoverStep(parts),
   offerRepoStep(parts),
-  commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts), multiplayer: multiplayerCommand(parts) }),
+  commandsStep({ handover: handoverCommand(parts), settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: connectCommand(parts), multiplayer: multiplayerCommand(parts) }),
 ];
 
 const send = openStdio({

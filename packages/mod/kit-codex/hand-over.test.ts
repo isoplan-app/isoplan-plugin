@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 import type { Approvals } from "./codex-home.js";
 import { GIVEN_CODE, handoverOffice } from "./handover-office.js";
-import { codexKit, editStep, shellStep, type KitOptions } from "./kit.js";
+import { codexKit, editStep, shellStep, sleep, type KitOptions } from "./kit.js";
 import type { Step } from "./scripted-model.js";
 import { shareRepo } from "./shared-repos.js";
 
@@ -40,6 +40,18 @@ test.for<Approvals>(["on-request", "never", "auto-review"])("with approvals set 
   // The person's own checkout is as it was.
   expect(kit.computer.git("branch", "--show-current")).toBe("voucher-fix");
   expect(codex.text(true)).not.toMatch(/Allow|approve/i);
+});
+
+test("a handover typed while the agent works reaches it with what it asks for, and it hands over in the same turn", async () => {
+  const { kit, codex } = await opened({ sandbox: "workspace-write" }, { busy: [{ ...shellStep("echo one"), after: () => sleep(6000) }], "$isoplan:handover Kim": [HAND_OVER] });
+  await codex.type("RUN:busy");
+  await sleep(2500);
+  await codex.type("$isoplan:handover Kim");
+  await codex.until(/Done\./, { ms: 90_000 });
+  expect(kit.office.sent.filter(({ type }) => type === "hand-over")).toMatchObject([{ to: "Kim" }]);
+  const asked = JSON.stringify(kit.model.requests.at(-1)!.input);
+  expect(asked).toContain("$isoplan:handover Kim");
+  expect(asked.split("Call the Isoplan prepare_handover tool with the name as `to`")).toHaveLength(2);
 });
 
 test("work in two repos goes in one handover, each on its own remote", async () => {

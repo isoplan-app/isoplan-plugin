@@ -4,9 +4,6 @@
 // it, it is answered here, with no turn: `end` alone ends one, since that can't be undone, and the bare
 // command says how it stands, or how to begin.
 //
-// Codex adds a skill's text to the prompt that begins a turn alone. Typed while the agent works, the command
-// joins the turn that runs, so its text is added here.
-//
 // Only what its person typed does any of it (ADR 0020). An agent can send its own session a prompt; and where
 // Codex doesn't say who did, nothing is done either.
 
@@ -18,6 +15,7 @@ import type { CodexParts } from "../parts.js";
 import { MULTIPLAYER_SKILL } from "../plugin-files.js";
 import type { CommandDone } from "../prompt/commands.js";
 import type { Used } from "../prompt/step.js";
+import { toldWhileYouWork } from "../prompt/while-you-work.js";
 import type { Thread } from "../thread/thread.js";
 import { endOne } from "./end-one.js";
 import { allowInvitation, heldInvitation } from "./invitation.js";
@@ -27,8 +25,6 @@ import { alreadyWithText, colleaguesSessionText, HOW_TO_TEXT, howItStandsText, N
 
 /** An app that has just started has the session's offices back within this. */
 const OFFICE_BACK_MS = 3000;
-
-const TYPED_WHILE_YOU_WORK = `Isoplan: your person typed ${CODEX_WORDS.multiplayerCommand} while you work. This is what it asks of you, in their words. Do it now, then go on with what you were doing.`;
 
 /** Whether what follows the command ends one. */
 export const isEndOf = (args: string): boolean => /^end\.?$/i.test(args);
@@ -63,13 +59,8 @@ export const multiplayerCommand =
       if (why !== null) return answer(why);
     }
     allowInvitation(thread, args);
-    if (!prompt.isAddedToTurn) return null;
-    await prompt.tellApp?.();
-    return { to: "model", context: `${TYPED_WHILE_YOU_WORK}\n\n${skillsText(parts)}` };
+    return toldWhileYouWork(parts.plugin, prompt, MULTIPLAYER_SKILL, CODEX_WORDS.multiplayerCommand);
   };
-
-/** The skill's text without the lines that name it. */
-const skillsText = ({ plugin }: CodexParts): string => plugin.text(MULTIPLAYER_SKILL).replace(/^---\r?\n[^]*?\r?\n---\r?\n/, "").trim();
 
 /** The person reads that nothing was done, and the agent, which most likely sent it, that it never can. */
 function onlyThePerson({ owed }: Thread): Used {

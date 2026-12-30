@@ -21,6 +21,7 @@ import { multiplayerCommand } from "../multiplayer/command.js";
 import type { CodexParts } from "../parts.js";
 import { runSteps } from "../prompt/chain.js";
 import { commandsStep } from "../prompt/commands.js";
+import { handoverCommand } from "../prompt/handover-command.js";
 import type { PersonsPrompt, PromptStep, Used } from "../prompt/step.js";
 import type { TypedBy } from "../prompt/typed-by.js";
 import type { ToApp } from "../runner-link/ask-app.js";
@@ -112,7 +113,7 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
     openListStep(parts),
     waitingInvitationStep(parts),
     offerRepoStep(parts),
-    commandsStep({ settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null, multiplayer: multiplayerCommand(parts) }),
+    commandsStep({ handover: handoverCommand(parts), settings: openSettings(parts, "settings"), menu: openIsoplanMenu(parts), people: openSettings(parts, "people"), repos: checkRepos(parts), take: takeCommand(parts), connect: async () => null, multiplayer: multiplayerCommand(parts) }),
   ];
   const shows: Forms = { ask: async (form) => (forms.push(form), arrows ? arrows(form) : { did: "unseen" }) };
 
