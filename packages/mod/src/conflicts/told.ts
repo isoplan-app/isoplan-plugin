@@ -15,7 +15,7 @@ import { nameForAgents, nameForPeople } from "./other-side.js";
 import { open as unseal } from "./seal.js";
 import type { Notice } from "./telling.js";
 
-/** `shownBefore`: only to be remembered. `inAnswer`: it is the answer to what the agent just said, whose tool tells it the rest. */
+/** `shownBefore`: only to be remembered; but a proposal whose lines its file has since is agreed to, since what the agent said may have been lost with the app. `inAnswer`: it is the answer to what the agent just said, whose tool tells it the rest. */
 export interface HowTold {
   shownBefore?: boolean;
   inAnswer?: boolean;
@@ -49,7 +49,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   telling.open(open.files());
 
   if (state === "proposed") {
-    if (!theirs || shownBefore) return ack();
+    if (!theirs) return ack();
     if (!words || !("places" in words) || !conflict.path) {
       here.log(`conflict ${id}: a proposal can't be shown: ${conflict.path ? "it can't be opened here" : "this app doesn't know where the file is"}`);
       return ack();
@@ -101,7 +101,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
       if (answer.code === "unknown-conflict") return forgetConflict(mine, office, id);
       here.log(`conflict ${id}: the office didn't take an agree: ${answer.code}`);
     }
-    if (inAnswer) return;
+    if (inAnswer || shownBefore) return;
     await telling.note(about, { agent: conflict.agent, revision, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.proposed({ file: conflict.file, with: conflict.with, blocks: await beside(path, what, nameForAgents(conflict.with)), why: what.why, noMoreRounds: conflict.noMoreRounds }) });
   }
 

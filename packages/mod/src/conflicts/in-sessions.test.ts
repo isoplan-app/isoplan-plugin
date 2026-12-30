@@ -488,6 +488,24 @@ test("a proposal that wasn't shown yet when the app started again is a note agai
   expect(await sam.given()).toHaveLength(1);
 });
 
+test("an agent agreed while the office couldn't be reached, and its app started again before it could: its file has the lines, so it still counts", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  sam.clone.change("sam's 5\n", "both 5\n");
+  sam.took = null;
+  void sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await sam.restarts();
+  office.tellAgain(sam);
+  await until(() => office.state === "resolved", "the agree");
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(note(sam)).toBe(false);
+});
+
 test("the agents have had a note of this change: they hear no more of it unless lines touch", async () => {
   const { office, kim, sam } = await kimAndSam();
   await sam.edited("line 15\n", "sam's 15\n");
