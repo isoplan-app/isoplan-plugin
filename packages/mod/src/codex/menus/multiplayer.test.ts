@@ -12,11 +12,13 @@ const SERVER = "wss://acme.example/data-layer";
 const INVITATION: WaitingInvitation = { server: SERVER, id: "mp-1", from: "Adam", project: "p", repo: "app", title: "Refund button", summary: "Adam adds a refund button.", view: "Is a refund ever partial?", here: true, page: "https://acme.example/multiplayer?id=mp-1" };
 const START = { id: "mp-1", session: "lead", owner: "Adam", ownerSession: "claude-code:o", colleague: "Noor", title: "Refund button", summary: "s", brief: "The brief.", briefAt: new Date().toISOString() };
 
+const OFFICE = { type: "status", server: SERVER, label: "Acme", state: "connected" } as const;
 const about = { type: "agent-answer", about: { folder: null, editedFiles: [], hasTurns: false, isNew: true, officesTake: {} } };
 const says = (answer: object): SessionOptions["app"] => (message) => (message.type === "agent-session" ? about : answer) as never;
 
 async function invited(options: SessionOptions = {}, waiting = [INVITATION]): Promise<TestSession> {
   const session = await testSession({ app: says({ text: "" }), ...options });
+  session.thread.shown.offices.set(SERVER, OFFICE);
   session.thread.shown.invitations.set(SERVER, waiting);
   return session;
 }
@@ -145,4 +147,54 @@ test("a person with a footer of their own reads once that an invitation waits an
   expect(await ended.type("What do you think?")).toBeNull();
   takeLine(ended.thread, { type: "multiplayer-state", v: 1, sessions: [{ ...live, state: "ended", ended: "Adam ended it.", news: true }], server: SERVER });
   expect(await ended.type("Thanks")).toEqual({ to: "on", say: "Your multiplayer session with Adam ended: Adam ended it. To change the code, open a new Codex session: your agent here is told not to." });
+});
+
+test("for a person with a footer of their own, $isoplan:menu as a new session's first prompt waits for the word of an invitation, a short time", async () => {
+  const session = await testSession({ footer: false, approvals: "on-request", arrows: picking(null), app: says({ text: "" }) });
+  const { thread } = session;
+  Object.assign(thread.shown, { waiting: null, app: "connecting" });
+  setTimeout(() => Object.assign(thread.shown, { waiting: new Map(), app: "up" }), 100);
+  setTimeout(() => thread.shown.offices.set(SERVER, OFFICE), 200);
+  setTimeout(() => thread.shown.invitations.set(SERVER, [INVITATION]), 400);
+  await session.type("$isoplan:menu");
+  expect(session.forms[0]!.message).toMatch(/^Adam invites you/);
+
+  // An office from before multiplayer sessions says nothing of any: it is waited for once.
+  const none = await testSession({ footer: false, approvals: "on-request", arrows: picking(null, null) });
+  none.thread.shown.offices.set(SERVER, OFFICE);
+  await none.type("$isoplan:menu");
+  const began = Date.now();
+  await none.type("$isoplan:menu");
+  expect(Date.now() - began).toBeLessThan(900);
+  expect(none.forms).toHaveLength(2);
+});
+
+const own = (more: SessionOptions = {}) => invited({ footer: false, approvals: "on-request", ...more });
+
+test("with a footer of their own, the invitation is a menu before their first prompt goes on, which joins with the brief beside what they typed", async () => {
+  const joins = await own({ arrows: picking("Join"), app: says({ text: "", start: START }) });
+  joins.parts.plugin.text = () => "{{brief}}";
+  expect(await joins.type("What is this?")).toMatchObject({ to: "model", say: expect.stringMatching(/^Joined Adam · Refund button\./), context: expect.stringContaining("The brief.") });
+
+  const closes = await own({ arrows: picking(null) });
+  expect(await closes.type("Fix the login")).toBeNull();
+  expect(await closes.type("And the tests")).toBeNull();
+  expect(closes.forms).toHaveLength(1);
+
+  // What they typed isn't lost with a join that came to nothing.
+  const gone = await own({ arrows: picking("Join"), app: says({ text: "Adam took it back.", failed: true }) });
+  expect(await gone.type("Fix the login")).toEqual({ to: "on", say: "Adam took it back." });
+});
+
+test("a handover that waits too is a choice there, else its menu comes after it, once", async () => {
+  const both = async (...picks: (string | null)[]) => {
+    const session = await own({ arrows: picking(...picks) });
+    session.thread.shown.waiting = new Map([[SERVER, [HANDOVER]]]);
+    expect(await session.type("Fix the login")).toBeNull();
+    return session.forms.map(({ message }) => message.split("\n")[0]);
+  };
+  const first = "Adam invites you: Refund button · app";
+  const then = "Handover from Sam: Fix the login · app";
+  expect(await both(null, null)).toEqual([first, then]);
+  expect(await both("Handovers", null)).toEqual([first, then]);
 });

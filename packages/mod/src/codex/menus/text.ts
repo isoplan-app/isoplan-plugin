@@ -56,6 +56,8 @@ export const OTHER_WINDOW_TEXT = "This session is open in another window, which 
 export const NO_ANSWER_TEXT = "The office took too long to answer, so it may have been changed or not. Open the settings again to see.";
 export const TOOK_TOO_LONG = "it took too long";
 
+/** The choice that leads to them in another menu. */
+export const HANDOVERS_LABEL = "Handovers";
 /** As a handover's choices open as a numbered list. */
 export const HANDOVER_LIST_TEXT = `The choices are in Isoplan's footer under the prompt. ${TYPE_A_NUMBER_TEXT}`;
 /** Once the office says that it no longer waits, which is all the person hears of it. */

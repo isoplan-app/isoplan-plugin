@@ -16,14 +16,14 @@ import { alsoMenu, type AlsoMenu } from "./also.js";
 import { colleagueMenu, colleaguesLive } from "./colleague-menu.js";
 import { handoverMenu } from "./handover-menu.js";
 import { invitationMenu } from "./invitation-menu.js";
+import { allNoticesCame } from "./notices-came.js";
 import type { OpenMenu } from "./open-menu.js";
 import { ownerMenu } from "./owner-menu.js";
 import { openSettings } from "./settings.js";
 import { showMenu } from "./show-menu.js";
-import { HANDOVER_LIST_TEXT } from "./text.js";
+import { HANDOVER_LIST_TEXT, HANDOVERS_LABEL } from "./text.js";
 
 const INVITATIONS_LABEL = "Multiplayer invitations";
-const HANDOVERS_LABEL = "Handovers";
 
 interface AboutWork {
   label: string;
@@ -44,6 +44,8 @@ export const openIsoplanMenu =
   async (prompt, args) => {
     const settings = openSettings(parts, "settings");
     const { thread } = prompt;
+    const { codexFirstPromptWaitSeconds } = await parts.config();
+    await allNoticesCame(thread, codexFirstPromptWaitSeconds * 1000, prompt.signal);
     const there = ABOUT_WORK.filter(({ isThere }) => isThere(thread));
     if (!there.length || (await prompt.typedBy()) === "program") return settings(prompt, args);
     const show = (typed: PersonsPrompt, [first, ...others]: AboutWork[]): Promise<Used> =>

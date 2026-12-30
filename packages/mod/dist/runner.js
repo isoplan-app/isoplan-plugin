@@ -33847,6 +33847,8 @@ async function hasIsoplansFooter(codexHome) {
 //#endregion
 //#region src/codex/menus/waiting-answer.ts
 const WAITING_TOOL = "waiting_handover";
+/** On their screen as that prompt. */
+const JOIN_PROMPT = "Join the multiplayer session.";
 //#endregion
 //#region src/codex/menus/popup/websocket.ts
 const TEXT = 1;
@@ -34024,7 +34026,7 @@ async function openBackgroundServer({ command, home }) {
 /** With `codexPopupLookSeconds` at 4, a server that doesn't answer is tried every four minutes in the end. */
 const MAX_DOUBLINGS = 6;
 /** Looks from now on; the answer stops it. */
-function openWaitingPopups({ codex, notices, isKnown, config, log, connect = openBackgroundServer }) {
+function openWaitingPopups({ codex, notices, invitations, isKnown, config, log, connect = openBackgroundServer }) {
 	const asked = /* @__PURE__ */ new Map();
 	const open = /* @__PURE__ */ new Set();
 	let server = null;
@@ -34032,7 +34034,7 @@ function openWaitingPopups({ codex, notices, isKnown, config, log, connect = ope
 	let isStopped = false;
 	let timer = null;
 	let said = "";
-	const isAnyWaiting = async () => (await notices("", "")).length > 0;
+	const isAnyWaiting = async () => (await notices("", "")).length > 0 || (await invitations(null)).length > 0;
 	async function look() {
 		if (open.size && server?.isOpen()) return offerAll(server);
 		const record = await isAnyWaiting() ? await codex() : null;
@@ -34066,15 +34068,16 @@ function openWaitingPopups({ codex, notices, isKnown, config, log, connect = ope
 		if (!session?.isUnused || session.isSubagents) return;
 		const { folder } = session;
 		const before = asked.get(thread) ?? /* @__PURE__ */ new Set();
-		const codes = (await notices(thread, folder)).flatMap((notice) => notice.kind === "handover-waiting" && notice.here ? [notice.code] : []);
-		if (codes.every((code) => before.has(code))) return;
-		asked.set(thread, /* @__PURE__ */ new Set([...before, ...codes]));
+		const waiting = [...(await notices(thread, folder)).flatMap((notice) => notice.kind === "handover-waiting" && notice.here ? [notice.code] : []), ...await invitations(folder)];
+		if (waiting.every((one) => before.has(one))) return;
+		asked.set(thread, /* @__PURE__ */ new Set([...before, ...waiting]));
 		open.add(thread);
-		ask(from, thread, folder).catch((err) => log(`a waiting handover's menu couldn't be opened in Codex session ${thread}: ${String(err?.message ?? err)}`)).finally(() => open.delete(thread));
+		ask(from, thread, folder).catch((err) => log(`the menu of what waits couldn't be opened in Codex session ${thread}: ${String(err?.message ?? err)}`)).finally(() => open.delete(thread));
 	}
 	async function ask(from, thread, folder) {
-		const { take } = JSON.parse(await from.callIsoplan(thread, WAITING_TOOL, { folder }));
-		if (take) await from.prompt(thread, CODEX_WORDS.takeCommand(take));
+		const { take, join } = JSON.parse(await from.callIsoplan(thread, WAITING_TOOL, { folder }));
+		if (join) await from.prompt(thread, JOIN_PROMPT);
+		else if (take) await from.prompt(thread, CODEX_WORDS.takeCommand(take));
 	}
 	const next = async () => {
 		try {
@@ -48003,6 +48006,11 @@ function createInvitations(o) {
 			const hooks = o.hooked().find((h) => h.session === session);
 			if (hooks?.multiplayer) for (const server of said.keys()) tell(server, hooks);
 		},
+		async joinableIn(cwd) {
+			const all = [...said.values()].flatMap(({ waiting, joinsFromSession }) => joinsFromSession ? waiting : []);
+			const projects = cwd !== null && all.length ? await o.projectsOf?.(cwd).catch(() => []) : void 0;
+			return all.filter(({ project }) => cwd === null || projects?.includes(project.toLowerCase())).map(({ id }) => id);
+		},
 		answer(server, { multiplayer, answer, place }) {
 			if (!linked.has(server)) return {
 				text: INVITATION_UNREACHABLE,
@@ -50905,6 +50913,7 @@ async function worker() {
 	const stopWaitingPopups = openWaitingPopups({
 		codex: () => readCodexRecord(claudeDir),
 		notices: sharing.notices,
+		invitations: invitations.joinableIn,
 		isKnown: (session) => codexSessions.state(session) !== null,
 		config,
 		log

@@ -23169,11 +23169,17 @@ function neverStop(log) {
 	console.log = console.info = console.debug = console.error;
 }
 //#endregion
+//#region src/codex/menus/already-asked.ts
+const asked = /* @__PURE__ */ new WeakMap();
+const keyOf = (waiting) => "code" in waiting ? waiting.code : waiting.id;
+const nowAsked = (thread, about) => void asked.set(thread, /* @__PURE__ */ new Set([...asked.get(thread) ?? [], ...about.map(keyOf)]));
+const notAsked = (thread, about) => about.filter((waiting) => !asked.get(thread)?.has(keyOf(waiting)));
+//#endregion
 //#region src/codex/menus/multiplayer-news.ts
 const invitesText = ({ from, title, repo }) => `${theirs(from, Infinity)} invites you · ${theirs(title, Infinity)}: to join, open a new Codex session in ${theirs(repo, Infinity)} and type ${CODEX_WORDS.menuCommand} there`;
 function multiplayerNews({ thread, text }) {
 	const { shown } = thread;
-	const invitations = commandIn(text) || shown.colleagueOf !== null ? [] : waitingInvitations(thread).map(invitesText);
+	const invitations = commandIn(text) || shown.colleagueOf !== null ? [] : notAsked(thread, waitingInvitations(thread)).map(invitesText);
 	const ended = [...shown.multiplayer.values()].flat().filter((fact) => fact.role === "colleague" && fact.state === "ended" && fact.news && !endedHere(shown, fact.id));
 	return [...invitations, ...ended.map(endedText)];
 }
@@ -23388,6 +23394,8 @@ const OTHER_WINDOW_TEXT = "This session is open in another window, which has its
 /** The office may have made it. */
 const NO_ANSWER_TEXT = "The office took too long to answer, so it may have been changed or not. Open the settings again to see.";
 const TOOK_TOO_LONG = "it took too long";
+/** The choice that leads to them in another menu. */
+const HANDOVERS_LABEL = "Handovers";
 /** As a handover's choices open as a numbered list. */
 const HANDOVER_LIST_TEXT = `The choices are in Isoplan's footer under the prompt. ${TYPE_A_NUMBER_TEXT}`;
 /** Once the office says that it no longer waits, which is all the person hears of it. */
@@ -23575,886 +23583,22 @@ async function answer$1(parts, prompt, list, said, { whereText } = {}) {
 	return person([NOT_HERE_TEXT]);
 }
 //#endregion
-//#region src/codex/menus/already-asked.ts
-const asked = /* @__PURE__ */ new WeakMap();
-const nowAsked = (thread, handovers) => void asked.set(thread, /* @__PURE__ */ new Set([...asked.get(thread) ?? [], ...handovers.map(({ code }) => code)]));
-const notAsked = (thread, handovers) => handovers.filter(({ code }) => !asked.get(thread)?.has(code));
-//#endregion
-//#region src/codex/menus/as-forms.ts
-/**
-* How long an answered menu is gone before the next one comes. As a tool's menu opens in Codex, the Windows
-* console sends the terminal the whole screen again without its greys. Where the menu takes the place of
-* another at once, Codex has already drawn it, doesn't know that its greys are lost, and leaves it with holes
-* until the window is resized. After 60 ms that never happened. Codex's own menus (/model) don't have it.
-*/
-const BETWEEN_MENUS_MS = 100;
-/** The title, then what came of the last pick, as the person is waiting for it. */
-const messageOf = ({ title, said, detail, link }, before) => [
-	...before,
-	title,
-	...said ? [[said.text, said.link].filter(Boolean).join(" ")] : [],
-	...detail,
-	...link ? [link] : []
-].map(oneLine$1).join("\n");
-/** A choice's value is its place on the screen: the screen can't change while it is shown. */
-const formOf = (screen, line, before) => ({
-	message: messageOf(screen, before),
-	asks: line ? {
-		title: line.title,
-		typed: true
-	} : {
-		title: CHOOSE_TITLE,
-		choices: screen.items.map(({ label }, i) => ({
-			value: String(i),
-			label: oneLine$1(label)
-		}))
-	}
-});
-/**
-* Shows `menu` until it is closed. What a pick made of the prompt, null when nothing did, or "unseen" when
-* Codex showed no menu: `menu` is then still open where it was. `before`: said over the first screen.
-*/
-async function workAsForms(menu, prompt, before = []) {
-	let first = before;
-	for (;;) {
-		const screen = menu.screen();
-		if (!screen) return null;
-		const line = menu.line();
-		const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
-		if (answer.did === "unseen") return "unseen";
-		await new Promise((resolve) => setTimeout(resolve, BETWEEN_MENUS_MS));
-		first = [];
-		if (answer.did === "closed") {
-			if (line && !prompt.signal.aborted) menu.back();
-			else menu.close();
-			continue;
-		}
-		const item = line ? menu.fill(answer.value) : screen.items[Number(answer.value)];
-		const used = item ? await menu.pick(item, prompt) : null;
-		if (used) return used;
-	}
+//#region src/codex/menus/notices-came.ts
+const LOOK_MS$2 = 50;
+/** Whether they are known, once they are, or once they won't be within `ms`. */
+async function noticesCame({ shown }, ms, signal) {
+	const mayCome = () => shown.isConnected !== false && (shown.app === "connecting" || shown.app === "up" || shown.app === "down");
+	for (const end = Date.now() + ms; shown.waiting === null && mayCome() && !signal.aborted && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS$2));
+	return shown.waiting !== null;
 }
-//#endregion
-//#region src/band/handover-menu.ts
-function createHandoverMenu(facts) {
-	let menu = null;
-	let shownTake = null;
-	const takesOf = ({ fresh, waiting }) => fresh ? waiting.filter((w) => w.here) : [];
-	function showing(takes) {
-		let at = takes.findIndex((w) => w.code === shownTake?.code);
-		if (at < 0) at = (shownTake?.index ?? 0) % takes.length;
-		shownTake = {
-			code: takes[at].code,
-			index: at
-		};
-		return {
-			w: takes[at],
-			at
-		};
-	}
-	function shown() {
-		if (!menu) return null;
-		const f = facts();
-		const takes = takesOf(f);
-		const list = takes.length ? takes : f.waiting;
-		const at = list.length ? menu.at % list.length : 0;
-		const handover = list[at];
-		const items = itemsOf(f, menu.view, handover, takes.length > 0);
-		const question = handover && menu.view === "reject" ? rejectQuestion(handover) : handover && menu.view === "later" ? remindQuestion(handover) : null;
-		return {
-			view: menu.view,
-			list,
-			takes,
-			handover,
-			at,
-			question,
-			items,
-			cursor: Math.min(menu.cursor, items.length - 1)
-		};
-	}
-	function step(by) {
-		const now = shown();
-		if (!now || !menu || now.list.length < 2) return;
-		menu = {
-			at: (now.at + by + now.list.length) % now.list.length,
-			view: "actions",
-			cursor: 0
-		};
-		if (now.takes.length) shownTake = {
-			code: now.takes[menu.at].code,
-			index: menu.at
-		};
-	}
-	return {
-		showing,
-		shown,
-		open() {
-			const takes = takesOf(facts());
-			menu = {
-				at: takes.length ? showing(takes).at : 0,
-				view: "actions",
-				cursor: 0
-			};
-		},
-		close() {
-			menu = null;
-		},
-		forget() {
-			menu = null;
-			shownTake = null;
-		},
-		move(by) {
-			const now = shown();
-			if (!now || !menu) return;
-			const n = now.items.length;
-			menu.cursor = (now.cursor + by + n) % n;
-		},
-		step,
-		pick({ does }) {
-			const now = shown();
-			if (!now || !menu) return null;
-			if (does.do === "view") {
-				menu = {
-					...menu,
-					view: does.view,
-					cursor: 0
-				};
-				return null;
-			}
-			if (does.do === "next") {
-				step(1);
-				return null;
-			}
-			menu = does.do === "dismiss" && now.handover ? {
-				...menu,
-				cursor: 0
-			} : null;
-			return does.do === "close" ? null : does;
-		}
-	};
-}
-const item$2 = (value, label, does) => ({
-	value,
-	label,
-	does,
-	settingChange: null
-});
-function itemsOf(f, view, w, canTake) {
-	const close = item$2("close", CLOSE_LABEL, { do: "close" });
-	const dismiss = f.rejected.length ? [item$2("dismiss", DISMISS_LABEL, { do: "dismiss" })] : [];
-	const multiplayer = f.multiplayer !== void 0 ? [item$2("multiplayer", f.multiplayer, { do: "multiplayer" })] : [];
-	if (!w) return [
-		...dismiss,
-		...multiplayer,
-		close
-	];
-	const { id } = w;
-	if (view === "reject") return [item$2("keep", KEEP_LABEL, {
-		do: "view",
-		view: "actions"
-	}), item$2("confirm-reject", CONFIRM_REJECT_LABEL, id ? {
-		do: "reject",
-		id
-	} : { do: "close" })];
-	if (view === "later") return [...f.remindChoices.map((choice, i) => item$2(`later-${i}`, choice.label, id ? {
-		do: "remind",
-		id,
-		choice
-	} : { do: "close" })), item$2("back", BACK_LABEL, {
-		do: "view",
-		view: "actions"
-	})];
-	const summary = summaryLink(w, canTake);
-	return [
-		...canTake && !f.taking.has(w.code) ? [item$2("take", TAKE_LABEL, {
-			do: "take",
-			handover: w
-		})] : [],
-		...summary ? [item$2("open", OPEN_SUMMARY_LABEL, {
-			do: "open",
-			url: summary
-		})] : [],
-		...w.rejectable && id && !f.rejecting.has(id) ? [item$2("reject", REJECT_LABEL, {
-			do: "view",
-			view: "reject"
-		})] : [],
-		...id && f.remindChoices.length ? [item$2("later", REMIND_LATER_LABEL, {
-			do: "view",
-			view: "later"
-		})] : [],
-		...dismiss,
-		...multiplayer,
-		close
-	];
-}
-/**
-* The menu as a screen, for an agent that draws every menu alike and has no keys of its own for it: a
-* question it asks is its title, and with several handovers a choice shows the next.
-*/
-function handoverScreen(shown, rejected) {
-	const { handover, list, at, question, takes, items } = shown;
-	const several = list.length > 1 ? ` · ${at + 1}/${list.length}` : "";
-	const rejections = rejected.map(rejectionWords);
-	return {
-		title: question ?? (handover ? menuTitle(handover) + several : "Your handovers that were rejected"),
-		said: null,
-		detail: question ? [] : handover ? [menuDetail(handover, takes.length > 0), ...rejections] : rejections,
-		link: null,
-		field: null,
-		items: several && !question ? [
-			...items.slice(0, -1),
-			item$2("next", NEXT_HANDOVER_LABEL, { do: "next" }),
-			...items.slice(-1)
-		] : items
-	};
-}
-//#endregion
-//#region src/handoff/stop.ts
-/** A command stopped for a reason it says in full. Anything else thrown is a failure it didn't expect. */
-var Stop = class extends Error {};
-const stop = (text) => {
-	throw new Stop(text);
-};
-/** What is said of an error a command threw: a stop's own words, or that the handoff failed and why. */
-const stoppedText = (err) => err instanceof Stop ? err.message : `The handoff failed: ${err?.message ?? String(err)}`;
-//#endregion
-//#region src/handoff/accepted-input.ts
-/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
-const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
-const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,79}$/u;
-const HANDOFF_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-/** The name to hand over to; stops on one that isn't. */
-function receiverName(given) {
-	const to = (given ?? "").trim();
-	if (!NAME.test(to)) stop(`"${to}" isn't a name to hand over to: use their name or account id, in letters, digits, spaces and . _ @ - only, or "me" for a new session of yours.`);
-	return to;
-}
-/** Whether the name is "me": a new session of the person's own. */
-const toSelf = (to) => /^(me|myself)$/i.test(to);
-/** The id prepare gave the handoff; stops on one of another shape, and with `missing` when there is none. */
-function handoffId(given, missing) {
-	const id = given || stop(missing);
-	if (!HANDOFF_ID.test(id)) stop(`"${id}" isn't a handoff id.`);
-	return id;
-}
-//#endregion
-//#region src/runner/take-in-session.ts
-/** Why a session that has had a turn doesn't take a handover from its page or its band. */
-const HAD_TURNS = "This session has other work in it: start a new session in the handover's repo to take it there.";
-//#endregion
-//#region src/handoff/git-until.ts
-const REMOTE = /* @__PURE__ */ new Set([
-	"fetch",
-	"clone",
-	"ls-remote"
-]);
-/** The command `args` runs, past the `-c name=value` before it. */
-const commandOf = (args) => {
-	let i = 0;
-	while (args[i] === "-c") i += 2;
-	return args[i] ?? "";
-};
-const stopped$1 = (why) => ({
-	code: null,
-	stdout: "",
-	stderr: why,
-	timedOut: false
-});
-const GIVEN_UP$1 = "it was stopped before it finished, since the person went on to something else";
-const TOO_LONG = "it took too long, so it was stopped";
-/** `run`, with each command that talks to a remote ended by `deadline` (ms since the epoch), and none started, or a fetch taken as done, once `signal` has aborted. */
-const gitUntil = (run, deadline, signal) => async (args, o) => {
-	const command = commandOf(args);
-	if (!REMOTE.has(command)) return run(args, o);
-	if (signal?.aborted) return stopped$1(GIVEN_UP$1);
-	const left = deadline - Date.now();
-	if (left <= 0) return stopped$1(TOO_LONG);
-	const r = await run(args, {
-		...o,
-		timeoutMs: Math.min(o.timeoutMs, left)
-	});
-	if (command === "fetch" && signal?.aborted) return stopped$1(GIVEN_UP$1);
-	return r.timedOut ? {
-		...r,
-		stderr: [r.stderr.trim(), TOO_LONG].filter(Boolean).join("\n")
-	} : r;
-};
-//#endregion
-//#region src/handoff/handover-call.ts
-const io$1 = nodeIo();
-const isoplanDir = (call) => path.join(call.claudeDir, "isoplan");
-/** runner.json, the defaults with this computer's own over them. */
-const settingsOf = (call) => loadSettings(io$1, path.join(call.modDir, "runner.json"), path.join(isoplanDir(call), "runner.json"));
-/** config.json, the same way. */
-const configOf = (call) => loadConfig(io$1, path.join(call.modDir, "config.json"), path.join(isoplanDir(call), "config.json"));
-/** The secret patterns nothing that matches leaves this computer past (runner/scan.ts). */
-const patternsOf = (call) => loadPatterns(path.join(call.modDir, "secret-patterns.json"), path.join(isoplanDir(call), "secret-patterns.json"), () => {});
-//#endregion
-//#region src/profile/driven-sessions.ts
-/** A count marks the sessions it finds here for good, so an older one has been counted, or its transcript is gone. */
-const KEPT_DAYS = 90;
-/** Session id (without `claude-code:`) to the day it was started. */
-async function readDrivenSessions(folder) {
-	const file = await readWhole$1(profileFiles(folder).drivenSessions);
-	const sessions = file?.v === 1 && file.sessions && typeof file.sessions === "object" ? file.sessions : {};
-	return Object.fromEntries(Object.entries(sessions).filter((e) => typeof e[1] === "string" && isDay(e[1])));
-}
-/** Records a session as its person starts it. Never rejects: a count must not get in a session's way. */
-async function recordDrivenSession(folder, session, now = /* @__PURE__ */ new Date()) {
-	const file = profileFiles(folder).drivenSessions;
-	await changing$1(file, async () => {
-		if (await countingStopped(folder)) return;
-		const oldest = daysBefore(localDay(now), KEPT_DAYS);
-		const kept = Object.entries(await readDrivenSessions(folder)).filter(([, day]) => day >= oldest);
-		await writeWhole(file, {
-			v: 1,
-			sessions: {
-				...Object.fromEntries(kept),
-				[session.replace(/^claude-code:/, "")]: localDay(now)
-			}
-		});
-	}).catch(() => {});
-}
-//#endregion
-//#region src/profile/handovers.ts
-const days = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string" && isDay(e[1]))) : {};
-async function readHandovers(folder) {
-	const h = await readWhole$1(profileFiles(folder).handovers);
-	return h?.v === 1 && typeof h.since === "string" && isDay(h.since) ? {
-		v: 1,
-		since: h.since,
-		sent: days(h.sent),
-		taken: days(h.taken)
-	} : null;
-}
-async function change(folder, now, edit) {
-	const file = profileFiles(folder).handovers;
-	await changing$1(file, async () => {
-		if (await countingStopped(folder)) return;
-		const kept = await readHandovers(folder);
-		const next = kept ?? {
-			v: 1,
-			since: localDay(now),
-			sent: {},
-			taken: {}
-		};
-		if (edit(next) || !kept) await writeWhole(file, next);
-	});
-}
-/**
-* Records that this computer sent or took a handover, once however often it is told of the same one.
-* Never rejects: a count must not get in the way of a handover.
-*/
-async function recordHandover(folder, how, id, now = /* @__PURE__ */ new Date()) {
-	await change(folder, now, (h) => {
-		if (Object.hasOwn(h[how], id)) return false;
-		h[how] = {
-			...h[how],
-			[id]: localDay(now)
-		};
-		return true;
-	}).catch(() => {});
-}
-//#endregion
-//#region src/profile/records.ts
-function usageRecords(claudeDir, settings) {
-	const folder = profileDir(claudeDir);
-	const whenCounting = async (record) => {
-		if ((await settings().catch(() => null))?.countUsage) await record();
-	};
-	return {
-		handover: (how, id) => whenCounting(() => recordHandover(folder, how, id)),
-		driven: (session) => whenCounting(() => recordDrivenSession(folder, session))
-	};
-}
-//#endregion
-//#region src/handoff/in-use.ts
-/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
-async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
-	const dir = path.join(claudeDir, "isoplan", "live");
-	for (const name of await fs$1.readdir(dir).catch(() => [])) {
-		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
-		if (!id || id === session) continue;
-		const lock = await readLock(path.join(dir, name));
-		const cwd = lock?.extra.cwd;
-		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
-		const there = await run(["rev-parse", "--show-toplevel"], {
-			cwd,
-			timeoutMs
-		});
-		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
-	}
-	return false;
-}
-/**
-* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
-* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
-* session works in it. Null otherwise.
-*/
-async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
-	if (repos && !repos.some((r) => r.path === ".")) return null;
-	const top = await run(["rev-parse", "--show-toplevel"], {
-		cwd,
-		timeoutMs
-	});
-	if (top.code !== 0) return null;
-	const at = top.stdout.trim();
-	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
-}
-//#endregion
-//#region src/handoff/connection.ts
-async function openSideLink(url, hello, timeoutMs) {
-	const ws = new WebSocket(url);
-	const inbox = [];
-	let wake = () => {};
-	let closed = false;
-	ws.onmessage = (event) => {
-		let value;
-		try {
-			value = JSON.parse(String(event.data));
-		} catch {
-			return;
-		}
-		const parsed = parseOfficeServerMessage(value);
-		if (parsed.ok) inbox.push(parsed.message);
-		wake();
-	};
-	ws.onclose = () => {
-		closed = true;
-		wake();
-	};
-	await new Promise((resolve, reject) => {
-		const timer = setTimeout(() => (ws.close(), reject(/* @__PURE__ */ new Error(`couldn't reach the office server at ${url}`))), timeoutMs);
-		ws.onopen = () => (clearTimeout(timer), resolve());
-		ws.onerror = () => (clearTimeout(timer), reject(/* @__PURE__ */ new Error(`couldn't reach the office server at ${url}`)));
-	});
-	ws.onerror = () => {};
-	ws.send(JSON.stringify(hello));
-	return {
-		send: (message) => ws.send(JSON.stringify(message)),
-		async next(wanted, ms) {
-			const end = Date.now() + ms;
-			for (;;) {
-				const i = inbox.findIndex((m) => m.type === "error" || wanted(m));
-				if (i >= 0) return inbox.splice(i, 1)[0];
-				if (closed) throw new Error("the office server closed the link");
-				const left = end - Date.now();
-				if (left <= 0) throw new Error("the office server didn't answer in time");
-				await new Promise((resolve) => {
-					const timer = setTimeout(resolve, left);
-					wake = () => (clearTimeout(timer), resolve());
-				});
-			}
-		},
-		async close() {
-			if (closed) return;
-			let timer;
-			const gone = new Promise((resolve) => ws.onclose = () => resolve());
-			ws.close();
-			await Promise.race([gone, new Promise((r) => timer = setTimeout(r, 2e3))]);
-			clearTimeout(timer);
-		}
-	};
-}
-/** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
-const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
-/**
-* What a command is told when the office server refuses its hello for this machine's pairing.
-* `needsPairing` says where the link to pair it is in the coding agent the command runs in (agent-words.ts).
-*/
-const pairingRefused = (needsPairing) => ({
-	"not-paired": needsPairing,
-	"pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${needsPairing}`,
-	"forged-hello": "The office server says another paired machine reports this session, so it won't take this from here."
-});
-pairingRefused(NEEDS_PAIRING);
-/** The office server refused the command's hello for this machine's pairing; the message says what to do. */
-var PairingRefused = class extends Error {};
-/**
-* Opens a side link as this machine's pairing and sends `first`, returning the link and the first
-* answer `wanted` accepts (or the server's error). A hello refused as token-expired is tried once
-* more with a renewed token: the server reads nothing after a hello it refuses, so `first` hadn't
-* been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do, with
-* `needsPairing` for where the link to pair is.
-*/
-async function openPairedLink(url, hello, pairing, first, wanted, timeoutMs, needsPairing = NEEDS_PAIRING) {
-	for (let renewed = false;; renewed = true) {
-		const token = await pairing.token(renewed);
-		const link = await openSideLink(url, token ? {
-			...hello,
-			token
-		} : hello, timeoutMs);
-		let answer;
-		try {
-			link.send(first);
-			answer = await link.next(wanted, timeoutMs);
-		} catch (err) {
-			await link.close();
-			throw err;
-		}
-		const code = answer.type === "error" ? answer.code : null;
-		if (code !== "token-expired" && code !== "not-paired" && code !== "pairing-ended" && code !== "forged-hello") return {
-			link,
-			answer
-		};
-		await link.close();
-		if (code === "token-expired" && token && !renewed) continue;
-		throw new PairingRefused(code !== "token-expired" ? pairingRefused(needsPairing)[code] : token ? `The office server refused this machine's token, even renewed. ${needsPairing}` : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${needsPairing}`);
-	}
-}
-//#endregion
-//#region src/handoff/session-hello.ts
-const sessionHello = ({ source, session, account, project, token }) => ({
-	type: "hello",
-	v: 1,
-	source,
-	account,
-	machine: { name: os.hostname() },
-	session: sessionId(source, session),
-	project,
-	...token ? { token } : {}
-});
-//#endregion
-//#region src/handoff/office-exchange.ts
-/** How long an office has to answer. */
-const ANSWER_MS = 2e4;
-const TOKEN_LEFT_MS = 3e5;
-/**
-* This machine's pairing with `server` (#23), as a command uses it: only read. The
-* kept token goes in the hello while it is current; otherwise the credential is swapped for one for
-* this command alone (POST <server>/token), which isn't written back. Nothing here takes the
-* pairing's locks, writes pairing.json or starts a pairing: the session's data layer does those,
-* with its link in the status line. When a token can't be had, the command says the machine needs
-* pairing.
-*/
-async function pairingWith(call, server) {
-	const config = await configOf(call);
-	const file = pairingPath(call.claudeDir);
-	const account = await call.machineAccount();
-	return { async token(renew) {
-		const entry = pairingEntry(await readPairing(file), server, account.id);
-		if (!entry?.credential) return void 0;
-		if (!config.allowPlainWs && isPlainRemote(server)) throw new PairingRefused(`${server} is plain ws:// to another machine, so this machine's pairing isn't sent over it: use wss://, or set "allowPlainWs": true in config.json.`);
-		if (!renew && entry.token && (entry.tokenExpires ?? 0) - TOKEN_LEFT_MS > Date.now()) return entry.token;
-		const answer = await postJson(httpUrl(server, "/token"), { credential: entry.credential }).catch(() => null);
-		if (answer?.status === 200 && typeof answer.body.token === "string") return answer.body.token;
-		throw new PairingRefused(call.words.handoverNotPaired);
-	} };
-}
-/**
-* The link to `server` and its first answer, as this session, reporting as `project`. A refusal for
-* the pairing stops the command, with `before` in front of what to do. Nothing of a repo the office
-* doesn't take is sent, its id included (#91), so `project` is one it takes.
-*/
-async function exchange(call, server, first, wanted, before, project) {
-	const pairing = await pairingWith(call, server);
-	const session = call.session ?? stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
-	try {
-		return await openPairedLink(server, sessionHello({
-			source: call.source,
-			session,
-			account: await call.account(),
-			project
-		}), pairing, first, wanted, ANSWER_MS, call.words.handoverNotPaired);
-	} catch (err) {
-		if (err instanceof PairingRefused) stop(`${before}${err.message}`);
-		throw err;
-	}
-}
-/** The office's own words for refusing. */
-const said$1 = (m) => `The office server says: ${m.message}`;
-/** An answer to a plain request, its status with the JSON it held; null when the office couldn't be reached. */
-async function postAs(server, at, token, body) {
-	const answer = await fetch(httpUrl(server, at), {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			...token ? { authorization: `Bearer ${token}` } : {}
-		},
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(ANSWER_MS)
-	}).catch(() => null);
-	return answer && {
-		status: answer.status,
-		body: await answer.json().catch(() => ({}))
-	};
-}
-/** What a request that wasn't answered as expected is told: the office's own words, or its status. */
-const refusedText = (answer) => `The office server says: ${typeof answer.body.error === "string" ? answer.body.error : `it answered ${answer.status}`}`;
-//#endregion
-//#region src/handoff/how-it-is-called.ts
-const AS_A_SCRIPT = {
-	handOverAgain: "run hand-over again",
-	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
-	missingId: "Missing --id: run prepare first.",
-	withTheOffice: "run this again with --office \"<label>\"",
-	inOffice: (label) => `use --office "${label}"`,
-	passOffice: (label) => `pass --office "${label}" to hand-over`,
-	pushAnyway: "--push-anyway",
-	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
-	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
-};
-const AS_A_TOOL = {
-	handOverAgain: "call hand_over again",
-	handOverAgainWithId: (id) => `call hand_over again with the id ${id}`,
-	missingId: "Give the handoff id that prepare_handover answered with as id: call it first.",
-	withTheOffice: "call this again with the one they pick as office",
-	inOffice: (label) => `call this again with "${label}" as office`,
-	passOffice: (label) => `give hand_over "${label}" as office`,
-	pushAnyway: "push_anyway",
-	pushAnywayTakes: "push_anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand_over gave it.",
-	pushTheseAnyway: (commits, keeping) => `ask your person, and only on their yes call hand_over again with ${JSON.stringify(commits)} as push_anyway${keeping ? ", keeping the ones you gave already" : ""}, to push those exact commits`
-};
-/** The same words at the start of a sentence. */
-const starting = (words) => words[0].toUpperCase() + words.slice(1);
-//#endregion
-//#region src/multiplayer/office-of-session.ts
-/** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
-function createOfficeOfSession({ colleagues, owners, offices, mayBeACopy = () => false }) {
-	const wordsOnlyFor = (session) => {
-		const colleague = colleagues.get(session);
-		if (colleague) return [colleague.server];
-		return owners.servers(session) ?? (mayBeACopy(session) || offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
-	};
-	return {
-		wordsOnlyFor,
-		mayAsk(session, server) {
-			const colleague = colleagues.get(session);
-			if (colleague) return colleague.server === server ? "while recent" : "no";
-			const only = wordsOnlyFor(session);
-			if (only === null) return "while recent";
-			return wordsStayFrom(only, server) ? "no" : "any time";
-		}
-	};
-}
-//#endregion
-//#region src/multiplayer/owner-sessions.ts
-const ownerSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-owner-sessions.json");
-const isEntry = (v) => {
-	const s = v;
-	return !!s && typeof s === "object" && typeof s.session === "string" && Array.isArray(s.servers) && s.servers.every((x) => typeof x === "string");
-};
-/** `onlyReads`: in a script beside the runner, which keeps the record. */
-function createOwnerSessions({ file, onlyReads, log }) {
-	const record = createSessionRecord({
-		file,
-		about: "Your sessions on this computer that a colleague joined, and their copies. Written by Isoplan's runner.",
-		isEntry,
-		whose: "the joined",
-		...onlyReads && { onlyReads },
-		log
-	});
-	const unwritten = /* @__PURE__ */ new Map();
-	const servers = (session) => {
-		const [now, written] = [unwritten.get(session), record.get(session)?.servers];
-		return now && written ? [.../* @__PURE__ */ new Set([...written, ...now])] : now ?? written ?? null;
-	};
-	return {
-		load: record.load,
-		servers,
-		any: () => unwritten.size > 0 || record.any(),
-		isWhole: record.isWhole,
-		live(session, more) {
-			const all = [.../* @__PURE__ */ new Set([...servers(session) ?? [], ...more])];
-			if (all.length === record.get(session)?.servers.length) return;
-			unwritten.set(session, all);
-			record.add({
-				session,
-				servers: all,
-				at: (/* @__PURE__ */ new Date()).toISOString()
-			}).then(() => void (unwritten.get(session) === all && unwritten.delete(session)), (err) => log(`couldn't write down that ${session} is multiplayer: ${err.message}`));
-		}
-	};
-}
-//#endregion
-//#region src/multiplayer/handover-office.ts
-/** Of a fork while it isn't known what it was made from (forks.ts). */
-const MAY_BE_A_COPY = "This session began as a copy of another one, and Isoplan can't tell now whether that one holds a colleague's conversation, so it isn't handed over. Try again in a minute. If that doesn't help, hand the work over from the session it was copied from.";
-/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to; `inOffice`: how the command is called again for one (handoff/how-it-is-called.ts). */
-async function whyNotHandedOver(session, office, offices, claudeDir, inOffice = AS_A_SCRIPT.inOffice) {
-	const beside = {
-		onlyReads: true,
-		log: () => {}
-	};
-	const colleagues = createColleagueSessions({
-		file: colleagueSessionsPath(claudeDir),
-		...beside
-	});
-	const owners = createOwnerSessions({
-		file: ownerSessionsPath(claudeDir),
-		...beside
-	});
-	await Promise.all([colleagues.load(), owners.load()]);
-	if (createOfficeOfSession({
-		colleagues,
-		owners,
-		offices: offices.length
-	}).mayAsk(session, office.server) !== "no") return null;
-	const looksAt = colleagues.get(session);
-	if (looksAt) return `This session holds ${looksAt.owner}'s conversation, so it can't be handed over.`;
-	const joined = owners.servers(session);
-	if (!joined) return `Isoplan can't tell now whether a colleague joined this session in another office, so it isn't handed over in ${office.label}. Try again in a moment. If that doesn't help, restart the Isoplan app and try once more.`;
-	const theirs = joined.length === 1 ? offices.find((o) => o.server === joined[0]) : void 0;
-	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: ${inOffice(theirs.label)}.` : ""}`;
-}
-//#endregion
-//#region src/handoff/offices.ts
-async function findRoom(offices, hint, code, io, readAgain = listReadAgain("claude-code")) {
-	const decide = async (office, project) => await io.takes(office, project) ? {
-		office,
-		project
-	} : { refused: `The handoff's repo, ${project}, isn't on this machine's copy of ${offices.length > 1 ? `the ${io.label(office)} office's` : "the office's"} list, so nothing is sent. ${readAgain}; take it then.` };
-	if (hint) {
-		const answer = await io.ask(hint, code);
-		return "unknown" in answer ? { refused: offices.length > 1 ? `The ${io.label(hint)} office couldn't give that take code: ${answer.unknown}` : answer.unknown } : decide(hint, answer.project);
-	}
-	const said = [];
-	for (const office of offices) {
-		const answer = await io.ask(office, code);
-		if ("project" in answer) return decide(office, answer.project);
-		said.push(offices.length > 1 ? `${io.label(office)}: ${answer.unknown}` : answer.unknown);
-	}
-	return { refused: offices.length > 1 ? `No office here knows that take code.\n${said.join("\n")}` : said[0] };
-}
-/**
-* The office a hand-over goes to, of those whose list takes the session's repo (`taking`, in
-* config.json's order): the one `--office` names (`picked`), else the only one; with none, or several
-* and none named, why not. `refused` is what the first office not taking it said, and
-* `withTheOffice` how the command is called again with one (how-it-is-called.ts).
-*/
-function handOverOffice(taking, picked, refused, label, withTheOffice = AS_A_SCRIPT.withTheOffice) {
-	const several = taking.length > 1;
-	if (picked) {
-		const chosen = taking.find((t) => t.office === picked);
-		return chosen ? {
-			...chosen,
-			several
-		} : { refused: `The ${label(picked)} office doesn't take this repo${taking.length ? `; ${taking.map((t) => label(t.office)).join(", ")} does` : ""}. ${refused}`.trim() };
-	}
-	if (several) return { refused: `More than one office takes this repo: ${taking.map((t) => label(t.office)).join(", ")}. Ask which one to hand over in, then ${withTheOffice}.` };
-	return taking[0] ? {
-		...taking[0],
-		several
-	} : { refused };
-}
-//#endregion
-//#region src/handoff/offices-here.ts
-/** The offices config.json names that may be used, and the one `name` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
-async function officesNamed(call, name) {
-	const all = officesOf(await configOf(call));
-	if (!all.length) stop(notConnectedSentence(call.words));
-	const offices = all.filter((o) => !o.plainRefused);
-	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);
-	if (picked?.plainRefused) stop(`${picked.server} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`);
-	if (!offices.length) stop(`${all.map((o) => o.server).join(", ")} ${all.length > 1 ? "are" : "is"} plain ws:// to another machine, so nothing is sent: use wss://, or set "allowPlainWs": true in config.json.`);
-	return {
-		offices,
-		picked
-	};
-}
-/**
-* The office a hand-over from the session's folder goes to, what the session reports as there, by
-* this computer's fresh copy of each office's list, and whether more than one office takes it; stops
-* when no office takes it, when more than one does and `name` doesn't say which, when the one it
-* would go to doesn't take this coding agent's sessions, or when the session's conversation may not go
-* there (multiplayer/handover-office.ts).
-*/
-async function officeHere(call, name) {
-	const config = await configOf(call);
-	const { offices, picked } = await officesNamed(call, name);
-	const taking = [];
-	let refused = "";
-	let unlisted = true;
-	for (const office of offices) {
-		const here = await commandHome(call.folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), {
-			file: approvedPath(call.claudeDir, office.server),
-			server: office.server,
-			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
-			source: call.source
-		});
-		if ("home" in here) taking.push({
-			office,
-			home: here.home
-		});
-		else {
-			refused ||= here.refused;
-			unlisted &&= here.unlisted === true;
-		}
-	}
-	const chosen = handOverOffice(taking, picked, refused, (o) => o.label, call.called.withTheOffice);
-	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
-	const without = await notTaken(call, chosen.office);
-	if (without) stop(without);
-	const kept = call.mayBeACopy ? MAY_BE_A_COPY : await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir, call.called.inOffice);
-	if (kept) stop(kept);
-	return chosen;
-}
-/**
-* Why nothing of this session may go to `office` yet, or null when it may: the office doesn't take
-* this coding agent's sessions, or that isn't known now, which is never read as a yes (HandoverCall.officeTakes).
-*/
-async function notTaken(call, office) {
-	const takes = await call.officeTakes(office.server);
-	if (takes) return null;
-	if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
-	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
-}
-/** Which repos under the session's folder a handoff may take: the office's alone, by this computer's fresh copy of its list. */
-async function takesHere(call, server) {
-	const config = await configOf(call);
-	return takesFrom(machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), await cachedRepos(approvedPath(call.claudeDir, server), server, config.approvedMaxAgeMinutes * 6e4));
-}
-//#endregion
-//#region src/handoff/room-of-code.ts
-/**
-* The project of the room `code` takes into (POST <server>/handoff-room), which the take says hello
-* from: whatever folder the session is in, its own id isn't sent, and the session joins that room
-* (#91); and the repos the handover checks out, when the office says (isoplan-app#466); or what the
-* office said when it doesn't know the code.
-*/
-async function roomOf(call, office, code) {
-	const without = await notTaken(call, office);
-	if (without) return { unknown: without };
-	const { server } = office;
-	let token;
-	try {
-		token = await (await pairingWith(call, server)).token(false);
-	} catch (err) {
-		return { unknown: err instanceof PairingRefused ? err.message : String(err) };
-	}
-	const answer = await postAs(server, "/handoff-room", token, {
-		code,
-		account: (await call.account()).id
-	});
-	if (!answer) return { unknown: `The office server at ${server} couldn't be reached.` };
-	if (answer.status === 401) return { unknown: call.words.handoverNotPaired };
-	if (answer.status !== 200 || typeof answer.body.project !== "string") return { unknown: refusedText(answer) };
-	const repos = HandoffRepoSchema.pick({
-		path: true,
-		remote: true
-	}).array().safeParse(answer.body.repos);
-	return {
-		project: answer.body.project,
-		...repos.success && { repos: repos.data }
-	};
-}
-/** The office and room `code` takes into, of the offices config.json names or the one picked; stops when none knows it, or the one that does doesn't take its repo here. */
-async function roomOfCode(call, code, { offices, picked }) {
-	const config = await configOf(call);
-	const looked = /* @__PURE__ */ new Map();
-	const room = await findRoom(offices, picked, code, {
-		ask: async (o, c) => {
-			const answer = await roomOf(call, o, c);
-			if ("project" in answer) looked.set(o, answer.repos);
-			return answer;
-		},
-		takes: async (o, project) => !!(await cachedRepos(approvedPath(call.claudeDir, o.server), o.server, config.approvedMaxAgeMinutes * 6e4))?.has(project.toLowerCase()),
-		label: (o) => o.label
-	}, listReadAgain(call.source));
-	return "refused" in room ? stop(room.refused) : {
-		...room,
-		repos: looked.get(room.office)
-	};
+const INVITATIONS_MS = 1e3;
+/** Those with an office that said nothing of invitations within that: one from before them never does. */
+const waitedFor = /* @__PURE__ */ new WeakSet();
+/** The same, and then for each office's word of its invitations, a moment longer. */
+async function allNoticesCame({ shown }, ms, signal) {
+	if (!await noticesCame({ shown }, ms, signal) || waitedFor.has(shown)) return;
+	const came = () => shown.offices.size > 0 && [...shown.offices.keys()].every((server) => shown.invitations.has(server));
+	for (const end = Date.now() + INVITATIONS_MS; !came() && !signal.aborted; await new Promise((resolve) => setTimeout(resolve, LOOK_MS$2))) if (Date.now() >= end) return void waitedFor.add(shown);
 }
 //#endregion
 //#region src/handoff/take.ts
@@ -25035,6 +24179,1235 @@ async function worktreeOn(run, clone, branch, timeoutMs) {
 	return null;
 }
 //#endregion
+//#region src/runner/prompts.ts
+async function loadPrompts(dir) {
+	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
+	return {
+		instructions: await read("instructions.md"),
+		question: await read("question.md"),
+		brief: await read("brief.md"),
+		spinOff: await read("spin-off.md")
+	};
+}
+/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
+function fill(template, values) {
+	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
+}
+//#endregion
+//#region src/multiplayer/colleague-start.ts
+/**
+* Someone's name or title as part of a line that starts Claude Code: on one line, with no double quote,
+* which a Windows terminal's launcher can't carry, and starting with a letter or a digit, so it is
+* never read as a flag or a command. Empty when nothing is left.
+*/
+const onALine = (text) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/"/g, "'").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+const PLAIN_BRANCH = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+#-]*$/u;
+/** Fetches `branch` from origin, changing nothing in `folder`, and counts what `folder` lacks of it. Null with no branch to check, or one whose name can't stand in a command. */
+async function howFarBehind(run, folder, branch, timeoutMs) {
+	if (branch === void 0 || !PLAIN_BRANCH.test(branch)) return null;
+	const git = (args) => run(args, {
+		cwd: folder,
+		timeoutMs
+	});
+	const remote = `refs/remotes/origin/${branch}`;
+	try {
+		if ((await git(["check-ref-format", `refs/heads/${branch}`])).code !== 0) return null;
+		if ((await git([
+			...await noHooks(),
+			"fetch",
+			"origin",
+			`+refs/heads/${branch}:${remote}`
+		])).code !== 0) return {
+			branch,
+			commits: null
+		};
+		const count = await git([
+			"rev-list",
+			"--count",
+			`HEAD..${remote}`
+		]);
+		return {
+			branch,
+			commits: /^\d+$/.test(count.stdout.trim()) && count.code === 0 ? Number(count.stdout.trim()) : null
+		};
+	} catch {
+		return {
+			branch,
+			commits: null
+		};
+	}
+}
+/** What the brief says of the code in the folder, as it was when `then`. */
+function codeText(owner, behind, then = "this session opened") {
+	const newest = `${owner}'s newest edits are never here: they are on ${owner}'s computer until they are pushed. When this code and the brief disagree, the brief is probably newer.`;
+	if (!behind) return `Isoplan couldn't check how old the code in this folder is, since it doesn't know which branch ${owner} works on, or can't use its name. Say so when it matters. ${newest}`;
+	const { branch, commits } = behind;
+	if (commits === null) return `${owner} works on the branch ${branch}. Isoplan couldn't check whether the code in this folder is up to date with it: the branch may not be pushed, or the remote didn't answer. Say so when it matters. ${newest}`;
+	if (commits === 0) return `${owner} works on the branch ${branch}. When ${then}, this folder had every commit pushed to it. ${newest}`;
+	return `${owner} works on the branch ${branch}. This folder is ${commits} ${commits === 1 ? "commit" : "commits"} behind it, as it was pushed when ${then}. Read the newer code with \`git show origin/${branch}:<file>\`, and see what changed with \`git diff HEAD...origin/${branch}\`. ${newest}`;
+}
+/** How long before `now` something was, in words. */
+function ago(ms) {
+	const minutes = Math.max(0, Math.floor(ms / 6e4));
+	const said = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+	if (minutes < 1) return "less than a minute";
+	if (minutes < 120) return said(minutes, "minute");
+	return minutes < 2880 ? said(Math.floor(minutes / 60), "hour") : said(Math.floor(minutes / 1440), "day");
+}
+/** The brief for the agent, from prompts/multiplayer-colleague.md, or Codex's own. `then`: what happened just now. */
+function colleagueBrief(template, m, behind, now, then) {
+	const owner = onALine(m.owner) || "The owner";
+	return fill(template, {
+		owner,
+		colleague: onALine(m.colleague) || "your person",
+		title: quote(m.title),
+		summary: quote(m.summary),
+		view: m.view ? quote(m.view) : `${owner} didn't say. Ask your person what they want to look at, once you have told them what the work is.`,
+		written: m.briefAt,
+		age: ago(now - Date.parse(m.briefAt)),
+		brief: quote(m.brief),
+		code: codeText(owner, behind, then)
+	}).trim();
+}
+//#endregion
+//#region src/codex/hook-tool/context-limit.ts
+const BYTES_IN_TOKEN = 4;
+const DEFAULT_TOKENS = 2500;
+/** For what a later version of Codex may count differently. */
+const MARGIN = .9;
+const maxBytes = (event) => (HOOK_ENTRIES[event].additionalContextLimit ?? DEFAULT_TOKENS) * BYTES_IN_TOKEN * MARGIN;
+/** With a tool's answer. */
+const TOOL_CONTEXT_MAX_BYTES = maxBytes("PostToolUse");
+/** With a prompt's. */
+const PROMPT_CONTEXT_MAX_BYTES = maxBytes("UserPromptSubmit");
+//#endregion
+//#region src/codex/runner-link/about-session.ts
+const answered = async (askApp, message) => {
+	const said = await askApp({
+		source: "codex",
+		...message
+	}, "agent-answer");
+	return typeof said === "string" || said.answer.unregistered ? null : said.answer;
+};
+/** The session's folder, the files its lead changed, and which offices take it; null while the app can't be reached or hasn't the session. */
+const aboutSession = async (askApp, session) => (await answered(askApp, {
+	type: "agent-session",
+	session
+}))?.about ?? null;
+/** The notes that wait for the agent `thread` of `session`, for a tool to give it: they count as told, so what comes back must reach the agent. Null when there are none. */
+const waitingNotes = async (askApp, session, thread) => (await answered(askApp, {
+	type: "agent-notes",
+	session,
+	thread
+}))?.context ?? null;
+//#endregion
+//#region src/codex/take/after-esc.ts
+const OPENING = "prompts/taken-after-esc.md";
+/** `opening`: the prompt that says what happened, for a join (join/join-for-person.ts), which the person can stop in the same way. */
+function briefForLater({ plugin }, thread, brief, opening = OPENING) {
+	thread.owed.push(`${plugin.text(opening).trim()}\n\n${brief}`);
+	thread.isPrompted = true;
+}
+//#endregion
+//#region src/codex/join/ask-to-join.ts
+const AGAIN_MS$3 = 500;
+/** Longer than an app takes that is being replaced, or a computer that was asleep. */
+const APP_AWAY_MS = 6e5;
+const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
+async function askToJoin(parts, thread, folder, { server, id }) {
+	for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3))) {
+		if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
+		const request = {
+			do: "answer-invitation",
+			server,
+			personKey: thread.settingsKey,
+			multiplayer: id,
+			answer: "accept",
+			here: true
+		};
+		const said = await parts.askApp({
+			type: "multiplayer",
+			session: thread.session,
+			cwd: folder,
+			request
+		}, "answer");
+		if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
+		if (said === "refused") away = Date.now();
+	}
+	return { why: APP_GONE_TEXT };
+}
+//#endregion
+//#region src/handoff/git-until.ts
+const REMOTE = /* @__PURE__ */ new Set([
+	"fetch",
+	"clone",
+	"ls-remote"
+]);
+/** The command `args` runs, past the `-c name=value` before it. */
+const commandOf = (args) => {
+	let i = 0;
+	while (args[i] === "-c") i += 2;
+	return args[i] ?? "";
+};
+const stopped$1 = (why) => ({
+	code: null,
+	stdout: "",
+	stderr: why,
+	timedOut: false
+});
+const GIVEN_UP$1 = "it was stopped before it finished, since the person went on to something else";
+const TOO_LONG = "it took too long, so it was stopped";
+/** `run`, with each command that talks to a remote ended by `deadline` (ms since the epoch), and none started, or a fetch taken as done, once `signal` has aborted. */
+const gitUntil = (run, deadline, signal) => async (args, o) => {
+	const command = commandOf(args);
+	if (!REMOTE.has(command)) return run(args, o);
+	if (signal?.aborted) return stopped$1(GIVEN_UP$1);
+	const left = deadline - Date.now();
+	if (left <= 0) return stopped$1(TOO_LONG);
+	const r = await run(args, {
+		...o,
+		timeoutMs: Math.min(o.timeoutMs, left)
+	});
+	if (command === "fetch" && signal?.aborted) return stopped$1(GIVEN_UP$1);
+	return r.timedOut ? {
+		...r,
+		stderr: [r.stderr.trim(), TOO_LONG].filter(Boolean).join("\n")
+	} : r;
+};
+//#endregion
+//#region src/codex/join/folder-text.ts
+const UNKNOWN_TEXT = "Isoplan couldn't check which branch it is on, or whether it has changes that aren't committed: look before you rely on it.";
+async function folderText(run, folder, timeoutMs) {
+	const git = async (...args) => {
+		const { code, stdout } = await run(args, {
+			cwd: folder,
+			timeoutMs
+		});
+		return code === 0 ? stdout.trim() : null;
+	};
+	const commit = await git("rev-parse", "--short", "HEAD");
+	const branch = await git("branch", "--show-current");
+	const changes = await git("status", "--porcelain");
+	if (commit === null || changes === null) return UNKNOWN_TEXT;
+	return `It is ${branch && PLAIN_BRANCH.test(branch) ? `on the branch ${branch}, at the commit ${commit}` : branch ? `on a branch of its own, at the commit ${commit}` : `on no branch, at the commit ${commit}`}, and ${changes ? "has changes that aren't committed, which are your person's own" : "has no changes that aren't committed"}.`;
+}
+//#endregion
+//#region src/codex/join/joined-brief.ts
+const COLLEAGUE_PROMPT = "prompts/multiplayer-colleague-codex.md";
+/** `checksMs`: how long the owner's branch may take to be fetched, while the person waits. */
+async function joinedBrief({ template, run, checksMs }, start, folder, now = Date.now()) {
+	const behind = await howFarBehind(gitUntil(run, now + checksMs), folder, start.ownerBranch, checksMs);
+	return colleagueBrief(fill(template, { folder: await folderText(run, folder, checksMs) }), start, behind, now, "your person joined");
+}
+//#endregion
+//#region src/codex/join/join-for-person.ts
+const LATER_PROMPT = "prompts/joined-after-esc.md";
+const joiningText = (from) => `Joining ${from}…`;
+const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
+const fromNowOnText = (owner) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
+/** First, where a narrow footer cuts the rest. */
+const BEGIN_TEXT = "Type anything to begin.";
+const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
+const hadTurnsText = ({ from, repo }) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
+const all = /* @__PURE__ */ new WeakMap();
+/** Whether a join of this session's is on its way. */
+const isJoining = (thread) => all.has(thread);
+async function joinForPerson(parts, prompt, invitation) {
+	const { thread, folder } = prompt;
+	const from = theirs(invitation.from, Infinity);
+	thread.shown.doing = joiningText(from);
+	const about = await aboutSession(parts.askApp, thread.session);
+	const why = !about || thread.settingsKey === null ? NOT_READY_TEXT : !about.isNew ? hadTurnsText(invitation) : null;
+	if (why !== null || prompt.signal.aborted) {
+		thread.shown.doing = null;
+		return {
+			to: "person",
+			say: why ?? ""
+		};
+	}
+	const joining = {
+		from,
+		folder: about.folder ?? folder,
+		joined: askToJoin(parts, thread, about.folder ?? folder, invitation),
+		result: null,
+		prompt: null,
+		later: null
+	};
+	all.set(thread, joining);
+	joining.joined.then((result) => {
+		joining.result = result;
+		if (!joining.prompt) joining.later = later(parts, prompt, joining, result);
+	});
+	return await waitFor(parts, prompt, joining);
+}
+/** What the person typed while a join is on its way: it goes on with the brief once there is one, and as it was when there is none after all. */
+async function typedWhileJoining(parts, prompt) {
+	const joining = all.get(prompt.thread);
+	if (!joining) return null;
+	if (joining.later) {
+		const say = await joining.later;
+		prompt.thread.shown.said = null;
+		return {
+			to: "on",
+			say
+		};
+	}
+	const used = await waitFor(parts, prompt, joining);
+	return used.to === "person" && joining.result && "why" in joining.result ? {
+		to: "on",
+		say: used.say
+	} : used;
+}
+async function waitFor(parts, prompt, joining) {
+	joining.prompt = prompt;
+	const { codexJoinWaitSeconds } = await parts.config();
+	const result = await Promise.race([joining.joined, over(prompt.signal, codexJoinWaitSeconds * 1e3)]);
+	if (joining.prompt === prompt) joining.prompt = null;
+	if (result) return joined$1(parts, prompt, joining, result);
+	if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
+	return {
+		to: "person",
+		say: slowText(joining.from)
+	};
+}
+/** Null once `signal` is aborted, or after `ms`. */
+const over = (signal, ms) => new Promise((resolve) => {
+	const timer = setTimeout(() => resolve(null), ms).unref();
+	const stop = () => (clearTimeout(timer), resolve(null));
+	if (signal.aborted) return stop();
+	signal.addEventListener("abort", stop, { once: true });
+});
+/** It is known what came of it, with `prompt` still there. */
+async function joined$1(parts, prompt, joining, result) {
+	const { thread, signal } = prompt;
+	if ("why" in result) {
+		done(thread);
+		return {
+			to: "person",
+			say: result.why
+		};
+	}
+	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
+	if (signal.aborted) {
+		briefForLater(parts, thread, brief, LATER_PROMPT);
+		thread.shown.said = sayLater;
+		return {
+			to: "person",
+			say
+		};
+	}
+	const { context, rest } = textsThatFit([{ text: brief }], PROMPT_CONTEXT_MAX_BYTES, {
+		goesOn: parts.plugin.text(GOES_ON_PROMPT).trim(),
+		rest: parts.plugin.text(THE_REST_PROMPT).trim()
+	});
+	if (rest !== null) thread.owed.unshift(rest);
+	return {
+		to: "model",
+		context,
+		say
+	};
+}
+/** The same with nobody there: the person pressed Esc, or was told that the office is slow. `prompt`: the one it was asked with. */
+async function later(parts, prompt, joining, result) {
+	const { thread } = prompt;
+	if ("why" in result) {
+		done(thread);
+		thread.shown.said = result.why;
+		return result.why;
+	}
+	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
+	briefForLater(parts, thread, brief, LATER_PROMPT);
+	thread.shown.said = sayLater;
+	return say;
+}
+/** The session is a colleague's from here on. `sayLater`: with nobody there, so in the footer. */
+async function begun(parts, { thread, tellApp }, { folder }, start) {
+	const { shown } = thread;
+	try {
+		shown.colleagueOf = onALine(start.owner) || "someone";
+		thread.isPrompted = true;
+		await tellApp?.();
+		const { codexJoinWaitSeconds } = await parts.config();
+		const brief = await joinedBrief({
+			template: parts.plugin.text(COLLEAGUE_PROMPT),
+			run: createRunGit(),
+			checksMs: codexJoinWaitSeconds * 1e3
+		}, start, folder);
+		const joinedNow = joinedText({
+			owner: shown.colleagueOf,
+			title: theirs(start.title, Infinity)
+		});
+		const fromNowOn = fromNowOnText(shown.colleagueOf);
+		return {
+			brief,
+			say: `${joinedNow} ${fromNowOn}`,
+			sayLater: `${joinedNow} ${BEGIN_TEXT} ${fromNowOn}`
+		};
+	} finally {
+		done(thread);
+	}
+}
+function done(thread) {
+	all.delete(thread);
+	thread.shown.doing = null;
+}
+//#endregion
+//#region src/codex/menus/also.ts
+const alsoMenu = (label, open) => ({
+	label,
+	settingChange: null,
+	open
+});
+/** `screen` with the others before its way out, which is last. */
+const withAlso = (screen, also) => ({
+	...screen,
+	items: [
+		...screen.items.slice(0, -1),
+		...also,
+		...screen.items.slice(-1)
+	]
+});
+const isAlso = (item, also) => also.includes(item);
+//#endregion
+//#region src/codex/menus/as-forms.ts
+/**
+* How long an answered menu is gone before the next one comes. As a tool's menu opens in Codex, the Windows
+* console sends the terminal the whole screen again without its greys. Where the menu takes the place of
+* another at once, Codex has already drawn it, doesn't know that its greys are lost, and leaves it with holes
+* until the window is resized. After 60 ms that never happened. Codex's own menus (/model) don't have it.
+*/
+const BETWEEN_MENUS_MS = 100;
+/** The title, then what came of the last pick, as the person is waiting for it. */
+const messageOf = ({ title, said, detail, link }, before) => [
+	...before,
+	title,
+	...said ? [[said.text, said.link].filter(Boolean).join(" ")] : [],
+	...detail,
+	...link ? [link] : []
+].map(oneLine$1).join("\n");
+/** A choice's value is its place on the screen: the screen can't change while it is shown. */
+const formOf = (screen, line, before) => ({
+	message: messageOf(screen, before),
+	asks: line ? {
+		title: line.title,
+		typed: true
+	} : {
+		title: CHOOSE_TITLE,
+		choices: screen.items.map(({ label }, i) => ({
+			value: String(i),
+			label: oneLine$1(label)
+		}))
+	}
+});
+/**
+* Shows `menu` until it is closed. What a pick made of the prompt, null when nothing did, or "unseen" when
+* Codex showed no menu: `menu` is then still open where it was. `before`: said over the first screen.
+*/
+async function workAsForms(menu, prompt, before = []) {
+	let first = before;
+	for (;;) {
+		const screen = menu.screen();
+		if (!screen) return null;
+		const line = menu.line();
+		const answer = await prompt.forms.ask(formOf(screen, line, first), prompt.signal);
+		if (answer.did === "unseen") return "unseen";
+		await new Promise((resolve) => setTimeout(resolve, BETWEEN_MENUS_MS));
+		first = [];
+		if (answer.did === "closed") {
+			if (line && !prompt.signal.aborted) menu.back();
+			else menu.close();
+			continue;
+		}
+		const item = line ? menu.fill(answer.value) : screen.items[Number(answer.value)];
+		const used = item ? await menu.pick(item, prompt) : null;
+		if (used) return used;
+	}
+}
+//#endregion
+//#region src/band/handover-menu.ts
+function createHandoverMenu(facts) {
+	let menu = null;
+	let shownTake = null;
+	const takesOf = ({ fresh, waiting }) => fresh ? waiting.filter((w) => w.here) : [];
+	function showing(takes) {
+		let at = takes.findIndex((w) => w.code === shownTake?.code);
+		if (at < 0) at = (shownTake?.index ?? 0) % takes.length;
+		shownTake = {
+			code: takes[at].code,
+			index: at
+		};
+		return {
+			w: takes[at],
+			at
+		};
+	}
+	function shown() {
+		if (!menu) return null;
+		const f = facts();
+		const takes = takesOf(f);
+		const list = takes.length ? takes : f.waiting;
+		const at = list.length ? menu.at % list.length : 0;
+		const handover = list[at];
+		const items = itemsOf(f, menu.view, handover, takes.length > 0);
+		const question = handover && menu.view === "reject" ? rejectQuestion(handover) : handover && menu.view === "later" ? remindQuestion(handover) : null;
+		return {
+			view: menu.view,
+			list,
+			takes,
+			handover,
+			at,
+			question,
+			items,
+			cursor: Math.min(menu.cursor, items.length - 1)
+		};
+	}
+	function step(by) {
+		const now = shown();
+		if (!now || !menu || now.list.length < 2) return;
+		menu = {
+			at: (now.at + by + now.list.length) % now.list.length,
+			view: "actions",
+			cursor: 0
+		};
+		if (now.takes.length) shownTake = {
+			code: now.takes[menu.at].code,
+			index: menu.at
+		};
+	}
+	return {
+		showing,
+		shown,
+		open() {
+			const takes = takesOf(facts());
+			menu = {
+				at: takes.length ? showing(takes).at : 0,
+				view: "actions",
+				cursor: 0
+			};
+		},
+		close() {
+			menu = null;
+		},
+		forget() {
+			menu = null;
+			shownTake = null;
+		},
+		move(by) {
+			const now = shown();
+			if (!now || !menu) return;
+			const n = now.items.length;
+			menu.cursor = (now.cursor + by + n) % n;
+		},
+		step,
+		pick({ does }) {
+			const now = shown();
+			if (!now || !menu) return null;
+			if (does.do === "view") {
+				menu = {
+					...menu,
+					view: does.view,
+					cursor: 0
+				};
+				return null;
+			}
+			if (does.do === "next") {
+				step(1);
+				return null;
+			}
+			menu = does.do === "dismiss" && now.handover ? {
+				...menu,
+				cursor: 0
+			} : null;
+			return does.do === "close" ? null : does;
+		}
+	};
+}
+const item$2 = (value, label, does) => ({
+	value,
+	label,
+	does,
+	settingChange: null
+});
+function itemsOf(f, view, w, canTake) {
+	const close = item$2("close", CLOSE_LABEL, { do: "close" });
+	const dismiss = f.rejected.length ? [item$2("dismiss", DISMISS_LABEL, { do: "dismiss" })] : [];
+	const multiplayer = f.multiplayer !== void 0 ? [item$2("multiplayer", f.multiplayer, { do: "multiplayer" })] : [];
+	if (!w) return [
+		...dismiss,
+		...multiplayer,
+		close
+	];
+	const { id } = w;
+	if (view === "reject") return [item$2("keep", KEEP_LABEL, {
+		do: "view",
+		view: "actions"
+	}), item$2("confirm-reject", CONFIRM_REJECT_LABEL, id ? {
+		do: "reject",
+		id
+	} : { do: "close" })];
+	if (view === "later") return [...f.remindChoices.map((choice, i) => item$2(`later-${i}`, choice.label, id ? {
+		do: "remind",
+		id,
+		choice
+	} : { do: "close" })), item$2("back", BACK_LABEL, {
+		do: "view",
+		view: "actions"
+	})];
+	const summary = summaryLink(w, canTake);
+	return [
+		...canTake && !f.taking.has(w.code) ? [item$2("take", TAKE_LABEL, {
+			do: "take",
+			handover: w
+		})] : [],
+		...summary ? [item$2("open", OPEN_SUMMARY_LABEL, {
+			do: "open",
+			url: summary
+		})] : [],
+		...w.rejectable && id && !f.rejecting.has(id) ? [item$2("reject", REJECT_LABEL, {
+			do: "view",
+			view: "reject"
+		})] : [],
+		...id && f.remindChoices.length ? [item$2("later", REMIND_LATER_LABEL, {
+			do: "view",
+			view: "later"
+		})] : [],
+		...dismiss,
+		...multiplayer,
+		close
+	];
+}
+/**
+* The menu as a screen, for an agent that draws every menu alike and has no keys of its own for it: a
+* question it asks is its title, and with several handovers a choice shows the next.
+*/
+function handoverScreen(shown, rejected) {
+	const { handover, list, at, question, takes, items } = shown;
+	const several = list.length > 1 ? ` · ${at + 1}/${list.length}` : "";
+	const rejections = rejected.map(rejectionWords);
+	return {
+		title: question ?? (handover ? menuTitle(handover) + several : "Your handovers that were rejected"),
+		said: null,
+		detail: question ? [] : handover ? [menuDetail(handover, takes.length > 0), ...rejections] : rejections,
+		link: null,
+		field: null,
+		items: several && !question ? [
+			...items.slice(0, -1),
+			item$2("next", NEXT_HANDOVER_LABEL, { do: "next" }),
+			...items.slice(-1)
+		] : items
+	};
+}
+//#endregion
+//#region src/handoff/stop.ts
+/** A command stopped for a reason it says in full. Anything else thrown is a failure it didn't expect. */
+var Stop = class extends Error {};
+const stop = (text) => {
+	throw new Stop(text);
+};
+/** What is said of an error a command threw: a stop's own words, or that the handoff failed and why. */
+const stoppedText = (err) => err instanceof Stop ? err.message : `The handoff failed: ${err?.message ?? String(err)}`;
+//#endregion
+//#region src/handoff/accepted-input.ts
+/** A take code: the floor's eight letters and digits, with one dash in the middle or none. */
+const TAKE_CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/i;
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,79}$/u;
+const HANDOFF_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** The name to hand over to; stops on one that isn't. */
+function receiverName(given) {
+	const to = (given ?? "").trim();
+	if (!NAME.test(to)) stop(`"${to}" isn't a name to hand over to: use their name or account id, in letters, digits, spaces and . _ @ - only, or "me" for a new session of yours.`);
+	return to;
+}
+/** Whether the name is "me": a new session of the person's own. */
+const toSelf = (to) => /^(me|myself)$/i.test(to);
+/** The id prepare gave the handoff; stops on one of another shape, and with `missing` when there is none. */
+function handoffId(given, missing) {
+	const id = given || stop(missing);
+	if (!HANDOFF_ID.test(id)) stop(`"${id}" isn't a handoff id.`);
+	return id;
+}
+//#endregion
+//#region src/runner/take-in-session.ts
+/** Why a session that has had a turn doesn't take a handover from its page or its band. */
+const HAD_TURNS = "This session has other work in it: start a new session in the handover's repo to take it there.";
+//#endregion
+//#region src/handoff/handover-call.ts
+const io$1 = nodeIo();
+const isoplanDir = (call) => path.join(call.claudeDir, "isoplan");
+/** runner.json, the defaults with this computer's own over them. */
+const settingsOf = (call) => loadSettings(io$1, path.join(call.modDir, "runner.json"), path.join(isoplanDir(call), "runner.json"));
+/** config.json, the same way. */
+const configOf = (call) => loadConfig(io$1, path.join(call.modDir, "config.json"), path.join(isoplanDir(call), "config.json"));
+/** The secret patterns nothing that matches leaves this computer past (runner/scan.ts). */
+const patternsOf = (call) => loadPatterns(path.join(call.modDir, "secret-patterns.json"), path.join(isoplanDir(call), "secret-patterns.json"), () => {});
+//#endregion
+//#region src/profile/driven-sessions.ts
+/** A count marks the sessions it finds here for good, so an older one has been counted, or its transcript is gone. */
+const KEPT_DAYS = 90;
+/** Session id (without `claude-code:`) to the day it was started. */
+async function readDrivenSessions(folder) {
+	const file = await readWhole$1(profileFiles(folder).drivenSessions);
+	const sessions = file?.v === 1 && file.sessions && typeof file.sessions === "object" ? file.sessions : {};
+	return Object.fromEntries(Object.entries(sessions).filter((e) => typeof e[1] === "string" && isDay(e[1])));
+}
+/** Records a session as its person starts it. Never rejects: a count must not get in a session's way. */
+async function recordDrivenSession(folder, session, now = /* @__PURE__ */ new Date()) {
+	const file = profileFiles(folder).drivenSessions;
+	await changing$1(file, async () => {
+		if (await countingStopped(folder)) return;
+		const oldest = daysBefore(localDay(now), KEPT_DAYS);
+		const kept = Object.entries(await readDrivenSessions(folder)).filter(([, day]) => day >= oldest);
+		await writeWhole(file, {
+			v: 1,
+			sessions: {
+				...Object.fromEntries(kept),
+				[session.replace(/^claude-code:/, "")]: localDay(now)
+			}
+		});
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/handovers.ts
+const days = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).filter((e) => typeof e[1] === "string" && isDay(e[1]))) : {};
+async function readHandovers(folder) {
+	const h = await readWhole$1(profileFiles(folder).handovers);
+	return h?.v === 1 && typeof h.since === "string" && isDay(h.since) ? {
+		v: 1,
+		since: h.since,
+		sent: days(h.sent),
+		taken: days(h.taken)
+	} : null;
+}
+async function change(folder, now, edit) {
+	const file = profileFiles(folder).handovers;
+	await changing$1(file, async () => {
+		if (await countingStopped(folder)) return;
+		const kept = await readHandovers(folder);
+		const next = kept ?? {
+			v: 1,
+			since: localDay(now),
+			sent: {},
+			taken: {}
+		};
+		if (edit(next) || !kept) await writeWhole(file, next);
+	});
+}
+/**
+* Records that this computer sent or took a handover, once however often it is told of the same one.
+* Never rejects: a count must not get in the way of a handover.
+*/
+async function recordHandover(folder, how, id, now = /* @__PURE__ */ new Date()) {
+	await change(folder, now, (h) => {
+		if (Object.hasOwn(h[how], id)) return false;
+		h[how] = {
+			...h[how],
+			[id]: localDay(now)
+		};
+		return true;
+	}).catch(() => {});
+}
+//#endregion
+//#region src/profile/records.ts
+function usageRecords(claudeDir, settings) {
+	const folder = profileDir(claudeDir);
+	const whenCounting = async (record) => {
+		if ((await settings().catch(() => null))?.countUsage) await record();
+	};
+	return {
+		handover: (how, id) => whenCounting(() => recordHandover(folder, how, id)),
+		driven: (session) => whenCounting(() => recordDrivenSession(folder, session))
+	};
+}
+//#endregion
+//#region src/handoff/in-use.ts
+/** Whether a live session other than `session` has its folder in the working tree whose top is `top`. */
+async function inUseByAnother(run, claudeDir, session, top, freshMs, timeoutMs, now = Date.now(), isAlive = alive) {
+	const dir = path.join(claudeDir, "isoplan", "live");
+	for (const name of await fs$1.readdir(dir).catch(() => [])) {
+		const id = /^([\w-]+)\.json$/.exec(name)?.[1];
+		if (!id || id === session) continue;
+		const lock = await readLock(path.join(dir, name));
+		const cwd = lock?.extra.cwd;
+		if (!lock?.pid || !isAlive(lock.pid) || now - lock.mtimeMs >= freshMs || typeof cwd !== "string") continue;
+		const there = await run(["rev-parse", "--show-toplevel"], {
+			cwd,
+			timeoutMs
+		});
+		if (there.code === 0 && pathKey(there.stdout.trim()) === pathKey(top)) return true;
+	}
+	return false;
+}
+/**
+* The top of the folder's own repo, when a take in `cwd` should leave it be and work in a worktree
+* beside it: the handover checks that repo out (`repos` says so, or doesn't say), and another live
+* session works in it. Null otherwise.
+*/
+async function sharedTree(run, claudeDir, session, cwd, repos, freshMs, timeoutMs) {
+	if (repos && !repos.some((r) => r.path === ".")) return null;
+	const top = await run(["rev-parse", "--show-toplevel"], {
+		cwd,
+		timeoutMs
+	});
+	if (top.code !== 0) return null;
+	const at = top.stdout.trim();
+	return await inUseByAnother(run, claudeDir, session, at, freshMs, timeoutMs) ? path.resolve(at) : null;
+}
+//#endregion
+//#region src/handoff/connection.ts
+async function openSideLink(url, hello, timeoutMs) {
+	const ws = new WebSocket(url);
+	const inbox = [];
+	let wake = () => {};
+	let closed = false;
+	ws.onmessage = (event) => {
+		let value;
+		try {
+			value = JSON.parse(String(event.data));
+		} catch {
+			return;
+		}
+		const parsed = parseOfficeServerMessage(value);
+		if (parsed.ok) inbox.push(parsed.message);
+		wake();
+	};
+	ws.onclose = () => {
+		closed = true;
+		wake();
+	};
+	await new Promise((resolve, reject) => {
+		const timer = setTimeout(() => (ws.close(), reject(/* @__PURE__ */ new Error(`couldn't reach the office server at ${url}`))), timeoutMs);
+		ws.onopen = () => (clearTimeout(timer), resolve());
+		ws.onerror = () => (clearTimeout(timer), reject(/* @__PURE__ */ new Error(`couldn't reach the office server at ${url}`)));
+	});
+	ws.onerror = () => {};
+	ws.send(JSON.stringify(hello));
+	return {
+		send: (message) => ws.send(JSON.stringify(message)),
+		async next(wanted, ms) {
+			const end = Date.now() + ms;
+			for (;;) {
+				const i = inbox.findIndex((m) => m.type === "error" || wanted(m));
+				if (i >= 0) return inbox.splice(i, 1)[0];
+				if (closed) throw new Error("the office server closed the link");
+				const left = end - Date.now();
+				if (left <= 0) throw new Error("the office server didn't answer in time");
+				await new Promise((resolve) => {
+					const timer = setTimeout(resolve, left);
+					wake = () => (clearTimeout(timer), resolve());
+				});
+			}
+		},
+		async close() {
+			if (closed) return;
+			let timer;
+			const gone = new Promise((resolve) => ws.onclose = () => resolve());
+			ws.close();
+			await Promise.race([gone, new Promise((r) => timer = setTimeout(r, 2e3))]);
+			clearTimeout(timer);
+		}
+	};
+}
+/** What a command is told when this machine has to be paired (again) before the office takes it (#23). */
+const NEEDS_PAIRING = "This machine needs pairing with the office before it takes this: Isoplan shows a \"Pair this machine\" link in the status line of Claude Code on this computer. Click it, approve it in the browser, then run this again.";
+/**
+* What a command is told when the office server refuses its hello for this machine's pairing.
+* `needsPairing` says where the link to pair it is in the coding agent the command runs in (agent-words.ts).
+*/
+const pairingRefused = (needsPairing) => ({
+	"not-paired": needsPairing,
+	"pairing-ended": `This machine's pairing with the office has ended (it was revoked, or it lapsed). ${needsPairing}`,
+	"forged-hello": "The office server says another paired machine reports this session, so it won't take this from here."
+});
+pairingRefused(NEEDS_PAIRING);
+/** The office server refused the command's hello for this machine's pairing; the message says what to do. */
+var PairingRefused = class extends Error {};
+/**
+* Opens a side link as this machine's pairing and sends `first`, returning the link and the first
+* answer `wanted` accepts (or the server's error). A hello refused as token-expired is tried once
+* more with a renewed token: the server reads nothing after a hello it refuses, so `first` hadn't
+* been acted on. A refusal for the pairing itself throws PairingRefused, saying what to do, with
+* `needsPairing` for where the link to pair is.
+*/
+async function openPairedLink(url, hello, pairing, first, wanted, timeoutMs, needsPairing = NEEDS_PAIRING) {
+	for (let renewed = false;; renewed = true) {
+		const token = await pairing.token(renewed);
+		const link = await openSideLink(url, token ? {
+			...hello,
+			token
+		} : hello, timeoutMs);
+		let answer;
+		try {
+			link.send(first);
+			answer = await link.next(wanted, timeoutMs);
+		} catch (err) {
+			await link.close();
+			throw err;
+		}
+		const code = answer.type === "error" ? answer.code : null;
+		if (code !== "token-expired" && code !== "not-paired" && code !== "pairing-ended" && code !== "forged-hello") return {
+			link,
+			answer
+		};
+		await link.close();
+		if (code === "token-expired" && token && !renewed) continue;
+		throw new PairingRefused(code !== "token-expired" ? pairingRefused(needsPairing)[code] : token ? `The office server refused this machine's token, even renewed. ${needsPairing}` : `The office server says this machine's token has run out, though none was sent: this machine holds no pairing for it. ${needsPairing}`);
+	}
+}
+//#endregion
+//#region src/handoff/session-hello.ts
+const sessionHello = ({ source, session, account, project, token }) => ({
+	type: "hello",
+	v: 1,
+	source,
+	account,
+	machine: { name: os.hostname() },
+	session: sessionId(source, session),
+	project,
+	...token ? { token } : {}
+});
+//#endregion
+//#region src/handoff/office-exchange.ts
+/** How long an office has to answer. */
+const ANSWER_MS = 2e4;
+const TOKEN_LEFT_MS = 3e5;
+/**
+* This machine's pairing with `server` (#23), as a command uses it: only read. The
+* kept token goes in the hello while it is current; otherwise the credential is swapped for one for
+* this command alone (POST <server>/token), which isn't written back. Nothing here takes the
+* pairing's locks, writes pairing.json or starts a pairing: the session's data layer does those,
+* with its link in the status line. When a token can't be had, the command says the machine needs
+* pairing.
+*/
+async function pairingWith(call, server) {
+	const config = await configOf(call);
+	const file = pairingPath(call.claudeDir);
+	const account = await call.machineAccount();
+	return { async token(renew) {
+		const entry = pairingEntry(await readPairing(file), server, account.id);
+		if (!entry?.credential) return void 0;
+		if (!config.allowPlainWs && isPlainRemote(server)) throw new PairingRefused(`${server} is plain ws:// to another machine, so this machine's pairing isn't sent over it: use wss://, or set "allowPlainWs": true in config.json.`);
+		if (!renew && entry.token && (entry.tokenExpires ?? 0) - TOKEN_LEFT_MS > Date.now()) return entry.token;
+		const answer = await postJson(httpUrl(server, "/token"), { credential: entry.credential }).catch(() => null);
+		if (answer?.status === 200 && typeof answer.body.token === "string") return answer.body.token;
+		throw new PairingRefused(call.words.handoverNotPaired);
+	} };
+}
+/**
+* The link to `server` and its first answer, as this session, reporting as `project`. A refusal for
+* the pairing stops the command, with `before` in front of what to do. Nothing of a repo the office
+* doesn't take is sent, its id included (#91), so `project` is one it takes.
+*/
+async function exchange(call, server, first, wanted, before, project) {
+	const pairing = await pairingWith(call, server);
+	const session = call.session ?? stop("This runs inside a Claude Code session, which sets CLAUDE_CODE_SESSION_ID; it isn't set here.");
+	try {
+		return await openPairedLink(server, sessionHello({
+			source: call.source,
+			session,
+			account: await call.account(),
+			project
+		}), pairing, first, wanted, ANSWER_MS, call.words.handoverNotPaired);
+	} catch (err) {
+		if (err instanceof PairingRefused) stop(`${before}${err.message}`);
+		throw err;
+	}
+}
+/** The office's own words for refusing. */
+const said$1 = (m) => `The office server says: ${m.message}`;
+/** An answer to a plain request, its status with the JSON it held; null when the office couldn't be reached. */
+async function postAs(server, at, token, body) {
+	const answer = await fetch(httpUrl(server, at), {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			...token ? { authorization: `Bearer ${token}` } : {}
+		},
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(ANSWER_MS)
+	}).catch(() => null);
+	return answer && {
+		status: answer.status,
+		body: await answer.json().catch(() => ({}))
+	};
+}
+/** What a request that wasn't answered as expected is told: the office's own words, or its status. */
+const refusedText = (answer) => `The office server says: ${typeof answer.body.error === "string" ? answer.body.error : `it answered ${answer.status}`}`;
+//#endregion
+//#region src/handoff/how-it-is-called.ts
+const AS_A_SCRIPT = {
+	handOverAgain: "run hand-over again",
+	handOverAgainWithId: (id) => `run hand-over again with --id ${id}`,
+	missingId: "Missing --id: run prepare first.",
+	withTheOffice: "run this again with --office \"<label>\"",
+	inOffice: (label) => `use --office "${label}"`,
+	passOffice: (label) => `pass --office "${label}" to hand-over`,
+	pushAnyway: "--push-anyway",
+	pushAnywayTakes: "--push-anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand-over printed it.",
+	pushTheseAnyway: (commits, keeping) => `run hand-over again with ${commits.map((c) => `--push-anyway ${c}`).join(" ")}${keeping ? ", keeping the --push-anyway you gave already" : ""}, to push those exact commits`
+};
+const AS_A_TOOL = {
+	handOverAgain: "call hand_over again",
+	handOverAgainWithId: (id) => `call hand_over again with the id ${id}`,
+	missingId: "Give the handoff id that prepare_handover answered with as id: call it first.",
+	withTheOffice: "call this again with the one they pick as office",
+	inOffice: (label) => `call this again with "${label}" as office`,
+	passOffice: (label) => `give hand_over "${label}" as office`,
+	pushAnyway: "push_anyway",
+	pushAnywayTakes: "push_anyway takes the held commit's full hash, with its repo's path and = before it for a repo under the folder, as hand_over gave it.",
+	pushTheseAnyway: (commits, keeping) => `ask your person, and only on their yes call hand_over again with ${JSON.stringify(commits)} as push_anyway${keeping ? ", keeping the ones you gave already" : ""}, to push those exact commits`
+};
+/** The same words at the start of a sentence. */
+const starting = (words) => words[0].toUpperCase() + words.slice(1);
+//#endregion
+//#region src/multiplayer/office-of-session.ts
+/** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
+function createOfficeOfSession({ colleagues, owners, offices, mayBeACopy = () => false }) {
+	const wordsOnlyFor = (session) => {
+		const colleague = colleagues.get(session);
+		if (colleague) return [colleague.server];
+		return owners.servers(session) ?? (mayBeACopy(session) || offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
+	};
+	return {
+		wordsOnlyFor,
+		mayAsk(session, server) {
+			const colleague = colleagues.get(session);
+			if (colleague) return colleague.server === server ? "while recent" : "no";
+			const only = wordsOnlyFor(session);
+			if (only === null) return "while recent";
+			return wordsStayFrom(only, server) ? "no" : "any time";
+		}
+	};
+}
+//#endregion
+//#region src/multiplayer/owner-sessions.ts
+const ownerSessionsPath = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "multiplayer-owner-sessions.json");
+const isEntry = (v) => {
+	const s = v;
+	return !!s && typeof s === "object" && typeof s.session === "string" && Array.isArray(s.servers) && s.servers.every((x) => typeof x === "string");
+};
+/** `onlyReads`: in a script beside the runner, which keeps the record. */
+function createOwnerSessions({ file, onlyReads, log }) {
+	const record = createSessionRecord({
+		file,
+		about: "Your sessions on this computer that a colleague joined, and their copies. Written by Isoplan's runner.",
+		isEntry,
+		whose: "the joined",
+		...onlyReads && { onlyReads },
+		log
+	});
+	const unwritten = /* @__PURE__ */ new Map();
+	const servers = (session) => {
+		const [now, written] = [unwritten.get(session), record.get(session)?.servers];
+		return now && written ? [.../* @__PURE__ */ new Set([...written, ...now])] : now ?? written ?? null;
+	};
+	return {
+		load: record.load,
+		servers,
+		any: () => unwritten.size > 0 || record.any(),
+		isWhole: record.isWhole,
+		live(session, more) {
+			const all = [.../* @__PURE__ */ new Set([...servers(session) ?? [], ...more])];
+			if (all.length === record.get(session)?.servers.length) return;
+			unwritten.set(session, all);
+			record.add({
+				session,
+				servers: all,
+				at: (/* @__PURE__ */ new Date()).toISOString()
+			}).then(() => void (unwritten.get(session) === all && unwritten.delete(session)), (err) => log(`couldn't write down that ${session} is multiplayer: ${err.message}`));
+		}
+	};
+}
+//#endregion
+//#region src/multiplayer/handover-office.ts
+/** Of a fork while it isn't known what it was made from (forks.ts). */
+const MAY_BE_A_COPY = "This session began as a copy of another one, and Isoplan can't tell now whether that one holds a colleague's conversation, so it isn't handed over. Try again in a minute. If that doesn't help, hand the work over from the session it was copied from.";
+/** Why `session` (its bare id) isn't handed over in `office`, or null when it may be. `offices`: every one this computer reports to; `inOffice`: how the command is called again for one (handoff/how-it-is-called.ts). */
+async function whyNotHandedOver(session, office, offices, claudeDir, inOffice = AS_A_SCRIPT.inOffice) {
+	const beside = {
+		onlyReads: true,
+		log: () => {}
+	};
+	const colleagues = createColleagueSessions({
+		file: colleagueSessionsPath(claudeDir),
+		...beside
+	});
+	const owners = createOwnerSessions({
+		file: ownerSessionsPath(claudeDir),
+		...beside
+	});
+	await Promise.all([colleagues.load(), owners.load()]);
+	if (createOfficeOfSession({
+		colleagues,
+		owners,
+		offices: offices.length
+	}).mayAsk(session, office.server) !== "no") return null;
+	const looksAt = colleagues.get(session);
+	if (looksAt) return `This session holds ${looksAt.owner}'s conversation, so it can't be handed over.`;
+	const joined = owners.servers(session);
+	if (!joined) return `Isoplan can't tell now whether a colleague joined this session in another office, so it isn't handed over in ${office.label}. Try again in a moment. If that doesn't help, restart the Isoplan app and try once more.`;
+	const theirs = joined.length === 1 ? offices.find((o) => o.server === joined[0]) : void 0;
+	return `A colleague joined this session in ${theirs ? `the office ${theirs.label}` : "another office"}, so what was said in it goes to no other: it can't be handed over in ${office.label}.${theirs ? ` It can be in ${theirs.label}: ${inOffice(theirs.label)}.` : ""}`;
+}
+//#endregion
+//#region src/handoff/offices.ts
+async function findRoom(offices, hint, code, io, readAgain = listReadAgain("claude-code")) {
+	const decide = async (office, project) => await io.takes(office, project) ? {
+		office,
+		project
+	} : { refused: `The handoff's repo, ${project}, isn't on this machine's copy of ${offices.length > 1 ? `the ${io.label(office)} office's` : "the office's"} list, so nothing is sent. ${readAgain}; take it then.` };
+	if (hint) {
+		const answer = await io.ask(hint, code);
+		return "unknown" in answer ? { refused: offices.length > 1 ? `The ${io.label(hint)} office couldn't give that take code: ${answer.unknown}` : answer.unknown } : decide(hint, answer.project);
+	}
+	const said = [];
+	for (const office of offices) {
+		const answer = await io.ask(office, code);
+		if ("project" in answer) return decide(office, answer.project);
+		said.push(offices.length > 1 ? `${io.label(office)}: ${answer.unknown}` : answer.unknown);
+	}
+	return { refused: offices.length > 1 ? `No office here knows that take code.\n${said.join("\n")}` : said[0] };
+}
+/**
+* The office a hand-over goes to, of those whose list takes the session's repo (`taking`, in
+* config.json's order): the one `--office` names (`picked`), else the only one; with none, or several
+* and none named, why not. `refused` is what the first office not taking it said, and
+* `withTheOffice` how the command is called again with one (how-it-is-called.ts).
+*/
+function handOverOffice(taking, picked, refused, label, withTheOffice = AS_A_SCRIPT.withTheOffice) {
+	const several = taking.length > 1;
+	if (picked) {
+		const chosen = taking.find((t) => t.office === picked);
+		return chosen ? {
+			...chosen,
+			several
+		} : { refused: `The ${label(picked)} office doesn't take this repo${taking.length ? `; ${taking.map((t) => label(t.office)).join(", ")} does` : ""}. ${refused}`.trim() };
+	}
+	if (several) return { refused: `More than one office takes this repo: ${taking.map((t) => label(t.office)).join(", ")}. Ask which one to hand over in, then ${withTheOffice}.` };
+	return taking[0] ? {
+		...taking[0],
+		several
+	} : { refused };
+}
+//#endregion
+//#region src/handoff/offices-here.ts
+/** The offices config.json names that may be used, and the one `name` picks (by label, address or host), if any; stops when it names none, or one that can't be used. */
+async function officesNamed(call, name) {
+	const all = officesOf(await configOf(call));
+	if (!all.length) stop(notConnectedSentence(call.words));
+	const offices = all.filter((o) => !o.plainRefused);
+	const picked = name === null ? null : officeNamed(all, name) ?? stop(`"${name}" isn't one of the offices in config.json: ${all.map((o) => o.label).join(", ")}.`);
+	if (picked?.plainRefused) stop(`${picked.server} is plain ws:// to another machine, so nothing is sent to it: use wss://, or set "allowPlainWs": true in config.json.`);
+	if (!offices.length) stop(`${all.map((o) => o.server).join(", ")} ${all.length > 1 ? "are" : "is"} plain ws:// to another machine, so nothing is sent: use wss://, or set "allowPlainWs": true in config.json.`);
+	return {
+		offices,
+		picked
+	};
+}
+/**
+* The office a hand-over from the session's folder goes to, what the session reports as there, by
+* this computer's fresh copy of each office's list, and whether more than one office takes it; stops
+* when no office takes it, when more than one does and `name` doesn't say which, when the one it
+* would go to doesn't take this coding agent's sessions, or when the session's conversation may not go
+* there (multiplayer/handover-office.ts).
+*/
+async function officeHere(call, name) {
+	const config = await configOf(call);
+	const { offices, picked } = await officesNamed(call, name);
+	const taking = [];
+	let refused = "";
+	let unlisted = true;
+	for (const office of offices) {
+		const here = await commandHome(call.folder, machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), {
+			file: approvedPath(call.claudeDir, office.server),
+			server: office.server,
+			maxAgeMs: config.approvedMaxAgeMinutes * 6e4,
+			source: call.source
+		});
+		if ("home" in here) taking.push({
+			office,
+			home: here.home
+		});
+		else {
+			refused ||= here.refused;
+			unlisted &&= here.unlisted === true;
+		}
+	}
+	const chosen = handOverOffice(taking, picked, refused, (o) => o.label, call.called.withTheOffice);
+	if ("refused" in chosen) return stop(!taking.length && unlisted ? `${chosen.refused} ${call.words.addRepoHint}` : chosen.refused);
+	const without = await notTaken(call, chosen.office);
+	if (without) stop(without);
+	const kept = call.mayBeACopy ? MAY_BE_A_COPY : await whyNotHandedOver(call.session ?? "", chosen.office, offices, call.claudeDir, call.called.inOffice);
+	if (kept) stop(kept);
+	return chosen;
+}
+/**
+* Why nothing of this session may go to `office` yet, or null when it may: the office doesn't take
+* this coding agent's sessions, or that isn't known now, which is never read as a yes (HandoverCall.officeTakes).
+*/
+async function notTaken(call, office) {
+	const takes = await call.officeTakes(office.server);
+	if (takes) return null;
+	if (takes === null && call.isUnpaired?.(office.server)) return call.words.handoverNotPaired;
+	return takes === false ? `The ${office.label} office needs updating before it takes ${call.words.name} sessions, so nothing is sent there. Ask whoever runs it to update it.` : `Isoplan isn't connected to the ${office.label} office right now, so nothing is sent there. Try again in a moment.`;
+}
+/** Which repos under the session's folder a handoff may take: the office's alone, by this computer's fresh copy of its list. */
+async function takesHere(call, server) {
+	const config = await configOf(call);
+	return takesFrom(machineHomeIo(config.workspaceRepos, cachedRemoteNames(call.claudeDir)), await cachedRepos(approvedPath(call.claudeDir, server), server, config.approvedMaxAgeMinutes * 6e4));
+}
+//#endregion
+//#region src/handoff/room-of-code.ts
+/**
+* The project of the room `code` takes into (POST <server>/handoff-room), which the take says hello
+* from: whatever folder the session is in, its own id isn't sent, and the session joins that room
+* (#91); and the repos the handover checks out, when the office says (isoplan-app#466); or what the
+* office said when it doesn't know the code.
+*/
+async function roomOf(call, office, code) {
+	const without = await notTaken(call, office);
+	if (without) return { unknown: without };
+	const { server } = office;
+	let token;
+	try {
+		token = await (await pairingWith(call, server)).token(false);
+	} catch (err) {
+		return { unknown: err instanceof PairingRefused ? err.message : String(err) };
+	}
+	const answer = await postAs(server, "/handoff-room", token, {
+		code,
+		account: (await call.account()).id
+	});
+	if (!answer) return { unknown: `The office server at ${server} couldn't be reached.` };
+	if (answer.status === 401) return { unknown: call.words.handoverNotPaired };
+	if (answer.status !== 200 || typeof answer.body.project !== "string") return { unknown: refusedText(answer) };
+	const repos = HandoffRepoSchema.pick({
+		path: true,
+		remote: true
+	}).array().safeParse(answer.body.repos);
+	return {
+		project: answer.body.project,
+		...repos.success && { repos: repos.data }
+	};
+}
+/** The office and room `code` takes into, of the offices config.json names or the one picked; stops when none knows it, or the one that does doesn't take its repo here. */
+async function roomOfCode(call, code, { offices, picked }) {
+	const config = await configOf(call);
+	const looked = /* @__PURE__ */ new Map();
+	const room = await findRoom(offices, picked, code, {
+		ask: async (o, c) => {
+			const answer = await roomOf(call, o, c);
+			if ("project" in answer) looked.set(o, answer.repos);
+			return answer;
+		},
+		takes: async (o, project) => !!(await cachedRepos(approvedPath(call.claudeDir, o.server), o.server, config.approvedMaxAgeMinutes * 6e4))?.has(project.toLowerCase()),
+		label: (o) => o.label
+	}, listReadAgain(call.source));
+	return "refused" in room ? stop(room.refused) : {
+		...room,
+		repos: looked.get(room.office)
+	};
+}
+//#endregion
 //#region src/handoff/taken-office.ts
 const SAFE = /^[\w-]{1,200}$/;
 /** Where the session's record is, or null for an id that isn't a plain name. */
@@ -25267,29 +25640,9 @@ async function codingAgentCall({ source, session, folder, editedFiles, modDir, o
 	};
 }
 //#endregion
-//#region src/codex/runner-link/about-session.ts
-const answered = async (askApp, message) => {
-	const said = await askApp({
-		source: "codex",
-		...message
-	}, "agent-answer");
-	return typeof said === "string" || said.answer.unregistered ? null : said.answer;
-};
-/** The session's folder, the files its lead changed, and which offices take it; null while the app can't be reached or hasn't the session. */
-const aboutSession = async (askApp, session) => (await answered(askApp, {
-	type: "agent-session",
-	session
-}))?.about ?? null;
-/** The notes that wait for the agent `thread` of `session`, for a tool to give it: they count as told, so what comes back must reach the agent. Null when there are none. */
-const waitingNotes = async (askApp, session, thread) => (await answered(askApp, {
-	type: "agent-notes",
-	session,
-	thread
-}))?.context ?? null;
-//#endregion
 //#region src/codex/tools/session-call.ts
 /** The app has just started, or the session has: it is asked again this often, for this long. */
-const AGAIN_MS$3 = 500;
+const AGAIN_MS$2 = 500;
 const APP_TAKES_SESSION_MS$1 = 8e3;
 const NOT_REACHED$1 = `Isoplan isn't answering on this computer, so nothing was sent or changed. Try again in a moment; if it stays so, ${CODEX_WORDS.installRunner}.`;
 const NO_SESSION$1 = "Codex didn't say which session this is, so nothing was done.";
@@ -25297,7 +25650,7 @@ const NO_FOLDER = "Isoplan doesn't know yet which folder this session is in, so 
 async function callForSession(parts, { session, folder: knownFolder, signal }, takesMs = APP_TAKES_SESSION_MS$1) {
 	if (!officesOf(await parts.config()).length) return { not: notConnectedSentence(CODEX_WORDS) };
 	let about = await aboutSession(parts.askApp, session);
-	for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3));
+	for (const until = Date.now() + takesMs; !about && Date.now() < until && !signal.aborted; about = await aboutSession(parts.askApp, session)) await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$2));
 	if (!about) return { not: NOT_REACHED$1 };
 	const folder = about.folder ?? knownFolder;
 	if (!folder) return { not: NO_FOLDER };
@@ -25334,14 +25687,6 @@ async function inSession(parts, { thread, session, signal }, work) {
 }
 /** The folder with the defaults and the prompts: the plugin's, or the app's copy once Codex has updated the plugin and taken this version's folder away. */
 const defaultsDir = async ({ plugin, claudeDir }) => await fs$1.access(path.join(plugin.root, "runner.json")).then(() => true, () => false) ? plugin.root : runnerAppDir(claudeDir);
-//#endregion
-//#region src/codex/take/after-esc.ts
-const OPENING = "prompts/taken-after-esc.md";
-/** `opening`: the prompt that says what happened, for a join (join/join-for-person.ts), which the person can stop in the same way. */
-function briefForLater({ plugin }, thread, brief, opening = OPENING) {
-	thread.owed.push(`${plugin.text(opening).trim()}\n\n${brief}`);
-	thread.isPrompted = true;
-}
 //#endregion
 //#region src/repos/repos.ts
 /**
@@ -25502,23 +25847,6 @@ const takeCommand = (parts) => async (prompt, args) => {
 	});
 };
 //#endregion
-//#region src/codex/menus/also.ts
-const alsoMenu = (label, open) => ({
-	label,
-	settingChange: null,
-	open
-});
-/** `screen` with the others before its way out, which is last. */
-const withAlso = (screen, also) => ({
-	...screen,
-	items: [
-		...screen.items.slice(0, -1),
-		...also,
-		...screen.items.slice(-1)
-	]
-});
-const isAlso = (item, also) => also.includes(item);
-//#endregion
 //#region src/codex/menus/when-reminded.ts
 const DAY_MS = 864e5;
 const dayOf = (at) => new Date(at).toDateString();
@@ -25534,7 +25862,7 @@ function whenText(at, now = Date.now()) {
 }
 //#endregion
 //#region src/codex/menus/handover-actions.ts
-const LOOK_MS$2 = 50;
+const LOOK_MS$1 = 50;
 const waitMs = async ({ config }) => (await config()).codexMenuWaitSeconds * 1e3;
 const waitingOf = ({ shown }, id) => waitingHandovers(shown).find((handover) => handover.id === id);
 /** Why the app didn't do it, for the person; null when it is on it. */
@@ -25565,7 +25893,7 @@ async function rejectHandover(parts, thread, id) {
 			id
 		}, COULDNT_REJECT_TEXT);
 		if (why !== null) return why;
-		for (const end = Date.now() + await waitMs(parts); waitingOf(thread, id); await new Promise((r) => setTimeout(r, LOOK_MS$2))) if (Date.now() >= end) return rejectingStillText(what);
+		for (const end = Date.now() + await waitMs(parts); waitingOf(thread, id); await new Promise((r) => setTimeout(r, LOOK_MS$1))) if (Date.now() >= end) return rejectingStillText(what);
 		return rejectedText(what, from);
 	} finally {
 		thread.shown.doing = null;
@@ -25710,388 +26038,6 @@ function handoverMenu(parts, thread, { at, also = [], take } = {}) {
 	return menu;
 }
 //#endregion
-//#region src/codex/menus/notices-came.ts
-const LOOK_MS$1 = 50;
-/** Whether they are known, once they are, or once they won't be within `ms`. */
-async function noticesCame({ shown }, ms, signal) {
-	const mayCome = () => shown.isConnected !== false && (shown.app === "connecting" || shown.app === "up" || shown.app === "down");
-	for (const end = Date.now() + ms; shown.waiting === null && mayCome() && !signal.aborted && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, LOOK_MS$1));
-	return shown.waiting !== null;
-}
-//#endregion
-//#region src/codex/menus/first-prompt.ts
-/** The command is early in it, so its code isn't broken over two rows, which nobody could copy. */
-const waitsText = (w) => [
-	`Handover from ${w.from} waiting: type ${CODEX_WORDS.takeCommand(w.code)} to take it here`,
-	w.title,
-	w.repo
-].filter(Boolean).join(" · ");
-const firstPromptStep = (parts) => async (prompt) => {
-	const { thread, text } = prompt;
-	if (commandIn(text) || numberIn(text) !== null || !await hasNoFooter(parts, prompt)) return null;
-	const used = isFresh(thread) ? await offerHandover(parts, prompt) : null;
-	if (used && used.to !== "on") return used;
-	const said = [...used ? [used.say] : [], ...rejections(thread)];
-	return said.length ? {
-		to: "on",
-		say: said.join("\n")
-	} : null;
-};
-async function offerHandover(parts, prompt) {
-	const { codexFirstPromptWaitSeconds } = await parts.config();
-	await noticesCame(prompt.thread, codexFirstPromptWaitSeconds * 1e3, prompt.signal);
-	const [handover] = notAsked(prompt.thread, takeableHandovers(prompt.thread));
-	if (!handover) return null;
-	const menu = handoverMenu(parts, prompt.thread);
-	const done = await workAsForms(menu, prompt);
-	if (done === "unseen") return {
-		to: "on",
-		say: waitsText(handover)
-	};
-	const kept = menu.kept();
-	return done ?? (kept.length ? {
-		to: "on",
-		say: kept.join("\n")
-	} : null);
-}
-function rejections({ shown }) {
-	const said = shown.rejected.map(rejectionWords);
-	shown.rejected = [];
-	return said;
-}
-//#endregion
-//#region src/codex/menus/show-menu.ts
-/** Shows `menu`, which is open. What became of the prompt: closed, a menu worked with the arrow keys leaves what the person is to keep of it. */
-async function showMenu(parts, prompt, menu, { before = [], inFooter }) {
-	closeList(prompt.thread);
-	if (prompt.thread.snapshot?.approvals !== "never") {
-		const done = await workAsForms(menu, prompt, before);
-		if (done !== "unseen") return done ?? {
-			to: "person",
-			say: [...before, ...menu.kept()].join("\n") || menu.leftText
-		};
-	}
-	if (prompt.signal.aborted) menu.close();
-	return openAsList(parts, prompt, menu, [...before, ...menu.kept()], inFooter);
-}
-//#endregion
-//#region src/codex/menus/handover-choices.ts
-const handoverChoiceStep = (parts) => async (prompt) => {
-	const number = numberIn(prompt.text);
-	const { remindLater, reject } = HANDOVER_NUMBERS;
-	const offered = number === remindLater || number === reject ? offeredHandover(prompt.thread) : null;
-	const at = number === remindLater && offered?.canRemindLater ? "later" : number === reject && offered?.canReject ? "reject" : null;
-	if (!at || await prompt.typedBy() === "program") return null;
-	return offerChanged(prompt.thread) ?? showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: "The choices are in Isoplan's footer under the prompt. Type a number, then Enter." });
-};
-//#endregion
-//#region src/runner/prompts.ts
-async function loadPrompts(dir) {
-	const read = async (name) => (await fs$1.readFile(path.join(dir, name), "utf8")).trim();
-	return {
-		instructions: await read("instructions.md"),
-		question: await read("question.md"),
-		brief: await read("brief.md"),
-		spinOff: await read("spin-off.md")
-	};
-}
-/** `template` with each {{key}} replaced by its value; an unknown key is left as it is. */
-function fill(template, values) {
-	return template.replace(/\{\{(\w+)\}\}/g, (whole, key) => Object.hasOwn(values, key) ? values[key] : whole);
-}
-//#endregion
-//#region src/multiplayer/colleague-start.ts
-/**
-* Someone's name or title as part of a line that starts Claude Code: on one line, with no double quote,
-* which a Windows terminal's launcher can't carry, and starting with a letter or a digit, so it is
-* never read as a flag or a command. Empty when nothing is left.
-*/
-const onALine = (text) => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/"/g, "'").replace(/^[^\p{L}\p{N}]+/u, "").trim();
-const PLAIN_BRANCH = /^[\p{L}\p{N}_][\p{L}\p{N}_./@+#-]*$/u;
-/** Fetches `branch` from origin, changing nothing in `folder`, and counts what `folder` lacks of it. Null with no branch to check, or one whose name can't stand in a command. */
-async function howFarBehind(run, folder, branch, timeoutMs) {
-	if (branch === void 0 || !PLAIN_BRANCH.test(branch)) return null;
-	const git = (args) => run(args, {
-		cwd: folder,
-		timeoutMs
-	});
-	const remote = `refs/remotes/origin/${branch}`;
-	try {
-		if ((await git(["check-ref-format", `refs/heads/${branch}`])).code !== 0) return null;
-		if ((await git([
-			...await noHooks(),
-			"fetch",
-			"origin",
-			`+refs/heads/${branch}:${remote}`
-		])).code !== 0) return {
-			branch,
-			commits: null
-		};
-		const count = await git([
-			"rev-list",
-			"--count",
-			`HEAD..${remote}`
-		]);
-		return {
-			branch,
-			commits: /^\d+$/.test(count.stdout.trim()) && count.code === 0 ? Number(count.stdout.trim()) : null
-		};
-	} catch {
-		return {
-			branch,
-			commits: null
-		};
-	}
-}
-/** What the brief says of the code in the folder, as it was when `then`. */
-function codeText(owner, behind, then = "this session opened") {
-	const newest = `${owner}'s newest edits are never here: they are on ${owner}'s computer until they are pushed. When this code and the brief disagree, the brief is probably newer.`;
-	if (!behind) return `Isoplan couldn't check how old the code in this folder is, since it doesn't know which branch ${owner} works on, or can't use its name. Say so when it matters. ${newest}`;
-	const { branch, commits } = behind;
-	if (commits === null) return `${owner} works on the branch ${branch}. Isoplan couldn't check whether the code in this folder is up to date with it: the branch may not be pushed, or the remote didn't answer. Say so when it matters. ${newest}`;
-	if (commits === 0) return `${owner} works on the branch ${branch}. When ${then}, this folder had every commit pushed to it. ${newest}`;
-	return `${owner} works on the branch ${branch}. This folder is ${commits} ${commits === 1 ? "commit" : "commits"} behind it, as it was pushed when ${then}. Read the newer code with \`git show origin/${branch}:<file>\`, and see what changed with \`git diff HEAD...origin/${branch}\`. ${newest}`;
-}
-/** How long before `now` something was, in words. */
-function ago(ms) {
-	const minutes = Math.max(0, Math.floor(ms / 6e4));
-	const said = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-	if (minutes < 1) return "less than a minute";
-	if (minutes < 120) return said(minutes, "minute");
-	return minutes < 2880 ? said(Math.floor(minutes / 60), "hour") : said(Math.floor(minutes / 1440), "day");
-}
-/** The brief for the agent, from prompts/multiplayer-colleague.md, or Codex's own. `then`: what happened just now. */
-function colleagueBrief(template, m, behind, now, then) {
-	const owner = onALine(m.owner) || "The owner";
-	return fill(template, {
-		owner,
-		colleague: onALine(m.colleague) || "your person",
-		title: quote(m.title),
-		summary: quote(m.summary),
-		view: m.view ? quote(m.view) : `${owner} didn't say. Ask your person what they want to look at, once you have told them what the work is.`,
-		written: m.briefAt,
-		age: ago(now - Date.parse(m.briefAt)),
-		brief: quote(m.brief),
-		code: codeText(owner, behind, then)
-	}).trim();
-}
-//#endregion
-//#region src/codex/hook-tool/context-limit.ts
-const BYTES_IN_TOKEN = 4;
-const DEFAULT_TOKENS = 2500;
-/** For what a later version of Codex may count differently. */
-const MARGIN = .9;
-const maxBytes = (event) => (HOOK_ENTRIES[event].additionalContextLimit ?? DEFAULT_TOKENS) * BYTES_IN_TOKEN * MARGIN;
-/** With a tool's answer. */
-const TOOL_CONTEXT_MAX_BYTES = maxBytes("PostToolUse");
-/** With a prompt's. */
-const PROMPT_CONTEXT_MAX_BYTES = maxBytes("UserPromptSubmit");
-//#endregion
-//#region src/codex/join/ask-to-join.ts
-const AGAIN_MS$2 = 500;
-/** Longer than an app takes that is being replaced, or a computer that was asleep. */
-const APP_AWAY_MS = 6e5;
-const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
-async function askToJoin(parts, thread, folder, { server, id }) {
-	for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$2))) {
-		if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
-		const request = {
-			do: "answer-invitation",
-			server,
-			personKey: thread.settingsKey,
-			multiplayer: id,
-			answer: "accept",
-			here: true
-		};
-		const said = await parts.askApp({
-			type: "multiplayer",
-			session: thread.session,
-			cwd: folder,
-			request
-		}, "answer");
-		if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
-		if (said === "refused") away = Date.now();
-	}
-	return { why: APP_GONE_TEXT };
-}
-//#endregion
-//#region src/codex/join/folder-text.ts
-const UNKNOWN_TEXT = "Isoplan couldn't check which branch it is on, or whether it has changes that aren't committed: look before you rely on it.";
-async function folderText(run, folder, timeoutMs) {
-	const git = async (...args) => {
-		const { code, stdout } = await run(args, {
-			cwd: folder,
-			timeoutMs
-		});
-		return code === 0 ? stdout.trim() : null;
-	};
-	const commit = await git("rev-parse", "--short", "HEAD");
-	const branch = await git("branch", "--show-current");
-	const changes = await git("status", "--porcelain");
-	if (commit === null || changes === null) return UNKNOWN_TEXT;
-	return `It is ${branch && PLAIN_BRANCH.test(branch) ? `on the branch ${branch}, at the commit ${commit}` : branch ? `on a branch of its own, at the commit ${commit}` : `on no branch, at the commit ${commit}`}, and ${changes ? "has changes that aren't committed, which are your person's own" : "has no changes that aren't committed"}.`;
-}
-//#endregion
-//#region src/codex/join/joined-brief.ts
-const COLLEAGUE_PROMPT = "prompts/multiplayer-colleague-codex.md";
-/** `checksMs`: how long the owner's branch may take to be fetched, while the person waits. */
-async function joinedBrief({ template, run, checksMs }, start, folder, now = Date.now()) {
-	const behind = await howFarBehind(gitUntil(run, now + checksMs), folder, start.ownerBranch, checksMs);
-	return colleagueBrief(fill(template, { folder: await folderText(run, folder, checksMs) }), start, behind, now, "your person joined");
-}
-//#endregion
-//#region src/codex/join/join-for-person.ts
-const LATER_PROMPT = "prompts/joined-after-esc.md";
-const joiningText = (from) => `Joining ${from}…`;
-const joinedText = ({ owner, title }) => `Joined ${owner}${title ? ` · ${title}` : ""}.`;
-const fromNowOnText = (owner) => `Your agent now hears what ${owner} and their agent write to each other, and is told not to change the code here.`;
-/** First, where a narrow footer cuts the rest. */
-const BEGIN_TEXT = "Type anything to begin.";
-const slowText = (from) => `${from}'s office hasn't answered yet. Isoplan goes on trying, and says here once you have joined.`;
-const hadTurnsText = ({ from, repo }) => `This session was asked something already. To join ${theirs(from, Infinity)}, open a new Codex session in ${theirs(repo, Infinity)}.`;
-const all = /* @__PURE__ */ new WeakMap();
-/** Whether a join of this session's is on its way. */
-const isJoining = (thread) => all.has(thread);
-async function joinForPerson(parts, prompt, invitation) {
-	const { thread, folder } = prompt;
-	const from = theirs(invitation.from, Infinity);
-	thread.shown.doing = joiningText(from);
-	const about = await aboutSession(parts.askApp, thread.session);
-	const why = !about || thread.settingsKey === null ? NOT_READY_TEXT : !about.isNew ? hadTurnsText(invitation) : null;
-	if (why !== null || prompt.signal.aborted) {
-		thread.shown.doing = null;
-		return {
-			to: "person",
-			say: why ?? ""
-		};
-	}
-	const joining = {
-		from,
-		folder: about.folder ?? folder,
-		joined: askToJoin(parts, thread, about.folder ?? folder, invitation),
-		result: null,
-		prompt: null,
-		later: null
-	};
-	all.set(thread, joining);
-	joining.joined.then((result) => {
-		joining.result = result;
-		if (!joining.prompt) joining.later = later(parts, prompt, joining, result);
-	});
-	return await waitFor(parts, prompt, joining);
-}
-/** What the person typed while a join is on its way: it goes on with the brief once there is one, and as it was when there is none after all. */
-async function typedWhileJoining(parts, prompt) {
-	const joining = all.get(prompt.thread);
-	if (!joining) return null;
-	if (joining.later) {
-		const say = await joining.later;
-		prompt.thread.shown.said = null;
-		return {
-			to: "on",
-			say
-		};
-	}
-	const used = await waitFor(parts, prompt, joining);
-	return used.to === "person" && joining.result && "why" in joining.result ? {
-		to: "on",
-		say: used.say
-	} : used;
-}
-async function waitFor(parts, prompt, joining) {
-	joining.prompt = prompt;
-	const { codexJoinWaitSeconds } = await parts.config();
-	const result = await Promise.race([joining.joined, over(prompt.signal, codexJoinWaitSeconds * 1e3)]);
-	if (joining.prompt === prompt) joining.prompt = null;
-	if (result) return joined$1(parts, prompt, joining, result);
-	if (joining.result) joining.later = later(parts, prompt, joining, joining.result);
-	return {
-		to: "person",
-		say: slowText(joining.from)
-	};
-}
-/** Null once `signal` is aborted, or after `ms`. */
-const over = (signal, ms) => new Promise((resolve) => {
-	const timer = setTimeout(() => resolve(null), ms).unref();
-	const stop = () => (clearTimeout(timer), resolve(null));
-	if (signal.aborted) return stop();
-	signal.addEventListener("abort", stop, { once: true });
-});
-/** It is known what came of it, with `prompt` still there. */
-async function joined$1(parts, prompt, joining, result) {
-	const { thread, signal } = prompt;
-	if ("why" in result) {
-		done(thread);
-		return {
-			to: "person",
-			say: result.why
-		};
-	}
-	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
-	if (signal.aborted) {
-		briefForLater(parts, thread, brief, LATER_PROMPT);
-		thread.shown.said = sayLater;
-		return {
-			to: "person",
-			say
-		};
-	}
-	const { context, rest } = textsThatFit([{ text: brief }], PROMPT_CONTEXT_MAX_BYTES, {
-		goesOn: parts.plugin.text(GOES_ON_PROMPT).trim(),
-		rest: parts.plugin.text(THE_REST_PROMPT).trim()
-	});
-	if (rest !== null) thread.owed.unshift(rest);
-	return {
-		to: "model",
-		context,
-		say
-	};
-}
-/** The same with nobody there: the person pressed Esc, or was told that the office is slow. `prompt`: the one it was asked with. */
-async function later(parts, prompt, joining, result) {
-	const { thread } = prompt;
-	if ("why" in result) {
-		done(thread);
-		thread.shown.said = result.why;
-		return result.why;
-	}
-	const { brief, say, sayLater } = await begun(parts, prompt, joining, result.start);
-	briefForLater(parts, thread, brief, LATER_PROMPT);
-	thread.shown.said = sayLater;
-	return say;
-}
-/** The session is a colleague's from here on. `sayLater`: with nobody there, so in the footer. */
-async function begun(parts, { thread, tellApp }, { folder }, start) {
-	const { shown } = thread;
-	try {
-		shown.colleagueOf = onALine(start.owner) || "someone";
-		thread.isPrompted = true;
-		await tellApp?.();
-		const { codexJoinWaitSeconds } = await parts.config();
-		const brief = await joinedBrief({
-			template: parts.plugin.text(COLLEAGUE_PROMPT),
-			run: createRunGit(),
-			checksMs: codexJoinWaitSeconds * 1e3
-		}, start, folder);
-		const joinedNow = joinedText({
-			owner: shown.colleagueOf,
-			title: theirs(start.title, Infinity)
-		});
-		const fromNowOn = fromNowOnText(shown.colleagueOf);
-		return {
-			brief,
-			say: `${joinedNow} ${fromNowOn}`,
-			sayLater: `${joinedNow} ${BEGIN_TEXT} ${fromNowOn}`
-		};
-	} finally {
-		done(thread);
-	}
-}
-function done(thread) {
-	all.delete(thread);
-	thread.shown.doing = null;
-}
-//#endregion
 //#region src/codex/menus/invitation-actions.ts
 const DECLINING_TEXT = "Declining…";
 const COULDNT_DECLINE_TEXT = "The invitation couldn't be declined: Isoplan on this computer can't be reached. Try again in a moment, or decline it on the floor.";
@@ -26145,8 +26091,7 @@ const WAYS_OUT = [
 	"back",
 	"keep"
 ];
-/** `at`: where it opens: at all its choices, or at what one of them asks. */
-function invitationMenu(parts, thread, { at = "actions", also = [] } = {}) {
+function invitationMenu(parts, thread, { at = "actions", also = [], join } = {}) {
 	const { shown } = thread;
 	const kept = [];
 	let view = at;
@@ -26217,7 +26162,7 @@ function invitationMenu(parts, thread, { at = "actions", also = [] } = {}) {
 			switch (value) {
 				case "join":
 					to(null);
-					return joinForPerson(parts, prompt, invitation);
+					return join ? (join(invitation), null) : joinForPerson(parts, prompt, invitation);
 				case "later":
 				case "decline":
 					to(value);
@@ -26249,6 +26194,107 @@ function invitationMenu(parts, thread, { at = "actions", also = [] } = {}) {
 	};
 	return menu;
 }
+//#endregion
+//#region src/codex/menus/offer-waiting.ts
+/** `used`: what became of the prompt; null when nothing did, or where Codex shows no menus. `kept`: the lines the person is to keep of them. */
+async function offerWaiting(parts, prompt, { take, join } = {}) {
+	const { thread, signal } = prompt;
+	const kept = [];
+	const show = async (menu, about) => {
+		const done = await workAsForms(menu, prompt);
+		kept.push(...menu.kept());
+		if (done === "unseen" || signal.aborted) return done === "unseen" ? null : done;
+		nowAsked(thread, about);
+		return done;
+	};
+	const handovers = () => signal.aborted ? [] : notAsked(thread, takeableHandovers(thread));
+	const showHandovers = async () => {
+		const waiting = handovers();
+		return waiting.length ? show(handoverMenu(parts, thread, { take }), waiting) : null;
+	};
+	const invitations = notAsked(thread, joinableInvitations(thread));
+	let taken = null;
+	let isPicked = false;
+	const picked = join && ((invitation) => (isPicked = true, join(invitation)));
+	const also = handovers().length ? [alsoMenu(HANDOVERS_LABEL, async () => taken = await showHandovers())] : [];
+	const used = invitations.length ? await show(invitationMenu(parts, thread, {
+		also,
+		join: picked
+	}), invitations) : null;
+	if (used?.to === "person" && used !== taken && !isJoining(thread)) return {
+		used: {
+			to: "on",
+			say: used.say
+		},
+		kept
+	};
+	return {
+		used: used ?? (isPicked ? null : await showHandovers()),
+		kept
+	};
+}
+//#endregion
+//#region src/codex/menus/first-prompt.ts
+/** The command is early in it, so its code isn't broken over two rows, which nobody could copy. */
+const waitsText = (w) => [
+	`Handover from ${w.from} waiting: type ${CODEX_WORDS.takeCommand(w.code)} to take it here`,
+	w.title,
+	w.repo
+].filter(Boolean).join(" · ");
+const firstPromptStep = (parts) => async (prompt) => {
+	const { thread, text } = prompt;
+	if (commandIn(text) || numberIn(text) !== null || !await hasNoFooter(parts, prompt)) return null;
+	const used = isFresh(thread) ? await offerWhatWaits(parts, prompt) : null;
+	if (used && used.to !== "on") return used;
+	const said = [...used ? [used.say] : [], ...rejections(thread)];
+	return said.length ? {
+		to: "on",
+		say: said.join("\n")
+	} : null;
+};
+async function offerWhatWaits(parts, prompt) {
+	const { thread, signal } = prompt;
+	const { codexFirstPromptWaitSeconds } = await parts.config();
+	await allNoticesCame(thread, codexFirstPromptWaitSeconds * 1e3, signal);
+	const { used, kept } = await offerWaiting(parts, prompt);
+	if (used) return used;
+	const [unseen] = notAsked(thread, takeableHandovers(thread));
+	const said = [...unseen ? [waitsText(unseen)] : [], ...kept];
+	return said.length ? {
+		to: "on",
+		say: said.join("\n")
+	} : null;
+}
+function rejections({ shown }) {
+	const said = shown.rejected.map(rejectionWords);
+	shown.rejected = [];
+	return said;
+}
+//#endregion
+//#region src/codex/menus/show-menu.ts
+/** Shows `menu`, which is open. What became of the prompt: closed, a menu worked with the arrow keys leaves what the person is to keep of it. */
+async function showMenu(parts, prompt, menu, { before = [], inFooter }) {
+	closeList(prompt.thread);
+	if (prompt.thread.snapshot?.approvals !== "never") {
+		const done = await workAsForms(menu, prompt, before);
+		if (done !== "unseen") return done ?? {
+			to: "person",
+			say: [...before, ...menu.kept()].join("\n") || menu.leftText
+		};
+	}
+	if (prompt.signal.aborted) menu.close();
+	return openAsList(parts, prompt, menu, [...before, ...menu.kept()], inFooter);
+}
+//#endregion
+//#region src/codex/menus/handover-choices.ts
+const handoverChoiceStep = (parts) => async (prompt) => {
+	const number = numberIn(prompt.text);
+	const { remindLater, reject } = HANDOVER_NUMBERS;
+	const offered = number === remindLater || number === reject ? offeredHandover(prompt.thread) : null;
+	const at = number === remindLater && offered?.canRemindLater ? "later" : number === reject && offered?.canReject ? "reject" : null;
+	if (!at || await prompt.typedBy() === "program") return null;
+	return offerChanged(prompt.thread) ?? showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: "The choices are in Isoplan's footer under the prompt. Type a number, then Enter." });
+};
 //#endregion
 //#region src/codex/menus/invitation-choices.ts
 const invitationChoiceStep = (parts) => async (prompt) => {
@@ -27337,7 +27383,7 @@ const ABOUT_WORK = [
 		menu: (parts, thread, also) => invitationMenu(parts, thread, { also })
 	},
 	{
-		label: "Handovers",
+		label: HANDOVERS_LABEL,
 		isThere: ({ shown }) => waitingHandovers(shown).length > 0 || shown.rejected.length > 0,
 		menu: (parts, thread, also) => handoverMenu(parts, thread, { also })
 	}
@@ -27345,6 +27391,8 @@ const ABOUT_WORK = [
 const openIsoplanMenu = (parts) => async (prompt, args) => {
 	const settings = openSettings(parts, "settings");
 	const { thread } = prompt;
+	const { codexFirstPromptWaitSeconds } = await parts.config();
+	await allNoticesCame(thread, codexFirstPromptWaitSeconds * 1e3, prompt.signal);
 	const there = ABOUT_WORK.filter(({ isThere }) => isThere(thread));
 	if (!there.length || await prompt.typedBy() === "program") return settings(prompt, args);
 	const show = (typed, [first, ...others]) => showMenu(parts, typed, first.menu(parts, thread, [...others.map((other, i) => alsoMenu(other.label, (next) => show(next, others.slice(i)))), alsoMenu(SETTINGS_TITLE, async (next) => settings(next, ""))]), { inFooter: HANDOVER_LIST_TEXT });
@@ -27380,6 +27428,23 @@ const offerRepoStep = (parts) => async (prompt) => {
 	} : used;
 };
 //#endregion
+//#region src/codex/join/waiting-invitation.ts
+const picked = /* @__PURE__ */ new WeakMap();
+/** The person picked to join it, with no prompt there. */
+const joinWithNextPrompt = (thread, invitation) => void picked.set(thread, invitation);
+/** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
+const whileJoiningStep = (parts) => (prompt) => {
+	if (isJoining(prompt.thread)) return typedWhileJoining(parts, prompt);
+	const invitation = picked.get(prompt.thread);
+	picked.delete(prompt.thread);
+	return invitation ? joinForPerson(parts, prompt, invitation) : null;
+};
+const waitingInvitationStep = (parts) => async (prompt) => {
+	if (numberIn(prompt.text) !== INVITATION_NUMBERS.join || !offeredInvitation(prompt.thread) || await prompt.typedBy() === "program") return null;
+	const invitation = offeredInvitation(prompt.thread);
+	return invitation && (offerChanged(prompt.thread) ?? joinForPerson(parts, prompt, invitation));
+};
+//#endregion
 //#region src/codex/menus/waiting-answer.ts
 const WAITING_TOOL = "waiting_handover";
 //#endregion
@@ -27404,19 +27469,20 @@ function waitingHandoverTool(parts, connect) {
 			const thread = parts.threads.of(id);
 			thread.folder ??= folder;
 			connect(thread);
-			await noticesCame(thread, (await parts.config()).noticesWaitSeconds * 1e3, signal);
-			const handovers = takeableHandovers(thread);
-			if (thread.readAt !== null || !handovers.length) return say();
-			const menu = handoverMenu(parts, thread, { take: ({ code }) => void (answer.take = code) });
-			if (await workAsForms(menu, {
+			await allNoticesCame(thread, (await parts.config()).noticesWaitSeconds * 1e3, signal);
+			if (thread.readAt !== null) return say();
+			const { kept } = await offerWaiting(parts, {
 				text: "",
 				thread,
 				folder: thread.folder,
 				signal,
 				forms,
 				typedBy: async () => "person"
-			}) !== "unseen" && !signal.aborted) nowAsked(thread, handovers);
-			thread.toSay.push(...menu.kept());
+			}, {
+				take: ({ code }) => void (answer.take = code),
+				join: (invitation) => (joinWithNextPrompt(thread, invitation), void (answer.join = true))
+			});
+			thread.toSay.push(...kept);
 			return say();
 		}
 	};
@@ -28326,15 +28392,6 @@ async function endAll(parts, thread, sessions) {
 	for (const one of sessions) said.push(await endOne(parts, thread, one));
 	return said.join("\n");
 }
-//#endregion
-//#region src/codex/join/waiting-invitation.ts
-/** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
-const whileJoiningStep = (parts) => (prompt) => isJoining(prompt.thread) ? typedWhileJoining(parts, prompt) : null;
-const waitingInvitationStep = (parts) => async (prompt) => {
-	if (numberIn(prompt.text) !== INVITATION_NUMBERS.join || !offeredInvitation(prompt.thread) || await prompt.typedBy() === "program") return null;
-	const invitation = offeredInvitation(prompt.thread);
-	return invitation && (offerChanged(prompt.thread) ?? joinForPerson(parts, prompt, invitation));
-};
 //#endregion
 //#region src/codex/take/waiting-handover.ts
 const waitingHandoverStep = (parts) => async (prompt) => {

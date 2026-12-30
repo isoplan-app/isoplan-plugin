@@ -9,7 +9,9 @@ import { HANDOVER, picking, testSession, type SessionOptions, type TestSession }
 
 async function ownFooter(options: SessionOptions = {}): Promise<TestSession> {
   const session = await testSession({ footer: false, approvals: "on-request", ...options });
+  session.thread.shown.offices.set(HANDOVER.server, { type: "status", server: HANDOVER.server, label: "Acme", state: "connected" });
   session.thread.shown.waiting = new Map([[HANDOVER.server, [HANDOVER]]]);
+  session.thread.shown.invitations.set(HANDOVER.server, []);
   return session;
 }
 

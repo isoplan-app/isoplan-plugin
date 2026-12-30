@@ -31,8 +31,16 @@ type Item = MenuItem & { value: Value };
 const item = (label: string, value: Value): Item => ({ label, settingChange: null, value });
 const WAYS_OUT: Value[] = ["close", "back", "keep"];
 
-/** `at`: where it opens: at all its choices, or at what one of them asks. */
-export function invitationMenu(parts: CodexParts, thread: Thread, { at = "actions", also = [] }: { at?: View; also?: readonly AlsoMenu[] } = {}): OpenMenu {
+export interface InvitationMenuOptions {
+  /** Where it opens: at all its choices, or at what one of them asks. */
+  at?: View;
+  /** Other menus of Isoplan's, each as one more choice. */
+  also?: readonly AlsoMenu[];
+  /** Joins the one that is picked, where no prompt is there to join it with. */
+  join?: (invitation: WaitingInvitation) => void;
+}
+
+export function invitationMenu(parts: CodexParts, thread: Thread, { at = "actions", also = [], join }: InvitationMenuOptions = {}): OpenMenu {
   const { shown } = thread;
   const kept: string[] = [];
   let view: View | null = at;
@@ -97,7 +105,7 @@ export function invitationMenu(parts: CodexParts, thread: Thread, { at = "action
       switch (value) {
         case "join":
           to(null);
-          return joinForPerson(parts, prompt, invitation);
+          return join ? (join(invitation), null) : joinForPerson(parts, prompt, invitation);
         case "later":
         case "decline":
           to(value);

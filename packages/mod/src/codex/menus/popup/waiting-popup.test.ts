@@ -12,7 +12,7 @@ import { openWaitingPopups } from "./waiting-popup.js";
 
 const NEW: OpenSession = { folder: "/team/app", isUnused: true, isSubagents: false };
 
-function computer({ configToml = "", codes = ["ABCD-EFGH"], isCutOff = false } = {}) {
+function computer({ configToml = "", codes = ["ABCD-EFGH"], invitations = [] as string[], isCutOff = false } = {}) {
   const home = tempRoot();
   fs.mkdirSync(path.join(home, "app-server-control"));
   fs.writeFileSync(path.join(home, "app-server-control", "app-server-control.sock"), "");
@@ -42,6 +42,7 @@ function computer({ configToml = "", codes = ["ABCD-EFGH"], isCutOff = false } =
     openWaitingPopups({
       codex: async () => ({ command: ["/bin/codex"], home }),
       notices: async (_session, folder) => made.codes.map((code) => ({ kind: "handover-waiting", ...HANDOVER, code, here: folder === "/team/app" }) as SessionNotice),
+      invitations: async (folder) => (folder === null || folder === "/team/app" ? invitations : []),
       isKnown: (session) => made.known.has(session),
       config: async () => ({ codexPopupLookSeconds: 0.01 }),
       log: () => {},
@@ -112,4 +113,13 @@ test("with no handover waiting, or Isoplan's own footer, Codex isn't even asked"
   await looks();
   expect(none.opened).toBe(0);
   expect(ours.opened).toBe(0);
+});
+
+test("so is an invitation, with no handover waiting, and a join picked there is typed too", async () => {
+  const here = computer({ codes: [], invitations: ["mp-1"] });
+  here.answer = async () => ({ join: true });
+  here.sessions = { a: NEW, else: { ...NEW, folder: "/other" } };
+  await expect.poll(() => here.prompts).toEqual(["a Join the multiplayer session."]);
+  await looks();
+  expect(here.asked).toEqual(["a waiting_handover"]);
 });

@@ -1,19 +1,33 @@
 // `1` joins the multiplayer session that this session's footer offers (footer/offered-invitation.ts), and
 // whatever is typed while that is on its way waits for it. Joining is the person's own to do: a number that
 // a program sent (prompt/typed-by.ts) isn't this step's.
+//
+// Picked in a menu that opened before anything was typed (menus/waiting-tool.ts), it is joined with the
+// session's first prompt, whatever that says and whoever sent it: only then is it known to be a new session.
 
 import { offerChanged } from "../footer/drawn-offer.js";
 import { INVITATION_NUMBERS, offeredInvitation } from "../footer/offered-invitation.js";
 import type { CodexParts } from "../parts.js";
 import { numberIn } from "../prompt/for-isoplan.js";
 import type { PromptStep } from "../prompt/step.js";
+import type { WaitingInvitation } from "../thread/shown.js";
+import type { Thread } from "../thread/thread.js";
 import { isJoining, joinForPerson, typedWhileJoining } from "./join-for-person.js";
+
+const picked = new WeakMap<Thread, WaitingInvitation>();
+
+/** The person picked to join it, with no prompt there. */
+export const joinWithNextPrompt = (thread: Thread, invitation: WaitingInvitation): void => void picked.set(thread, invitation);
 
 /** Before every other step: while a session is about to be a colleague's, nothing else is begun in it. */
 export const whileJoiningStep =
   (parts: CodexParts): PromptStep =>
-  (prompt) =>
-    isJoining(prompt.thread) ? typedWhileJoining(parts, prompt) : null;
+  (prompt) => {
+    if (isJoining(prompt.thread)) return typedWhileJoining(parts, prompt);
+    const invitation = picked.get(prompt.thread);
+    picked.delete(prompt.thread);
+    return invitation ? joinForPerson(parts, prompt, invitation) : null;
+  };
 
 export const waitingInvitationStep =
   (parts: CodexParts): PromptStep =>

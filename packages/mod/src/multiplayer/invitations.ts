@@ -22,6 +22,8 @@ export interface Invitations {
   unlinked(server: string): void;
   /** A hooks module connected for the session (its bare id). */
   rehooked(session: string): void;
+  /** The ids of those a new session of another coding agent, in a folder, can join; with null, of any folder. */
+  joinableIn(cwd: string | null): Promise<string[]>;
   /** Answers one for this person: what the band says. */
   answer(server: string, a: { multiplayer: string; answer: "accept" | "decline"; place?: MultiplayerPlace }): Told;
 }
@@ -64,6 +66,11 @@ export function createInvitations(o: InvitationsOptions): Invitations {
     rehooked(session) {
       const hooks = o.hooked().find((h) => h.session === session);
       if (hooks?.multiplayer) for (const server of said.keys()) tell(server, hooks);
+    },
+    async joinableIn(cwd) {
+      const all = [...said.values()].flatMap(({ waiting, joinsFromSession }) => (joinsFromSession ? waiting : []));
+      const projects = cwd !== null && all.length ? await o.projectsOf?.(cwd).catch((): string[] => []) : undefined;
+      return all.filter(({ project }) => cwd === null || projects?.includes(project.toLowerCase())).map(({ id }) => id);
     },
     answer(server, { multiplayer, answer, place }) {
       // Without its list as it is now, whether the invitation is still there can't be said.

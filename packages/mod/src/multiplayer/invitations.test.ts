@@ -79,3 +79,11 @@ test("a session that can only be joined in itself is told which are for the repo
   await expect.poll(() => lines.length).toBe(2);
   expect(asked).toEqual(["C:/shop", "C:/shop"]);
 });
+
+test("which wait for a session in a folder is known without one, but not of an office no open session can join in", async () => {
+  const invitations = createInvitations({ hooked: () => [], send: () => true, projectsOf: async (cwd) => (cwd === "C:/shop" ? ["github.com/team/shop"] : []) });
+  invitations.take("ws://old", message([{ ...waiting[0]!, id: "mp-0" }]));
+  expect(await invitations.joinableIn(null)).toEqual([]);
+  invitations.take("ws://a", { ...message(), joinsFromSession: true });
+  expect(await Promise.all([null, "C:/shop", "C:/site"].map((folder) => invitations.joinableIn(folder)))).toEqual([["mp-1"], ["mp-1"], []]);
+});

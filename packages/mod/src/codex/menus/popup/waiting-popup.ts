@@ -1,19 +1,19 @@
-// Opens the menu of a waiting handover in a Codex window whose person has a footer of their own, before
-// they type anything. Codex tells nobody of such a window: its session has had no hook and no footer read,
+// Opens the menu of a waiting handover, or of an invitation to a multiplayer session, in a Codex window
+// whose person has a footer of their own, before they type anything. Codex tells nobody of such a window: its session has had no hook and no footer read,
 // and Isoplan's server in it isn't even started. So Isoplan's app looks for it itself, with Codex's
 // background server, and has the Isoplan inside that session show the menu (waiting-tool.ts). A take
-// picked there is typed for them, as the session's first prompt.
+// picked there is typed for them, as the session's first prompt, and so is a line that joins one.
 //
-// It looks only while a handover waits, on a computer whose Codex footer isn't Isoplan's, and asks once
-// for each handover in each window. A window the background server doesn't hold is offered the handover
-// with its first prompt (first-prompt.ts).
+// It looks only while one of them waits, on a computer whose Codex footer isn't Isoplan's, and asks once
+// for each in each window. A window the background server doesn't hold is offered them with its first
+// prompt (first-prompt.ts).
 
 import { CODEX_WORDS } from "../../../agent-words.js";
 import type { Config } from "../../../data-layer/config.js";
 import type { SessionNotice } from "../../../lines.js";
 import type { CodexRecord } from "../../../runner/codex-record.js";
 import { hasIsoplansFooter } from "../own-footer.js";
-import { WAITING_TOOL, type WaitingAnswer } from "../waiting-answer.js";
+import { JOIN_PROMPT, WAITING_TOOL, type WaitingAnswer } from "../waiting-answer.js";
 import { openBackgroundServer, serverSince, type BackgroundServer } from "./background-server.js";
 
 export interface WaitingPopupsOptions {
@@ -21,6 +21,8 @@ export interface WaitingPopupsOptions {
   codex: () => Promise<CodexRecord | null>;
   /** The handovers that wait for this computer's person, each with whether a session in `folder` can take it. */
   notices: (session: string, folder: string) => Promise<SessionNotice[]>;
+  /** The invitations a new session in `folder` can join, by their ids; with null, those of any folder. */
+  invitations: (folder: string | null) => Promise<string[]>;
   /** The app has heard of the session itself: its footer or one of its hooks. */
   isKnown: (session: string) => boolean;
   config: () => Promise<Pick<Config, "codexPopupLookSeconds">>;
@@ -32,8 +34,8 @@ export interface WaitingPopupsOptions {
 const MAX_DOUBLINGS = 6;
 
 /** Looks from now on; the answer stops it. */
-export function openWaitingPopups({ codex, notices, isKnown, config, log, connect = openBackgroundServer }: WaitingPopupsOptions): () => void {
-  // The handovers each window was asked about, by its thread.
+export function openWaitingPopups({ codex, notices, invitations, isKnown, config, log, connect = openBackgroundServer }: WaitingPopupsOptions): () => void {
+  // The handovers and invitations each window was asked about, by its thread.
   const asked = new Map<string, Set<string>>();
   // The windows with a menu open now, by their threads.
   const open = new Set<string>();
@@ -45,7 +47,7 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
   let said = "";
 
   // In no folder a handover is only counted, not placed.
-  const isAnyWaiting = async () => (await notices("", "")).length > 0;
+  const isAnyWaiting = async () => (await notices("", "")).length > 0 || (await invitations(null)).length > 0;
 
   async function look(): Promise<void> {
     // What is picked in an open menu comes back over the same connection.
@@ -80,18 +82,20 @@ export function openWaitingPopups({ codex, notices, isKnown, config, log, connec
     const { folder } = session;
     const before = asked.get(thread) ?? new Set();
     const codes = (await notices(thread, folder)).flatMap((notice) => (notice.kind === "handover-waiting" && notice.here ? [notice.code] : []));
-    if (codes.every((code) => before.has(code))) return;
-    asked.set(thread, new Set([...before, ...codes]));
+    const waiting = [...codes, ...(await invitations(folder))];
+    if (waiting.every((one) => before.has(one))) return;
+    asked.set(thread, new Set([...before, ...waiting]));
     // It stays open while the person is away, and other windows are looked at meanwhile.
     open.add(thread);
     void ask(from, thread, folder)
-      .catch((err: unknown) => log(`a waiting handover's menu couldn't be opened in Codex session ${thread}: ${String((err as Error)?.message ?? err)}`))
+      .catch((err: unknown) => log(`the menu of what waits couldn't be opened in Codex session ${thread}: ${String((err as Error)?.message ?? err)}`))
       .finally(() => open.delete(thread));
   }
 
   async function ask(from: BackgroundServer, thread: string, folder: string): Promise<void> {
-    const { take } = JSON.parse(await from.callIsoplan(thread, WAITING_TOOL, { folder })) as WaitingAnswer;
-    if (take) await from.prompt(thread, CODEX_WORDS.takeCommand(take));
+    const { take, join } = JSON.parse(await from.callIsoplan(thread, WAITING_TOOL, { folder })) as WaitingAnswer;
+    if (join) await from.prompt(thread, JOIN_PROMPT);
+    else if (take) await from.prompt(thread, CODEX_WORDS.takeCommand(take));
   }
 
   const next = async () => {
