@@ -1,7 +1,7 @@
 // Git for looking at one file of a person's repo and leaving the repo as it was (isoplan-app#490). It runs
 // after edits, in the background, while the person or their agent may be using git in the same folder.
 //
-// Everything it writes goes to a temp folder that is gone afterwards: the objects it makes, the file as
+// Everything it writes goes to a temp folder that is gone afterwards (left-behind.ts has an app's that was killed): the objects it makes, the file as
 // git would store it among them, and the index they are made with. No hook of the repo's runs, git starts
 // no file watcher, takes no lock and fetches nothing: a clone may have left out old contents (`--filter`),
 // and getting those could ask for a password.
@@ -33,12 +33,15 @@ export interface GitApart {
   left(): number;
 }
 
+/** What the temp folders' names begin with. */
+export const TEMP_PREFIX = "isoplan-compare-";
+
 /** Does `work` with git for the file at `at`, an absolute path. Never throws for anything git or the file system does: that is `cannot-tell`. */
 export async function withGitApart<T>(at: string, { run, timeoutMs }: { run: RunGit; timeoutMs: number }, work: (git: GitApart) => Promise<T>): Promise<T | CannotTell> {
   const until = Date.now() + timeoutMs;
   let temp: string | null = null;
   try {
-    temp = await fs.mkdtemp(path.join(os.tmpdir(), "isoplan-compare-"));
+    temp = await fs.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
     return await work(await apart(at, temp, run, until));
   } catch (err) {
     // A remote's URL in git's own words may hold a password.

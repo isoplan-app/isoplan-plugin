@@ -188,6 +188,7 @@ import { createEnds, heldEndsPath } from "../multiplayer/ends.js";
 import { createComparisons } from "../conflicts/compare.js";
 import { createEditedHere } from "../conflicts/edited-here.js";
 import { createConflictsInSessions } from "../conflicts/in-sessions.js";
+import { keepNoneBehind } from "../conflicts/left-behind.js";
 import { createNotesForAgents } from "../conflicts/notes-for-agents.js";
 import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
@@ -459,6 +460,7 @@ async function worker(): Promise<number> {
     log,
   });
   // Two agents that changed the same lines of a file, here or on another computer, agree on them (isoplan-app#490).
+  keepNoneBehind(os.tmpdir());
   const sessionsConflicts = createConflictsInSessions({
     comparisons: createComparisons({ run: createRunGit(), timeoutMs: (await settings()).gitTimeoutSeconds * 1000, linesMax: first.conflictLinesMax }),
     edited: createEditedHere(),
