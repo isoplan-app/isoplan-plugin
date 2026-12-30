@@ -62,6 +62,7 @@ import { multiplayerCommand } from "./multiplayer/command.js";
 import { waitingInvitationStep, whileJoiningStep } from "./join/waiting-invitation.js";
 import { waitingHandoverStep } from "./take/waiting-handover.js";
 import { createThreads, type Thread } from "./thread/thread.js";
+import { createConflictNotices } from "./conflicts/notices.js";
 import { heardForTools } from "./tools/heard.js";
 import { MODEL_TOOLS } from "./tools/tools.js";
 import { keptForMs } from "./window/kept-for.js";
@@ -115,6 +116,7 @@ const askApp = createAskApp(async () => {
 }, silence);
 
 const parts: CodexParts = { claudeDir, codexHome, plugin, config, threads, askApp, log };
+const conflictNotices = createConflictNotices(askApp);
 
 // Settles once what lasts is in place, which begins with a session: never in the copy that only lists the tools.
 let nowInPlace = () => {};
@@ -146,6 +148,7 @@ const link = createLink({
   },
   onLine: (thread, line) => {
     heardForTools(thread, line);
+    if (line.type === "conflict-notice") conflictNotices.came(thread, line);
     sayOpen(thread, line);
   },
   say: log,
@@ -195,7 +198,7 @@ const send = openStdio({
 });
 const server = createMcpServer({
   version: plugin.version,
-  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, readsOnly: readsOnly({ claudeDir, config, originOf, transcriptOf: (session) => transcriptOf(codexHome, session), log }), tell: events.tell, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
+  tools: [agentEventTool({ threads, steps: [withFootersNews(parts, (prompt) => runSteps(promptSteps, prompt, log))], seen: hookSeen, typedIn: windows.typedIn, originOf, readsOnly: readsOnly({ claudeDir, config, originOf, transcriptOf: (session) => transcriptOf(codexHome, session), log }), tell: events.tell, said: conflictNotices.said, log }), footerTool, waitingHandoverTool(parts, link.connect), ...MODEL_TOOLS.map((tool) => tool(parts))],
   resources: [footerResource({ threads, draw: (thread) => ((thread.drawnDoing = thread.shown.doing), draw(thread)), seen: footerSeen, log })],
   answerMaxBytes: settings.codexToolAnswerMaxBytes,
   send,

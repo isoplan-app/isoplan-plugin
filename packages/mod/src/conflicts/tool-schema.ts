@@ -20,6 +20,9 @@ export const AGREE_TOOL_DESCRIPTION = [
   "Your person and theirs read the title and the summary. Never a password or a key.",
 ].join("\n");
 
+/** What conflict_resolved answers about a file that is settled with agree_on_conflict: its people are told once both agents agree. */
+export const notReported = (file: string) => `Not reported: Isoplan is settling the conflict in ${file} between you and the other agent. Call ${AGREE_TOOL} for it, as the note says; your person is told once both agree.`;
+
 const text = (description: string, maxLength: number) => ({ type: "string", description, maxLength });
 
 export const AGREE_TOOL_SCHEMA = {

@@ -15,9 +15,10 @@ import { agentEventTool } from "./agent-event-tool.js";
 function hooks(steps: PromptStep[] = [], tell: (event: AgentEvent) => AgentAnswer | Promise<AgentAnswer> = () => ({})) {
   const threads = createThreads();
   const told: AgentEvent[] = [];
-  const tool = agentEventTool({ threads, steps, seen: () => {}, tell: async (_thread, event) => (told.push(event), await tell(event)), log: () => {}, now: () => 5 });
+  const said: string[][] = [];
+  const tool = agentEventTool({ threads, steps, seen: () => {}, tell: async (_thread, event) => (told.push(event), await tell(event)), said: (_thread, lines) => void said.push(lines), log: () => {}, now: () => 5 });
   const run = async (thread: string | null, args: object) => JSON.parse((await tool.run(args as Record<string, unknown>, { thread, signal: new AbortController().signal } as unknown as ToolCall)).text) as Record<string, any>;
-  return { threads, told, run };
+  return { threads, told, said, run };
 }
 
 const prompt = (text: string, session = "lead") => ({ session_id: session, hook_event_name: "UserPromptSubmit", turn_id: "u1", cwd: "/repo", prompt: text });
@@ -115,13 +116,15 @@ test("a prompt that goes on beside a line for the person is told to the app as a
 });
 
 test("a line a tool of the model's left for the person goes with that tool's own hook, once, beside what the app says", async () => {
-  const { run, threads } = hooks([], () => ({ context: "Sam changed login.ts." }));
+  const { run, threads, said } = hooks([], () => ({ context: "Sam changed login.ts." }));
   threads.of("lead").toSay.push("Conflict resolved with Sam's agent · Login · low");
   const of = (hook_event_name: string) => run("lead", { session_id: "lead", hook_event_name, cwd: "/repo" });
   // Codex shows no line with this one.
   expect(await of("PreToolUse")).toEqual({});
+  expect(said).toEqual([]);
   expect(await of("PostToolUse")).toEqual({ systemMessage: "Isoplan · Conflict resolved with Sam's agent · Login · low", hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Sam changed login.ts." } });
   expect(await of("PostToolUse")).not.toHaveProperty("systemMessage");
+  expect(said).toEqual([["Conflict resolved with Sam's agent · Login · low"]]);
 });
 
 test("what a model tells its subagent is never taken for the person's: it picks nothing and confirms nothing", async () => {

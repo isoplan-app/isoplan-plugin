@@ -20,7 +20,7 @@
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import { namesFile } from "../conflicts/names-file.js";
-import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA } from "../conflicts/tool-schema.js";
+import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA, notReported } from "../conflicts/tool-schema.js";
 import { oneLine, wordsForPeople } from "../conflicts/words-for-people.js";
 import { CONFLICT_TOOL, meterText, noticeText } from "./conflict-notice.js";
 import { sendConflictRequest } from "./conflict-send.js";
@@ -141,7 +141,7 @@ export function agreeToolCall($: Host, e: ToolCallInput, isConflictResolved: (to
   const { tool, tool_use_id: key, agentId: _, ...said } = e as ToolCallInput & Record<string, unknown>;
   if (toolName !== null && tool === toolName) return sendConflictRequest($, { do: "agree-on-conflict", key: String(key), said }).then(({ ok, text }) => ({ result: text, ...(!ok && { isError: true }) }));
   if (!isConflictResolved(tool) || typeof said.file !== "string" || !files.some((file) => namesFile(file, said.file as string))) return null;
-  return Promise.resolve({ result: `Not reported: Isoplan is settling the conflict in ${said.file} between you and the other agent. Call ${AGREE_TOOL} for it, as the note says; your person is told once both agree. ${LOAD_IT}`, isError: true });
+  return Promise.resolve({ result: `${notReported(said.file)} ${LOAD_IT}`, isError: true });
 }
 
 // The row of an earlier session's call too, before this one registered the tool.

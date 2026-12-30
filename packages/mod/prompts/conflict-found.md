@@ -1,4 +1,4 @@
-What an agent is told once Isoplan has compared its change to a file with another agent's. Only the part under one heading is sent, so each part must make sense alone; this first part is never sent. Keep the headings as they are. In every part, {{them}} becomes the other agent, such as "Sam's agent", {{file}} the file, and {{conflict}} the lines where the two clash. The part starts-a-turn is the only one that the agent's person sees too: Claude Code shows what begins a turn. In it, {{who}} is the other agent as that person knows it.
+What an agent is told once Isoplan has compared its change to a file with another agent's. Only the part under one heading is sent, so each part must make sense alone; this first part is never sent. Keep the headings as they are. In every part, {{them}} becomes the other agent, such as "Sam's agent", {{file}} the file, and {{conflict}} the lines where the two clash. The part starts-a-turn is the only one that the agent's person sees too: Claude Code and Codex show what begins a turn. In it, {{who}} is the other agent as that person knows it.
 
 ## conflict
 

@@ -10,7 +10,7 @@ import type { Color } from "./ui-tree.js";
 const WITH_COLUMNS = 60;
 
 /** `alone`: there is nothing else for the person to see. */
-export function conflictPieces(report: ConflictReport, { alone }: { alone: boolean }): Piece[] {
+export function conflictPieces(report: Omit<ConflictReport, "file">, { alone }: { alone: boolean }): Piece[] {
   const notice = noticeText({ with: theirs(report.with, WITH_COLUMNS), title: theirs(report.title, TITLE_MAX) });
   const meter = together(meterText(report.severity));
   return [

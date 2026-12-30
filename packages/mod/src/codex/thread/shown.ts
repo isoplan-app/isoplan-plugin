@@ -79,8 +79,8 @@ export interface Shown {
   said: string | null;
 
   // From tools/.
-  /** The last conflict its agent settled, until the person's next prompt. */
-  conflict: ConflictReport | null;
+  /** The last conflict its agent settled, alone or with the other agent (conflicts/notices.ts), until the person's next prompt. */
+  conflict: (Omit<ConflictReport, "file"> & { file?: string }) | null;
 }
 
 export const nothingShown = (): Shown => ({
