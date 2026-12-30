@@ -49,20 +49,21 @@ export interface ConflictNoteDroppedLine extends Line {
 /**
  * How a conflict stands, for the session's person: one line (words-for-people.ts). `resolved`: both files
  * have the same lines. `for-people`: the two people decide. `session-closed`: the same, since the other
- * session is closed. `no-answer`: not resolved yet.
+ * session is closed. `never-answered`: the same, since nobody took or refused a proposal. `no-answer`: not
+ * resolved yet.
  */
 export interface ConflictNoticeLine extends Line {
   type: "conflict-notice";
   revision: number;
-  how: "resolved" | "for-people" | "session-closed" | "no-answer";
+  how: "resolved" | "for-people" | "session-closed" | "never-answered" | "no-answer";
   /** Whose session the other is, as people read it: `Sam`, or `your session "Fix the total"`. */
   with: string;
   own?: true;
   title: string;
   severity: Severity;
   summary: string;
-  /** The person read before that it wasn't resolved yet. */
-  late?: true;
+  /** The words are about lines that one side proposed and that didn't become both files': whose proposal it is, to who reads this. */
+  proposedBy?: "them" | "you";
 }
 
 /** The files the session can call agree_on_conflict for, and with whom each is settled: conflict_resolved isn't the tool for these. That it comes says that an office takes part, so the tool is one to have at hand. */

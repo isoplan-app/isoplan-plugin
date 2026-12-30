@@ -51,17 +51,17 @@ test.for(WINDOWS)("the agent that edited last is given both sides' lines while i
   const codex = await w.kit.open();
   await codex.type("RUN:edit");
   await codex.until(/All done\./, { ms: 90_000 });
-  await codex.until(/Conflict resolved with/);
+  await codex.until(/Hook · Isoplan · Conflict resolved with/);
   expect(w.kit.model.toolOutputs().join("\n")).toContain("Proposed to Kim's agent.");
   const given = JSON.stringify(w.kit.model.requests.at(-1)!.input);
   expect(times(given, "git can't merge the two")).toBe(1);
   for (const line of [KIMS, MINE]) expect(given).toContain(line);
   const screen = flat(codex);
   expect(screen).toContain(`↳ Hook · Isoplan · ${RESOLVED}`);
-  expect(times(screen, "Conflict resolved with")).toBe(1);
+  expect(times(screen, "Hook · Isoplan · Conflict resolved with")).toBe(1);
   expect(screen).not.toMatch(agentsText);
   // Under the prompt too, with what the lines do now, until their next prompt.
-  await codex.until(/^ *Isoplan {2}Conflict with Kim · Cart total +▮▮▯ medium +The discount comes off first\./m);
+  await codex.until(/^ *Isoplan {2}Conflict resolved with Kim's agent · Cart total +▮▮▯ medium +The discount comes off first\./m);
   expect(w.office.state).toBe("resolved");
   await expect.poll(async () => (await w.kim.read()).join(), { timeout: 10_000 }).toContain("Conflict resolved with Sam's agent · Cart total · medium");
   expect(await profileCount(w.kit)).toMatchObject({ conflicts: 1 });

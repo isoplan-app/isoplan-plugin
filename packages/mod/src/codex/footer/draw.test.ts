@@ -135,16 +135,16 @@ test("what the person has to act on keeps its place before a notice does: who it
   const rejection = (reason: string) => [{ id: "h9", by: "Alexandra", repo: "shop", reason }];
   const atWork = { usage: { context: {}, total: { total_input_tokens: 1 } } };
   expect(isoplansWords(session({ ...waiting(handover({ title: "Round every line of the cart to pennies" })), conflict, rejected: rejection("Not mine") }, atWork))).toBe(
-    "Isoplan  Handover from Sam waiting: Round every line of the cart to pennies · start a new session in app to take it, or type $isoplan:menu for its summary  Conflict with Kim · Cart rounding ▮▮▯ medium",
+    "Isoplan  Handover from Sam waiting: Round every line of the cart to pennies · start a new session in app to take it, or type $isoplan:menu for its summary  Conflict resolved · Cart rounding ▮▮▯ medium",
   );
   // A rejection is cut in its reason and never in who and what: with no room for those it waits, unseen.
   const said = (columns: number) => {
     const thread = session({ conflict, rejected: rejection("I am away this week, so ask Sam to take it instead, who wrote most of it") }, atWork);
     return { words: wordsOf(drawFooter({ size: { rows: 1, columns }, folderInGit: () => null })({ ...thread, snapshot: { ...thread.snapshot!, items: ["none"] } })), isSeen: thread.shown.rejected[0]!.isSeen };
   };
-  expect(said(110)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop: "I am aw[^…]*…  Conflict with Kim/), isSeen: true });
-  expect(said(98)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop:…  Conflict with Kim/), isSeen: true });
-  expect(said(94)).toEqual({ words: expect.stringMatching(/^Isoplan  Conflict with Kim · Cart rounding ▮▮▯ medium/), isSeen: undefined });
+  expect(said(110)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop: "I am aw[^…]*…  Conflict resolved · Cart rounding/), isSeen: true });
+  expect(said(98)).toEqual({ words: expect.stringMatching(/^Isoplan  Alexandra rejected your handover in shop:…  Conflict resolved · Cart rounding/), isSeen: true });
+  expect(said(94)).toEqual({ words: expect.stringMatching(/^Isoplan  Conflict resolved with Kim's agent · Cart rounding ▮▮▯ medium/), isSeen: undefined });
   // Beside one this session can take, those elsewhere are named only where there is room for whose they are.
   const both = isoplansWords(session(waiting(handover({ title: "T".repeat(40) }), handover({ id: "h2", from: "Bo", repo: "shop", here: false }))));
   expect(both).toMatch(/^Isoplan  Handover from Sam  1 Take it  2 Remind me later  3 Reject/);
@@ -198,12 +198,12 @@ test("an address in a list is a link, or isn't there at all", () => {
 test("a conflict says whose work, on what and how much, in words as well as in the severity's colour", () => {
   const conflict = { title: "Cart rounding", severity: "medium", summary: "Kept both roundings.", with: "Sam", file: "cart.ts" } as const;
   const thread = session({ conflict });
-  expect(isoplansWords(thread)).toBe("Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  Kept both roundings.");
+  expect(isoplansWords(thread)).toBe("Isoplan  Conflict resolved with Sam's agent · Cart rounding ▮▮▯ medium  Kept both roundings.");
   expect(marksOf(draw(thread)).colours).toContainEqual(["▮▮▯ medium", "#d97706"]);
   // The longest sentence there can be is whole: it may be what the person has to do.
   const summary = "Sam rounds each line and I round the sum. I kept both of them: please agree with Sam which one of the two you will keep.";
   expect(summary).toHaveLength(120);
-  expect(isoplansWords(session({ conflict: { ...conflict, summary } }))).toBe(`Isoplan  Conflict with Sam · Cart rounding ▮▮▯ medium  ${summary}`);
+  expect(isoplansWords(session({ conflict: { ...conflict, summary } }))).toBe(`Isoplan  Conflict resolved with Sam's agent · Cart rounding ▮▮▯ medium  ${summary}`);
   personHasRead(thread.shown);
   expect(isoplansWords(thread)).toBe("Isoplan  Acme ✓");
 });

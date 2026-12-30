@@ -115,6 +115,15 @@ export class StandInOffice {
     this.send(me.side, { type: "conflict-told", v: 1, conflict: { ...this.standing(me), state: "no-answer" } });
   }
 
+  /** Nobody ever answered: it is left to the people. */
+  givesUp(): void {
+    this.open!.state = "for-people";
+    for (const kept of this.open!.sides) {
+      kept.revision++;
+      this.tell(kept);
+    }
+  }
+
   get state(): string | undefined {
     return this.open?.state;
   }

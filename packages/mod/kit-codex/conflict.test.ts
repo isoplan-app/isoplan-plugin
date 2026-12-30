@@ -39,15 +39,15 @@ test.for<Approvals>(["on-request", "never", "auto-review"])("with approvals set 
     edit: [EDIT, { ...shellStep("echo on"), after: noted }, check, FIT, REPORT],
   }));
   await codex.type("RUN:edit");
-  await codex.until(/Conflict resolved with/, { ms: 60_000 });
+  await codex.until(/Hook · Isoplan · Conflict resolved with/, { ms: 60_000 });
   await codex.until(/Done\./);
   // Under the prompt too, with its meter, until their next prompt.
-  await codex.until(/^ *Isoplan {2}Conflict with Kim · Cart total +▮▮▯ medium/m);
+  await codex.until(/^ *Isoplan {2}Conflict resolved with Kim's agent · Cart total +▮▮▯ medium/m);
   const [, , found] = kit.model.toolOutputs();
   expect(found).toMatch(/conflict in git[^]*export const total = 2;[^]*export const total = 3;/);
   const screen = codex.text(true);
   expect(screen.replace(/\s+/g, " ")).toContain(RESOLVED);
-  expect(screen.match(/Conflict resolved with/g)).toHaveLength(1);
+  expect(screen.match(/Hook · Isoplan · Conflict resolved with/g)).toHaveLength(1);
   expect(screen).not.toMatch(/Possible conflict|Allow|<<<<<<</);
   // The check left nothing in the person's repo.
   expect(kit.computer.git("status", "--short")).toBe("M cart.ts");
@@ -60,7 +60,7 @@ test("told only the file, as an agent held at the end of its turn is, it is give
     edit: [EDIT, { say: "All done.", after: noted }, isoplanToolStep("check_conflict", { file: "cart.ts" }), check, FIT, REPORT],
   }));
   await codex.type("RUN:edit");
-  await codex.until(/Conflict resolved with/, { ms: 60_000 });
+  await codex.until(/Hook · Isoplan · Conflict resolved with/, { ms: 60_000 });
   const [, alone, found] = kit.model.toolOutputs();
   expect(alone).toContain(NOTE);
   expect(found).toContain("conflict in git");
@@ -88,6 +88,6 @@ test("a subagent settles the conflict of its own edit, and the person reads its 
   await expect.poll(() => kit.model.toolOutputs().some((output) => output.includes("conflict in git")), { timeout: 60_000 }).toBe(true);
   await codex.until(/Done\./, { ms: 60_000 });
   await sleep(1500);
-  expect(codex.text(true)).toContain("Conflict resolved with");
+  expect(codex.text(true)).toContain("Hook · Isoplan · Conflict resolved with");
   expect(await profileCount(kit)).toEqual({ started: 1, subagents: 1, conflicts: 1 });
 });

@@ -39,9 +39,11 @@ test("one that is resolved is the footer's notice at once, and one line in the c
   expect(told).toEqual([shown(3), shown(3)]);
 });
 
-test.each(["for-people", "resolved"] as const)("one that people have to act on (%s, and high) is a whole sentence in the footer too, with what there is to decide", (how) => {
+test.each([
+  ["for-people", "Conflict with Sam · Cart total · high severity: talk to Sam about it. Rounding up or down."],
+  ["resolved", "Conflict resolved with Sam's agent · Cart total · high severity: check it with Sam. Rounding up or down."],
+] as const)("one that people have to act on (%s, and high) is a whole sentence in the footer too, with what there is to decide", (how, line) => {
   const { thread, came, hook } = session();
-  const line = "Conflict with Sam · Cart total · high severity: talk to Sam about it. Rounding up or down.";
   came(notice({ how, severity: "high", summary: "Rounding up or down." }));
   expect(thread.shown.said).toBe(line);
   expect(thread.shown.conflict).toBeNull();
@@ -52,7 +54,7 @@ test("one that isn't resolved yet gives way to how it ended, where the person ha
   const { thread, told, came, hook } = session();
   came(notice({ how: "no-answer", revision: 2 }));
   expect(thread.shown.said).toBe("Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered");
-  came(notice({ late: true }));
+  came(notice());
   expect(thread.shown.said).toBeNull();
   expect(hook()).toEqual(["Conflict resolved with Sam's agent · Cart total · medium"]);
   expect(told).toEqual([shown(3)]);

@@ -26,6 +26,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   const { id, said, revision, state } = standing;
   const { open, telling, session } = mine;
   const known = open.get(id);
+  const before = known?.state;
   const about = { server: office.server, id };
   const ack = () => void (inAnswer || shownBefore || office.send({ type: "conflict-told-shown", v: 1, id, session, revision }));
   if (known && revision < known.revision) return;
@@ -111,14 +112,17 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
 
   function notice(conflict: OpenConflict, words: ConflictProposal | ConflictLeftToPeople | null): Notice {
     const { closed, own } = conflict.with;
+    const isProposal = state === "for-people" && said.outcome === "propose";
+    // A proposal stood until the office gave up on it. One past the last that the office takes was an answer, and so was an agree that came to nothing.
+    const neverAnswered = isProposal && said.round === standing.round && (before === "proposed" || (before === "no-answer" && !theirs));
     return {
-      how: state === "resolved" || state === "no-answer" ? state : closed ? "session-closed" : "for-people",
+      how: state === "resolved" || state === "no-answer" ? state : closed ? "session-closed" : neverAnswered ? "never-answered" : "for-people",
       with: nameForPeople(conflict.with),
       ...(own && { own }),
       title: words?.title ?? conflict.file,
       severity: words?.severity ?? "high",
       summary: words?.summary ?? "",
-      ...(state === "resolved" && conflict.unanswered && { late: true as const }),
+      ...(isProposal && { proposedBy: theirs ? ("them" as const) : ("you" as const) }),
     };
   }
 }

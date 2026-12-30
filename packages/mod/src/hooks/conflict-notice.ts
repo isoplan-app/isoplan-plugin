@@ -61,8 +61,14 @@ export function conflictReport(input: Record<string, unknown>): { report: Confli
 /** The meter and its word, such as `▮▮▯ medium`. */
 export const meterText = (severity: Severity) => `${SEVERITY_METER[severity].bars} ${severity}`;
 
-/** The notice's first line, after the Isoplan label and before the meter. */
-export const noticeText = (report: Pick<ConflictReport, "with" | "title">) => `Conflict with ${report.with} · ${report.title}`;
+/** Whether it is a session of the person's own, named as the agent is told to name it. */
+export const isOwnSession = (who: string) => /^your (other )?session\b/i.test(who);
+/** A person's agent, as an agent may name it instead of the person. */
+export const OF_THEM = /['’]s (agent|session)$/i;
+
+/** The notice's first line, after the Isoplan label and before the meter. At high it isn't said to be resolved: the agents have fitted the two together, and the people have yet to agree. */
+export const noticeText = ({ with: who, title, severity }: Pick<ConflictReport, "with" | "title" | "severity">) =>
+  severity === "high" ? `Conflict with ${who} · ${title}` : `Conflict resolved with ${isOwnSession(who) || OF_THEM.test(who) ? who : `${who}'s agent`} · ${title}`;
 
 /** The note as the agent reads it: the office's text, cut to `max`, then the instructions whole. */
 export function conflictNoteText(text: string, instructions: string | undefined, max: number): string {

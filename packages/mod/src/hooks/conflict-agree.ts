@@ -21,8 +21,8 @@ import type { ConflictMessage } from "@isoplan/protocol";
 import { isBeingSettled, type BeingSettled } from "../conflicts/being-settled.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA, notReported } from "../conflicts/tool-schema.js";
-import { oneLine, wordsForPeople } from "../conflicts/words-for-people.js";
-import { CONFLICT_TOOL, meterText, noticeText } from "./conflict-notice.js";
+import { wordsForPeople } from "../conflicts/words-for-people.js";
+import { CONFLICT_TOOL, meterText } from "./conflict-notice.js";
 import { sendConflictRequest } from "./conflict-send.js";
 import type { Host, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -109,11 +109,10 @@ export async function startsTurnWith($: Host, note: { text: string; conflict?: C
 function noticeCame($: Host, line: ConflictNoticeLine): void {
   if (read.get(line.id) !== line.revision) {
     read.set(line.id, line.revision);
-    const words = wordsForPeople(line);
-    // One resolved as it should be reads as conflict_resolved's notice does.
-    const asNotice = line.how === "resolved" && !line.late && line.severity !== "high";
-    const text = asNotice ? `${noticeText({ with: oneLine(line.with), title: oneLine(line.title) })} · ${meterText(line.severity)}` : words.text;
-    $.ui.log(words.summary ? `${text}${text.endsWith(".") ? " " : " · "}${words.summary}` : text);
+    const { text, resolved, summary } = wordsForPeople(line);
+    // One with nothing left to do has the meter, as conflict_resolved's notice does.
+    const headline = resolved ? `${resolved} · ${meterText(line.severity)}` : text;
+    $.ui.log(summary ? `${headline}${headline.endsWith(".") ? " " : " · "}${summary}` : headline);
   }
   shown($, line);
 }

@@ -231,8 +231,42 @@ test("two rounds without agreement: the last words go to the people", async () =
   const third = await kim.says({ ...proposal, title: "Rounding" });
   expect(third).toEqual({ text: "It is now left to your two people." });
   await until(() => notice(kim) && notice(sam), "both lines");
-  expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict with Sam · Rounding · high severity/)]);
-  expect(await sam.read()).toEqual([expect.stringMatching(/^Conflict with Kim · Rounding · high severity/)]);
+  // Neither took the other's lines, so the sentence says whose they are.
+  expect(await kim.read()).toEqual(["Conflict with Sam · Rounding · high severity: talk to Sam about it. | Your agent proposed: The discount comes off before the rounding."]);
+  expect(await sam.read()).toEqual(["Conflict with Kim · Rounding · high severity: talk to Kim about it. | Kim's agent proposed: The discount comes off before the rounding."]);
+});
+
+test("nobody ever answers: in the end both people read why it isn't resolved, and whose lines they read about", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  office.noAnswer(kim);
+  await until(() => notice(kim), "the line");
+  await kim.read();
+  office.givesUp();
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · not resolved: Sam's agent hasn't answered. Talk to Sam about it. | Your agent proposed: The discount comes off before the rounding."]);
+  expect(await sam.read()).toEqual(["Conflict with Kim · Cart total · not resolved: your agent hasn't answered. Talk to Kim about it. | Kim's agent proposed: The discount comes off before the rounding."]);
+});
+
+test("agreed, but it comes to nothing: nobody is said not to have answered", async () => {
+  const { office, kim, sam } = await bothChanged();
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  kim.clone.change("both 5\n", "newer 5\n");
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => note(kim), "what is left");
+  office.givesUp();
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual([expect.stringMatching(/ · high severity: talk to Sam about it\. \| Your agent proposed: /)]);
+  expect(await sam.read()).toEqual([expect.stringMatching(/ · high severity: talk to Kim about it\. \| Kim's agent proposed: /)]);
 });
 
 test("both propose at once: the first stands, and the other agent has it in the tool's answer, not in a note too", async () => {
@@ -304,8 +338,7 @@ test("nobody answers: the person reads that, once, and that it is resolved when 
   sam.clone.change("sam's 5\n", "both 5\n");
   await sam.says({ outcome: "agree", file: "src/cart.ts" });
   await until(() => notice(kim) && notice(sam), "both lines");
-  expect(kim.lines.find((l) => l.type === "conflict-notice")).toMatchObject({ how: "resolved", late: true });
-  expect(sam.lines.find((l) => l.type === "conflict-notice")).not.toHaveProperty("late");
+  expect(kim.lines.find((l) => l.type === "conflict-notice")).toMatchObject({ how: "resolved" });
 });
 
 test("the other window is closed: its computer answers, the agent fits its change to those lines, and its person reads who to talk to", async () => {
@@ -319,7 +352,7 @@ test("the other window is closed: its computer answers, the agent fits its chang
   kim.clone.change("kim's 5\n", "sam's 5 with kim's\n");
   expect(await kim.says(proposal)).toEqual({ text: "It is now left to your two people." });
   await until(() => notice(kim), "the line");
-  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. | The discount comes off before the rounding."]);
+  expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. | Your agent proposed: The discount comes off before the rounding."]);
   expect(sam.lines.filter((l) => l.type !== "conflicts-open")).toEqual([]);
 });
 

@@ -216,14 +216,15 @@ test("the app stops while it compares: the note is given as it always was", asyn
 
 test("the person reads one line, once", async () => {
   await lines(open(), notice);
-  expect(h.said).toEqual(["Conflict with Sam · Cart total · ▮▮▯ medium · The discount comes off before the rounding."]);
+  expect(h.said).toEqual(["Conflict resolved with Sam's agent · Cart total · ▮▮▯ medium · The discount comes off before the rounding."]);
   await lines(notice);
   expect(h.said).toHaveLength(1);
   expect(h.requests).toEqual([1, 2].map(() => ({ do: "shown", server: about.server, id: "cf-1", revision: 3 })));
 });
 
 test.each([
-  [{ late: true }, "Conflict resolved with Sam's agent · Cart total · medium · The discount comes off before the rounding."],
+  [{ with: 'your session "Fix the total"', own: true }, 'Conflict resolved with your session "Fix the total" · Cart total · ▮▮▯ medium · The discount comes off before the rounding.'],
+  [{ severity: "high" }, "Conflict resolved with Sam's agent · Cart total · high severity: check it with Sam. The discount comes off before the rounding."],
   [{ how: "for-people", severity: "high" }, "Conflict with Sam · Cart total · high severity: talk to Sam about it. The discount comes off before the rounding."],
   [{ how: "no-answer" }, "Conflict with Sam · Cart total · not resolved yet: Sam's agent hasn't answered"],
   [{ how: "session-closed" }, "Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. The discount comes off before the rounding."],

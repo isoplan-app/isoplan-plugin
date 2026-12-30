@@ -11,10 +11,11 @@ const WITH_COLUMNS = 60;
 
 /** `alone`: there is nothing else for the person to see. */
 export function conflictPieces(report: Omit<ConflictReport, "file">, { alone }: { alone: boolean }): Piece[] {
-  const notice = noticeText({ with: theirs(report.with, WITH_COLUMNS), title: theirs(report.title, TITLE_MAX) });
+  const notice = noticeText({ with: theirs(report.with, WITH_COLUMNS), title: theirs(report.title, TITLE_MAX), severity: report.severity });
   const meter = together(meterText(report.severity));
   return [
-    { text: `${notice} ${meter}`, elements: [`${notice} `, { type: "text", props: { color: SEVERITY_METER[report.severity].color as Color }, children: [meter] }], isMust: true },
+    // The conversation says with whom, so what the person has yet to act on goes before that.
+    { text: `${notice} ${meter}`, ...(report.severity !== "high" && { shorter: `Conflict resolved · ${theirs(report.title, TITLE_MAX)} ${meter}` }), elements: [`${notice} `, { type: "text", props: { color: SEVERITY_METER[report.severity].color as Color }, children: [meter] }], isMust: true },
     { text: theirs(report.summary, SUMMARY_MAX), ...(alone ? { isMust: true } : { canBeCut: true }) },
   ];
 }
