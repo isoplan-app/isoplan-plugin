@@ -11,8 +11,8 @@
 //   gives a turn that a note starts only the tools the person's own last prompt had (multiplayer-tools.ts), so
 //   one registered with the note wouldn't be there. A note that names it says how to load it.
 // - Its row in the transcript is empty, and so is its result's: the one was written for the other agent, the
-//   other for this one, and the person reads how the conflict ended in a line of its own, which Claude Code
-//   begins with the plugin's name. Rows they open (ctrl+o) are Claude Code's own.
+//   other for this one, and the person reads how the conflict ended in a notice of its own
+//   (conflict-notice-row.ts). Rows they open (ctrl+o) are Claude Code's own.
 // - Claude Code shows what starts a turn, and lets no plugin draw it another way (seen in 2.1.358). So a note
 //   that starts one goes into the conversation first, for the model alone, and the turn begins with a line
 //   that its person can read too.
@@ -21,8 +21,8 @@ import type { ConflictMessage } from "@isoplan/protocol";
 import { isBeingSettled, type BeingSettled } from "../conflicts/being-settled.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA, notReported } from "../conflicts/tool-schema.js";
-import { wordsForPeople } from "../conflicts/words-for-people.js";
-import { CONFLICT_TOOL, meterText } from "./conflict-notice.js";
+import { CONFLICT_TOOL } from "./conflict-notice.js";
+import { showNotice } from "./conflict-notice-row.js";
 import { sendConflictRequest } from "./conflict-send.js";
 import type { Host, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -109,10 +109,7 @@ export async function startsTurnWith($: Host, note: { text: string; conflict?: C
 function noticeCame($: Host, line: ConflictNoticeLine): void {
   if (read.get(line.id) !== line.revision) {
     read.set(line.id, line.revision);
-    const { text, resolved, summary } = wordsForPeople(line);
-    // One with nothing left to do has the meter, as conflict_resolved's notice does.
-    const headline = resolved ? `${resolved} · ${meterText(line.severity)}` : text;
-    $.ui.log(summary ? `${headline}${headline.endsWith(".") ? " " : " · "}${summary}` : headline);
+    void showNotice($, line);
   }
   shown($, line);
 }

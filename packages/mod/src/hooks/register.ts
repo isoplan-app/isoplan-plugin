@@ -221,6 +221,7 @@ import { builderToolCall, builderToolsForgotten, builderToolsLine } from "./buil
 import { conflictNoteText } from "./conflict-notice.js";
 import { addConflictTool, conflictInstructions, conflictRow, conflictToolCall, isConflictTool, readConflictPrompt } from "./conflict-register.js";
 import { agreeRow, agreeToolCall, conflictLine, conflictNoteShown, conflictsAppGone, conflictsForgotten, officesNoteCame, startsTurnWith, type ConflictAbout, type ConflictNotes } from "./conflict-agree.js";
+import { noticeRow } from "./conflict-notice-row.js";
 import { isConflictsLine } from "../conflicts/lines.js";
 import { CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { createHandoverMenu, type HandoverMenuItem } from "../band/handover-menu.js";
@@ -646,6 +647,12 @@ export function register(on: On): void {
   // conflict_resolved's row, drawn as the conflict notice (conflict-register.ts); any other row, and one that fails, is the engine's.
   on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, (own) => agreeRow($, own, next), theme)).catch(($, e, next) => next(e));
   on("ui.render", { component: "ToolResult" }, agreeRow).catch(($, e, next) => next(e));
+  // The notice of a conflict between two agents. A build that draws no plugin's rows refuses this, and shows the row's text.
+  try {
+    on("ui.render", { plugin: "isoplan", component: "conflict" }, ($, e, next) => noticeRow($, e, next, theme)).catch(($, e, next) => next(e));
+  } catch {
+    // Its words are there all the same.
+  }
 }
 
 // Runs the question's call, so the terminal shows it, and answers it with the floor's answers if

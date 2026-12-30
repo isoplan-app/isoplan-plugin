@@ -21,8 +21,19 @@ for (const surface of SURFACES) {
   })
 }
 
+const drawn = { headline: "Conflict resolved with Sam's agent · Cart total", severity: 'medium', summary: 'The discount comes off first.' }
+const row = { name: 'isoplan.conflict', text: "Isoplan · Conflict resolved with Sam's agent · Cart total · ▮▮▯ medium · The discount comes off first." }
+
+test("how it ended is a box in Isoplan blue, in the terminal, which has a plugin draw its own rows", async ($) => {
+  // $.ui.mount takes the engine's own components alone.
+  const box = await $.ui.render({ surface: 'terminal', plugin: 'isoplan', component: 'conflict', requestId: 'row:1', props: { text: row.text, data: drawn } } as never)
+  const text = JSON.stringify(box)
+  for (const part of ['"borderStyle":"round"', '"borderColor":"#7aa7f5"', '"Isoplan"', JSON.stringify(` · ${drawn.headline} · `), '"#d97706"', '"▮▮▯ medium"', JSON.stringify(drawn.summary)]) expect(text).toContain(part)
+})
+
 test('the note, the call and the line for the person', { timeoutMs: 30000 }, async ($, on) => {
   const clock = mock.clock(on)
+  const conversation = mock.session(on)
   let installed = true
   let end = () => {}
   const ended = new Promise<void>((resolve) => (end = resolve))
@@ -47,7 +58,7 @@ test('the note, the call and the line for the person', { timeoutMs: 30000 }, asy
   })
   on('process.spawn', async function* () {
     for (const line of [
-      { type: 'conflicts-open', v: 1, files: ['C:/w/repo/src/cart.ts'] },
+      { type: 'conflicts-open', v: 1, files: [{ path: 'C:/w/repo/src/cart.ts', with: 'Sam' }] },
       { type: 'conflict-note', ...about, agent: 'claude-code:s1:lead', text: "Isoplan: git can't merge the two. Call agree_on_conflict." },
       { type: 'conflict-notice', ...about, revision: 3, how: 'resolved', with: 'Sam', title: 'Cart total', severity: 'medium', summary: 'The discount comes off first.' },
     ]) yield { stream: 'stdout' as const, text: JSON.stringify(line) + '\n' }
@@ -70,7 +81,9 @@ test('the note, the call and the line for the person', { timeoutMs: 30000 }, asy
     { do: 'shown', server: about.server, id: 'cf-1' },
     { do: 'agree-on-conflict', key: expect.any(String), said },
   ])
-  expect(logged).toEqual(['Conflict with Sam · Cart total · ▮▮▯ medium · The discount comes off first.'])
+  // Isoplan's own row, which the model is never sent, and no line beside it.
+  expect(conversation.appended().map(({ message: { type, role, name, content, data } }) => ({ type, role, name, content, data }))).toEqual([{ type: 'system', role: undefined, name: row.name, content: [{ type: 'text', text: row.text }], data: drawn }])
+  expect(logged).toEqual([])
   installed = false
   end()
   await clock.advance(60000)

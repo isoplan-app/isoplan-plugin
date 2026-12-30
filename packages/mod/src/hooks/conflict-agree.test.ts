@@ -43,15 +43,18 @@ function host() {
   const requests: ConflictRequest[] = [];
   const wakes: string[] = [];
   const appended: string[] = [];
+  const rows: { name: string; text: string; data: object }[] = [];
   const state = { id: "s1", answer: { exitCode: 0, stdout: "Proposed to Sam's agent.\n" }, wake: 0, append: async (): Promise<object> => ({}) };
   const queue: (string | null)[] = [];
   let ready = () => {};
   const push = (line: object | null) => (queue.push(line && JSON.stringify(line)), ready());
   const $ = {
     plugin: { root: "C:\\plugins\\isoplan" },
-    session: { id: async () => state.id, cwd: async () => "C:/w/shop", messages: async () => [], append: async ({ message }: { message: { content: { text: string }[] } }) => {
+    session: { id: async () => state.id, cwd: async () => "C:/w/shop", messages: async () => [], append: async ({ message }: { message: { type: string; name: string; content: { text: string }[]; data: object } }) => {
       const r = await state.append();
-      appended.push(message.content[0]!.text);
+      const { text } = message.content[0]!;
+      if (message.type === "system") rows.push({ name: message.name, text, data: message.data });
+      else appended.push(text);
       return r;
     } },
     prompt: { submit: async () => ({}) },
@@ -86,7 +89,7 @@ function host() {
     ui: { status: () => {}, log: (text: string, o?: { to?: string }) => void (o?.to !== "debug" && said.push(text)), invalidate: () => {}, resolve: () => Object.fromEntries(["Box", "Text", "Button", "Link"].map((type) => [type, (props: object) => ({ type, props })])) },
     clock: { now: async () => 0, sleep: async () => {}, after: () => ({ cancel: () => {} }) },
   } as unknown as Host;
-  return { $, said, tools, requests, wakes, appended, state, push };
+  return { $, said, tools, requests, wakes, appended, rows, state, push };
 }
 
 const settle = async () => {
@@ -214,11 +217,27 @@ test("the app stops while it compares: the note is given as it always was", asyn
   expect((await afterTool())[0]).toMatch(/^Sam's agent edited src\/cart\.ts just now\./);
 });
 
-test("the person reads one line, once", async () => {
+/** The row that is in the conversation, as Claude Code draws it: its texts in order with their colours, and its border. */
+async function drawn({ name, text, data }: { name: string; text: string; data: object }) {
+  const [plugin, component] = name.split(".");
+  const box = await raise<{ props: { borderColor?: string } }>("ui.render", { plugin, component, surface: "terminal", requestId: "row:1", props: { text, data } }, () => ({ props: {} }));
+  const texts: [string, string?][] = [];
+  const walk = (node: unknown, color?: string): void => {
+    if (typeof node === "string") return void texts.push(color ? [node, color] : [node]);
+    const { props } = node as { props: { color?: string; children?: unknown[] } };
+    for (const child of props.children ?? []) walk(child, props.color ?? color);
+  };
+  walk(box);
+  return { border: box.props.borderColor, texts };
+}
+
+test("the person reads one line, once: a box in Isoplan's blue, with the meter in its colour and the sentence", async () => {
   await lines(open(), notice);
-  expect(h.said).toEqual(["Conflict resolved with Sam's agent · Cart total · ▮▮▯ medium · The discount comes off before the rounding."]);
+  expect(h.rows).toMatchObject([{ name: "isoplan.conflict", text: "Isoplan · Conflict resolved with Sam's agent · Cart total · ▮▮▯ medium · The discount comes off before the rounding." }]);
+  expect(await drawn(h.rows[0]!)).toEqual({ border: "#7aa7f5", texts: [["Isoplan", "#7aa7f5"], [" · Conflict resolved with Sam's agent · Cart total · "], ["▮▮▯ medium", "#d97706"], ["The discount comes off before the rounding."]] });
   await lines(notice);
-  expect(h.said).toHaveLength(1);
+  expect(h.rows).toHaveLength(1);
+  expect(h.said).toEqual([]);
   expect(h.requests).toEqual([1, 2].map(() => ({ do: "shown", server: about.server, id: "cf-1", revision: 3 })));
 });
 
@@ -230,7 +249,24 @@ test.each([
   [{ how: "session-closed" }, "Conflict with Sam · Cart total · Sam's session is closed: talk to Sam about it. The discount comes off before the rounding."],
 ])("how it stands otherwise: %j", async (more, text) => {
   await lines(open(), { ...notice, ...more });
-  expect(h.said).toEqual([text]);
+  expect(h.rows.map((row) => row.text)).toEqual([`Isoplan · ${text}`]);
+  const { texts } = await drawn(h.rows[0]!);
+  // Each word is there, whichever part it is in.
+  expect(texts.map(([part]) => part).join(" ").replace(/[\s·]+/g, " ")).toBe(`Isoplan ${text}`.replace(/[\s·]+/g, " "));
+});
+
+test.each([
+  ["can't put a row in the conversation", async () => Promise.reject(new Error("$.session.append is not a function"))],
+  ["lets another plugin refuse it", async () => ({ deny: "not here" })],
+])("in a Claude Code that %s, the person reads the same as a line", async (_what, append) => {
+  h.state.append = append;
+  await lines(open(), notice);
+  expect(h.said).toEqual(["Conflict resolved with Sam's agent · Cart total · ▮▮▯ medium · The discount comes off before the rounding."]);
+  expect(h.requests).toMatchObject([{ do: "shown", revision: 3 }]);
+});
+
+test("a row that isn't one Isoplan can draw is Claude Code's own", async () => {
+  expect(await raise("ui.render", { plugin: "isoplan", component: "conflict", surface: "terminal", props: { text: "Isoplan · …" } }, () => "the engine's row")).toBe("the engine's row");
 });
 
 test("what the agent says goes to the runner as it gave it, and what comes of it back", async () => {
