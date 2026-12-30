@@ -49,6 +49,13 @@ export async function withGitApart<T>(at: string, { run, timeoutMs }: { run: Run
   }
 }
 
+/**
+ * What git keeps while it is at something that makes more commits. A merge's own commit will have a second parent, so
+ * git will go by another version than by today's history; and what a rebase or several picks still have to
+ * bring isn't in the file yet.
+ */
+const UNDER_WAY = [["MERGE_HEAD", "a merge"], ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase"], ["sequencer", "a pick of several commits"]] as const;
+
 async function apart(at: string, temp: string, run: RunGit, until: number): Promise<GitApart> {
   const objects = path.join(temp, "objects");
   const hooks = path.join(temp, "no-hooks");
@@ -64,12 +71,14 @@ async function apart(at: string, temp: string, run: RunGit, until: number): Prom
   // A file that is gone may have taken its folders with it, and git can't be run in one of those.
   let folder = path.dirname(at);
   while (!(await fs.stat(folder).catch(() => null))?.isDirectory() && path.dirname(folder) !== folder) folder = path.dirname(folder);
-  const place = await gitIn(folder, {})(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index", "--git-path", "objects", "--git-path", "MERGE_HEAD", "--show-prefix", "HEAD^{commit}"]);
-  const [top = "", commonDir = "", index = "", theirs = "", merging = "", prefix = "", head = ""] = place.stdout.split(/\r?\n/);
-  if (!merging) cantTell(place.code === null ? `git couldn't be run: ${place.stderr.trim()}` : `${folder} isn't in a git checkout`);
+  const place = await gitIn(folder, {})(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", ...["index", "objects", ...UNDER_WAY.map(([at]) => at)].flatMap((at) => ["--git-path", at]), "--show-prefix", "HEAD^{commit}"]);
+  const said = place.stdout.split(/\r?\n/);
+  const [top = "", commonDir = "", index = "", theirs = ""] = said;
+  const underWay = said.slice(4, 4 + UNDER_WAY.length);
+  const [prefix = "", head = ""] = said.slice(4 + UNDER_WAY.length);
+  if (!underWay.at(-1)) cantTell(place.code === null ? `git couldn't be run: ${place.stderr.trim()}` : `${folder} isn't in a git checkout`);
   if (place.code !== 0) cantTell("the repo has no commit yet");
-  // The commit that ends a merge has a second parent, so git will go by another version than by today's history.
-  if (await fs.stat(merging).then(() => true, () => false)) cantTell("a merge in this checkout isn't finished");
+  for (const [n, [, what]] of UNDER_WAY.entries()) if (await fs.stat(underWay[n]!).then(() => true, () => false)) cantTell(`${what} in this checkout isn't finished`);
 
   const git = gitIn(top, { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: asListed(theirs) });
   return {

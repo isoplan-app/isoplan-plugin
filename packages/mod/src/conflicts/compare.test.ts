@@ -268,6 +268,38 @@ describe("what can't be told", () => {
     expect(await comparisons({ run: none }).numbers(main.file)).toEqual(cannotTell("git couldn't be run"));
   });
 
+  // Each stops at another file, so src/cart.ts has no conflict in it, and what is still to come isn't in it either.
+  test.each<[name: string, start: (sam: Clone) => string[]]>([
+    ["a rebase", () => ["rebase", "origin/main"]],
+    ["a rebase by patches", () => ["rebase", "--apply", "origin/main"]],
+    ["several picks", (sam) => {
+      const [first, last] = ["HEAD~1", "HEAD"].map((rev) => git(sam.dir, "rev-parse", rev));
+      git(sam.dir, "reset", "-q", "--hard", "origin/main");
+      return ["cherry-pick", first!, last!];
+    }],
+  ])("%s that isn't finished, on either side", async (_, start) => {
+    const { kim, sam, main } = twoClones({ files: { "other.txt": "a\n" } });
+    main.write("main's\n", "other.txt");
+    main.commit("main moved");
+    git(main.dir, "push", "-q", "origin", "main");
+    sam.write("sam's\n", "other.txt");
+    sam.commit("one");
+    sam.change("line 5\n", "sam's 5\n");
+    sam.commit("two");
+    git(sam.dir, "fetch", "-q");
+    kim.change("line 5\n", "kim's 5\n");
+    expect((await asked(kim, sam)).result).toBe("touches");
+    const stopped = start(sam);
+    expect(() => git(sam.dir, ...stopped)).toThrow();
+    expect(sam.read()).toBe(CART);
+    for (const said of await bothWays(kim, sam)) expect(said).toEqual(cannotTell("in this checkout isn't finished"));
+    sam.write("both\n", "other.txt");
+    git(sam.dir, "add", "-A");
+    git(sam.dir, "-c", "core.editor=true", stopped[0]!, "--continue");
+    expect((await asked(kim, sam)).result).toBe("touches");
+    expect(gitMerges(kim, sam)).toBe("conflict");
+  });
+
   test("a shallow clone has no secret, so nothing can be opened for it", async () => {
     const { root, remote, kim } = twoClones({ newer: (main) => main.change("line 9\n", "line 9 newer\n") });
     git(root, "clone", "-q", "--depth=1", `file://${remote.replaceAll("\\", "/")}`, "shallow");
