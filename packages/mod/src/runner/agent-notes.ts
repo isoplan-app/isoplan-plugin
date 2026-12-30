@@ -97,6 +97,8 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
   const queueing = new Set<string>();
   /** When a sentence was last queued for a session, until it came back. */
   const queuedAt = new Map<string, number>();
+  /** When a session's last prompt came. Until its turn is taken in the lead still looks idle, and what waits is on its way with it. */
+  const promptAt = new Map<string, number>();
   // Those it couldn't be started for, by note: how often, and when last. Codex refuses at times what it takes a
   // moment later, as while its background server is slow, so each is tried again: a few times, not at each footer.
   const notQueued = new Map<string, { times: number; at: number }>();
@@ -162,6 +164,8 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
     const isStopped = !turn.open && turn.closedBy === "interrupt";
     const last = queuedAt.get(session);
     if (last !== undefined && now() - Math.max(last, turn.closedAt) < COMES_BACK_MS) return null;
+    const came = promptAt.get(session) ?? 0;
+    if (Math.max(turn.openedAt, turn.closedAt) < came && now() - came < COMES_BACK_MS) return null;
     const isAsked = waitingFor(session, session).filter((n) => !isQuiet(n) && n.asked !== "queued" && n.starts !== false && !isLeft(n, limits.codexQueueAgainSeconds) && (!isStopped || n.fromItsPerson));
     return isOver && isAsked.length ? { isAsked, since: Math.max(turn.closedAt, ...isAsked.map((n) => n.at)) } : null;
   }
@@ -213,6 +217,7 @@ export function createAgentNotes({ sessions, config, queue, nothingLeft, parts, 
       const isLead = thread === session;
       if (event.event === "PostToolUse") return give(session, waitingFor(session, thread), maxBytes.tool);
       if (event.event === "UserPromptSubmit" && isLead) {
+        promptAt.set(session, event.at);
         // A conflict left from a session that was closed long ago says nothing true any more; a reply or a rejection still does.
         const since = now() - (await config()).lightsOffHours * 3600000;
         const isStale = (n: WaitingNote) => (n.key === undefined || n.key.startsWith(CONFLICT_KEY)) && n.at < since;

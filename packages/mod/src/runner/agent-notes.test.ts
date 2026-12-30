@@ -289,6 +289,36 @@ test("what the person did themselves since, on the floor, starts the agent thoug
   expect(await said(lead.prompt(queued[0]!))).toEqual({ context: `${REPLY.text}\n\nThey chose the table.` });
 });
 
+test("the line comes back while the footer is read at every moment: it isn't queued a second time for what goes with it", async () => {
+  const { store, notes, said, shows, queued, lead } = await editing();
+  await said(lead.stop());
+  await notes.add("s1", "s1", REPLY);
+  await shows();
+  expect(queued).toEqual([REPLY.line]);
+  const { sessions } = store;
+  const keep = sessions.keepNotes;
+  sessions.keepNotes = async (...args) => {
+    await keep(...args);
+    await notes.wake("s1", sessions.footerAt("s1")!);
+  };
+  expect(await said(lead.prompt(REPLY.line))).toEqual({ context: REPLY.text });
+  await shows();
+  expect(queued).toEqual([REPLY.line]);
+
+  // What didn't go in with it does start the agent, once that turn is over.
+  await said(lead.stop());
+  const long = { ...REPLY, text: `Long ${"word ".repeat(1000)}`, key: "reply:q2" };
+  await notes.add("s1", "s1", long);
+  await shows();
+  expect(queued).toHaveLength(2);
+  await said(lead.prompt(REPLY.line));
+  await shows();
+  expect(queued).toHaveLength(2);
+  await said(lead.stop());
+  await shows();
+  expect(queued).toHaveLength(3);
+});
+
 test("a subagent's note never starts the session or holds its lead, and a subagent isn't held", async () => {
   const { notes, said, shows, queued, lead, sub } = await editing();
   await notes.add("s1", "t2", { line: LINE, text: NOTE });
