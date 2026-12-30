@@ -18,7 +18,7 @@
 //         "started": "<ISO time>",     when Isoplan first started a process for it
 //         "lastActivity": "<ISO time>",
 //         "state": "working" | "idle" | "closed",
-//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "builder"?, "multiplayer"?, "multiplayerLive"? }   driven only
+//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "lead"?, "builder"?, "multiplayer"?, "multiplayerLive"? }   driven only
 //       }
 //     ]
 //   }
@@ -91,6 +91,8 @@ export interface DrivenFields {
   named?: true;
   /** The lead's task it was started for (isoplan-app#253): not under the per-project cap. */
   task?: string;
+  /** With `task`: the session whose task it is, whose words it may repeat (multiplayer/task-sessions.ts). */
+  lead?: string;
   /** An employee builder's session (isoplan-app#456): the employee it builds, and the model it runs on. */
   builder?: { employee: string; model: string };
   /** A colleague's session in a multiplayer session (isoplan-app#530): what it runs on each time it opens, without the tools that edit files. Not under the per-project cap. */

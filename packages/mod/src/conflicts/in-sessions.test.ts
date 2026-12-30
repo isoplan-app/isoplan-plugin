@@ -217,6 +217,40 @@ test("the two want opposite things: both people read who to talk to, and the oth
   await until(() => office.shown(kim) && office.shown(sam), "both acks");
 });
 
+// ADR 0004: what is said in a session a colleague joined may repeat them, and goes to its own person alone.
+test("a colleague joined the session of the agent that proposes: its lines go, and none of its words, to the other agent or to anybody", async () => {
+  const { office, kim, sam } = await bothChanged({ wordsStay: (session) => session === "claude-code:kim" });
+  await until(() => note(kim), "the conflict's note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  expect(await kim.says(proposal)).toEqual({ text: expect.stringMatching(/^Proposed to Sam's agent\. [^]* Only the lines were sent, and none of what you wrote: /) });
+  await until(() => note(sam), "the proposal");
+  const [proposed] = await sam.given();
+  expect(proposed).toContain("both 5\n");
+  expect(proposed).toContain("> Written by Isoplan: ");
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => notice(kim) && notice(sam), "both lines");
+  const read = [...(await kim.read()), ...(await sam.read())];
+  expect(read).toEqual(["Conflict resolved with Sam's agent · cart.ts · medium | The lines keep both changes.", "Conflict resolved with Kim's agent · cart.ts · medium | The lines keep both changes."]);
+  for (const words of [proposal.title, proposal.summary, proposal.why]) expect([proposed, ...read].join("\n")).not.toContain(words);
+  expect(merges(kim.clone, sam.clone)).toMatchObject({ clean: true });
+});
+
+test("a colleague joined the session of the agent that leaves it to the people: they are told that, and its own person what there is to decide by the agent itself", async () => {
+  const { office, kim, sam } = await bothChanged({ wordsStay: (session) => session === "claude-code:kim" });
+  await until(() => note(kim), "the conflict's note");
+  await kim.given();
+  const left = { outcome: "leave-to-people", file: "cart.ts", title: "Cart total", summary: "One rounds up, the other down.", why: "Both are asked for." };
+  expect(await kim.says(left)).toEqual({ text: expect.stringMatching(/^The people are told\. [^]* none of what you wrote: [^]*Tell your person what there is to decide/) });
+  await until(() => notice(sam) && note(sam), "both notes");
+  const [told] = await sam.given();
+  const read = [...(await kim.read()), ...(await sam.read())];
+  expect(read).toEqual(["Conflict with Sam · cart.ts · high severity: talk to Sam about it. | The two agents found no lines that keep both changes.", "Conflict with Kim · cart.ts · high severity: talk to Kim about it. | The two agents found no lines that keep both changes."]);
+  for (const words of [left.title, left.summary, left.why]) expect([told, ...read].join("\n")).not.toContain(words);
+  expect(office.state).toBe("for-people");
+});
+
 test("two rounds without agreement: the last words go to the people", async () => {
   const { kim, sam } = await bothChanged();
   await until(() => note(kim), "the note");

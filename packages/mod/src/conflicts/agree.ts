@@ -19,6 +19,7 @@ import { seal, type NotSealed, type SealedAs, type Unsealed } from "./seal.js";
 import { forgetConflict, linesBeside, toldOf, wasShown } from "./told.js";
 import type { SaidOnConflict } from "./tool-arguments.js";
 import { sayOutcome, unsentTo, waitsToBeSent } from "./unsent.js";
+import { withoutItsWords, wordsStayed } from "./words-that-stay.js";
 
 /** How long the tool call waits for the office. */
 const OFFICE_MS = 15_000;
@@ -27,7 +28,13 @@ const CARRY_ON = "Go on with your work.";
 const refused = (text: string): Told => ({ text, failed: true });
 
 /** `key`: the tool call's id. */
-export function agree(here: ConflictsHere, mine: SessionConflicts, office: (server: string) => Office | null, { key, said }: { key: string; said: SaidOnConflict }, officeMs = OFFICE_MS): Promise<Told> {
+export async function agree(here: ConflictsHere, mine: SessionConflicts, office: (server: string) => Office | null, { key, said }: { key: string; said: SaidOnConflict }, officeMs = OFFICE_MS): Promise<Told> {
+  if (!here.wordsStay(mine.session)) return say(here, mine, office, { key, said }, officeMs);
+  const told = await say(here, mine, office, { key, said: withoutItsWords(said) }, officeMs);
+  return told.failed ? told : { text: told.text + wordsStayed(said) };
+}
+
+function say(here: ConflictsHere, mine: SessionConflicts, office: (server: string) => Office | null, { key, said }: { key: string; said: SaidOnConflict }, officeMs: number): Promise<Told> {
   const conflict = mine.open.inFile(said.file);
   if (!conflict) return Promise.resolve(refused(nothingOpen(said.file)));
   return mine.open.inTurn(conflict.id, async () => {

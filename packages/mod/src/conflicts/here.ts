@@ -23,6 +23,8 @@ export interface ConflictsHere {
   patterns(): Promise<Pattern[] | null>;
   /** How long an agent's note waits for the comparison, from when its edit is in the file. */
   compareMs(): number;
+  /** Whether what the agent of this session writes may not leave it (words-that-stay.ts). */
+  wordsStay(session: string): boolean;
   /** For this computer's log: never a word or a line either side wrote, nor a key. */
   log(text: string): void;
 }

@@ -197,6 +197,7 @@ import { createForks } from "../multiplayer/forks.js";
 import { createInvitations } from "../multiplayer/invitations.js";
 import { createJoins, type JoiningSession } from "../multiplayer/join-from-session.js";
 import { createOfficeOfSession } from "../multiplayer/office-of-session.js";
+import { createTaskSessions } from "../multiplayer/task-sessions.js";
 import { createOwnerSessions, ownerSessionsPath } from "../multiplayer/owner-sessions.js";
 import { createMultiplayerRequests, exchange } from "../multiplayer/send.js";
 import { createWatch, type WatchSettings } from "../multiplayer/watch.js";
@@ -442,11 +443,15 @@ async function worker(): Promise<number> {
   const originOf = createOriginOf(codexReader, { withinMs: 20_000 });
   const codexForks = createForks({ sessions: codexSessions, colleagues: colleagueSessions, owners: ownerSessions, originOf: (session) => originOf(session, { transcript: null, saysFork: true }), log });
   const officeOfSession = createOfficeOfSession({ colleagues: colleagueSessions, owners: ownerSessions, offices: answering.length, mayBeACopy: codexForks.mayBeACopy });
+  const taskSessions = createTaskSessions({ owners: ownerSessions, colleagues: colleagueSessions, records: () => processRecords() });
   // The multiplayer sessions this computer's sessions are in (isoplan-app#530).
   const sessionsMultiplayer = createSessionsMultiplayer({
     heardDir: path.join(isoplanDir, "heard"),
     recorded: (session) => [...(ownerSessions.servers(session) ?? []), ...(colleagueSessions.get(session) ? [colleagueSessions.get(session)!.server] : [])],
-    joined: (session, server) => ownerSessions.live(session, [server]),
+    joined(session, server) {
+      ownerSessions.live(session, [server]);
+      taskSessions.joined(session, server);
+    },
     isColleagues(session, server, other) {
       colleagueSessions.officeSays({ session, server, owner: onALine(other) || "someone", at: new Date().toISOString() });
       colleagueSessions.tell(session, codexConnection(session));
@@ -477,6 +482,7 @@ async function worker(): Promise<number> {
     notes: createNotesForAgents((file) => fs.readFile(path.join(appDir, file), "utf8")),
     patterns: () => loadPatterns(path.join(appDir, "secret-patterns.json"), path.join(isoplanDir, "secret-patterns.json"), log),
     compareMs: () => first.conflictCompareSeconds * 1000,
+    wordsStay: (session) => officeOfSession.wordsOnlyFor(bareId(session)) !== null,
     log,
   });
   let codexConnection = (_session: string): Hooked | null => null;
@@ -1364,6 +1370,7 @@ async function worker(): Promise<number> {
     account,
     // A session for a lead's task starts with the brief prompts/task-session.md gives it (isoplan-app#253).
     taskBrief: async (values) => fill(await fs.readFile(path.join(appDir, "prompts", "task-session.md"), "utf8"), values).trim(),
+    startsForTask: taskSessions.starts,
     // A colleague's session in a multiplayer session (isoplan-app#530): recorded here, then given its brief.
     colleague: createColleagueStarts({
       sessions: colleagueSessions,

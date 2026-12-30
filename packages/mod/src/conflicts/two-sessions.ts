@@ -20,7 +20,7 @@ import { wordsForPeople } from "./words-for-people.js";
 
 export const KEY = "ab".repeat(16);
 
-export interface AppOptions extends Partial<Pick<ConflictsHere, "compareMs" | "comparisons" | "edited">> {
+export interface AppOptions extends Partial<Pick<ConflictsHere, "compareMs" | "comparisons" | "edited" | "wordsStay">> {
   /** The folder on its computer that it keeps its open conflicts in. */
   keptIn?: string;
 }
@@ -42,6 +42,7 @@ export function appHere({ keptIn = path.join(tempRoot(), "conflicts"), ...o }: A
     notes: createNotesForAgents((file) => fs.readFile(path.join(modDir, file), "utf8")),
     patterns: () => loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(modDir, "no-such-file"), () => {}),
     compareMs: () => 20_000,
+    wordsStay: () => false,
     log: (text) => void log.push(text),
     ...o,
   };

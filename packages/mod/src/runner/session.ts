@@ -339,6 +339,8 @@ export interface DriverOptions {
   projectOf: (folder: string) => Promise<string | null>;
   /** The first instruction of a session started for a lead's task (isoplan-app#253), filled with the task's values (prompts/task-session.md). */
   taskBrief?: (values: { task: string; attempt: string; spec: string; lead: string; branch: string }) => Promise<string>;
+  /** `session` is about to open for a task of `lead`'s (multiplayer/task-sessions.ts). */
+  startsForTask?: (session: string, lead: string) => void;
   /**
    * Readies a colleague's session in a multiplayer session (isoplan-app#530) for the office at `server`:
    * this computer's own record of it is written before it resolves, so before the session opens, and it
@@ -1347,11 +1349,12 @@ export function createDriver(o: DriverOptions): Driver {
     // A start in a folder opens a new room: the session's own, as the server gives a session that says hello alone.
     const room = m.room ?? `room:${session}`;
     const s = newSession(
-      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked, transcript: false, ...(m.task !== undefined && { task: m.task.id }), ...(colleague && { multiplayer: colleague.model, name: colleague.name, addDir: colleague.dir }) } },
+      { kind: "driven", pid: null, spawned: null, session, folder, started: at, lastActivity: at, state: "closed", driven: { room, project, office: server, owner: m.by.id, permissions: DRIVEN_PERMISSIONS, asked, transcript: false, ...(m.task !== undefined && { task: m.task.id, lead: m.task.lead }), ...(colleague && { multiplayer: colleague.model, name: colleague.name, addDir: colleague.dir }) } },
       false,
     );
     s.opening = true;
     sessions.set(s.record.session, s);
+    if (m.task !== undefined) o.startsForTask?.(session, m.task.lead);
     queue(s, async () => {
       const problem = await open(s, bin);
       if (problem) {

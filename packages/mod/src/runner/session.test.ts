@@ -212,7 +212,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
   // What the office's repoFolders lists, and the folders its home says are no longer in their repo;
   // how long each listing takes, and when each began and ended.
   // The folder each branch opens in, by "<folder> <branch>", or why there is none; and each asked for.
-  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[], taskFolders: new Map<string, string>(), briefBranches: [] as string[] };
+  const listing = { repos: [] as RepoFolders[], gone: new Set<string>(), ms: 0, calls: [] as [number, number][], branchFolders: new Map<string, string | { error: string }>(), branchAsked: [] as string[], taskFolders: new Map<string, string>(), briefBranches: [] as string[], startedForTask: [] as [string, string][] };
   // What the driver sent while the office's link was down, which the link drops.
   const dropped: DrivenMessage[] = [];
   const link = { up: true };
@@ -244,6 +244,7 @@ async function setUp({ settings = {}, linger = false, records = [] as ProcessRec
       },
     ],
     // No "ask" in it, which the fake reads as a permission prompt: the branch, isoplan/task/..., is kept apart.
+    startsForTask: (session, lead) => void listing.startedForTask.push([session, lead]),
     taskBrief: async ({ task, attempt, spec, lead, branch }) => (listing.briefBranches.push(branch), `Brief ${task} ${attempt} from ${lead}: ${spec}`),
     registry,
     binary: async () => (hasClaude ? bin : null),
@@ -364,6 +365,9 @@ test("start for a task: a new worktree beside the lead's folder, under the uuid 
   expect(ran.argv[ran.argv.indexOf("--session-id") + 1]).toBe(session);
   expect(t.fakeLog().find((l) => l.turn)!.turn).toBe("Brief t-1 a-1 from claude-code:room-1: Build part 1.");
   expect(t.listing.briefBranches).toEqual(["isoplan/task/t-1-a-1"]);
+  // Whose words its task may repeat is known before it opens, and stays on its record.
+  expect(t.listing.startedForTask).toEqual([[`claude-code:${session}`, "claude-code:room-1"]]);
+  expect(t.registry.list().find((r) => r.session === `claude-code:${session}`)?.driven).toMatchObject({ task: "t-1", lead: "claude-code:room-1" });
 
   t.drive({ id: "d2", kind: "start", project: PROJECT, permissions: "auto", task: { id: "t-2", attempt: "a-2", spec: "Build part 2.", lead: "claude-code:elsewhere", session: UUIDS[1] } });
   await t.until(() => t.of("refused").length === 1);
