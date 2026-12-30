@@ -18858,8 +18858,8 @@ const refusedCall = (why) => JSON.stringify({ hookSpecificOutput: {
 	permissionDecision: "deny",
 	permissionDecisionReason: why
 } });
-/** Each line with whose it is, but one that says so itself, or that is indented, which goes with the one above it. */
-const named$5 = (notice) => notice.split("\n").map((line) => /^(Isoplan\b|\s)/.test(line) ? line : `Isoplan · ${line}`).join("\n");
+/** Each line with whose it is, but one that says so itself, or that is indented or only a link, which goes with the one above it. */
+const named$5 = (notice) => notice.split("\n").map((line) => /^(Isoplan\b|\s|https?:\/\/\S+$)/.test(line) ? line : `Isoplan · ${line}`).join("\n");
 /** What Isoplan's app had to say back to `event`. */
 function hookAnswer(event, { context, notice, hold }) {
 	const shown = notice && { systemMessage: named$5(notice) };

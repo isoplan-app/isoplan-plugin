@@ -17,8 +17,8 @@ export const usedUp = (say: string): string => JSON.stringify({ decision: "block
 /** The agent's call isn't run. The model is told why, and Codex shows the person the same. */
 export const refusedCall = (why: string): string => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } });
 
-/** Each line with whose it is, but one that says so itself, or that is indented, which goes with the one above it. */
-const named = (notice: string) => notice.split("\n").map((line) => (/^(Isoplan\b|\s)/.test(line) ? line : `Isoplan · ${line}`)).join("\n");
+/** Each line with whose it is, but one that says so itself, or that is indented or only a link, which goes with the one above it. */
+const named = (notice: string) => notice.split("\n").map((line) => (/^(Isoplan\b|\s|https?:\/\/\S+$)/.test(line) ? line : `Isoplan · ${line}`)).join("\n");
 
 /** What Isoplan's app had to say back to `event`. */
 export function hookAnswer(event: AgentEventName, { context, notice, hold }: AgentAnswer): string {

@@ -107,6 +107,11 @@ test("a prompt used up while the agent works ends its turn, as Codex does then: 
   expect(told).toHaveLength(2);
 });
 
+test("a line that is only a link goes with the one above it, which says whose it is", async () => {
+  const { run } = hooks([() => ({ to: "person", say: "To take it, pair this computer first:\nhttps://acme.example/pair/k1\nIt still waits." })]);
+  expect(await run("lead", prompt("1"))).toEqual({ decision: "block", reason: "Isoplan · To take it, pair this computer first:\nhttps://acme.example/pair/k1\nIsoplan · It still waits." });
+});
+
 test("one that only tells its person something doesn't stop an agent at work: they read the answer, the agent that Isoplan gave it, and the app nothing", async () => {
   const { told, run } = hooks([({ text }) => (text === "$isoplan:multiplayer" ? { to: "person", say: "Adam reads along.", agentGoesOn: true } : null)]);
   const answered = { systemMessage: "Isoplan · Adam reads along.", hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: expect.stringMatching(/^Isoplan: .*Isoplan has answered it.*go on with what you were doing/) } };
