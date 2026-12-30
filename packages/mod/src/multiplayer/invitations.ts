@@ -33,6 +33,8 @@ export interface InvitationsOptions {
   send(server: string, message: MultiplayerInvitationAnswerMessage): boolean;
   /** The repos a folder is in, in lower case. */
   projectsOf?(cwd: string): Promise<string[]>;
+  /** Told once for each office of a folder that a session of another coding agent is open in, and may join one of its invitations. */
+  openIn?(server: string, folder: string): void;
 }
 
 export function createInvitations(o: InvitationsOptions): Invitations {
@@ -46,6 +48,13 @@ export function createInvitations(o: InvitationsOptions): Invitations {
   });
   // The last line begun for each session and office: one worked out later than a newer one isn't sent.
   const latest = new Map<string, number>();
+  const toldOpen = new Set<string>();
+  const isOpenIn = (server: string, folder: string) => {
+    const key = `${server}\n${folder}`;
+    if (toldOpen.has(key)) return;
+    toldOpen.add(key);
+    o.openIn?.(server, folder);
+  };
   let begun = 0;
   const tell = (server: string, hooks: Hooks) => {
     const now = line(server);
@@ -54,7 +63,12 @@ export function createInvitations(o: InvitationsOptions): Invitations {
     const n = ++begun;
     latest.set(key, n);
     const looked = now.waiting.length && hooks.cwd && o.projectsOf ? o.projectsOf(hooks.cwd).catch((): string[] => []) : Promise.resolve<string[]>([]);
-    void looked.then((projects) => latest.get(key) === n && hooks.send({ ...now, waiting: now.waiting.map((w) => ({ ...w, here: projects.includes(w.project.toLowerCase()) })) }));
+    void looked.then((projects) => {
+      if (latest.get(key) !== n) return;
+      const waiting = now.waiting.map((w) => ({ ...w, here: projects.includes(w.project.toLowerCase()) }));
+      hooks.send({ ...now, waiting });
+      if (waiting.some(({ here }) => here)) isOpenIn(server, hooks.cwd!);
+    });
   };
   return {
     take(server, message) {

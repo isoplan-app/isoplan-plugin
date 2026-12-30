@@ -87,3 +87,20 @@ test("which wait for a session in a folder is known without one, but not of an o
   invitations.take("ws://a", { ...message(), joinsFromSession: true });
   expect(await Promise.all([null, "C:/shop", "C:/site"].map((folder) => invitations.joinableIn(folder)))).toEqual([["mp-1"], ["mp-1"], []]);
 });
+
+test("the folder of a session that may join an invitation in it is told once for each office that has one: a session with nothing typed is in no other list", async () => {
+  const seen: [string, string][] = [];
+  const connected = [
+    { session: "codex-one", source: "codex" as const, cwd: "/w/shop", multiplayer: true, send: () => {} },
+    { session: "codex-elsewhere", source: "codex" as const, cwd: "/w/blog", multiplayer: true, send: () => {} },
+    { session: "claude", cwd: "/w/shop", multiplayer: true, send: () => {} },
+  ];
+  const invitations = createInvitations({ hooked: () => connected, send: () => true, projectsOf: async (cwd) => (cwd === "/w/shop" ? ["github.com/team/shop"] : []), openIn: (server, folder) => void seen.push([server, folder]) });
+  invitations.take("ws://a", message());
+  invitations.take("ws://a", message());
+  invitations.rehooked("codex-one");
+  invitations.take("ws://b", message([]));
+  await expect.poll(() => seen).toEqual([["ws://a", "/w/shop"]]);
+  invitations.take("ws://b", message());
+  await expect.poll(() => seen).toEqual([["ws://a", "/w/shop"], ["ws://b", "/w/shop"]]);
+});

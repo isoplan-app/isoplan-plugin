@@ -397,6 +397,8 @@ async function worker(): Promise<number> {
   // Whether a session is in a live multiplayer session, for the driver, once it is made; and what the quiet
   // check of what a colleague's session heard forks it with (isoplan-app#530), once those are.
   let multiplayerLiveFor: Driver["multiplayerLive"] = () => {};
+  // Before that no office has asked for the folders.
+  let foldersMayHaveChanged: Driver["foldersMayHaveChanged"] = () => {};
   let watchForksOnceStarted: { answerer: Answerer; slots: ForkSlots } | null = null;
   // The expert creation suggestions (expert-creation-suggestions.ts), made once the offices' links and the experts are; a session's
   // report and its hooks module reach them from the start, so they are looked up when used.
@@ -549,7 +551,13 @@ async function worker(): Promise<number> {
     const index = answering.findIndex((office) => office.server === server);
     return index >= 0 && live(index)(message);
   };
-  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation, projectsOf });
+  // A Codex session with nothing typed in it is in no list of its folders, though an invitation can be joined there.
+  const openForInvitations = new Map<string, number>();
+  const openIn = (server: string, folder: string) => {
+    openForInvitations.set(folder, Date.now());
+    foldersMayHaveChanged(server);
+  };
+  const invitations = createInvitations({ hooked: () => pipe?.all() ?? [], send: answerInvitation, projectsOf, openIn });
   const exchangeAs: typeof exchange = (sent) => exchange(sent, { officeTakes: sourcesOfficesTake.takes, isUnpaired: sourcesOfficesTake.isUnpaired });
   // Those its person ended while the office couldn't be reached, before any session can connect: nothing of them is passed on.
   const ends = createEnds({ file: heldEndsPath(claudeDir), appDir, outbox, sessions: sessionsMultiplayer, exchange: exchangeAs, log });
@@ -884,6 +892,7 @@ async function worker(): Promise<number> {
       const seen = await sessionFolders(io, path.join(claudeDir, "projects"), since, transcriptFolders, { gone: true });
       for (const r of registry.list()) if (r.kind === "driven" && r.folder) seen.push({ folder: r.folder, at: Date.parse(r.lastActivity) || 0 });
       for (const s of codexSessions.folders()) if (s.at >= since) seen.push({ folder: s.cwd, at: s.at });
+      for (const [folder, at] of openForInvitations) seen.push({ folder, at });
       // Never one of Isoplan's own folders, such as an expert trunk's: not one a person worked in here.
       const repos = await repoFolders(seen, {
         claudeDir,
@@ -1385,6 +1394,7 @@ async function worker(): Promise<number> {
   wakeFor = (session, text, gone) => drive.wake(idOf("claude-code", session), text, gone);
   officeLinkFor = drive.officeLink;
   multiplayerLiveFor = drive.multiplayerLive;
+  foldersMayHaveChanged = drive.foldersMayHaveChanged;
 
   // The desktop app's Close of a headless session (status.ts sessionsSeen names it): a driven one by
   // its session, a fork or a take's first turn by its process, only while the registry records it.

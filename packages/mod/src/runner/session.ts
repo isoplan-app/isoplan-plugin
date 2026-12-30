@@ -377,6 +377,8 @@ export interface Driver {
   linked(server: string): void;
   /** The office's link has dropped: its drive-policy no longer holds. */
   unlinked(server: string): void;
+  /** A folder to start sessions in may have come since the office was sent them: it has them at once, when they changed. */
+  foldersMayHaveChanged(server: string): void;
   /** Sends a message that is no session's to every office whose connection's first drive-policy has come. */
   say(message: DrivenMessage): void;
   /** How many sessions a process holds now, or is opening. */
@@ -1782,6 +1784,7 @@ export function createDriver(o: DriverOptions): Driver {
     unlinked(server) {
       policies.delete(server);
     },
+    foldersMayHaveChanged: (server) => sayFolders(server, false),
     say(m) {
       for (const server of offices.keys()) sendTo(server, m);
     },

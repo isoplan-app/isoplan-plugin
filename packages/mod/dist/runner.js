@@ -24641,6 +24641,7 @@ function createDriver(o) {
 		unlinked(server) {
 			policies.delete(server);
 		},
+		foldersMayHaveChanged: (server) => sayFolders(server, false),
 		say(m) {
 			for (const server of offices.keys()) sendTo(server, m);
 		},
@@ -48032,6 +48033,13 @@ function createInvitations(o) {
 		...said.get(server).joinsFromSession && { joinsFromSession: true }
 	});
 	const latest = /* @__PURE__ */ new Map();
+	const toldOpen = /* @__PURE__ */ new Set();
+	const isOpenIn = (server, folder) => {
+		const key = `${server}\n${folder}`;
+		if (toldOpen.has(key)) return;
+		toldOpen.add(key);
+		o.openIn?.(server, folder);
+	};
 	let begun = 0;
 	const tell = (server, hooks) => {
 		const now = line(server);
@@ -48039,13 +48047,18 @@ function createInvitations(o) {
 		const key = `${hooks.session}\n${server}`;
 		const n = ++begun;
 		latest.set(key, n);
-		(now.waiting.length && hooks.cwd && o.projectsOf ? o.projectsOf(hooks.cwd).catch(() => []) : Promise.resolve([])).then((projects) => latest.get(key) === n && hooks.send({
-			...now,
-			waiting: now.waiting.map((w) => ({
+		(now.waiting.length && hooks.cwd && o.projectsOf ? o.projectsOf(hooks.cwd).catch(() => []) : Promise.resolve([])).then((projects) => {
+			if (latest.get(key) !== n) return;
+			const waiting = now.waiting.map((w) => ({
 				...w,
 				here: projects.includes(w.project.toLowerCase())
-			}))
-		}));
+			}));
+			hooks.send({
+				...now,
+				waiting
+			});
+			if (waiting.some(({ here }) => here)) isOpenIn(server, hooks.cwd);
+		});
 	};
 	return {
 		take(server, message) {
@@ -50657,6 +50670,7 @@ async function worker() {
 	let wakeFor = async (_session, _text, _gone) => "not-driven";
 	let officeLinkFor = () => {};
 	let multiplayerLiveFor = () => {};
+	let foldersMayHaveChanged = () => {};
 	let watchForksOnceStarted = null;
 	let expertCreationSuggestionsOnceStarted = null;
 	let expertQuestionsOnceStarted = null;
@@ -50851,10 +50865,16 @@ async function worker() {
 		const index = answering.findIndex((office) => office.server === server);
 		return index >= 0 && live(index)(message);
 	};
+	const openForInvitations = /* @__PURE__ */ new Map();
+	const openIn = (server, folder) => {
+		openForInvitations.set(folder, Date.now());
+		foldersMayHaveChanged(server);
+	};
 	const invitations = createInvitations({
 		hooked: () => pipe?.all() ?? [],
 		send: answerInvitation,
-		projectsOf
+		projectsOf,
+		openIn
 	});
 	const exchangeAs = (sent) => exchange(sent, {
 		officeTakes: sourcesOfficesTake.takes,
@@ -51286,6 +51306,10 @@ async function worker() {
 			for (const s of codexSessions.folders()) if (s.at >= since) seen.push({
 				folder: s.cwd,
 				at: s.at
+			});
+			for (const [folder, at] of openForInvitations) seen.push({
+				folder,
+				at
 			});
 			const repos = await repoFolders(seen, {
 				claudeDir,
@@ -51831,6 +51855,7 @@ async function worker() {
 	wakeFor = (session, text, gone) => drive.wake(sessionId("claude-code", session), text, gone);
 	officeLinkFor = drive.officeLink;
 	multiplayerLiveFor = drive.multiplayerLive;
+	foldersMayHaveChanged = drive.foldersMayHaveChanged;
 	closeFor = async (close, remove) => {
 		if (close.startsWith("pid:")) {
 			const record = await closeProcess(close, registry.list(), {
