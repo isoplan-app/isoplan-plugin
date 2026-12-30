@@ -1,7 +1,8 @@
 // An office for the tests of an app's side: it opens a conflict between two sessions as they edit, passes
 // on what the protocol says it does, and keeps the rules that the app goes by. It takes and sends only
 // what the protocol's schemas take. The real one's own rules are tested in the app's repo, and the two
-// together end to end there.
+// together end to end there. Everything it ever got and sent is there to look at, as an office that keeps it
+// all would have it, and one that isn't honest is made with `changes`.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -51,6 +52,9 @@ export class StandInOffice {
   readonly sent: (ConflictsTaken & { to: string })[] = [];
   /** Never pass a comparison on, or its answer. */
   silent = false;
+  /** What it makes of a message on its way to an app. */
+  changes: (message: ConflictsTaken & { to: string }) => ConflictsTaken = ({ to: _, ...message }) => message;
+  waitHours = 4;
   rounds = 2;
   noMoreRounds = false;
   private open: { id: string; state: ConflictState | "comparing"; round: number; said: (ConflictStanding["said"] & { holds: string | null }) | null; sides: [Kept, Kept] } | null = null;
@@ -83,7 +87,7 @@ export class StandInOffice {
       file: "src/cart.ts",
       key: this.fileKey,
       text: `${other.side.person}'s agent edited src/cart.ts just now.\nCheck that your change and theirs fit together before going on.`,
-      between: { id: this.open!.id, ...this.otherSide(other), ...(this.noMoreRounds && { noMoreRounds: true as const }), ...between },
+      between: { id: this.open!.id, waitHours: this.waitHours, ...this.otherSide(other), ...(this.noMoreRounds && { noMoreRounds: true as const }), ...between },
     });
   }
 
@@ -155,7 +159,7 @@ export class StandInOffice {
 
   private send(side: Side, message: ConflictsTaken): void {
     // As it comes over the wire: what the schema doesn't know is gone.
-    const parsed = TO_APP[message.type].parse(message) as ConflictsTaken;
+    const parsed = TO_APP[message.type].parse(this.changes({ ...message, to: side.session })) as ConflictsTaken;
     if (!side.took) return;
     this.sent.push({ ...parsed, to: side.session });
     const { took } = side;
@@ -173,14 +177,15 @@ export class StandInOffice {
     if (message.type === "conflict-changed") return;
     if (!this.open && this.over?.id === message.id && message.type === "conflict-check") this.open = this.over;
     if (!this.open || this.open.id !== message.id) {
-      if (message.type === "conflict-check") this.send(side, { type: "conflict-checked", v: 1, id: message.id, session: side.session, result: "cannot-tell" });
+      if (message.type === "conflict-check") this.send(side, { type: "conflict-checked", v: 1, id: message.id, session: side.session, answers: message.publicKey, result: "cannot-tell" });
       if (message.type === "conflict-outcome") this.send(side, { type: "conflict-outcome-answer", v: 1, id: message.id, key: message.key, ok: false, code: "unknown-conflict", instead: "This office has no such conflict open for your session." });
       return;
     }
     const [me, other] = this.sidesOf(side.session);
     if (message.type === "conflict-check") {
-      if (!this.silent) this.send(other.side, { ...message, session: other.side.session, agent: other.side.agent, fileKey: this.fileKey, ...(this.open.state === "agreed" && { agreed: true as const }) });
+      if (!this.silent) this.send(other.side, { ...message, session: other.side.session, agent: other.side.agent, fileKey: this.fileKey, by: me.side.session, waitHours: this.waitHours, ...(this.open.state === "agreed" && { agreed: true as const }) });
     } else if (message.type === "conflict-checked") {
+      if (message.result === "key") return this.send(other.side, message);
       if (this.open.state === "agreed") return this.comparedAgain(message.result);
       if (message.session === me.side.session) this.send(other.side, message);
       if (message.result !== "touches" && !this.open.said) [this.over, this.open] = [this.open, null];
@@ -203,7 +208,7 @@ export class StandInOffice {
       me.shown = me.revision;
     };
     const leave = () => {
-      open.said = { by: me.side.session, round: message.round, outcome: message.outcome === "propose" ? "propose" : "leave-to-people", sealed: message.sealed!, version: message.version!, holds: null };
+      open.said = { by: me.side.session, round: message.round, outcome: message.outcome === "propose" ? "propose" : "leave-to-people", sealed: message.sealed!, version: message.version!, exchange: message.exchange!, holds: null };
       moved("for-people");
       this.tell(other);
     };
@@ -225,7 +230,7 @@ export class StandInOffice {
     }
     if (open.state === "proposed" && open.said!.by !== me.side.session && message.round === open.round) return refuse("already-proposed", "The other agent proposed lines first.");
     open.round = message.round;
-    open.said = { by: me.side.session, round: message.round, outcome: "propose", sealed: message.sealed!, version: message.version!, holds: message.holds! };
+    open.said = { by: me.side.session, round: message.round, outcome: "propose", sealed: message.sealed!, version: message.version!, exchange: message.exchange!, holds: message.holds! };
     me.holds = other.holds = null;
     moved("proposed");
     this.tell(other);

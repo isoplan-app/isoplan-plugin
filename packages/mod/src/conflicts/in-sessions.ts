@@ -10,10 +10,12 @@
 //                     compare-agreed.ts       and whether the rest of the two files fits together too
 //                     as-compared.ts          whether a file has changed since it was compared
 //
-// WHAT IS KEPT is in memory. An app that starts again is told by the office how each conflict stands, once
-// anything was proposed; before that its agent's tool says that nothing is open, and all is as it was
-// before two changes could be compared. Its connection may be there before it has read the session, so what
-// an office says waits for the first pass: until then this app knows of no file that the session edited.
+// WHAT IS KEPT is in memory, but for what each open conflict is sealed with, which is on this computer's disk
+// until it isn't needed (kept-conflicts.ts). An
+// app that starts again is told by the office how each conflict stands, once anything was proposed; before
+// that its agent's tool says that nothing is open, and all is as it was before two changes could be compared.
+// Its connection may be there before it has read the session, so what an office says waits for the first pass:
+// until then this app knows of no file that the session edited.
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -25,6 +27,7 @@ import { createAsCompared } from "./as-compared.js";
 import type { BeingSettled } from "./being-settled.js";
 import { compareAgreed } from "./compare-agreed.js";
 import { compareWithOther } from "./compare-with-other.js";
+import { createConflictKeys } from "./conflict-keys.js";
 import type { SessionPass } from "./edited-here.js";
 import type { ConflictsHere, SessionConflicts } from "./here.js";
 import type { ConflictsLine } from "./lines.js";
@@ -33,7 +36,7 @@ import { createOffice, type Office } from "./office.js";
 import { createOpenConflicts, isUnderWay } from "./open-conflicts.js";
 import type { ConflictRequest } from "./request.js";
 import { createTelling } from "./telling.js";
-import { toldOf } from "./told.js";
+import { toldOf, wasShown } from "./told.js";
 import { saidIn } from "./tool-arguments.js";
 
 /** One session's, while its app reports it. */
@@ -75,7 +78,8 @@ const LOOK_AGAIN_MS = 5 * 60 * 1000;
 
 const NOT_ASKED: Told = { text: "Nothing was sent: Isoplan doesn't report this session. Go on with your work.", failed: true };
 
-export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessions {
+export function createConflictsInSessions(given: Omit<ConflictsHere, "keys">): ConflictsInSessions {
+  const here: ConflictsHere = { ...given, keys: createConflictKeys(given.kept) };
   const sessions = new Map<string, SessionHere>();
   /** The sessions that said they take part: they go on saying so. */
   const taking = new Set<string>();
@@ -110,7 +114,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     const mine = sessionOf(session);
     if (message.type === "conflict") return void compareWithOther(here, mine, office, message).catch(failed("a comparison"));
     if (message.type === "conflict-check") return void answerCheck(here, mine, office, message).catch(failed("answering a comparison"));
-    if (message.type === "conflict-compare") return void mine.open.inTurn(message.id, () => compareAgreed(here, mine, office, message)).catch(failed("a comparison of what was agreed"));
+    if (message.type === "conflict-compare") return void compareAgreed(here, mine, office, message).catch(failed("a comparison of what was agreed"));
     if (message.type === "conflict-told") return void mine.open.inTurn(message.conflict.id, () => toldOf(here, mine, office, message.conflict, { shownBefore: !!message.shownBefore })).catch(failed("what an office told"));
     if (!office.answered(message)) here.log(`conflict ${message.id}: an answer nothing waits for`);
   }
@@ -158,8 +162,9 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
             if (conflict.server !== server) continue;
             // What it had to say of one that was being compared goes to the agent as it always did.
             mine.telling.unheld(conflict);
-            lost(mine, office!, conflict);
+            lost(here, mine, office!, conflict);
           }
+          for (const kept of here.kept.of(session)) if (kept.server === server) here.keys.forget(kept);
         },
         ended() {
           // Another has it already: a hooks module that started over is reported afresh while this report still ends.
@@ -190,7 +195,9 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
       if (request.do === "shown") {
         const { server, id, revision } = request;
         mine.telling.shown(request);
-        if (revision) mine.offices.get(server)?.send({ type: "conflict-told-shown", v: 1, id, session, revision });
+        const [office, conflict] = [mine.offices.get(server), mine.open.get(id)];
+        const hasEnded = !!conflict && !isUnderWay(conflict) && revision === conflict.revision;
+        if (revision && office) wasShown(here, mine, office, { id, revision, hasEnded });
         return { text: "" };
       }
       const said = saidIn(request.said);

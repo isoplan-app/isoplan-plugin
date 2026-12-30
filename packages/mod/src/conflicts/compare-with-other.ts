@@ -7,10 +7,13 @@
 //   answer after that which says that lines touch is a second note.
 //
 // Nothing is compared before the edit is in the file: an office hears of it as the call is made. And the file
-// may change again before the answer is there, when a formatter runs, say: then it is asked anew.
+// may change again before the answer is there, when a formatter runs, say: then it is asked anew, from the
+// key on (begin-exchange.ts), and so it is when the other side's app has started again and lost its half.
 
 import type { ConflictCheckedMessage, ConflictMessage } from "@isoplan/protocol";
-import { READ_AGAIN, WRITE_MS, type ConflictsHere, type SessionConflicts } from "./here.js";
+import { beginExchange } from "./begin-exchange.js";
+import type { ComparedInExchange } from "./compare.js";
+import { READ_AGAIN, whose, WRITE_MS, type ConflictsHere, type SessionConflicts } from "./here.js";
 import type { ConflictOpened } from "./messages.js";
 import type { Office } from "./office.js";
 import { isTheAgents, type OpenConflict } from "./open-conflicts.js";
@@ -23,9 +26,10 @@ const ANSWER_MS = 10 * 60 * 1000;
 
 /** `writeMs`: how long the edit may take to be written. */
 export async function compareWithOther(here: ConflictsHere, mine: SessionConflicts, office: Office, note: ConflictOpened, writeMs = WRITE_MS): Promise<void> {
-  const { id, shownBefore, noMoreRounds, again, ...other } = note.between;
+  const { id, shownBefore, noMoreRounds, again, waitHours, ...other } = note.between;
   const { telling, open } = mine;
   const about = { server: office.server, id };
+  const its = whose(mine, about);
   const before = open.get(id);
   // Asked again while it is being compared, the same comparison answers.
   if (before?.comparing) return;
@@ -40,6 +44,8 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
     telling.today(about, note as ConflictMessage);
   };
   const over = () => {
+    // The other side may be comparing the two as well, in an exchange of its own.
+    void here.kept.change(its, () => null);
     open.forget(id);
     telling.open(open.files());
   };
@@ -84,17 +90,22 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
     let changed: boolean;
     let asked = 0;
     do {
+      const began = await beginExchange(here, office, its, path);
+      if (signal.aborted) return;
+      if (began.result === "cannot-tell") return cannotTell(began.why);
+      // The office let go of it, or nobody there can tell.
+      if (began.result === "answered") return void (over(), today());
+      const compared = here.comparisons.under(began.secret);
       const asRead = fileAsItIs(path);
-      const now = await here.comparisons.numbers(path, edit.at);
+      const now = await compared.numbers(path, edit.at);
       if (signal.aborted) return;
       mine.compared.read(about, path, asRead);
       if (now.result === "cannot-tell") return cannotTell(now.why);
-      answer = await office.check({ type: "conflict-check", v: 1, id, ...now.numbers });
+      answer = await office.check(began.withNumbers(now.numbers));
       if (signal.aborted) return;
-      // The office let go of it.
       if (!answer) return void (over(), today());
-      if (answer.result === "touches") return await touches(answer);
-      changed = !isTheSame(fileAsItIs(path), asRead);
+      if (answer.result === "touches") return await touches(answer, began.exchange, compared);
+      changed = answer.result === "key" || !isTheSame(fileAsItIs(path), asRead);
     } while (changed && answer.result !== "cannot-tell" && asked++ < READ_AGAIN);
     over();
     if (answer.result === "cannot-tell" || changed) return today();
@@ -109,17 +120,20 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
     if (conflict.comparing === comparing) conflict.comparing = null;
   }
 
-  async function touches(answer: ConflictCheckedMessage): Promise<void> {
+  async function touches(answer: ConflictCheckedMessage, exchange: string, compared: ComparedInExchange): Promise<void> {
     mine.compared.forget(id);
-    const secret = await here.comparisons.secretFor(path, answer.version!);
+    const secret = await compared.secretFor(path, answer.version!);
     const theirs = secret && unseal(answer.sealed!, { id, by: answer.session, round: 0, what: "lines" }, secret);
     if (signal.aborted) return;
     if (!theirs) return cannotTell("the other side's lines can't be opened here");
-    const marked = await here.comparisons.marked(path, theirs, nameForAgents(other));
+    const marked = await compared.marked(path, theirs, nameForAgents(other));
     if (signal.aborted) return;
     if (marked.result === "cannot-tell") return cannotTell(marked.why);
     if (!marked.blocks.length) return cannotTell("git finds no conflict in the other side's lines");
-    Object.assign(conflict, { state: "touches", places: theirs } satisfies Partial<OpenConflict>);
+    // The agents may be at it for hours, and this app start again meanwhile.
+    await here.keys.keep(its, exchange, waitHours);
+    if (signal.aborted) return;
+    Object.assign(conflict, { state: "touches", places: { ...theirs, exchange } } satisfies Partial<OpenConflict>);
     const noteCame = told;
     told = true;
     telling.open(open.files());

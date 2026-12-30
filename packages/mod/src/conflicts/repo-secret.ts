@@ -1,7 +1,7 @@
 // What two clones of a repo both have and an office server never gets, so two computers' Isoplan apps can
-// say things to each other through it (isoplan-app#490, ADR 0018): the hashes of a file's versions and
-// commits are made from it, and, with the contents of a version that both have, the hashes of lines and
-// the key that lines and words are sealed with (hashes.ts).
+// say things to each other through it (isoplan-app#490, ADR 0018): each proves with it that the public key it
+// sends comes from a clone of this repo (comparison-key.ts), and every hash and key that the two use after
+// that takes it, besides what only the two computers have (hashes.ts).
 //
 // It is the root commit itself, as git stores it, not that commit's SHA. An office may know the SHA: a
 // handover of a repo with one commit names it, so does what an expert learned from a file read there, and
@@ -15,9 +15,11 @@
 //
 // What this alone can't hide: a root commit can be guessed when it is what a common tool makes, or what a
 // tutorial says to write, by somebody who tries every second of a few months; the key of a file then tells
-// them that they have it. That is why lines and words take the file's own contents too. Still open to
-// whoever runs the office are a public repo, whose files they can fetch, and a file whose shared version is
-// one they could write themselves, such as an empty one or a tool's own template.
+// them that they have it. Whoever has it, or a clone of a public repo, still opens nothing of what two
+// computers sealed, however much of it they keep: that takes a secret that only the two have. What the root
+// commit is there to stop is an office changed to put its own public keys in place of theirs. For a repo that
+// it can read itself it could do that, and that one case is left. Lines and words take the contents of a
+// version of the file too, so that a guessed root commit isn't enough for it.
 
 import { createHash } from "node:crypto";
 import { rootCommitOf } from "../data-layer/root-commit.js";

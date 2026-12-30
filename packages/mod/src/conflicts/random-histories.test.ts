@@ -9,8 +9,8 @@ import { expect, test } from "vitest";
 import type { ConflictLines } from "@isoplan/protocol";
 import { tempRoot } from "../data-layer/fixture.js";
 import { changesBetween } from "./changed-lines.js";
-import { cloneAt, comparisons, ENV, run, type Clone } from "./fixture.js";
-import { versionHash } from "./hashes.js";
+import { cloneAt, comparisons, ENV, EXCHANGE, run, type Clone } from "./fixture.js";
+import { secretInExchange, versionHash } from "./hashes.js";
 import { withLinesAt } from "./lines-at-places.js";
 import { gapsOf, touch } from "./lines-touch.js";
 import { edited, PATH, randomHistories } from "./random-history.js";
@@ -143,7 +143,7 @@ async function merged(sides: readonly Clone[], store: string): Promise<"clean" |
  */
 async function agreeing(app: ReturnType<typeof comparisons>, store: string, theirs: ConflictLines, later: Clone, other: Clone): Promise<{ later: boolean; other: boolean } | null> {
   if (later.read().includes("\r") || other.read().includes("\r") || fs.existsSync(path.join(later.dir, ".gitattributes"))) return null;
-  const secret = (await app.secretOf(later.file))!;
+  const secret = secretInExchange(EXCHANGE, (await app.secretOf(later.file))!);
   const own = await app.linesNow(later.file, theirs);
   if (own.result !== "lines") return null;
   const places = own.lines.places.map((place, n) => ({ ...place, lines: ended(place.lines) + ended(theirs.places[n]?.lines ?? "") }));

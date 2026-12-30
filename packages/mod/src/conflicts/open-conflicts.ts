@@ -1,5 +1,5 @@
 // The conflicts one session has (isoplan-app#490), as its app knows them: from the comparison that begins one, or
-// from the office, which tells an app that restarted all of each. What the office said last is what holds.
+// from the office, which tells an app that restarted how each stands. What the office said last is what holds.
 
 import { conflictHasEnded, type ConflictLines, type ConflictOtherSide, type ConflictOutcomeMessage, type ConflictProposal, type ConflictState } from "@isoplan/protocol";
 import type { BeingSettled } from "./being-settled.js";
@@ -12,6 +12,8 @@ export interface Proposed {
   by: string;
   round: number;
   what: ConflictProposal;
+  /** The exchange that its hashes are of (conflict-keys.ts). */
+  exchange: string;
 }
 
 export interface OpenConflict extends About {
@@ -29,8 +31,8 @@ export interface OpenConflict extends About {
   /** The last the office said of it to this session. */
   revision: number;
   noMoreRounds: boolean;
-  /** Where the two touch, by the lines either side sent last. */
-  places: Pick<ConflictLines, "version" | "places"> | null;
+  /** Where the two touch, by the lines either side sent last, and the exchange they came in, which what this side says next goes by too. */
+  places: (Pick<ConflictLines, "version" | "places"> & { exchange: string }) | null;
   /** The proposal that stands, or was agreed to. */
   proposed: Proposed | null;
   /** The person read, or may have before this app started again, that it isn't resolved yet. */

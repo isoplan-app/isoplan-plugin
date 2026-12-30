@@ -26,7 +26,7 @@ const STARTS = "Isoplan: Sam's agent and yours changed the same lines of a file.
 const about = { v: 1, server: "ws://office", id: "cf-1" } as const;
 const note = (more: Partial<ConflictNoteLine> = {}): ConflictNoteLine => ({ type: "conflict-note", ...about, agent: LEAD, text: "SAMS LINES. Call agree_on_conflict.", starts: STARTS, ...more });
 const notice = (more: Partial<ConflictNoticeLine> = {}): ConflictNoticeLine => ({ type: "conflict-notice", ...about, revision: 3, how: "resolved", with: "Sam", title: "Cart total", severity: "medium", summary: "The discount comes off first.", ...more });
-const offices = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", key: "ab", text: "Possible conflict: cart.ts was also edited 1m ago by Sam", between: { id: "cf-1", session: "codex:s2", person: "Sam" } } as unknown as ConflictMessage;
+const offices = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", key: "ab", text: "Possible conflict: cart.ts was also edited 1m ago by Sam", between: { id: "cf-1", session: "codex:s2", person: "Sam", waitHours: 4 } } as unknown as ConflictMessage;
 
 /** A computer whose app says what a test has it say of the conflicts of the session s1. */
 async function computer() {

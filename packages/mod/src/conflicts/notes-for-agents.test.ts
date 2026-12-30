@@ -110,6 +110,16 @@ test("once it is left to the people, with what the other agent said about it, if
   expect(await notes.leftToPeople({ file: "a.ts", with: sam, why: "Ours has to stay." })).toMatch(/who are told\. What it said about it:\n> Ours has to stay\.\n\nGo on with/);
 });
 
+test("what can't be opened here any more has the note that two changes always gave, so the instructions for that fit it", async () => {
+  for (const from of [notes, createNotesForAgents(() => Promise.reject(new Error("no file")))]) {
+    const text = await from.cantBeOpened({ file: "a.ts", with: sam });
+    expect(text).toMatch(/^Possible conflict: a\.ts was also changed by Sam's agent, [^\n]*can't be opened on this computer any more/);
+    expect(text).toMatch(/\nCheck that your change and theirs fit together before going on\.$/);
+    expect(text).not.toMatch(/agree_on_conflict/);
+    wholeOf(text);
+  }
+});
+
 test("the lead of a subagent that has finished is told which one changed the file", async () => {
   expect(await notes.forLead("Fix the\ntotal")).toMatch(/one of your subagents made, which has finished \("Fix the total"\)\. See to it yourself\.$/);
   expect(await notes.forLead(null)).toMatch(/which has finished\. See to it yourself\.$/);

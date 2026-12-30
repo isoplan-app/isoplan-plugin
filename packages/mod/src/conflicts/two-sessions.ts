@@ -6,12 +6,13 @@ import path from "node:path";
 import type { ConflictMessage } from "@isoplan/protocol";
 import { leadId } from "@isoplan/protocol/session-id";
 import { editedKey } from "../data-layer/edited-files.js";
-import { modDir } from "../data-layer/fixture.js";
+import { modDir, tempRoot } from "../data-layer/fixture.js";
 import { loadPatterns } from "../runner/scan.js";
 import { createEditedHere } from "./edited-here.js";
 import { comparisons, git, twoClones, type Clone } from "./fixture.js";
 import type { ConflictsHere } from "./here.js";
 import { createConflictsInSessions, type ConflictsInSessions, type ConflictsOfSession } from "./in-sessions.js";
+import { createKeptConflicts } from "./kept-conflicts.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "./lines.js";
 import { createNotesForAgents } from "./notes-for-agents.js";
 import { StandInOffice, type Side } from "./stand-in-office.js";
@@ -19,12 +20,23 @@ import { wordsForPeople } from "./words-for-people.js";
 
 export const KEY = "ab".repeat(16);
 
-export interface AppOptions extends Partial<Pick<ConflictsHere, "compareMs" | "comparisons" | "edited">> {}
+export interface AppOptions extends Partial<Pick<ConflictsHere, "compareMs" | "comparisons" | "edited">> {
+  /** The folder on its computer that it keeps its open conflicts in. */
+  keptIn?: string;
+}
 
-/** One computer's app. */
-export function appHere(o: AppOptions = {}): { app: ConflictsInSessions; log: string[] } {
+/** One computer's app; `loaded` once it has read what it kept. */
+export interface AppHere {
+  app: ConflictsInSessions;
+  log: string[];
+  keptIn: string;
+  loaded: Promise<void>;
+}
+export function appHere({ keptIn = path.join(tempRoot(), "conflicts"), ...o }: AppOptions = {}): AppHere {
   const log: string[] = [];
-  const here: ConflictsHere = {
+  const kept = createKeptConflicts({ folder: keptIn, log: (text) => void log.push(text) });
+  const here: Omit<ConflictsHere, "keys"> = {
+    kept,
     comparisons: comparisons(),
     edited: createEditedHere(),
     notes: createNotesForAgents((file) => fs.readFile(path.join(modDir, file), "utf8")),
@@ -33,7 +45,7 @@ export function appHere(o: AppOptions = {}): { app: ConflictsInSessions; log: st
     log: (text) => void log.push(text),
     ...o,
   };
-  return { app: createConflictsInSessions(here), log };
+  return { app: createConflictsInSessions(here), log, keptIn, loaded: kept.load() };
 }
 
 export interface Session extends Side {
@@ -42,9 +54,11 @@ export interface Session extends Side {
   of: ConflictsOfSession;
   lines: (ConflictsLine | ConflictMessage)[];
   log: string[];
+  /** Where its app keeps its open conflicts. */
+  keptIn: string;
   /** Its agent changed the file: as the next pass over the session finds it. */
   edited(from?: string, to?: string, agent?: string): Promise<boolean>;
-  /** Its app starts again, with nothing in memory, and is connected to the office, which `officeFirst` tells it how a conflict stands before it has read the session; `computerFirst`: and first as the computer of a session whose window is closed. `meanwhile` is what goes on while it is gone. */
+  /** Its app starts again, with nothing in memory but what it kept on disk, and is connected to the office, which `officeFirst` tells it how a conflict stands before it has read the session; `computerFirst`: and first as the computer of a session whose window is closed. `meanwhile` is what goes on while it is gone. */
   restarts(o?: AppOptions & { meanwhile?: () => Promise<unknown>; officeFirst?: boolean; computerFirst?: boolean }): Promise<void>;
   /** The window closes; its computer's app stays connected. */
   closes(): void;
@@ -59,12 +73,13 @@ export interface Session extends Side {
 
 let calls = 0;
 
-export async function sessionIn(office: StandInOffice, name: string, clone: Clone, o: AppOptions & { on?: { app: ConflictsInSessions; log: string[] } } = {}): Promise<Session> {
+export async function sessionIn(office: StandInOffice, name: string, clone: Clone, o: AppOptions & { on?: Pick<AppHere, "app" | "log" | "keptIn"> & Partial<AppHere> } = {}): Promise<Session> {
   const session = `claude-code:${name.toLowerCase()}`;
   const agents = [{ id: leadId("claude-code", name.toLowerCase()), status: "working", task: null as string | null }];
   let edits = new Map<string, { path: string; at: number }>();
-  const { app, log } = o.on ?? appHere(o);
-  const s = { session, person: name, agent: agents[0]!.id, clone, app, log, lines: [] as Session["lines"] } as Session;
+  const { app, log, keptIn, loaded } = o.on ?? appHere(o);
+  await loaded;
+  const s = { session, person: name, agent: agents[0]!.id, clone, app, log, keptIn, lines: [] as Session["lines"] } as Session;
   const attach = async (officeFirst = false) => {
     s.of = s.app.forSession(session, (line) => void s.lines.push(line));
     s.took = (message) => s.of.took(office.server, message);
@@ -90,7 +105,8 @@ export async function sessionIn(office: StandInOffice, name: string, clone: Clon
     s.took = null;
     s.of.ended();
     await meanwhile?.();
-    const fresh = appHere(again);
+    const fresh = appHere({ keptIn: s.keptIn, ...again });
+    await fresh.loaded;
     Object.assign(s, { app: fresh.app, log: fresh.log });
     if (computerFirst) {
       s.closed = true;

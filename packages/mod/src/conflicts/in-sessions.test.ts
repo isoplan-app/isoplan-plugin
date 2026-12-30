@@ -16,6 +16,8 @@ const proposal = { outcome: "propose", file: "src/cart.ts", title: "Cart total",
 const note = (s: Session) => s.lines.some((l) => l.type === "conflict-note");
 const notice = (s: Session) => s.lines.some((l) => l.type === "conflict-notice");
 const today = (s: Session) => s.lines.filter((l) => l.type === "conflict").length;
+/** What came to the office with lines or words sealed in it: a check's own seal holds only numbers. */
+const withLines = (office: StandInOffice) => office.got.filter((m) => "sealed" in m);
 
 /** Both change line 5, Sam first, and the office sends Kim's session the note. */
 async function bothChanged(o: Parameters<typeof kimAndSam>[0] = {}) {
@@ -151,8 +153,8 @@ test("a secret in the lines: nothing of them leaves, and the note is as it alway
   await kim.edited("line 5\n", "kim's 5\n");
   office.opens(kim, sam);
   await until(() => today(kim), "today's note");
-  expect(office.got.filter((m) => m.type === "conflict-checked")).toEqual([expect.objectContaining({ from: sam.session, result: "cannot-tell" })]);
-  expect(JSON.stringify(office.got)).not.toMatch(/sealed/);
+  expect(office.got.filter((m) => m.type === "conflict-checked").map(({ from, result }) => [from, result])).toEqual([[sam.session, "key"], [sam.session, "cannot-tell"]]);
+  expect(withLines(office)).toEqual([]);
   expect([note(kim), notice(sam), note(sam)]).toEqual([false, false, false]);
 });
 
@@ -174,7 +176,7 @@ test.each<[name: string, before: string, sams: string, kims: string]>([
   await kim.edited();
   office.opens(kim, sam);
   await until(() => today(kim) || note(kim), "a note");
-  expect(JSON.stringify(office.got)).not.toMatch(/sealed/);
+  expect(withLines(office)).toEqual([]);
   expect([note(kim), today(kim)]).toEqual([false, 1]);
 });
 
@@ -611,7 +613,7 @@ test("two offices that both have the repo: one conflict is enough", async () => 
   const lines = kim.lines.length;
   const second: unknown[] = [];
   kim.of.connected("https://other.example", (m) => (second.push(m), true));
-  kim.of.took("https://other.example", { type: "conflict", v: 1, agent: kim.agent, file: "src/cart.ts", key: KEY, text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-0d", session: sam.session, person: "Sam" } });
+  kim.of.took("https://other.example", { type: "conflict", v: 1, agent: kim.agent, file: "src/cart.ts", key: KEY, text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-0d", session: sam.session, person: "Sam", waitHours: 4 } });
   await until(() => second.length, "its answer");
   expect(second).toEqual([{ type: "conflict-checked", v: 1, id: "cf-0d", session: kim.session, result: "cannot-tell" }]);
   expect(kim.lines).toHaveLength(lines);

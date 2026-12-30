@@ -29,14 +29,17 @@ test("a file changed while the two were compared, with no edit that says so: the
   let formatted = false;
   const { office, kim } = await mergeable({
     // A formatter runs just as Sam's app compares.
-    sam: { comparisons: { ...real, compare: async (...args) => (formatted || kims!.clone.change("line 15\n", "kim's formatter's 15\n"), (formatted = true), real.compare(...args)) } },
+    sam: { comparisons: { ...real, under: (exchange) => ({ ...real.under(exchange), compare: async (...args) => (formatted || kims!.clone.change("line 15\n", "kim's formatter's 15\n"), (formatted = true), real.under(exchange).compare(...args)) }) } },
   });
   kims = kim;
   await until(() => note(kim), "a note");
   const [text] = await kim.given();
   expect(text).toMatch(/git can't merge the two/);
   expect(text).toContain("kim's formatter's 15\n=======\nsam's 15\n");
-  expect(office.got.filter((m) => m.type === "conflict-check")).toHaveLength(2);
+  // Each time with a key of its own, and then the file in numbers.
+  const checks = office.got.filter((m) => m.type === "conflict-check");
+  expect(checks.map((m) => !!m.numbers)).toEqual([false, true, false, true]);
+  expect(new Set(checks.map((m) => m.publicKey)).size).toBe(2);
 });
 
 test("the same on the side that answers", async () => {
@@ -47,12 +50,15 @@ test("the same on the side that answers", async () => {
     sam: {
       comparisons: {
         ...real,
-        async compare(...args) {
-          const compared = await real.compare(...args);
-          if (!formatted) sams!.clone.change("line 5\n", "sam's formatter's 5\n");
-          formatted = true;
-          return compared;
-        },
+        under: (exchange) => ({
+          ...real.under(exchange),
+          async compare(...args) {
+            const compared = await real.under(exchange).compare(...args);
+            if (!formatted) sams!.clone.change("line 5\n", "sam's formatter's 5\n");
+            formatted = true;
+            return compared;
+          },
+        }),
       },
     },
   });

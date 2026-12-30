@@ -15,8 +15,8 @@ const OFFICES = "Possible conflict: cart.ts was also edited 1m ago by Sam's lead
 test("the first note of a conflict counts, from the office or from Isoplan's app, with the prompt files or without", async () => {
   for (const notes of [real, without]) {
     const own = { ...about, with: { person: "Sam", own: true as const, title: "Fix the total" } };
-    const first = [await notes.found(about), await notes.found(own), await notes.found({ ...about, with: { person: "Sam", closed: true } }), await notes.proposed({ ...about, why: "Yours rounds." }), await notes.merges(OFFICES, about.file)];
-    expect(first.map(conflictNotesIn)).toEqual([1, 1, 1, 1, 1]);
+    const first = [await notes.found(about), await notes.found(own), await notes.found({ ...about, with: { person: "Sam", closed: true } }), await notes.proposed({ ...about, why: "Yours rounds." }), await notes.merges(OFFICES, about.file), await notes.cantBeOpened(about)];
+    expect(first.map(conflictNotesIn)).toEqual(first.map(() => 1));
   }
   expect(conflictNotesIn(`${OFFICES}\n\nCheck it.\n\n${await real.found(about)}`)).toBe(2);
 });

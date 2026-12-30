@@ -72,7 +72,8 @@ export async function withKim(o: KitOptions, scripts: (w: WithKim) => Record<str
     },
     async bothEdited(last) {
       office.opens(...((last === "codex" ? [side!, w.kim] : [w.kim, side!]) as [Side, Side]));
-      await expect.poll(() => office.got.some(({ type }) => type === "conflict-checked"), soon).toBe(true);
+      // The two apps' keys come first.
+      await expect.poll(() => office.got.some((m) => m.type === "conflict-checked" && m.result !== "key"), soon).toBe(true);
       // The one that asked makes its agent's note of the answer, in git.
       await new Promise((resolve) => setTimeout(resolve, 2000));
     },

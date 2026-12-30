@@ -7,7 +7,7 @@ import { createTelling } from "./telling.js";
 
 const LEAD = "claude-code:kim:lead";
 const about = { server: "https://a.example", id: "cf-1" };
-const held: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", key: "k1", text: "Sam's agent edited cart.ts.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam" } };
+const held: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", key: "k1", text: "Sam's agent edited cart.ts.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam", waitHours: 4 } };
 function start(who: (agent: string) => { agent: string; subagent?: string | null } = (agent) => ({ agent })) {
   const lines: (ConflictsLine | ConflictMessage)[] = [];
   const telling = createTelling({ whoHears: who, forLead: async (task) => `For ${task ?? "one"}.` });

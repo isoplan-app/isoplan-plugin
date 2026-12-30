@@ -13,7 +13,7 @@ const LEAD = "claude-code:s1:lead";
 const about = { v: 1, server: "wss://office.example/data-layer", id: "cf-1" } as const;
 const found: ConflictNoteLine = { type: "conflict-note", ...about, agent: LEAD, text: "Isoplan: git can't merge the two. Call agree_on_conflict.", starts: STARTS };
 const proposed: ConflictNoteLine = { ...found, text: "Isoplan: Sam's agent proposes these. Call agree_on_conflict.", revision: 2 };
-const today: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam" } };
+const today: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam", waitHours: 4 } };
 const notice: ConflictNoticeLine = { type: "conflict-notice", ...about, revision: 3, how: "resolved", with: "Sam", title: "Cart total", severity: "medium", summary: "The discount comes off before the rounding." };
 const report = { title: "Cart total", severity: "medium", summary: "Kept both.", with: "Sam", file: "src/cart.ts" };
 const open = (...paths: string[]) => ({ type: "conflicts-open", v: 1, files: paths.map((path) => ({ path, with: "Sam" })) }) as const;

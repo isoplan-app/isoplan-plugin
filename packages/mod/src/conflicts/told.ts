@@ -5,10 +5,16 @@
 // The office says each standing until it is acked, and says it once more, marked `shownBefore`, to an app
 // that may have restarted. One that an agent or a person has to see is acked once they were shown it
 // (in-sessions.ts), and any other here.
+//
+// What was said is opened with a key that this computer kept (conflict-keys.ts). When it isn't there, as on a
+// disk that couldn't be written, the two agents can't agree through the office any more: this one is told
+// of the other's change as it was before two could, and settles it by itself.
 
 import { conflictHasEnded, type ConflictLeftToPeople, type ConflictProposal, type ConflictStanding } from "@isoplan/protocol";
 import { sayWhatItHolds } from "./agreed-lines.js";
-import type { ConflictsHere, SessionConflicts } from "./here.js";
+import { inExchange } from "./conflict-keys.js";
+import { whose, type ConflictsHere, type SessionConflicts } from "./here.js";
+import type { ComparedInExchange } from "./compare.js";
 import type { Office } from "./office.js";
 import type { OpenConflict } from "./open-conflicts.js";
 import { nameForAgents, nameForPeople } from "./other-side.js";
@@ -28,8 +34,10 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   const known = open.get(id);
   const before = known?.state;
   const about = { server: office.server, id };
-  const ack = () => void (inAnswer || shownBefore || office.send({ type: "conflict-told-shown", v: 1, id, session, revision }));
+  const its = whose(mine, about);
+  const ack = () => void (inAnswer || shownBefore || wasShown(here, mine, office, { id, revision, hasEnded: conflictHasEnded(state) }));
   if (known && revision < known.revision) return;
+  here.keys.heard(its);
   // Told again: it waits to be shown, or was, and the office hasn't heard that. What a closed window missed is made anew.
   if (known && revision === known.revision && !inAnswer && !shownBefore && !telling.missed(about)) {
     if (state === "agreed") return void ((await sayWhatItHolds(here, known, session, office.send)) ?? ack());
@@ -43,16 +51,23 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   const theirs = said.by !== session;
   const words = await opened();
   if (words && "places" in words) {
-    conflict.proposed = { by: said.by, round: said.round, what: words };
-    conflict.places = { version: words.version, places: words.places };
+    conflict.proposed = { by: said.by, round: said.round, what: words, exchange: said.exchange };
+    conflict.places = { version: words.version, places: words.places, exchange: said.exchange };
   }
   if (state === "proposed" || conflictHasEnded(state)) conflict.looking = undefined;
+  // One that waits for the other side's answer goes on waiting: there is nothing here to do.
+  if (!words && conflict.path && (state === "agreed" || (state === "proposed" && theirs))) {
+    here.log(`conflict ${id}: what was said can't be opened here`);
+    forgetConflict(here, mine, office, id);
+    if (!shownBefore) telling.today(about, { type: "conflict", v: 1, agent: conflict.agent, file: conflict.file, text: await here.notes.cantBeOpened({ file: conflict.file, with: conflict.with }) });
+    return ack();
+  }
   telling.open(open.files());
 
   if (state === "proposed") {
     if (!theirs) return ack();
     if (!words || !("places" in words) || !conflict.path) {
-      here.log(`conflict ${id}: a proposal can't be shown: ${conflict.path ? "it can't be opened here" : "this app doesn't know where the file is"}`);
+      here.log(`conflict ${id}: a proposal can't be shown: this app doesn't know where the file is`);
       return ack();
     }
     return proposedTo(conflict, conflict.path, words);
@@ -88,18 +103,20 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   }
 
   async function opened(): Promise<ConflictProposal | ConflictLeftToPeople | null> {
-    const secret = conflict.path && (await here.comparisons.secretFor(conflict.path, said.version));
+    const last = conflict.proposed;
+    if (last && said.outcome === "propose" && last.by === said.by && last.round === said.round) return last.what;
+    const secret = conflict.path && (await inExchange(here, its, said.exchange).secretFor(conflict.path, said.version));
     return secret ? unseal(said.sealed, { id, by: said.by, round: said.round, what: said.outcome }, secret) : null;
   }
 
   /** The other side's proposal: this app agrees to it itself when its file has those lines already. */
   async function proposedTo(conflict: OpenConflict, path: string, what: ConflictProposal): Promise<void> {
-    const has = await here.comparisons.holds(path, what);
+    const has = await inExchange(here, its, said.exchange).holds(path, what);
     if (has.result === "holds" && has.theSame) {
       const answer = await office.outcome({ type: "conflict-outcome", v: 1, id, key: `has-the-lines-${id}-${said.round}`, round: said.round, outcome: "agree", holds: has.holds });
       if (!answer) return;
       if (answer.ok && answer.conflict) return void (await toldOf(here, mine, office, answer.conflict, { inAnswer: true }));
-      if (answer.code === "unknown-conflict") return forgetConflict(mine, office, id);
+      if (answer.code === "unknown-conflict") return forgetConflict(here, mine, office, id);
       here.log(`conflict ${id}: the office didn't take an agree: ${answer.code}`);
     }
     if (inAnswer || shownBefore) return;
@@ -107,7 +124,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   }
 
   async function beside(path: string, what: ConflictProposal, theirName: string): Promise<string[]> {
-    return linesBeside(here, path, what, theirName);
+    return linesBeside(inExchange(here, its, said.exchange), path, what, theirName);
   }
 
   function notice(conflict: OpenConflict, words: ConflictProposal | ConflictLeftToPeople | null): Notice {
@@ -134,13 +151,20 @@ async function inItsRepo({ edited, comparisons }: Pick<ConflictsHere, "edited" |
 }
 
 /** Proposed lines beside the file's own, as git marks a conflict; or alone, where git would merge the two. */
-export async function linesBeside(here: Pick<ConflictsHere, "comparisons">, path: string, what: ConflictProposal, theirName: string): Promise<string[]> {
-  const marked = await here.comparisons.marked(path, what, theirName);
+export async function linesBeside(compared: Pick<ComparedInExchange, "marked">, path: string, what: ConflictProposal, theirName: string): Promise<string[]> {
+  const marked = await compared.marked(path, what, theirName);
   return marked.result === "marked" && marked.blocks.length ? marked.blocks : what.places.map(({ lines }) => lines.replace(/\r?\n$/, ""));
 }
 
-/** The office doesn't have it any more. */
-export function forgetConflict({ open, telling }: Pick<SessionConflicts, "open" | "telling">, office: Office, id: string): void {
+/** Tells the office that this session took in what it was told. Of a conflict that is over, nothing more will be said, so its keys go once the office has heard that. */
+export function wasShown({ keys }: Pick<ConflictsHere, "keys">, mine: Pick<SessionConflicts, "session">, office: Pick<Office, "server" | "send">, { id, revision, hasEnded }: { id: string; revision: number; hasEnded: boolean }): void {
+  const isSent = office.send({ type: "conflict-told-shown", v: 1, id, session: mine.session, revision });
+  if (isSent && hasEnded) keys.forget(whose(mine, { server: office.server, id }));
+}
+
+/** The office doesn't have it any more, or this app can't go on with it. */
+export function forgetConflict({ keys }: Pick<ConflictsHere, "keys">, { open, telling, session }: Pick<SessionConflicts, "open" | "telling" | "session">, office: Office, id: string): void {
+  keys.forget({ server: office.server, session, id });
   const conflict = open.get(id);
   if (conflict) conflict.looking = undefined;
   open.forget(id);

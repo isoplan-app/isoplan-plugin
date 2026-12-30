@@ -3,6 +3,7 @@
 // session's window may be closed by then: its file is still there.
 
 import fs from "node:fs/promises";
+import { inExchange } from "./conflict-keys.js";
 import type { ConflictsHere } from "./here.js";
 import type { SendToOffice } from "./messages.js";
 import type { OpenConflict } from "./open-conflicts.js";
@@ -12,7 +13,7 @@ const LOOK_MS = 2000;
 const LOOK_FOR_MS = 6 * 60 * 60 * 1000;
 
 /** Says it now, and goes on looking while the conflict is agreed on. Whether the file has the agreed lines now; null when that can't be told. */
-export async function sayWhatItHolds(here: Pick<ConflictsHere, "comparisons" | "log">, conflict: OpenConflict, session: string, send: SendToOffice, lookMs = LOOK_MS): Promise<boolean | null> {
+export async function sayWhatItHolds(here: Pick<ConflictsHere, "comparisons" | "keys" | "log">, conflict: OpenConflict, session: string, send: SendToOffice, lookMs = LOOK_MS): Promise<boolean | null> {
   const { path, proposed, id } = conflict;
   if (!path || !proposed) return null;
   const changed = async () => {
@@ -22,7 +23,7 @@ export async function sayWhatItHolds(here: Pick<ConflictsHere, "comparisons" | "
   let seen = await changed();
   let said: string | null = null;
   const say = async () => {
-    const now = await here.comparisons.holds(path, proposed.what);
+    const now = await inExchange(here, { server: conflict.server, session, id }, proposed.exchange).holds(path, proposed.what);
     if (now.result === "cannot-tell") {
       here.log(`conflict ${id}: whether the file has the agreed lines can't be told: ${now.why}`);
       return null;

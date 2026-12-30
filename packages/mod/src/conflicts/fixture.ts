@@ -7,13 +7,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { tempRoot } from "../data-layer/fixture.js";
 import { createRunGit } from "../handoff/git.js";
-import { createComparisons, type Compared, type Comparisons } from "./compare.js";
+import { createComparisons, type Compared, type ComparedInExchange, type Comparisons } from "./compare.js";
 
 /** Git's own settings only: none of the person's who runs the tests. */
 export const ENV = { ...process.env, GIT_CONFIG_GLOBAL: path.join(import.meta.dirname, "no-such-file"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid" };
 export const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();
 export const run = createRunGit(ENV);
-export const comparisons = (o: Partial<Parameters<typeof createComparisons>[0]> = {}): Comparisons => createComparisons({ run, timeoutMs: 60_000, linesMax: 200, ...o });
+/** The secret of the one exchange that the tests of the comparison itself are in. */
+export const EXCHANGE = "3c".repeat(32);
+export const comparisons = (o: Partial<Parameters<typeof createComparisons>[0]> = {}): Comparisons & ComparedInExchange => {
+  const made = createComparisons({ run, timeoutMs: 60_000, linesMax: 200, ...o });
+  return { ...made, ...made.under(EXCHANGE) };
+};
 
 export const FILE = "src/cart.ts";
 /** Twenty lines, so a change to one is far enough from a change to another for git to keep them apart. */

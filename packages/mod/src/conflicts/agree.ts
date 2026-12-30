@@ -8,13 +8,14 @@
 import { conflictOutcomeRound, type ConflictOutcomeAnswerMessage, type ConflictOutcomeMessage } from "@isoplan/protocol";
 import type { Told } from "../pipe/pipe.js";
 import { scan } from "../runner/scan.js";
-import type { ConflictsHere, SessionConflicts } from "./here.js";
+import { inExchange } from "./conflict-keys.js";
+import { whose, type ConflictsHere, type SessionConflicts } from "./here.js";
 import type { Office } from "./office.js";
 import type { OpenConflict, Proposed } from "./open-conflicts.js";
 import { nameForAgents, nameForPeople } from "./other-side.js";
 import type { Around } from "./secret-near.js";
 import { seal, type NotSealed, type SealedAs, type Unsealed } from "./seal.js";
-import { forgetConflict, linesBeside, toldOf } from "./told.js";
+import { forgetConflict, linesBeside, toldOf, wasShown } from "./told.js";
 import type { SaidOnConflict } from "./tool-arguments.js";
 
 /** How long the tool call waits for the office. */
@@ -41,9 +42,14 @@ export function agree(here: ConflictsHere, mine: SessionConflicts, office: (serv
     if (now) return answered(here, mine, to, conflict, said, now);
     // The office let the repo go meanwhile.
     if (mine.open.get(conflict.id) !== conflict) return refused(nothingOpen(said.file));
-    void answer.then((late) => late && mine.open.inTurn(conflict.id, () => answeredLate(here, mine, to, conflict, late))).catch((err) => here.log(`conflict ${conflict.id}: ${String((err as Error)?.message ?? err)}`));
+    whenAnswered(here, mine, to, conflict, answer);
     return { text: `The Isoplan office can't be reached now. This is sent once it can be. ${CARRY_ON} You are told if there is anything left for you to do.` };
   });
+}
+
+/** The agent has gone on: what comes of what it said is told when it is there. */
+function whenAnswered(here: ConflictsHere, mine: SessionConflicts, office: Office, conflict: OpenConflict, answer: Promise<ConflictOutcomeAnswerMessage | null>): void {
+  void answer.then((late) => late && mine.open.inTurn(conflict.id, () => answeredLate(here, mine, office, conflict, late))).catch((err) => here.log(`conflict ${conflict.id}: ${String((err as Error)?.message ?? err)}`));
 }
 
 // An app that started again since knows only of what the office tells it: before a proposal that is nothing.
@@ -57,13 +63,14 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   const theirs = proposed && proposed.by !== mine.session ? proposed : null;
   if (!path) return refused(`Nothing was sent: Isoplan doesn't know where ${file} is since it started again. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
   const message = { type: "conflict-outcome", v: 1, id, key, outcome: said.outcome } as const;
+  const compared = (exchange: string) => inExchange(here, whose(mine, conflict), exchange);
 
   if (said.outcome === "agree") {
     if (!theirs) return refused(`Nothing was sent: ${them} hasn't proposed any lines for ${file}. Propose the ones your own file has, with the outcome \`propose\`.`);
-    const has = await here.comparisons.holds(path, theirs.what);
+    const has = await compared(theirs.exchange).holds(path, theirs.what);
     if (has.result === "cannot-tell") return cantRead(here, conflict, has.why);
     if (!has.theSame) {
-      const blocks = await linesBeside(here, path, theirs.what, them);
+      const blocks = await linesBeside(compared(theirs.exchange), path, theirs.what, them);
       return refused(`Nothing was sent: ${file} doesn't have the proposed lines. Put exactly these in it, in place of yours and without the markers, then agree again${noMoreRounds ? "" : "; or propose other lines with why"}.\n\n${blocks.join("\n\n")}`);
     }
     return { ...message, round: conflictOutcomeRound("agree", conflict.round), holds: has.holds };
@@ -75,27 +82,27 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   if (hit !== null) return refused(patterns ? `Nothing was sent: what you wrote looks as if it has a secret in it (${hit}). Say it without that, and call it again.` : "Nothing was sent: Isoplan can't check for secrets on this computer, so nothing may leave it. Tell your person.");
   // The two never knew where they touch, or this app started again since and couldn't open what was said.
   if (!conflict.places) return refused(`Nothing was sent: Isoplan doesn't know where the two touch in ${file} any more. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
-  const { version } = conflict.places;
+  const { version, exchange } = conflict.places;
   const sealed = <W extends keyof Unsealed>(what: Unsealed[W], as: Pick<SealedAs<W>, "round" | "what">, secret: string, around?: readonly Around[]) => seal(what, { id, by: mine.session, ...as }, secret, patterns, around);
   const people = { title: said.title, summary: said.summary, severity: said.severity };
 
   if (said.outcome === "leave-to-people") {
     const round = conflictOutcomeRound("leave-to-people", conflict.round);
-    const secret = await here.comparisons.secretFor(path, version);
+    const secret = await compared(exchange).secretFor(path, version);
     if (!secret) return refused(`Nothing was sent: Isoplan can't read ${file} now. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
     const words = sealed({ ...people, ...(said.why !== undefined && { why: said.why }) }, { round, what: "leave-to-people" }, secret);
-    return "why" in words ? notSealed(here, conflict, words) : { ...message, round, sealed: words.sealed, version };
+    return "why" in words ? notSealed(here, conflict, words) : { ...message, round, sealed: words.sealed, version, exchange };
   }
 
   if (theirs) {
-    const has = await here.comparisons.holds(path, theirs.what);
+    const has = await compared(theirs.exchange).holds(path, theirs.what);
     if (has.result === "holds" && has.theSame) return refused(`Nothing was sent: ${file} has the lines ${them} proposed. Call it again with the outcome \`agree\`.`);
   }
-  const now = await here.comparisons.linesNow(path, conflict.places);
+  const now = await compared(exchange).linesNow(path, conflict.places);
   if (now.result === "cannot-tell") return cantRead(here, conflict, now.why);
   const round = conflictOutcomeRound("propose", conflict.round);
   const words = sealed({ ...now.lines, ...people, why: said.why }, { round, what: "propose" }, now.secret, now.around);
-  return "why" in words ? notSealed(here, conflict, words) : { ...message, round, holds: now.holds, sealed: words.sealed, version };
+  return "why" in words ? notSealed(here, conflict, words) : { ...message, round, holds: now.holds, sealed: words.sealed, version, exchange };
 }
 
 const LEAVE_IT = "Call it with the outcome `leave-to-people` instead, so the people hear of it.";
@@ -121,7 +128,7 @@ async function answered(here: ConflictsHere, mine: SessionConflicts, office: Off
     return { text: `Proposed to ${them}. ${CARRY_ON} Don't wait for an answer: you are told when there is anything left for you to do.` };
   }
   if (answer.code === "unknown-conflict") {
-    forgetConflict(mine, office, conflict.id);
+    forgetConflict(here, mine, office, conflict.id);
     return refused(answer.instead!);
   }
   if (answer.code === "already-proposed" && conflict.proposed && conflict.path) {
@@ -136,7 +143,7 @@ async function answered(here: ConflictsHere, mine: SessionConflicts, office: Off
 async function answeredLate(here: ConflictsHere, mine: SessionConflicts, office: Office, conflict: OpenConflict, answer: ConflictOutcomeAnswerMessage): Promise<void> {
   const { id, server, agent, file } = conflict;
   if (answer.code === "unknown-conflict") {
-    lost(mine, office, conflict);
+    lost(here, mine, office, conflict);
     return mine.telling.note({ server, id }, { agent, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.notTaken({ file, instead: answer.instead! }) });
   }
   if (!answer.ok && answer.code !== "already-proposed" && answer.conflict?.state !== "for-people") await mine.telling.note({ server, id }, { agent, starts: await here.notes.startsTurn(conflict.with), text: await here.notes.notTaken({ file, instead: answer.instead! }) });
@@ -144,8 +151,8 @@ async function answeredLate(here: ConflictsHere, mine: SessionConflicts, office:
 }
 
 /** The office has it no more, having started again or let the repo go. When this side's lines still waited for an answer, nobody is going to give one, which its person reads. */
-export function lost(mine: SessionConflicts, office: Office, { id, server, state, proposed, unanswered, with: side }: OpenConflict): void {
-  forgetConflict(mine, office, id);
+export function lost(here: ConflictsHere, mine: SessionConflicts, office: Office, { id, server, state, proposed, unanswered, with: side }: OpenConflict): void {
+  forgetConflict(here, mine, office, id);
   if (state !== "proposed" || proposed?.by !== mine.session || unanswered) return;
   const { title, severity, summary } = proposed.what;
   mine.telling.notice({ server, id }, 0, { how: "no-answer", with: nameForPeople(side), ...(side.own && { own: true as const }), title, severity, summary });
@@ -155,14 +162,14 @@ export function lost(mine: SessionConflicts, office: Office, { id, server, state
 export async function sayAgain(here: ConflictsHere, mine: SessionConflicts, office: Office, conflict: OpenConflict): Promise<void> {
   if (!conflict.lastSaid || !["proposed", "agreed", "no-answer"].includes(conflict.state)) return;
   const answer = await office.outcome(conflict.lastSaid);
-  if (answer?.code === "unknown-conflict") await mine.open.inTurn(conflict.id, async () => lost(mine, office, conflict));
+  if (answer?.code === "unknown-conflict") await mine.open.inTurn(conflict.id, async () => lost(here, mine, office, conflict));
 }
 
 /** The other side's proposal, in the tool's own answer: it isn't given as a note too. */
-async function shownNow(here: ConflictsHere, { telling, session }: SessionConflicts, office: Office, { id, server, file, path, proposed, with: side, noMoreRounds, revision }: OpenConflict & { path: string; proposed: Proposed }): Promise<string> {
-  telling.drop({ server, id });
-  office.send({ type: "conflict-told-shown", v: 1, id, session, revision });
-  return here.notes.proposed({ file, with: side, blocks: await linesBeside(here, path, proposed.what, nameForAgents(side)), why: proposed.what.why, noMoreRounds });
+async function shownNow(here: ConflictsHere, mine: SessionConflicts, office: Office, { id, server, file, path, proposed, with: side, noMoreRounds, revision }: OpenConflict & { path: string; proposed: Proposed }): Promise<string> {
+  mine.telling.drop({ server, id });
+  wasShown(here, mine, office, { id, revision, hasEnded: false });
+  return here.notes.proposed({ file, with: side, blocks: await linesBeside(inExchange(here, whose(mine, { server, id }), proposed.exchange), path, proposed.what, nameForAgents(side)), why: proposed.what.why, noMoreRounds });
 }
 
 /** What `promise` gives, or null when that takes longer than `ms`. */

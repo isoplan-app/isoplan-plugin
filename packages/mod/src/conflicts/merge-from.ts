@@ -13,12 +13,12 @@
 // that git, which merges several bases into one first, brings up to it. When it is more than one, git
 // would merge the file itself to get a base, and what that gives isn't known here.
 
-import { MAX_CONFLICT_COMMITS, type ConflictCheckMessage } from "@isoplan/protocol";
+import { MAX_CONFLICT_COMMITS, type ConflictNumbers } from "@isoplan/protocol";
 import { cantTell } from "./cant-tell.js";
 import type { FileHistory, Version } from "./file-history.js";
 import { commitHash, commitsHash } from "./hashes.js";
 
-type Said = NonNullable<ConflictCheckMessage["history"]>;
+type Said = NonNullable<ConflictNumbers["history"]>;
 
 /** This side's commits that changed the file, for the other side. */
 export function historySaid(history: FileHistory, path: string, secret: string): Said {

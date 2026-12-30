@@ -47,6 +47,11 @@ Isoplan: the conflict with {{them}} in {{file}} is left to the people whose work
 
 Go on with the rest of your work, and leave those lines as they are unless your own person says otherwise.
 
+## cant-be-opened
+
+Possible conflict: {{file}} was also changed by {{them}}, on the same lines as you. What that agent said about them can't be opened on this computer any more, so the two of you can't agree on them through Isoplan.
+Check that your change and theirs fit together before going on.
+
 ## not-taken
 
 Isoplan: what you said about the conflict in {{file}} wasn't taken. {{instead}}
