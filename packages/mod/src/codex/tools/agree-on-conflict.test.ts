@@ -40,12 +40,14 @@ test("with no app to ask, or no session named, it says that nothing was sent; wi
 
 test("conflict_resolved about a file that two agents settle is refused, in a subagent's process too, and any other is reported as before", async () => {
   const s = await codexSession();
-  Object.assign(s.app.about!, { conflictFiles: [path.join(s.clone, "app.js")] });
+  Object.assign(s.app.about!, { conflictFiles: [{ path: path.join(s.clone, "app.js"), with: REPORT.with }] });
   for (const call of [s.call(), s.call({ thread: "a-subagents" })]) expect(await conflictResolved(s.parts).run(REPORT, call)).toMatchObject({ failed: true, text: expect.stringMatching(/^Not reported: .*app\.js.*Call agree_on_conflict/) });
   expect([s.thread.toSay, s.thread.shown.conflict]).toEqual([[], null]);
   expect(await conflictResolved(s.parts).run({ ...REPORT, file: "other.js" }, s.call())).toEqual({ text: CONFLICT_ACK });
+  // A third person's change to the same file is another conflict.
+  expect(await conflictResolved(s.parts).run({ ...REPORT, with: "Alex" }, s.call())).toEqual({ text: CONFLICT_ACK });
   // With the app away nobody can say; the person hears of it as they always did.
   s.app.about = null;
   expect(await conflictResolved(s.parts).run(REPORT, s.call())).toEqual({ text: CONFLICT_ACK });
-  expect(s.thread.toSay).toHaveLength(2);
+  expect(s.thread.toSay).toHaveLength(3);
 });

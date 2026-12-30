@@ -16,6 +16,7 @@
 import { createHash } from "node:crypto";
 import type { ConflictMessage } from "@isoplan/protocol";
 import { parseSessionId, sessionId as idOf } from "@isoplan/protocol/session-id";
+import type { BeingSettled } from "../conflicts/being-settled.js";
 import type { ConflictsInSessions, ConflictsOfSession } from "../conflicts/in-sessions.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import type { ConflictRequest } from "../conflicts/request.js";
@@ -45,7 +46,7 @@ export interface ConflictsInCodex {
   /** What a new connection of the session's has to be told again. */
   again(session: string): ConflictNoticeLine[];
   /** The files its agent settles with agree_on_conflict, as absolute paths. */
-  openFiles(session: string): string[];
+  openFiles(session: string): BeingSettled[];
 }
 
 /** What a note's key begins with: its conflict. */

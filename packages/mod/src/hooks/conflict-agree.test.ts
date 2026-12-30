@@ -16,7 +16,7 @@ const proposed: ConflictNoteLine = { ...found, text: "Isoplan: Sam's agent propo
 const today: ConflictMessage = { type: "conflict", v: 1, agent: LEAD, file: "cart.ts", text: "Sam's agent edited src/cart.ts just now.", between: { id: "cf-1", session: "claude-code:sam", person: "Sam" } };
 const notice: ConflictNoticeLine = { type: "conflict-notice", ...about, revision: 3, how: "resolved", with: "Sam", title: "Cart total", severity: "medium", summary: "The discount comes off before the rounding." };
 const report = { title: "Cart total", severity: "medium", summary: "Kept both.", with: "Sam", file: "src/cart.ts" };
-const open = (...files: string[]) => ({ type: "conflicts-open", v: 1, files }) as const;
+const open = (...paths: string[]) => ({ type: "conflicts-open", v: 1, files: paths.map((path) => ({ path, with: "Sam" })) }) as const;
 
 let hooks: { event: string; matcher: Record<string, string>; hook: Function; caught?: Function }[];
 let h: ReturnType<typeof host>;
@@ -247,6 +247,8 @@ test("while the two are agreeing, conflict_resolved says which tool to use; afte
   await lines(open(), today, open("C:/w/shop/src/cart.ts"));
   expect(await call("conflict_resolved", report)).toEqual({ isError: true, result: expect.stringMatching(/agree_on_conflict/) });
   expect(await call("conflict_resolved", { ...report, file: "src/total.ts" })).toEqual({ result: expect.stringMatching(/^Noted/) });
+  // A third person's change to the same file is another conflict.
+  expect(await call("conflict_resolved", { ...report, with: "Alex" })).toEqual({ result: expect.stringMatching(/^Noted/) });
   await lines(open());
   expect(await call("conflict_resolved", report)).toEqual({ result: expect.stringMatching(/^Noted/) });
   // The app stopped: it may never hear of the conflict again.

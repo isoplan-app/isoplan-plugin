@@ -18,8 +18,8 @@
 //   that its person can read too.
 
 import type { ConflictMessage } from "@isoplan/protocol";
+import { isBeingSettled, type BeingSettled } from "../conflicts/being-settled.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
-import { namesFile } from "../conflicts/names-file.js";
 import { AGREE_TOOL, AGREE_TOOL_DESCRIPTION, AGREE_TOOL_SCHEMA, notReported } from "../conflicts/tool-schema.js";
 import { oneLine, wordsForPeople } from "../conflicts/words-for-people.js";
 import { CONFLICT_TOOL, meterText, noticeText } from "./conflict-notice.js";
@@ -44,7 +44,7 @@ const LOAD_IT = `If that Isoplan tool isn't among your tools, load it first with
 
 let toolName: string | null = null; // the tool's full name, as registering it answered
 let adding = false; // registered, or being registered
-let files: string[] = []; // the files it is for now
+let files: BeingSettled[] = []; // the files it is for now, and with whom
 const held = new Map<string, ConflictMessage>(); // the offices' own notes, by conflict, while two changes are compared
 const given = new Map<string, Pick<ConflictNoteLine, "revision" | "text">>(); // the last note the agent was given of each conflict
 const read = new Map<string, number>(); // the last line the person was shown of each
@@ -140,7 +140,7 @@ export function conflictsForgotten(): void {
 export function agreeToolCall($: Host, e: ToolCallInput, isConflictResolved: (tool: string) => boolean): Promise<ToolCallResult> | null {
   const { tool, tool_use_id: key, agentId: _, ...said } = e as ToolCallInput & Record<string, unknown>;
   if (toolName !== null && tool === toolName) return sendConflictRequest($, { do: "agree-on-conflict", key: String(key), said }).then(({ ok, text }) => ({ result: text, ...(!ok && { isError: true }) }));
-  if (!isConflictResolved(tool) || typeof said.file !== "string" || !files.some((file) => namesFile(file, said.file as string))) return null;
+  if (!isConflictResolved(tool) || typeof said.file !== "string" || !isBeingSettled(files, { file: said.file, with: said.with })) return null;
   return Promise.resolve({ result: `${notReported(said.file)} ${LOAD_IT}`, isError: true });
 }
 

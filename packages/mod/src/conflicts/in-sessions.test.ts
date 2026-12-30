@@ -582,7 +582,7 @@ test("two offices that both have the repo: one conflict is enough", async () => 
   expect(second).toEqual([{ type: "conflict-checked", v: 1, id: "cf-0d", session: kim.session, result: "cannot-tell" }]);
   expect(kim.lines).toHaveLength(lines);
   // The first goes on.
-  expect(kim.app.openFiles(kim.session)).toEqual([kim.clone.file]);
+  expect(kim.app.openFiles(kim.session)).toEqual([{ path: kim.clone.file, with: "Sam" }]);
   expect(office.state).toBeDefined();
 });
 

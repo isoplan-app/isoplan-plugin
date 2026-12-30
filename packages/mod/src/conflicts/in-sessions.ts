@@ -22,6 +22,7 @@ import type { Told } from "../pipe/pipe.js";
 import { agree, lost, sayAgain } from "./agree.js";
 import { answerCheck } from "./answer-check.js";
 import { createAsCompared } from "./as-compared.js";
+import type { BeingSettled } from "./being-settled.js";
 import { compareAgreed } from "./compare-agreed.js";
 import { compareWithOther } from "./compare-with-other.js";
 import type { SessionPass } from "./edited-here.js";
@@ -57,8 +58,8 @@ export interface ConflictsInSessions {
   closed(server: string, message: ConflictsTaken, send: SendToOffice): void;
   /** What the session's agent asks, or whoever shows it the lines says. */
   ask(session: string, request: ConflictRequest): Promise<Told>;
-  /** The files, as absolute paths, that the session's agent settles with agree_on_conflict, not with conflict_resolved. */
-  openFiles(session: string): string[];
+  /** What the session's agent settles with agree_on_conflict, not with conflict_resolved. */
+  openFiles(session: string): BeingSettled[];
 }
 
 interface SessionHere extends SessionConflicts {

@@ -84,9 +84,10 @@ test("the files that agree_on_conflict is for are said when they change", () => 
   const { lines, telling, emit } = start();
   telling.to(emit);
   telling.open([]);
-  telling.open(["/r/a.ts"]);
-  telling.open(["/r/a.ts"]);
-  expect(lines).toEqual([{ type: "conflicts-open", v: 1, files: [] }, { type: "conflicts-open", v: 1, files: ["/r/a.ts"] }]);
+  const files = () => [{ path: "/r/a.ts", with: "Sam" }];
+  telling.open(files());
+  telling.open(files());
+  expect(lines).toEqual([{ type: "conflicts-open", v: 1, files: [] }, { type: "conflicts-open", v: 1, files: files() }]);
   telling.to(emit);
   expect(lines).toHaveLength(3);
 });

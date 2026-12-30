@@ -2,10 +2,10 @@
 // (hooks/conflict-notice.ts). What a tool answers is for the model alone, so the person's line goes with
 // the hook that follows the call, and the footer shows the notice in colour. Nothing is sent anywhere.
 //
-// A file that two agents settle with agree_on_conflict (isoplan-app#490) isn't its to report. Isoplan's app
-// says which those are, since a subagent's own process is told of none; without it, all is as before.
+// What two agents settle with agree_on_conflict (isoplan-app#490) isn't its to report. Isoplan's app
+// says which files those are, and with whom, since a subagent's own process is told of none; without it, all is as before.
 
-import { namesFile } from "../../conflicts/names-file.js";
+import { isBeingSettled } from "../../conflicts/being-settled.js";
 import { notReported } from "../../conflicts/tool-schema.js";
 import { CONFLICT_ACK, CONFLICT_TOOL, CONFLICT_TOOL_SCHEMA, conflictReport } from "../../hooks/conflict-notice.js";
 import { aboutSession } from "../runner-link/about-session.js";
@@ -22,7 +22,7 @@ export const conflictResolved: ModelTool = (parts) => ({
     const read = conflictReport(args);
     if ("why" in read) return { text: read.why, failed: true };
     const about = call.session ? await aboutSession(parts.askApp, call.session) : null;
-    if (about?.conflictFiles?.some((file) => namesFile(file, read.report.file))) return { text: notReported(read.report.file), failed: true };
+    if (isBeingSettled(about?.conflictFiles ?? [], read.report)) return { text: notReported(read.report.file), failed: true };
     if (call.thread) settled(parts.threads.of(call.thread), read.report);
     return { text: CONFLICT_ACK };
   },

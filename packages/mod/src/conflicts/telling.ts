@@ -4,6 +4,7 @@
 // shown yet.
 
 import type { ConflictMessage } from "@isoplan/protocol";
+import type { BeingSettled } from "./being-settled.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "./lines.js";
 
 /** Which conflict: its office and its id. */
@@ -32,7 +33,7 @@ export interface Telling {
   /** A line for the person. */
   notice(about: About, revision: number, notice: Notice): void;
   /** The files agree_on_conflict is for. */
-  open(files: string[]): void;
+  open(files: BeingSettled[]): void;
   /** Whether what the office said of this conflict at `revision` is still to be shown. */
   waits(id: string, revision: number): boolean;
   /** It was shown; whether that was still waiting. */
@@ -48,7 +49,7 @@ type Waiting = { said: string; line: ConflictNoteLine } | { held: ConflictMessag
 /** `whoHears`: the agent that hears of another's edit (edited-here.ts). `forLead`: what goes before a note about a finished subagent's. */
 export function createTelling({ whoHears, forLead }: { whoHears(agent: string): { agent: string; subagent?: string | null }; forLead(task: string | null): Promise<string> }): Telling {
   let tell: Tell | null = null;
-  let files: string[] | null = null;
+  let files: BeingSettled[] | null = null;
   const notes = new Map<string, About & { waiting: Waiting }>();
   const notices = new Map<string, ConflictNoticeLine>();
   const missed = new Set<string>();
@@ -112,7 +113,7 @@ export function createTelling({ whoHears, forLead }: { whoHears(agent: string): 
       say(line);
     },
     open(now) {
-      if (files && files.length === now.length && files.every((file, n) => file === now[n])) return;
+      if (files && files.length === now.length && files.every((file, n) => file.path === now[n]!.path && file.with === now[n]!.with)) return;
       files = now;
       say({ type: "conflicts-open", v: 1, files });
     },

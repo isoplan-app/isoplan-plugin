@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ConflictMessage } from "@isoplan/protocol";
 import { afterEach, expect, test, vi } from "vitest";
+import type { BeingSettled } from "../conflicts/being-settled.js";
 import type { ConflictsInSessions } from "../conflicts/in-sessions.js";
 import type { ConflictNoteLine, ConflictNoticeLine, ConflictsLine } from "../conflicts/lines.js";
 import type { ConflictRequest } from "../conflicts/request.js";
@@ -34,7 +35,7 @@ async function computer() {
   const { claudeDir, repo } = computerWithRepo(office.url);
   vi.stubEnv("CLAUDE_CONFIG_DIR", claudeDir);
   const asked: ConflictRequest[] = [];
-  const files: string[] = [];
+  const files: BeingSettled[] = [];
   let tell: ((line: ConflictsLine | ConflictMessage) => void) | null = null;
   const conflicts: ConflictsInSessions = {
     forSession(session, to) {
@@ -187,10 +188,10 @@ test("the person's line goes to each new connection of the session's until they 
 
 test("while two agents settle a file with agree_on_conflict its session is known to, and conflict_resolved about it is no news for the person", async () => {
   const { r, files, lines, repo } = await working();
-  files.push(path.join(repo, "cart.ts"));
+  files.push({ path: path.join(repo, "cart.ts"), with: "Sam" });
   expect((await r.codex.about("s1")).conflictFiles).toEqual(files);
   const sub = by("s1", repo, { thread: "t2", start: Date.now() - 30_000 });
-  const reported = (file: string) => sub.done("mcp__isoplan__conflict_resolved", "", `call-${file}`, { title: "Cart total", severity: "low", summary: "Kept both.", with: "Sam", file });
-  for (const file of ["cart.ts", "other.ts"]) await r.event(reported(file));
-  await expect.poll(() => lines.filter((l) => l.type === "conflict-settled").map((l) => (l.report as { file: string }).file), soon).toEqual(["other.ts"]);
+  const reported = (file: string, who = "Sam") => sub.done("mcp__isoplan__conflict_resolved", "", `call-${file}-${who}`, { title: "Cart total", severity: "low", summary: "Kept both.", with: who, file });
+  for (const event of [reported("cart.ts"), reported("cart.ts", "Alex"), reported("other.ts")]) await r.event(event);
+  await expect.poll(() => lines.filter((l) => l.type === "conflict-settled").map((l) => l.report as { file: string; with: string }).map(({ file, with: who }) => [file, who]), soon).toEqual([["cart.ts", "Alex"], ["other.ts", "Sam"]]);
 });

@@ -2,7 +2,9 @@
 // from the office, which tells an app that restarted all of each. What the office said last is what holds.
 
 import { conflictHasEnded, type ConflictLines, type ConflictOtherSide, type ConflictOutcomeMessage, type ConflictProposal, type ConflictState } from "@isoplan/protocol";
+import type { BeingSettled } from "./being-settled.js";
 import { namesFile } from "./names-file.js";
+import { nameForPeople } from "./other-side.js";
 import type { About } from "./telling.js";
 
 /** The lines a side proposes, as this side opened them. `by`: the session that did. */
@@ -48,8 +50,8 @@ export interface OpenConflicts {
   all(): OpenConflict[];
   /** The one that the agent can say something about in this file, as it named it; the newest of several. */
   inFile(named: string): OpenConflict | null;
-  /** The files that have one, as absolute paths. */
-  files(): string[];
+  /** The files that have one, and with whom. */
+  files(): BeingSettled[];
   /** One thing at a time about a conflict: what the office tells of it, and what the agent says. */
   inTurn<T>(id: string, work: () => Promise<T>): Promise<T>;
 }
@@ -76,7 +78,7 @@ export function createOpenConflicts(): OpenConflicts {
     },
     all: () => [...conflicts.values()],
     inFile: (named) => theirs().findLast(({ path, file }) => (path ? namesFile(path, named) : namesFile(file, named))) ?? null,
-    files: () => [...new Set(theirs().flatMap(({ path }) => (path ? [path] : [])))],
+    files: () => theirs().flatMap(({ path, with: side }) => (path ? [{ path, with: nameForPeople(side) }] : [])),
     inTurn(id, work) {
       const done = (turns.get(id) ?? Promise.resolve()).then(work);
       const ended = done.catch(() => {}).then(() => {

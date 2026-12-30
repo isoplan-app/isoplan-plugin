@@ -8,6 +8,7 @@
 
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { Severity } from "../hooks/conflict-notice.js";
+import type { BeingSettled } from "./being-settled.js";
 
 interface Line {
   v: 1;
@@ -64,11 +65,11 @@ export interface ConflictNoticeLine extends Line {
   late?: true;
 }
 
-/** The files the session can call agree_on_conflict for, as absolute paths: conflict_resolved isn't the tool for these. `tool`: the office takes part, so the tool is one to have at hand. */
+/** The files the session can call agree_on_conflict for, and with whom each is settled: conflict_resolved isn't the tool for these. That it comes says that an office takes part, so the tool is one to have at hand. */
 export interface ConflictsOpenLine {
   type: "conflicts-open";
   v: 1;
-  files: string[];
+  files: BeingSettled[];
 }
 
 export type ConflictsLine = ConflictNoteLine | ConflictNoteHeldLine | ConflictNoteDroppedLine | ConflictNoticeLine | ConflictsOpenLine;
