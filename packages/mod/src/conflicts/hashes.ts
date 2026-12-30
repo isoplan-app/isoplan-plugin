@@ -14,5 +14,7 @@ export const nowHash = (secret: string, { mode, id }: { mode: string; id: string
 export const commitHash = (secret: string, sha: string, path: string) => hashed(secret, `${sha} ${path}`);
 /** Of several commits at once, in whatever order they are given. */
 export const commitsHash = (secret: string, shas: readonly string[]) => hashed(secret, [...shas].sort().join("\n"));
-/** Of the lines a file holds at some places. */
-export const linesHash = (secret: string, lines: Pick<ConflictLines, "version" | "places">) => hashed(secret, conflictLinesText(lines));
+/** The secret of a version of the file, by its contents as git has them, which only somebody who has the file can work out: for its lines' hashes and their seal. */
+export const versionSecret = (secret: string, contents: string) => createHmac("sha256", secret).update(contents).digest("hex");
+/** Of the lines a file holds at some places, with the secret of the version they are places of. */
+export const linesHash = (ofVersion: string, lines: Pick<ConflictLines, "version" | "places">) => hashed(ofVersion, conflictLinesText(lines));

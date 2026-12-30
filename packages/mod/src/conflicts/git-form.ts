@@ -63,6 +63,28 @@ export async function textOf(git: GitApart, id: string): Promise<string> {
   return text;
 }
 
+/** The contents of several, in one go; without those that aren't text in UTF-8, or that this clone left out. */
+export async function textsOf(git: GitApart, ids: readonly string[]): Promise<Map<string, string>> {
+  const texts = new Map<string, string>();
+  if (!ids.length) return texts;
+  const printed = Buffer.from(await git.ask("read the versions of the file", ["cat-file", "--batch"], { input: ids.map((id) => `${id}\n`).join("") }));
+  let at = 0;
+  for (const id of ids) {
+    // One that isn't UTF-8 was read as something longer or shorter, so the next is looked for by its name.
+    at = printed.indexOf(`${id} `, at);
+    if (at < 0) break;
+    const end = printed.indexOf("\n", at);
+    const blob = /^blob (\d+)$/.exec(printed.toString("utf8", at + id.length + 1, end));
+    at = end + 1;
+    if (!blob) continue;
+    const text = printed.toString("utf8", at, at + Number(blob[1]));
+    if (idOf(text, id) !== id) continue;
+    texts.set(id, text);
+    at += Number(blob[1]);
+  }
+  return texts;
+}
+
 /** Git's id for contents, made as `like` was: a repo's ids are all SHA-1 or all SHA-256. */
 function idOf(text: string, like: string): string {
   const bytes = Buffer.from(text);

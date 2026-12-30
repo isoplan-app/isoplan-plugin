@@ -71,27 +71,29 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   // The agent can put its own words right, and not the file's lines.
   const hit = scan([said.title, said.summary, said.why ?? ""].join("\n"), patterns);
   if (hit !== null) return refused(patterns ? `Nothing was sent: what you wrote looks as if it has a secret in it (${hit}). Say it without that, and call it again.` : "Nothing was sent: Isoplan can't check for secrets on this computer, so nothing may leave it. Tell your person.");
-  const secret = await here.comparisons.secretOf(path);
-  if (!secret) return cantRead(here, conflict, "the repo has no secret to seal with");
-  const sealed = <W extends keyof Unsealed>(what: Unsealed[W], as: Pick<SealedAs<W>, "round" | "what">, around?: readonly Around[]) => seal(what, { id, by: mine.session, ...as }, secret, patterns, around);
+  // The two never knew where they touch, or this app started again since and couldn't open what was said.
+  if (!conflict.places) return refused(`Nothing was sent: Isoplan doesn't know where the two touch in ${file} any more. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
+  const { version } = conflict.places;
+  const sealed = <W extends keyof Unsealed>(what: Unsealed[W], as: Pick<SealedAs<W>, "round" | "what">, secret: string, around?: readonly Around[]) => seal(what, { id, by: mine.session, ...as }, secret, patterns, around);
   const people = { title: said.title, summary: said.summary, severity: said.severity };
 
   if (said.outcome === "leave-to-people") {
     const round = conflictOutcomeRound("leave-to-people", conflict.round);
-    const words = sealed({ ...people, ...(said.why !== undefined && { why: said.why }) }, { round, what: "leave-to-people" });
-    return "why" in words ? notSealed(here, conflict, words) : { ...message, round, sealed: words.sealed };
+    const secret = await here.comparisons.secretFor(path, version);
+    if (!secret) return refused(`Nothing was sent: Isoplan can't read ${file} now. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
+    const words = sealed({ ...people, ...(said.why !== undefined && { why: said.why }) }, { round, what: "leave-to-people" }, secret);
+    return "why" in words ? notSealed(here, conflict, words) : { ...message, round, sealed: words.sealed, version };
   }
 
   if (theirs) {
     const has = await here.comparisons.holds(path, theirs.what);
     if (has.result === "holds" && has.theSame) return refused(`Nothing was sent: ${file} has the lines ${them} proposed. Call it again with the outcome \`agree\`.`);
   }
-  if (!conflict.places) return cantRead(here, conflict, "where the two touch isn't known");
   const now = await here.comparisons.linesNow(path, conflict.places);
   if (now.result === "cannot-tell") return cantRead(here, conflict, now.why);
   const round = conflictOutcomeRound("propose", conflict.round);
-  const words = sealed({ ...now.lines, ...people, why: said.why }, { round, what: "propose" }, now.around);
-  return "why" in words ? notSealed(here, conflict, words) : { ...message, round, holds: now.holds, sealed: words.sealed };
+  const words = sealed({ ...now.lines, ...people, why: said.why }, { round, what: "propose" }, now.secret, now.around);
+  return "why" in words ? notSealed(here, conflict, words) : { ...message, round, holds: now.holds, sealed: words.sealed, version };
 }
 
 const LEAVE_IT = "Call it with the outcome `leave-to-people` instead, so the people hear of it.";

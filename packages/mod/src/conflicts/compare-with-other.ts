@@ -94,7 +94,7 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
   }
 
   async function touches(answer: ConflictCheckedMessage): Promise<void> {
-    const secret = await here.comparisons.secretOf(path);
+    const secret = await here.comparisons.secretFor(path, answer.version!);
     const theirs = secret && unseal(answer.sealed!, { id, by: answer.session, round: 0, what: "lines" }, secret);
     if (signal.aborted) return;
     if (!theirs) return cannotTell("the other side's lines can't be opened here");

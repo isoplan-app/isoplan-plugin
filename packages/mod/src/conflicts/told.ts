@@ -77,7 +77,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
 
   /** As it stands now, with what this app knew of it. */
   async function remember(): Promise<OpenConflict> {
-    const path = known?.path ?? here.edited.find(session, standing.agent, standing.fileKey)?.path ?? null;
+    const path = known?.path ?? here.edited.find(session, standing.agent, standing.fileKey)?.path ?? (await inItsRepo(here, session, standing.fileKey));
     const conflict: OpenConflict = known ?? { ...about, agent: standing.agent, path, file: path ? here.edited.nameOf(session, path) : "the file", places: null, proposed: null, comparing: null, unanswered: !!shownBefore, with: standing.with, state, round: 0, revision: 0, noMoreRounds: false };
     Object.assign(conflict, { with: standing.with, state, round: standing.round, revision, noMoreRounds: !!standing.noMoreRounds } satisfies Partial<OpenConflict>);
     open.set(conflict);
@@ -85,8 +85,7 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   }
 
   async function opened(): Promise<ConflictProposal | ConflictLeftToPeople | null> {
-    const at = conflict.path ?? here.edited.aFileOf(session);
-    const secret = at && (await here.comparisons.secretOf(at));
+    const secret = conflict.path && (await here.comparisons.secretFor(conflict.path, said.version));
     return secret ? unseal(said.sealed, { id, by: said.by, round: said.round, what: said.outcome }, secret) : null;
   }
 
@@ -120,6 +119,12 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
       ...(state === "resolved" && conflict.unanswered && { late: true as const }),
     };
   }
+}
+
+/** Where a file is that this app knows of no edit of, having started again since: looked for in the session's own repo. */
+async function inItsRepo({ edited, comparisons }: Pick<ConflictsHere, "edited" | "comparisons">, session: string, fileKey: string): Promise<string | null> {
+  const near = edited.aFileOf(session);
+  return near && comparisons.fileWithKey(near, fileKey);
 }
 
 /** Proposed lines beside the file's own, as git marks a conflict; or alone, where git would merge the two. */

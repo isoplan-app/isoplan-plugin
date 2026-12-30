@@ -11,7 +11,7 @@ import { written } from "./written.js";
 
 export async function answerCheck({ comparisons, edited, patterns, log }: Pick<ConflictsHere, "comparisons" | "edited" | "patterns" | "log">, check: ConflictCheckPassedOnMessage, send: SendToOffice, writeMs = WRITE_MS): Promise<void> {
   const { id, session } = check;
-  const answer = (result: ConflictCheckedMessage["result"], sealed?: string) => void send({ type: "conflict-checked", v: 1, id, session, result, ...(sealed !== undefined && { sealed }) });
+  const answer = (result: ConflictCheckedMessage["result"], lines?: { sealed: string; version: string }) => void send({ type: "conflict-checked", v: 1, id, session, result, ...lines });
   const cannotTell = (why: string) => {
     log(`conflict ${id}: the other side can't be told whether git would merge the two: ${why}`);
     answer("cannot-tell");
@@ -23,11 +23,9 @@ export async function answerCheck({ comparisons, edited, patterns, log }: Pick<C
     const compared = await comparisons.compare(mine.path, check, mine.at);
     if (compared.result === "cannot-tell") return cannotTell(compared.why);
     if (compared.result !== "touches") return answer(compared.result);
-    const secret = await comparisons.secretOf(mine.path);
-    if (!secret) return cannotTell("the repo has no secret to seal with");
-    const lines = seal(compared.lines, { id, by: session, round: 0, what: "lines" }, secret, await patterns(), compared.around);
+    const lines = seal(compared.lines, { id, by: session, round: 0, what: "lines" }, compared.secret, await patterns(), compared.around);
     if ("why" in lines) return cannotTell(`its lines weren't sealed: ${lines.why} (${lines.detail})`);
-    answer("touches", lines.sealed);
+    answer("touches", { sealed: lines.sealed, version: compared.lines.version });
   } catch (err) {
     cannotTell(String((err as Error)?.message ?? err));
   }

@@ -187,7 +187,7 @@ export class StandInOffice {
       me.shown = me.revision;
     };
     const leave = () => {
-      open.said = { by: me.side.session, round: message.round, outcome: message.outcome === "propose" ? "propose" : "leave-to-people", sealed: message.sealed!, holds: null };
+      open.said = { by: me.side.session, round: message.round, outcome: message.outcome === "propose" ? "propose" : "leave-to-people", sealed: message.sealed!, version: message.version!, holds: null };
       moved("for-people");
       this.tell(other);
     };
@@ -209,7 +209,7 @@ export class StandInOffice {
     }
     if (open.state === "proposed" && open.said!.by !== me.side.session && message.round === open.round) return refuse("already-proposed", "The other agent proposed lines first.");
     open.round = message.round;
-    open.said = { by: me.side.session, round: message.round, outcome: "propose", sealed: message.sealed!, holds: message.holds! };
+    open.said = { by: me.side.session, round: message.round, outcome: "propose", sealed: message.sealed!, version: message.version!, holds: message.holds! };
     me.holds = other.holds = null;
     moved("proposed");
     this.tell(other);

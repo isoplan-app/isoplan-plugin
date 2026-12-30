@@ -95,16 +95,21 @@ export const ConflictIdSchema = z.string().max(64).regex(/^cf-[0-9a-f]+$/, "cf- 
 
 /**
  * What a file or some of its lines hold, or a commit, so two clones can tell that theirs are the same and
- * the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256 with
- * the repo's secret as the key. The secret is the SHA-256, in lower-case hex, of the repo's root commit as
- * git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
+ * the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256.
+ *
+ * With the repo's secret as the key, what is hashed is: of a version of the file, git's id for its
+ * contents; of the file as it is `now`, its mode in git, a space and that id; of a commit, its SHA, a space
+ * and the file's path from its repo's top, as git spells it; and of several commits at once, their SHAs,
+ * sorted, joined by line feeds. The repo's secret is the SHA-256, in lower-case hex, of the repo's root
+ * commit as git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
  * (FileFactSchema). Every clone has it, and no message carries it. That commit's SHA, which keys a file's
  * key, wouldn't do here: an office may know it, since a handover of a repo with one commit names it.
  *
- * What is hashed: of a version of the file, git's id for its contents; of the file as it is `now`, its
- * mode in git, a space and that id; of lines, conflictLinesText; of a commit, its SHA, a space and the
- * file's path from its repo's top, as git spells it; and of several commits at once, their SHAs, sorted,
- * joined by line feeds.
+ * Lines are hashed as conflictLinesText has them, with the version's secret as the key: that of the version
+ * they are for, in lower-case hex, HMAC-SHA256 of its contents as git stores them, with the repo's
+ * secret as the key. The repo's own wouldn't do. Whoever runs an office may guess a root commit, when it is
+ * the first thing a common tool or a tutorial makes, and see by a file's key that they did; few lines are
+ * long enough that they couldn't be guessed after that. They would have to know the whole file too.
  */
 export const ConflictHashSchema = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_KEY_LENGTH}}$`), `${FILE_KEY_LENGTH} lower-case hex characters`);
 
@@ -112,9 +117,14 @@ export const ConflictHashSchema = z.string().regex(new RegExp(`^[0-9a-f]{${FILE_
  * Words and lines from one app to the other, which only a computer with a clone of the repo can open:
  * JSON (ConflictLinesSchema, ConflictProposalSchema or ConflictLeftToPeopleSchema), secret-checked
  * first, in AES-256-GCM. As base64: a fresh 12-byte nonce, the ciphertext, the 16-byte tag. The key is 32
- * bytes of HKDF-SHA256, from the repo's secret (ConflictHashSchema), the conflict's id as the salt and `isoplan-conflict` as the info. Its additional data is conflictSealedWith.
+ * bytes of HKDF-SHA256, from the secret of a version of the file that both sides have (ConflictHashSchema),
+ * the conflict's id as the salt and `isoplan-conflict` as the info. Its additional data is
+ * conflictSealedWith. `version`, beside it in each message, is that version's hash, so an app that
+ * restarted knows which it is.
  */
 export const ConflictSealedSchema = z.base64().min(base64Length(SEAL_BYTES)).max(base64Length(SEAL_BYTES + MAX_CONFLICT_UNSEALED_BYTES));
+
+const SEALED_FOR = "a sealed text, and only that, names the version its key is made from";
 
 // ── What is sealed ────────────────────────────────────────────────────────────────────────────────
 
@@ -227,7 +237,7 @@ export const ConflictStandingSchema = z.object({
   revision: Revision,
   state: ConflictStateSchema,
   round: Round,
-  said: z.object({ by: SessionId, round: Round, outcome: ConflictOutcomeSchema.exclude(["agree"]), sealed: ConflictSealedSchema }),
+  said: z.object({ by: SessionId, round: Round, outcome: ConflictOutcomeSchema.exclude(["agree"]), sealed: ConflictSealedSchema, version: ConflictHashSchema }),
   noMoreRounds: z.literal(true).optional(),
 });
 
@@ -236,7 +246,7 @@ export const ConflictStandingSchema = z.object({
 /**
  * The file as the later side has it, in numbers: `now`, the hash of the whole of it; and for some earlier
  * versions, newest first, the places it changed since, as `git diff -U0` gives them, with the hash of the
- * lines each `holds` now (conflictLinesText of that one place). Git's merges compare two files one way
+ * lines each `holds` now (that one place's). Git's merges compare two files one way
  * today (`histogram`) and did it another before (`myers`): a place that only one of them finds is there
  * too, so places may lie over one another. The same place with the same hash on both sides is one change that git merges.
  *
@@ -272,9 +282,11 @@ export const ConflictCheckedMessageSchema = z
     session: SessionId,
     result: z.enum(["same", "clean", "touches", "cannot-tell"]),
     sealed: ConflictSealedSchema.optional(),
+    version: ConflictHashSchema.optional(),
   })
   .superRefine((m, context) => {
     if ((m.result === "touches") !== (m.sealed !== undefined)) context.addIssue({ code: "custom", path: ["sealed"], message: "touches, and only it, has lines" });
+    if ((m.sealed !== undefined) !== (m.version !== undefined)) context.addIssue({ code: "custom", path: ["version"], message: SEALED_FOR });
   });
 
 /**
@@ -292,8 +304,10 @@ export const ConflictOutcomeMessageSchema = z
     outcome: ConflictOutcomeSchema,
     holds: ConflictHashSchema.optional(),
     sealed: ConflictSealedSchema.optional(),
+    version: ConflictHashSchema.optional(),
   })
   .superRefine((m, context) => {
+    if ((m.sealed !== undefined) !== (m.version !== undefined)) context.addIssue({ code: "custom", path: ["version"], message: SEALED_FOR });
     if (m.outcome !== "leave-to-people" && m.holds === undefined) context.addIssue({ code: "custom", path: ["holds"], message: `a session that sends ${m.outcome} has the lines in its own file` });
     if (m.outcome !== "leave-to-people" && m.round === 0) context.addIssue({ code: "custom", path: ["round"], message: "the first proposal is round 1" });
     if (m.outcome !== "agree" && m.sealed === undefined) context.addIssue({ code: "custom", path: ["sealed"], message: `${m.outcome} says something to the other side` });

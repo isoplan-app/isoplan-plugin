@@ -19,9 +19,10 @@ import { cantTell, type CannotTell } from "./cant-tell.js";
 import { changesSince, WAYS, type Changes } from "./changed-lines.js";
 import { editStillHere } from "./edit-still-here.js";
 import { createFileHistories, type FileHistory } from "./file-history.js";
+import { fileWithKey } from "./file-with-key.js";
 import { withGitApart, type GitApart } from "./git-apart.js";
-import { inGitsForm, isFileMode, textOf, type FileInGit } from "./git-form.js";
-import { linesHash, nowHash, versionHash } from "./hashes.js";
+import { inGitsForm, isFileMode, textOf, textsOf, type FileInGit } from "./git-form.js";
+import { linesHash, nowHash, versionHash, versionSecret } from "./hashes.js";
 import { linesAt, linesOf, placesInFile, withLinesAt } from "./lines-at-places.js";
 import { gapsOf, placeAt, touch, whereTheyTouch, type HeldPlace } from "./lines-touch.js";
 import { markedLines } from "./marked-lines.js";
@@ -32,19 +33,27 @@ import { versionsToTell } from "./versions-to-tell.js";
 
 /** The later side's change in numbers, as a `conflict-check` has it. */
 export type Numbers = Required<Pick<ConflictCheckMessage, "now" | "versions" | "history">>;
-/** How the two changes compare. `touches` has this side's lines where they do, to be sealed (seal.ts) with a look at what is `around` them. */
-export type Compared = { result: "same" | "clean" } | { result: "touches"; lines: ConflictLines; around: Around[] } | CannotTell;
-/** The lines this side's own file has at some places of a version, and their hash. */
-export interface LinesNow {
-  result: "lines";
+/** Lines, and what it takes to seal them (seal.ts): the secret of the version they are for, and the texts `around` them. */
+export interface LinesToSeal {
   lines: ConflictLines;
+  secret: string;
   around: Around[];
+}
+/** How the two changes compare. `touches` has this side's lines where they do. */
+export type Compared = { result: "same" | "clean" } | ({ result: "touches" } & LinesToSeal) | CannotTell;
+/** The lines this side's own file has at some places of a version, and their hash. */
+export interface LinesNow extends LinesToSeal {
+  result: "lines";
   holds: string;
 }
 
 export interface Comparisons {
-  /** The secret of the repo `file` is in, for its hashes and its seal; null when it has none, so no conflict may be opened (repo-secret.ts). */
+  /** The secret of the repo `file` is in; null when it has none, so no conflict may be opened (repo-secret.ts). */
   secretOf(file: string): Promise<string | null>;
+  /** The secret of a version of `file`, by the version's hash, which opens what was sealed for it; null when this clone doesn't have that version. */
+  secretFor(file: string, version: string): Promise<string | null>;
+  /** Where the file with this key is in the checkout that `near` is in, when nothing else says it; null when it isn't there. */
+  fileWithKey(near: string, key: string): Promise<string | null>;
   /** `edited`: when this side's agent changed the file, so it is asked whether that is still there; null when that is known. */
   numbers(file: string, edited: number | null): Promise<{ result: "numbers"; numbers: Numbers } | CannotTell>;
   /** Answers the other side's `conflict-check` about `file`. `edited` as for `numbers`: with it, both sides must have a change of their own. */
@@ -79,18 +88,23 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
       return work({ git, secret, file, history: file.path === git.file ? await early : await histories(git, file.path) });
     });
 
-  /** The version the other side means, by its hash. */
-  const named = ({ secret, history }: Looked, version: string) =>
-    history.find((c) => c.version && isFileMode(c.version.mode) && versionHash(secret, c.version.id) === version)?.version?.id ?? cantTell("this branch doesn't have the version the lines are for");
+  /** The version the other side means, by its hash: its id, its text and its secret. On whatever branch it is, since another may be checked out by now. */
+  const named = async ({ git, secret, file, history }: Looked, version: string) => {
+    const isIt = (id: string) => versionHash(secret, id) === version;
+    const id = history.find((c) => c.version && isFileMode(c.version.mode) && isIt(c.version.id))?.version?.id
+      ?? (await git.ask("look for a version of the file", ["--literal-pathspecs", "rev-list", "--objects", "--all", "--", file.path])).split("\n").map((line) => line.split(" ", 1)[0]!).find(isIt)
+      ?? cantTell("this clone doesn't have the version the lines are for");
+    const text = await textOf(git, id);
+    return { id, text, secret: versionSecret(secret, text) };
+  };
 
   const changesTo = async ({ git, file }: Looked, version: string) => (await changesSince(git, [version], file.id)).get(version) ?? cantTell("this clone doesn't have the version's contents");
 
   const linesHeld = async (looked: Looked, { version, places }: Pick<ConflictLines, "version" | "places">): Promise<LinesNow> => {
-    const id = named(looked, version);
-    const text = await textOf(looked.git, id);
+    const { id, text, secret } = await named(looked, version);
     const { histogram } = await changesTo(looked, id);
     const lines = { version, places: linesAt(text, histogram, places) };
-    return { result: "lines", lines, around: aroundThem(looked, text, histogram, lines.places), holds: linesHash(looked.secret, lines) };
+    return { result: "lines", lines, secret, around: aroundThem(looked, text, histogram, lines.places), holds: linesHash(secret, lines) };
   };
 
   /** Both files that lines at `places` are part of: this side's own, which `changes` made of the version, and the version. */
@@ -102,13 +116,24 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
       return typeof found === "string" ? found : null;
     },
 
+    async secretFor(at, version) {
+      const found = await lookedAt(at, async (looked) => (await named(looked, version)).secret);
+      return typeof found === "string" ? found : null;
+    },
+
+    async fileWithKey(near, key) {
+      const found = await withGitApart(near, { run, timeoutMs }, (git) => fileWithKey(git, key));
+      return typeof found === "string" ? found : null;
+    },
+
     numbers: (at, edited) =>
       lookedAt(at, async ({ git, secret, file, history }) => {
         const versions = await versionsToTell(git, history, file.path);
-        const changes = await changesSince(git, versions, file.id);
+        const [changes, texts] = await Promise.all([changesSince(git, versions, file.id), textsOf(git, versions)]);
         const told = versions.flatMap((id) => {
           const version = versionHash(secret, id);
-          const changed = changes.has(id) ? heldPlaces(secret, version, changes.get(id)!).map(({ from, count, holds }) => ({ from, count, holds })) : null;
+          const text = texts.get(id);
+          const changed = text !== undefined && changes.has(id) ? heldPlaces(versionSecret(secret, text), version, changes.get(id)!).map(({ from, count, holds }) => ({ from, count, holds })) : null;
           return changed && changed.length <= MAX_CONFLICT_CHANGES ? [{ version, changed }] : [];
         });
         return { result: "numbers", numbers: { now: nowHash(secret, file), versions: told, history: historySaid(history, file.path, secret) } };
@@ -129,16 +154,17 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
         if (isSame) return { result: "same" };
         // Git takes the version from its base as it is, so it has to be text there too.
         const text = await textOf(git, base.id);
+        const ofVersion = versionSecret(secret, text);
         const mine = await changesTo(looked, base.id);
-        if (!whereTheyTouch(heldPlaces(secret, version, mine), theirChanges).length) return { result: "clean" };
-        const lines = { version, places: whereTheyTouch(held(secret, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
+        if (!whereTheyTouch(heldPlaces(ofVersion, version, mine), theirChanges).length) return { result: "clean" };
+        const lines = { version, places: whereTheyTouch(held(ofVersion, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
         if (!lines.places.length) cantTell("only some of git's ways to compare find that the two touch");
-        return { result: "touches", lines: sendable(lines), around: aroundThem(looked, text, mine.histogram, lines.places) };
+        return { result: "touches", lines: sendable(lines), secret: ofVersion, around: aroundThem(looked, text, mine.histogram, lines.places) };
       }, edited),
 
     marked: (at, theirs, theirName) =>
       lookedAt(at, async (looked) => {
-        const version = await textOf(looked.git, named(looked, theirs.version));
+        const { text: version } = await named(looked, theirs.version);
         const theirFile = withLinesAt(version, theirs.places) ?? cantTell("the other side's lines don't fit the version they are for");
         return { result: "marked", blocks: await markedLines(looked.git, { version, mine: looked.file.text, theirs: theirFile, theirName }) };
       }),
@@ -153,7 +179,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
     holds: (at, proposed) =>
       lookedAt(at, async (looked) => {
         const now = await linesHeld(looked, proposed);
-        const wanted = linesHash(looked.secret, proposed);
+        const wanted = linesHash(now.secret, proposed);
         if (now.holds === wanted || (await differsElsewhere(looked, proposed))) return { result: "holds", theSame: true, holds: wanted };
         return { result: "holds", theSame: false, holds: now.holds };
       }),
@@ -174,7 +200,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
    */
   async function differsElsewhere(looked: Looked, proposed: ConflictLines): Promise<boolean> {
     const { git } = looked;
-    const agreed = withLinesAt(await textOf(git, named(looked, proposed.version)), proposed.places);
+    const agreed = withLinesAt((await named(looked, proposed.version)).text, proposed.places);
     if (agreed === null) return false;
     const id = (await git.ask("store the proposed lines", ["hash-object", "-w", "--no-filters", "--stdin"], { input: agreed })).trim();
     const mine = (await changesTo(looked, id)).histogram;
@@ -189,7 +215,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
   }
 }
 
-/** Each place with the hash of the lines it has now. */
+/** Each place with the hash of the lines it has now. `secret`: the version's. */
 const held = (secret: string, version: string, places: readonly ConflictPlace[]): (ConflictPlace & HeldPlace)[] => places.map((place) => ({ ...place, holds: linesHash(secret, { version, places: [place] }) }));
 
 /** The places of every way git compares, each once. */

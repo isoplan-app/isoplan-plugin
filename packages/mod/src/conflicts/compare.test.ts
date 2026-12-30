@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { MAX_CONFLICT_COMMITS, MAX_CONFLICT_VERSIONS, type ConflictLines } from "@isoplan/protocol";
+import { fileKey } from "../data-layer/file-key.js";
 import type { RunGit } from "../handoff/git.js";
 import { MAX_FILE_BYTES } from "./git-form.js";
 import { asItIs, asked, CART, cloneAt, comparisons, FILE, git, gitMerges, twoClones, type Clone } from "./fixture.js";
@@ -513,6 +514,36 @@ test("nothing of the repo changes, none of its hooks run and git starts no watch
   expect((await app.numbers(path.join(kim.dir, "src/untracked.ts"), null)).result).toBe("numbers");
   expect(fs.existsSync(ran)).toBe(false);
   expect([kim, sam].map((each) => asItIs(each.dir))).toEqual(before);
+});
+
+describe("what was said is opened with the file itself", () => {
+  test("two clones have the same secret for a version, whatever branch is checked out by now, and another for each version", async () => {
+    const { kim, sam } = twoClones({ newer: (main) => main.change("line 15\n", "main's 15\n") });
+    const app = comparisons();
+    const versions = async (clone: Clone) => {
+      const said = await app.numbers(clone.file, null);
+      return said.result === "numbers" ? said.numbers.versions.map(({ version }) => version) : [];
+    };
+    const [newest, first] = await versions(kim);
+    expect(await versions(sam)).toEqual([first]);
+    const secret = await app.secretFor(kim.file, first!);
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(await app.secretFor(sam.file, first!)).toBe(secret);
+    expect(await app.secretFor(kim.file, newest!)).not.toBe(secret);
+    expect(await app.secretFor(sam.file, newest!)).toBeNull();
+    // Kim goes back to where Sam is, and has main's version on another branch alone.
+    git(kim.dir, "reset", "-q", "--hard", "HEAD~1");
+    expect(await app.secretFor(kim.file, newest!)).not.toBeNull();
+  });
+
+  test("a file is found by its key, however it is capitalised, new ones too", async () => {
+    const { kim } = twoClones();
+    kim.write("new\n", "docs/New.md");
+    const root = git(kim.dir, "rev-list", "--max-parents=0", "HEAD");
+    const near = path.join(kim.dir, "file");
+    for (const [name, key] of [[FILE, FILE], ["docs/New.md", "docs/new.md"]] as const) expect(path.normalize((await comparisons().fileWithKey(near, fileKey(root, key)))!)).toBe(path.normalize(path.join(kim.dir, name)));
+    expect(await comparisons().fileWithKey(near, fileKey(root, "gone.ts"))).toBeNull();
+  });
 });
 
 describe("agreeing on the lines", () => {

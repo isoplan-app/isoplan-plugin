@@ -1,6 +1,7 @@
 // What two clones of a repo both have and an office server never gets, so two computers' Isoplan apps can
-// say things to each other through it (isoplan-app#490, ADR 0018): the hashes of what a file holds, and
-// the key that lines and words are sealed with, are made from it.
+// say things to each other through it (isoplan-app#490, ADR 0018): the hashes of a file's versions and
+// commits are made from it, and, with the contents of a version that both have, the hashes of lines and
+// the key that lines and words are sealed with (hashes.ts).
 //
 // It is the root commit itself, as git stores it, not that commit's SHA. An office may know the SHA: a
 // handover of a repo with one commit names it, so does what an expert learned from a file read there, and
@@ -12,8 +13,11 @@
 // key either (file-key.ts), so an office has nothing to open one by, and its session doesn't say that it
 // agrees on conflicts.
 //
-// What this can't hide: anyone who can clone a repo has its root commit, so of a public repo whoever runs
-// the office can read what is sealed, if they go and fetch it.
+// What this alone can't hide: a root commit can be guessed when it is what a common tool makes, or what a
+// tutorial says to write, by somebody who tries every second of a few months; the key of a file then tells
+// them that they have it. That is why lines and words take the file's own contents too. Still open to
+// whoever runs the office are a public repo, whose files they can fetch, and a file whose shared version is
+// one they could write themselves, such as an empty one or a tool's own template.
 
 import { createHash } from "node:crypto";
 import { rootCommitOf } from "../data-layer/root-commit.js";
