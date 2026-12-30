@@ -44,7 +44,7 @@ export async function withKim(o: KitOptions, scripts: (w: WithKim) => Record<str
   const has = (text: string, [from, to]: [string, string]) => JSON.parse(text.replaceAll(from, to)) as never;
   const took = (message: Message) => (side && office.sendOf(side)(has(JSON.stringify(message), [key, KEY])), undefined);
   const office = new StandInOffice(KEY);
-  const replies = Object.fromEntries(["conflict-check", "conflict-checked", "conflict-outcome", "conflict-told-shown"].map((type) => [type, took]));
+  const replies = Object.fromEntries(["conflict-check", "conflict-checked", "conflict-changed", "conflict-outcome", "conflict-told-shown"].map((type) => [type, took]));
   const w = {} as WithKim;
   const kit = await codexKit({ approvals: "never", sandbox: "workspace-write", ...o, office: { welcome: { agreesOnConflicts: true }, replies, ...o.office } }, scripts(w));
   const { computer } = kit;
