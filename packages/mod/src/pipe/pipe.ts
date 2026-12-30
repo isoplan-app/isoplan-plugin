@@ -42,6 +42,7 @@ import type { MultiplayerStart, Outcome } from "@isoplan/protocol";
 import type { Source } from "@isoplan/protocol/session-id";
 import type { ExpertTextCode } from "../ask/expert-text.js";
 import type { AgentEvent } from "../data-layer/agent-events/event.js";
+import { writeWhole } from "../install/whole-file.js";
 import type { SettingsChange } from "../settings/office.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
@@ -470,14 +471,8 @@ export const SESSION_ENV = ["CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_
 export const sessionEnv = (env: Record<string, unknown>): Record<string, string> =>
   Object.fromEntries(SESSION_ENV.flatMap((name) => (typeof env[name] === "string" ? [[name, env[name] as string]] : [])));
 
-/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. */
-export async function writePipeInfo(claudeDir: string, info: PipeInfo): Promise<void> {
-  const file = pipeInfoPath(claudeDir);
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(info) + "\n", { mode: 0o600 });
-  await fs.rename(temp, file);
-}
+/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. Without it the runner has no pipe until it starts again, so a refused move is tried again. */
+export const writePipeInfo = (claudeDir: string, info: PipeInfo): Promise<void> => writeWhole(pipeInfoPath(claudeDir), JSON.stringify(info) + "\n", { mode: 0o600 });
 
 export async function readPipeInfo(claudeDir: string): Promise<PipeInfo | null> {
   try {

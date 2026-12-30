@@ -28017,14 +28017,8 @@ const SESSION_ENV = [
 ];
 /** Those of SESSION_ENV that `env` sets. */
 const sessionEnv = (env) => Object.fromEntries(SESSION_ENV.flatMap((name) => typeof env[name] === "string" ? [[name, env[name]]] : []));
-/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. */
-async function writePipeInfo(claudeDir, info) {
-	const file = pipeInfoPath(claudeDir);
-	await fs$1.mkdir(path.dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.tmp`;
-	await fs$1.writeFile(temp, JSON.stringify(info) + "\n", { mode: 384 });
-	await fs$1.rename(temp, file);
-}
+/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. Without it the runner has no pipe until it starts again, so a refused move is tried again. */
+const writePipeInfo = (claudeDir, info) => writeWhole$1(pipeInfoPath(claudeDir), JSON.stringify(info) + "\n", { mode: 384 });
 /** Calls `onLine` with each whole line that comes in on `socket`, parsed; a line that isn't JSON is passed over. */
 function readLines(socket, onLine, maxBytes = 1 << 20) {
 	let buffer = "";
