@@ -21,7 +21,8 @@ export function fileAsItIs(file: string): FileAsItWas | null {
     return null;
   }
 }
-const isAsItWas = (now: FileAsItWas, then: FileAsItWas) => now.mtimeMs === then.mtimeMs && now.size === then.size && now.ino === then.ino;
+/** Whether it is the very file it was, unchanged; null: it isn't there. */
+export const isTheSame = (now: FileAsItWas | null, then: FileAsItWas | null) => (now && then ? now.mtimeMs === then.mtimeMs && now.size === then.size && now.ino === then.ino : now === then);
 
 export interface WrittenOptions {
   /** How long it is waited for. */
@@ -42,7 +43,7 @@ export async function written(file: string, at: number, { withinMs, asHeard, sig
     if (signal?.aborted) return false;
     if (!stat) return true;
     const waited = Date.now() - from;
-    if (stat.mtimeMs >= at || (stat.mtimeMs >= at - grainMs && waited >= grainMs) || (asHeard && !isAsItWas(stat, asHeard))) return true;
+    if (stat.mtimeMs >= at || (stat.mtimeMs >= at - grainMs && waited >= grainMs) || (asHeard && !isTheSame(stat, asHeard))) return true;
     if (waited >= withinMs) return false;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }

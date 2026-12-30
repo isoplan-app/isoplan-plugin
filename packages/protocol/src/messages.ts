@@ -1,9 +1,11 @@
 import { z } from "zod";
 import {
   ConflictBetweenSchema,
+  ConflictChangedMessageSchema,
   ConflictCheckedMessageSchema,
   ConflictCheckMessageSchema,
   ConflictCheckPassedOnMessageSchema,
+  ConflictCompareMessageSchema,
   ConflictOutcomeAnswerMessageSchema,
   ConflictOutcomeMessageSchema,
   ConflictToldMessageSchema,
@@ -2561,6 +2563,7 @@ export const DataLayerMessageSchema = z.discriminatedUnion("type", [
   ConflictCheckedMessageSchema,
   ConflictOutcomeMessageSchema,
   ConflictToldShownMessageSchema,
+  ConflictChangedMessageSchema,
 ]);
 
 // Office server → data layer.
@@ -4047,6 +4050,7 @@ export const OfficeServerMessageSchema = z.discriminatedUnion("type", [
   EndProfileOfferMessageSchema,
   ConflictCheckPassedOnMessageSchema,
   ConflictCheckedMessageSchema,
+  ConflictCompareMessageSchema,
   ConflictOutcomeAnswerMessageSchema,
   ConflictToldMessageSchema,
 ]);

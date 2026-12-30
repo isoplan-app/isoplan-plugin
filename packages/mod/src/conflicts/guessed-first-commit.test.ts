@@ -8,8 +8,10 @@ import { conflictLinesText } from "@isoplan/protocol";
 import { modDir } from "../data-layer/fixture.js";
 import { loadPatterns } from "../runner/scan.js";
 import { answerCheck } from "./answer-check.js";
+import { createAsCompared } from "./as-compared.js";
 import { comparisons, git, twoClones } from "./fixture.js";
 import type { ConflictsSent } from "./messages.js";
+import { createOpenConflicts } from "./open-conflicts.js";
 import { open } from "./seal.js";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -24,8 +26,9 @@ test("whoever has the first commit's text, and not the file, opens nothing and c
   const sent: ConflictsSent[] = [];
   await answerCheck(
     { comparisons: app, edited: { find: () => ({ path: sam.file, at: 0, asHeard: null }) } as never, patterns: () => loadPatterns(path.join(modDir, "secret-patterns.json"), path.join(modDir, "no-such-file"), () => {}), log: () => {} },
+    { open: createOpenConflicts(), compared: createAsCompared() },
+    { server: "office", send: (message) => (sent.push(message), true) },
     { type: "conflict-check", v: 1, id: "cf-01", ...said.numbers, session: "sams", agent: "sams", fileKey: "ab".repeat(16) },
-    (message) => (sent.push(message), true),
   );
   const [answer] = sent;
   if (answer?.type !== "conflict-checked" || !answer.sealed) throw new Error(JSON.stringify(answer));

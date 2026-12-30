@@ -6,28 +6,31 @@
 // - It can't be told, or no answer comes in time: the note as it always was, with the check in git. An
 //   answer after that which says that lines touch is a second note.
 //
-// Nothing is compared before the edit is in the file: an office hears of it as the call is made.
+// Nothing is compared before the edit is in the file: an office hears of it as the call is made. And the file
+// may change again before the answer is there, when a formatter runs, say: then it is asked anew.
 
 import type { ConflictCheckedMessage, ConflictMessage } from "@isoplan/protocol";
-import { WRITE_MS, type ConflictsHere, type SessionConflicts } from "./here.js";
+import { READ_AGAIN, WRITE_MS, type ConflictsHere, type SessionConflicts } from "./here.js";
 import type { ConflictOpened } from "./messages.js";
 import type { Office } from "./office.js";
 import { isTheAgents, type OpenConflict } from "./open-conflicts.js";
 import { nameForAgents } from "./other-side.js";
 import { open as unseal } from "./seal.js";
-import { written } from "./written.js";
+import { fileAsItIs, isTheSame, written } from "./written.js";
 
 /** An office lets go of a comparison without an answer after a few minutes, and doesn't say so. */
 const ANSWER_MS = 10 * 60 * 1000;
 
 /** `writeMs`: how long the edit may take to be written. */
 export async function compareWithOther(here: ConflictsHere, mine: SessionConflicts, office: Office, note: ConflictOpened, writeMs = WRITE_MS): Promise<void> {
-  const { id, shownBefore, noMoreRounds, ...other } = note.between;
+  const { id, shownBefore, noMoreRounds, again, ...other } = note.between;
   const { telling, open } = mine;
   const about = { server: office.server, id };
   const before = open.get(id);
   // Asked again while it is being compared, the same comparison answers.
   if (before?.comparing) return;
+  // Its connection was gone for a while, and this app wasn't.
+  if (again && before) return;
 
   let told = !!shownBefore;
   /** The note as it always was, once. The agent that has had it isn't given it again. */
@@ -67,21 +70,34 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
 
   let [late, longest]: (ReturnType<typeof setTimeout> | undefined)[] = [];
   try {
-    if (!(await written(path, edit.at, { withinMs: writeMs, asHeard: edit.asHeard, signal }))) return void (signal.aborted || cannotTell("the agent's change isn't in the file"));
+    if (!(await written(path, edit.at, { withinMs: writeMs, asHeard: edit.asHeard, signal }))) {
+      if (signal.aborted) return;
+      // It may still be allowed.
+      mine.compared.read(about, path, fileAsItIs(path));
+      return cannotTell("the agent's change isn't in the file");
+    }
     late = setTimeout(() => {
       if (!signal.aborted) today();
     }, here.compareMs());
-    const now = await here.comparisons.numbers(path, edit.at);
-    if (signal.aborted) return;
-    if (now.result === "cannot-tell") return cannotTell(now.why);
     longest = setTimeout(() => office.forget(id), ANSWER_MS);
-    const answer = await office.check({ type: "conflict-check", v: 1, id, ...now.numbers });
-    if (signal.aborted) return;
-    // The office let go of it.
-    if (!answer) return void (over(), today());
-    if (answer.result === "touches") return await touches(answer);
+    let answer: ConflictCheckedMessage | null;
+    let changed: boolean;
+    let asked = 0;
+    do {
+      const asRead = fileAsItIs(path);
+      const now = await here.comparisons.numbers(path, edit.at);
+      if (signal.aborted) return;
+      mine.compared.read(about, path, asRead);
+      if (now.result === "cannot-tell") return cannotTell(now.why);
+      answer = await office.check({ type: "conflict-check", v: 1, id, ...now.numbers });
+      if (signal.aborted) return;
+      // The office let go of it.
+      if (!answer) return void (over(), today());
+      if (answer.result === "touches") return await touches(answer);
+      changed = !isTheSame(fileAsItIs(path), asRead);
+    } while (changed && answer.result !== "cannot-tell" && asked++ < READ_AGAIN);
     over();
-    if (answer.result === "cannot-tell") return today();
+    if (answer.result === "cannot-tell" || changed) return today();
     if (told) return;
     told = true;
     await telling.note(about, { agent: note.agent, text: await here.notes.merges(note.text, conflict.file), quiet: true });
@@ -94,6 +110,7 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
   }
 
   async function touches(answer: ConflictCheckedMessage): Promise<void> {
+    mine.compared.forget(id);
     const secret = await here.comparisons.secretFor(path, answer.version!);
     const theirs = secret && unseal(answer.sealed!, { id, by: answer.session, round: 0, what: "lines" }, secret);
     if (signal.aborted) return;

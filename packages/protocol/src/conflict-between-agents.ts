@@ -18,9 +18,13 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 // 4. Sam's agent puts the lines in its own file and sends `agree`, or proposes others (round 2).
 //    Either side may send `leave-to-people` at any time: both are told `for-people`, and it is over.
 // 5. After an agree the office tells Kim's session `agreed`, and her app says with
-//    `conflict-told-shown` what her file `holds` there now. Sam's said so with its agree. Once the last
-//    each said since then is the same hash, both are told `resolved`. Until it is, an app says it again
-//    each time those lines change, and her agent may put the agreed lines back or propose others.
+//    `conflict-told-shown` what her file `holds` there now. Sam's said so with its agree. Until the last
+//    each said since then is the same hash, an app says it again each time those lines change, and her
+//    agent may put the agreed lines back or propose others.
+// 6. Then the office has the two files compared as a whole once more, since the rest of them went on
+//    changing: it sends one session `conflict-compare`, whose app sends a check as in step 1. On `same` or
+//    `clean` both are told `resolved`. Otherwise they are told `opened-again`, and it is over: the later
+//    side is sent a new `conflict`, for what doesn't fit together now.
 //
 // Who is sent what. A session sends these only on a connection whose `welcome` said
 // `agreesOnConflicts`, and the office only to a session whose fact, or a computer whose hello, says it: an
@@ -43,7 +47,8 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 //   the later side is told.
 // - A connection drops: once it is back the office tells the session each of its conflicts that hasn't
 //   ended, as it stands, marked `shownBefore` when the session acked it, so an app that restarted can go
-//   on; and sends `conflict` again when no check came. The app sends again a check, or an outcome under
+//   on; and sends `conflict` again when no check came, or when lines touch and nothing was proposed since,
+//   then marked `again` for the app that still knows. The app sends again a check, or an outcome under
 //   its `key`, that has no answer yet, and its last outcome when it waits for the other side.
 // - A message comes twice: the same `key` gets the same answer, and a `conflict-told` is known by its
 //   conflict and `revision`. It is sent every few minutes until it is acked.
@@ -51,8 +56,11 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 //   `unknown-conflict`, and the app goes on as after a note alone.
 // - A third agent edits the file meanwhile: it gets the note alone. Once the conflict is over, one is opened
 //   between it and the last to edit, by a `conflict` whose `between` says `shownBefore`: its agent hears no
-//   more unless lines touch. An edit after `resolved` is compared again in the same way, and once the two
-//   have agreed again, the next one with `noMoreRounds`.
+//   more unless lines touch. An edit after a comparison, or after `resolved`, is compared again in the same
+//   way, and once the two have agreed again, the next one with `noMoreRounds`.
+// - A file changes after it was compared and no edit says so, as when a formatter runs or an edit is
+//   approved late: its session's app says `conflict-changed`, and the two are compared again. When that
+//   happens before the answer is there, the app that asked sends its check again, under the same id.
 // - Two offices that both have the repo each open one: the later side's app goes on with one, and ends the
 //   other with a `cannot-tell` of its own. It does that too for two sessions in one folder, which share the
 //   file, and when git finds no conflict in the lines it was given.
@@ -195,12 +203,14 @@ export const ConflictOtherSideSchema = z.object({
  * In a `conflict` note (messages.ts), for its `agent`: the office opened a conflict with this other
  * side, which `conflict-check` begins. `shownBefore`: the agent has had a note of this change, so it
  * is given this one only if lines touch. `noMoreRounds`: the two agreed on this file before and it has
- * changed again too often, so its agent can only leave it to the people.
+ * changed again too often, so its agent can only leave it to the people. `again`: its lines were found to
+ * touch and this session has connected again, so an app that knows of it leaves it at that.
  */
 export const ConflictBetweenSchema = ConflictOtherSideSchema.extend({
   id: ConflictIdSchema,
   shownBefore: z.literal(true).optional(),
   noMoreRounds: z.literal(true).optional(),
+  again: z.literal(true).optional(),
 });
 
 /** What an agent does about a conflict: proposes the lines its own file now has, agrees to the other's proposal, or leaves it to the two people. */
@@ -208,15 +218,17 @@ export const ConflictOutcomeSchema = z.enum(["propose", "agree", "leave-to-peopl
 
 /**
  * Where a conflict stands. `proposed`: the proposal waits for the side that didn't make it. `agreed`: that
- * side agreed, and whether both files hold the lines isn't known yet. `resolved`: they do.
- * `for-people`: it is left to the two people, by one of the agents, after the last round, or since the
- * other side's window is `closed`. `no-answer`: only for the side that waits, when the other didn't
- * answer in time, or after an agree didn't have the lines.
+ * side agreed, and whether both files hold the lines, and git can merge the rest of them, isn't known yet.
+ * `resolved`: they do, and it can. `opened-again`: they do, and it can't, or can't be told to: this one
+ * is over, nobody is shown anything of that, and another takes its place. `for-people`: it is left to the
+ * two people, by one of the agents, after the last round, or since the other side's window is `closed`.
+ * `no-answer`: only for the side that waits, when the other didn't answer in time, or after an agree
+ * didn't have the lines.
  */
-export const ConflictStateSchema = z.enum(["proposed", "agreed", "resolved", "for-people", "no-answer"]);
+export const ConflictStateSchema = z.enum(["proposed", "agreed", "resolved", "opened-again", "for-people", "no-answer"]);
 
 /** Whether it is over: nothing more is taken for it, and the file is free for another. */
-export const conflictHasEnded = (state: ConflictState): boolean => state === "resolved" || state === "for-people";
+export const conflictHasEnded = (state: ConflictState): boolean => state === "resolved" || state === "opened-again" || state === "for-people";
 
 /**
  * A conflict as it stands, for one of its two sessions. It holds everything, so an app that restarted
@@ -269,7 +281,8 @@ export const ConflictCheckMessageSchema = z.object({
 /**
  * How the two changes compare, from the app of `session`, whose file it compared: `same`, both files are
  * the same now; `clean`, git can merge them, from the version it would take; `touches`, with its lines
- * where it can't; `cannot-tell`, anything in doubt. Anything but `touches` ends the conflict. The office
+ * where it can't; `cannot-tell`, anything in doubt. Anything but `touches` ends the conflict, until the
+ * same id is checked again; of one that is `agreed`, step 6 above says what comes of it. The office
  * passes it on to the other side when that one asked, or answers the one that asked `cannot-tell` itself,
  * naming that one's own `session`. A side that asked may send one of itself, which is only ever
  * `cannot-tell`: it has the other's lines only where the two touch, and `clean` takes them all.
@@ -330,10 +343,28 @@ export const ConflictToldShownMessageSchema = z.object({
   holds: ConflictHashSchema.optional(),
 });
 
+/**
+ * The file isn't as it was when the comparison under this id read it, or when that conflict was resolved,
+ * and `session` made no edit that says so. Sent once for an id by an app whose session is open, for about
+ * as long as the office counts an edit as recent. Not answered: the office opens another when it is time to.
+ */
+export const ConflictChangedMessageSchema = z.object({ type: z.literal("conflict-changed"), v: Version, id: ConflictIdSchema, session: SessionId });
+
 // ── From the office, to a session, or to its computer while it is closed ──────────────────────────
 
-/** The later side's check, passed on: `session` is the one it is for, `agent` its agent that edited the file with this key. */
-export const ConflictCheckPassedOnMessageSchema = ConflictCheckMessageSchema.extend({ session: SessionId, agent: z.string().min(1), fileKey: ConflictHashSchema });
+/**
+ * The later side's check, passed on: `session` is the one it is for, `agent` its agent that edited the file
+ * with this key. `agreed`: both files hold the lines agreed on, so what is asked is whether the whole of
+ * them fits together. The two agents' own changes needn't be in it any more: the lines may be the old ones.
+ */
+export const ConflictCheckPassedOnMessageSchema = ConflictCheckMessageSchema.extend({ session: SessionId, agent: z.string().min(1), fileKey: ConflictHashSchema, agreed: z.literal(true).optional() });
+
+/**
+ * Both files hold the lines agreed on, as far as their apps said: `session`'s app sends a `conflict-check`
+ * under this id, or, when it can't, a `conflict-checked` of its own that says `cannot-tell`. What came of it
+ * is told with `conflict-told`. Asked again after a while when nothing came.
+ */
+export const ConflictCompareMessageSchema = z.object({ type: z.literal("conflict-compare"), v: Version, id: ConflictIdSchema, session: SessionId });
 
 /** The conflict, as it stands. Acked with `conflict-told-shown`. `shownBefore`: the session acked this revision, so its app keeps it, and shows nothing. */
 export const ConflictToldMessageSchema = z.object({
@@ -379,6 +410,8 @@ export type ConflictCheckMessage = z.infer<typeof ConflictCheckMessageSchema>;
 export type ConflictCheckedMessage = z.infer<typeof ConflictCheckedMessageSchema>;
 export type ConflictOutcomeMessage = z.infer<typeof ConflictOutcomeMessageSchema>;
 export type ConflictToldShownMessage = z.infer<typeof ConflictToldShownMessageSchema>;
+export type ConflictChangedMessage = z.infer<typeof ConflictChangedMessageSchema>;
+export type ConflictCompareMessage = z.infer<typeof ConflictCompareMessageSchema>;
 export type ConflictCheckPassedOnMessage = z.infer<typeof ConflictCheckPassedOnMessageSchema>;
 export type ConflictToldMessage = z.infer<typeof ConflictToldMessageSchema>;
 export type ConflictOutcomeAnswerMessage = z.infer<typeof ConflictOutcomeAnswerMessageSchema>;

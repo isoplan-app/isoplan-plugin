@@ -5,9 +5,11 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  ConflictChangedMessageSchema,
   ConflictCheckedMessageSchema,
   ConflictCheckMessageSchema,
   ConflictCheckPassedOnMessageSchema,
+  ConflictCompareMessageSchema,
   ConflictMessageSchema,
   ConflictOutcomeAnswerMessageSchema,
   ConflictOutcomeMessageSchema,
@@ -19,8 +21,8 @@ import {
 } from "@isoplan/protocol";
 import type { ConflictsSent, ConflictsTaken, SendToOffice } from "./messages.js";
 
-const FROM_APP = { "conflict-check": ConflictCheckMessageSchema, "conflict-checked": ConflictCheckedMessageSchema, "conflict-outcome": ConflictOutcomeMessageSchema, "conflict-told-shown": ConflictToldShownMessageSchema };
-const TO_APP = { conflict: ConflictMessageSchema, "conflict-check": ConflictCheckPassedOnMessageSchema, "conflict-checked": ConflictCheckedMessageSchema, "conflict-told": ConflictToldMessageSchema, "conflict-outcome-answer": ConflictOutcomeAnswerMessageSchema };
+const FROM_APP = { "conflict-check": ConflictCheckMessageSchema, "conflict-checked": ConflictCheckedMessageSchema, "conflict-outcome": ConflictOutcomeMessageSchema, "conflict-told-shown": ConflictToldShownMessageSchema, "conflict-changed": ConflictChangedMessageSchema };
+const TO_APP = { conflict: ConflictMessageSchema, "conflict-check": ConflictCheckPassedOnMessageSchema, "conflict-checked": ConflictCheckedMessageSchema, "conflict-compare": ConflictCompareMessageSchema, "conflict-told": ConflictToldMessageSchema, "conflict-outcome-answer": ConflictOutcomeAnswerMessageSchema };
 
 export interface Side {
   session: string;
@@ -52,6 +54,8 @@ export class StandInOffice {
   rounds = 2;
   noMoreRounds = false;
   private open: { id: string; state: ConflictState | "comparing"; round: number; said: (ConflictStanding["said"] & { holds: string | null }) | null; sides: [Kept, Kept] } | null = null;
+  /** The last one that ended with nothing to agree on: it may be asked for again. */
+  private over: StandInOffice["open"] = null;
 
   constructor(
     readonly fileKey: string,
@@ -157,6 +161,8 @@ export class StandInOffice {
   }
 
   private take(side: Side, message: ConflictsSent): void {
+    if (message.type === "conflict-changed") return;
+    if (!this.open && this.over?.id === message.id && message.type === "conflict-check") this.open = this.over;
     if (!this.open || this.open.id !== message.id) {
       if (message.type === "conflict-check") this.send(side, { type: "conflict-checked", v: 1, id: message.id, session: side.session, result: "cannot-tell" });
       if (message.type === "conflict-outcome") this.send(side, { type: "conflict-outcome-answer", v: 1, id: message.id, key: message.key, ok: false, code: "unknown-conflict", instead: "This office has no such conflict open for your session." });
@@ -164,16 +170,17 @@ export class StandInOffice {
     }
     const [me, other] = this.sidesOf(side.session);
     if (message.type === "conflict-check") {
-      if (!this.silent) this.send(other.side, { ...message, session: other.side.session, agent: other.side.agent, fileKey: this.fileKey });
+      if (!this.silent) this.send(other.side, { ...message, session: other.side.session, agent: other.side.agent, fileKey: this.fileKey, ...(this.open.state === "agreed" && { agreed: true as const }) });
     } else if (message.type === "conflict-checked") {
+      if (this.open.state === "agreed") return this.comparedAgain(message.result);
       if (message.session === me.side.session) this.send(other.side, message);
-      if (message.result !== "touches" && !this.open.said) this.open = null;
+      if (message.result !== "touches" && !this.open.said) [this.over, this.open] = [this.open, null];
     } else if (message.type === "conflict-told-shown") {
       const shown = side.closed ? "shownToComputer" : "shown";
       me[shown] = Math.max(me[shown], message.revision);
       if (this.open.state !== "agreed" || message.holds === undefined || message.revision < me.revision) return;
       me.holds = message.holds;
-      if (this.resolves()) for (const kept of this.open.sides) this.tell(kept);
+      this.compares();
     } else this.outcome(me, other, message);
   }
 
@@ -199,9 +206,9 @@ export class StandInOffice {
       if (message.holds !== open.said?.holds) return refuse("lines-differ", "Your file doesn't have the proposed lines.");
       moved("agreed");
       me.holds = message.holds!;
-      this.resolves();
       this.tell(other);
-      return this.send(me.side, { ...answer, ok: true, conflict: this.standing(me) });
+      this.send(me.side, { ...answer, ok: true, conflict: this.standing(me) });
+      return this.compares();
     }
     if (other.side.closed || this.noMoreRounds || open.round >= this.rounds) {
       leave();
@@ -216,12 +223,19 @@ export class StandInOffice {
     this.send(me.side, { ...answer, ok: true, conflict: this.standing(me) });
   }
 
-  private resolves(): boolean {
+  /** Both files have the agreed lines: whichever session is open has them compared as a whole. */
+  private compares(): void {
     const [a, b] = this.open!.sides;
-    if (a.holds === null || a.holds !== b.holds) return false;
-    this.open!.state = "resolved";
-    a.revision++;
-    b.revision++;
-    return true;
+    if (a.holds === null || a.holds !== b.holds) return;
+    const { side } = a.side.closed ? b : a;
+    this.send(side, { type: "conflict-compare", v: 1, id: this.open!.id, session: side.session });
+  }
+
+  private comparedAgain(result: "same" | "clean" | "touches" | "cannot-tell"): void {
+    this.open!.state = result === "same" || result === "clean" ? "resolved" : "opened-again";
+    for (const kept of this.open!.sides) {
+      kept.revision++;
+      this.tell(kept);
+    }
   }
 }

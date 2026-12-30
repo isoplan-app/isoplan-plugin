@@ -7,6 +7,8 @@
 //   either            told.ts                 how the conflict stands: a proposal, an agree, its end
 //                     agree.ts                what the agent says with agree_on_conflict
 //                     agreed-lines.ts         whether the file has the agreed lines
+//                     compare-agreed.ts       and whether the rest of the two files fits together too
+//                     as-compared.ts          whether a file has changed since it was compared
 //
 // WHAT IS KEPT is in memory. An app that starts again is told by the office how each conflict stands, once
 // anything was proposed; before that its agent's tool says that nothing is open, and all is as it was
@@ -19,13 +21,15 @@ import type { ConflictMessage } from "@isoplan/protocol";
 import type { Told } from "../pipe/pipe.js";
 import { agree, sayAgain } from "./agree.js";
 import { answerCheck } from "./answer-check.js";
+import { createAsCompared } from "./as-compared.js";
+import { compareAgreed } from "./compare-agreed.js";
 import { compareWithOther } from "./compare-with-other.js";
 import type { SessionPass } from "./edited-here.js";
 import type { ConflictsHere, SessionConflicts } from "./here.js";
 import type { ConflictsLine } from "./lines.js";
 import type { ConflictsTaken, SendToOffice } from "./messages.js";
 import { createOffice, type Office } from "./office.js";
-import { createOpenConflicts } from "./open-conflicts.js";
+import { createOpenConflicts, isUnderWay } from "./open-conflicts.js";
 import type { ConflictRequest } from "./request.js";
 import { createTelling } from "./telling.js";
 import { toldOf } from "./told.js";
@@ -85,7 +89,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
     const known = sessions.get(session);
     if (known) return known;
     const telling = createTelling({ whoHears: (agent) => here.edited.whoHears(session, agent), forLead: here.notes.forLead });
-    const mine: SessionHere = { session, open: createOpenConflicts(), telling, offices: new Map<string, Office>(), unread: [] };
+    const mine: SessionHere = { session, open: createOpenConflicts(), compared: createAsCompared(), telling, offices: new Map<string, Office>(), unread: [] };
     sessions.set(session, mine);
     return mine;
   };
@@ -99,7 +103,8 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
   function took(session: string, office: Office, message: ConflictsTaken): void {
     const mine = sessionOf(session);
     if (message.type === "conflict") return void compareWithOther(here, mine, office, message).catch(failed("a comparison"));
-    if (message.type === "conflict-check") return void answerCheck(here, message, office.send).catch(failed("answering a comparison"));
+    if (message.type === "conflict-check") return void answerCheck(here, mine, office, message).catch(failed("answering a comparison"));
+    if (message.type === "conflict-compare") return void mine.open.inTurn(message.id, () => compareAgreed(here, mine, office, message)).catch(failed("a comparison of what was agreed"));
     if (message.type === "conflict-told") return void mine.open.inTurn(message.conflict.id, () => toldOf(here, mine, office, message.conflict, { shownBefore: !!message.shownBefore })).catch(failed("what an office told"));
     if (!office.answered(message)) here.log(`conflict ${message.id}: an answer nothing waits for`);
   }
@@ -115,6 +120,7 @@ export function createConflictsInSessions(here: ConflictsHere): ConflictsInSessi
           mine.telling.agentsChanged();
           for (const { office, message } of mine.unread?.splice(0) ?? []) took(session, office, message);
           mine.unread = null;
+          mine.compared.look((id) => isUnderWay(mine.open.get(id)), ({ server, id }) => !!mine.offices.get(server)?.send({ type: "conflict-changed", v: 1, id, session }));
           if (taking.has(session)) return true;
           const files = [here.edited.aFileOf(session), ...[...pass.edited.values()].map(({ path }) => path)];
           for (const file of files) {

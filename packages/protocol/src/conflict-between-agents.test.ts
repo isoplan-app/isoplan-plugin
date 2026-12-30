@@ -79,12 +79,15 @@ const fromAnApp = {
   "conflict-outcome propose": [propose, { outcome: "insist" }, "outcome"],
   "conflict-outcome agree": [{ ...unsealed(propose), outcome: "agree" }, { holds: undefined }, "holds"],
   "conflict-outcome leave-to-people": [{ ...without(propose, "holds"), outcome: "leave-to-people", round: 0 }, { sealed: undefined }, "sealed"],
+  "conflict-changed": [{ type: "conflict-changed", v, id, session: kim }, { id: "c-1" }, "id"],
   "conflict-told-shown": [{ type: "conflict-told-shown", v, id, session: kim, revision: 2, holds: hash("d") }, { revision: 0 }, "revision"],
 } as const;
 const fromTheOffice = {
   "conflict with the other side": [{ ...conflict, between: { id, ...otherSide } }, { between: { id: "c-1", ...otherSide } }, "between.id"],
-  "conflict with everything there is to say of the other side": [{ ...conflict, between: { id, ...otherSide, title: "Cart work", own: true, closed: true, shownBefore: true, noMoreRounds: true } }, { between: { id, ...otherSide, own: false } }, "between.own"],
+  "conflict with everything there is to say of the other side": [{ ...conflict, between: { id, ...otherSide, title: "Cart work", own: true, closed: true, shownBefore: true, noMoreRounds: true, again: true } }, { between: { id, ...otherSide, own: false } }, "between.own"],
   "conflict-check passed on": [{ ...check, session: sam, agent: samsAgent, fileKey: hash("a") }, { fileKey: "src/cart.ts" }, "fileKey"],
+  "conflict-check passed on, of a conflict that is agreed": [{ ...check, session: sam, agent: samsAgent, fileKey: hash("a"), agreed: true }, { agreed: false }, "agreed"],
+  "conflict-compare": [{ type: "conflict-compare", v, id, session: kim }, { session: "" }, "session"],
   "conflict-checked passed on": [{ type: "conflict-checked", v, id, session: sam, result: "clean" }, { session: "" }, "session"],
   "conflict-told": [{ type: "conflict-told", v, conflict: standing }, { conflict: { ...standing, state: "lost" } }, "conflict.state"],
   "conflict-told a session was told before": [{ type: "conflict-told", v, conflict: { ...standing, noMoreRounds: true }, shownBefore: true }, { shownBefore: false }, "shownBefore"],
@@ -113,7 +116,7 @@ describe("what the office can read", () => {
   const readable = { title: "Cart total", summary: "Adds the tax first.", why: "The tax came last.", severity: "medium", lines: "total += tax;\n", file: "src/cart.ts", path: "src/cart.ts" };
   const passes = (message: unknown, parse: (value: unknown) => { ok: boolean }) => JSON.stringify(parse(message));
 
-  test.each(["conflict-check", "conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people", "conflict-told-shown"] as const)("%s: what stands beside the seal is dropped as it arrives", (name) => {
+  test.each(["conflict-check", "conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people", "conflict-told-shown", "conflict-changed"] as const)("%s: what stands beside the seal is dropped as it arrives", (name) => {
     const [message] = fromAnApp[name];
     expect(parseDataLayerMessage({ ...message, ...readable })).toEqual({ ok: true, message });
   });
@@ -196,8 +199,8 @@ test("an outcome's round is the proposal's own number, and of any other the prop
   expect([0, 1, 2].map((made) => conflictOutcomeRound("leave-to-people", made))).toEqual([0, 1, 2]);
 });
 
-test("a conflict has ended once it is resolved or left to the people: an answer may still come to one that had none in time", () => {
-  expect(ConflictStateSchema.options.filter(conflictHasEnded)).toEqual(["resolved", "for-people"]);
+test("a conflict has ended once it is resolved, left to the people or opened again: an answer may still come to one that had none in time", () => {
+  expect(ConflictStateSchema.options.filter(conflictHasEnded)).toEqual(["resolved", "opened-again", "for-people"]);
 });
 
 describe("what is sealed", () => {

@@ -69,6 +69,8 @@ export async function toldOf(here: ConflictsHere, mine: SessionConflicts, office
   if (shownBefore) return;
   // What waited for the agent is about lines that nobody asks it about any more.
   if (conflictHasEnded(state)) telling.drop(about);
+  // The rest of the two files doesn't fit together: the office's next note is about that.
+  if (state === "opened-again") return ack();
   if (state === "for-people" && !inAnswer) {
     await telling.note(about, { agent: conflict.agent, text: await here.notes.leftToPeople({ file: conflict.file, with: conflict.with, ...(theirs && words?.why && { why: words.why }) }), quiet: true });
   }

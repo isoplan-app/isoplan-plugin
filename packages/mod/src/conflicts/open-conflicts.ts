@@ -57,6 +57,9 @@ export interface OpenConflicts {
 /** Whether the agent can say something about it: the two are known to conflict, and it isn't over. */
 export const isTheAgents = ({ state }: OpenConflict) => state === "touches" || (state !== "comparing" && !conflictHasEnded(state));
 
+/** Whether the two apps or their agents are still at it. */
+export const isUnderWay = (conflict: OpenConflict | undefined) => !!conflict && (conflict.state === "comparing" || isTheAgents(conflict));
+
 export function createOpenConflicts(): OpenConflicts {
   const conflicts = new Map<string, OpenConflict>();
   const turns = new Map<string, Promise<unknown>>();
