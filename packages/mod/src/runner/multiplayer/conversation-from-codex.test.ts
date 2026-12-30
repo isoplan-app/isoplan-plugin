@@ -6,6 +6,7 @@ import type { Said, SessionReader, Turn } from "../../codex/interface/session-re
 import type { TypedBy } from "../../codex/prompt/typed-by.js";
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import { ownerSaid } from "../../multiplayer/owner-said.js";
+import { createRelay } from "../../multiplayer/relay.js";
 import { createCodexConversation } from "./conversation-from-codex.js";
 
 const T0 = Date.parse("2026-12-29T12:00:00Z");
@@ -239,4 +240,31 @@ test("a prompt added to a turn, which Codex names no window for, goes on as the 
   expect(words({ said })).toEqual(["owner: Which is better?", "owner: the table"]);
   // Codex's own file says who began a turn.
   expect([ownerSaid(said, "Which is better?", at), ownerSaid(said, "the table", at)]).toEqual([true, false]);
+});
+
+/** What goes to a colleague who joined a minute ago, from an app that starts now. `from`: how long ago the last was said that they have. */
+async function passedOn(s: ReturnType<typeof session>, from: number | null, liveSeconds = 60) {
+  const sent: string[] = [];
+  let isMissed = false;
+  const relay = createRelay({ send: (m) => (sent.push(...m.said.map(({ text }) => text!)), (isMissed ||= !!m.missed), true) });
+  relay.state({ type: "multiplayer-state", v: 1, sessions: [{ id: "mp-1", role: "owner", other: "Adam", state: "live", listening: true, liveSeconds, passOn: from === null ? {} : { from: new Date(T0 - from * 1000).toISOString() } }] });
+  for (let i = 0; i < 3; i++) relay.pass(await s.passes(i && 1, false, T0 - (from ?? liveSeconds) * 1000), []);
+  return { sent, isMissed };
+}
+
+test("an app that starts again sends a colleague only what their agent hasn't had, though Codex wasn't read yet as it first looked", async () => {
+  const s = session();
+  for (const [ago, text] of [[90, "before he joined"], [50, "one"], [40, "two"], [5, "while the app was away"]] as const) s.has(`t${ago}`, "person", text, { at: T0 - ago * 1000 });
+  expect(await passedOn(s, 40)).toEqual({ sent: ["while the app was away"], isMissed: false });
+});
+
+test("of a session that Codex keeps no times of, what was said before the app could look is never sent, and a colleague's agent is told that some may be missing, but not as they join", async () => {
+  const said = () => {
+    const s = session();
+    for (const text of ["before he joined", "while the app was away"]) s.has(text, "person", text, { at: null });
+    return s;
+  };
+  expect(await passedOn(said(), 40)).toEqual({ sent: [], isMissed: true });
+  expect(await passedOn(said(), null)).toEqual({ sent: [], isMissed: true });
+  expect(await passedOn(said(), null, 1)).toEqual({ sent: [], isMissed: false });
 });

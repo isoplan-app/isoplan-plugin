@@ -15,6 +15,9 @@
 //   say who sent, or that it came from a window of its, is passed on as the owner's, but never proves what
 //   they want.
 //
+// - Of an older session Codex keeps no times. What is in it as it is first read may be from before a
+//   colleague joined, so none of that is ever sent; where they had joined by then, some is said to be missing.
+//
 // Nothing of it is written to disk: it is in memory for as long as somebody reads it here.
 
 import { randomUUID } from "node:crypto";
@@ -53,6 +56,8 @@ const LOOKED_FOR_MS = 10_000;
 const RETRY_MS = 10_000;
 /** A read of a long turn takes its time: no more than one part in so many goes to reading. */
 const REST = 10;
+/** A colleague who joined longer before the first read than this did so before anyone here looked. */
+const JUST_JOINED_MS = 5000;
 
 /** One that a hook told, for as long as Codex hasn't been read to have it too. */
 type Message = Omit<Said, "at"> & { at: number; isStandIn?: true };
@@ -76,6 +81,7 @@ export function createCodexConversation({ session, transcript: transcriptNow, ne
   /** The newest turn the last read had, and when that began. */
   let newest: string | null = null;
   let readAt = 0;
+  let isRead = false;
   let isWanted = true;
   let onceMoreAt: number | null = null;
   let notBefore = 0;
@@ -111,7 +117,10 @@ export function createCodexConversation({ session, transcript: transcriptNow, ne
         standIn();
       } else {
         problem = null;
+        const isUndated = read.turns.some(({ said }) => said.some(({ at }) => at === null));
         take(read);
+        if (!isRead && isUndated && since < startedAt - JUST_JOINED_MS) missingUntil = startedAt;
+        isRead = true;
         readAt = startedAt;
         notBefore = Date.now() + (Date.now() - startedAt) * REST;
       }
@@ -215,7 +224,7 @@ export function createCodexConversation({ session, transcript: transcriptNow, ne
       told = told.filter(({ at }) => now - at < LOOKED_FOR_MS);
       if (!isReading && now >= notBefore && (isWanted || told.length || (onceMoreAt !== null && now >= onceMoreAt)))
         void look(since).catch((err: Error) => log(`what was said in session ${session} couldn't be taken in: ${err.message}`));
-      return { ...known, turnOpen: turnOpen || told.length > 0, working };
+      return { ...known, turnOpen: turnOpen || told.length > 0, working, ...(!isRead && { isRead }) };
     },
   };
 }

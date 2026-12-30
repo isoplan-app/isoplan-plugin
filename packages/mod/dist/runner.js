@@ -32073,6 +32073,8 @@ const LOOKED_FOR_MS = 1e4;
 const RETRY_MS$2 = 1e4;
 /** A read of a long turn takes its time: no more than one part in so many goes to reading. */
 const REST = 10;
+/** A colleague who joined longer before the first read than this did so before anyone here looked. */
+const JUST_JOINED_MS = 5e3;
 const plain$1 = (text) => text.replace(/\s+/g, " ").trim();
 const isSame$1 = (a, b) => a.by === b.by && plain$1(a.text) === plain$1(b.text);
 /** What Isoplan queues begins so, whether or not Codex says that a program sent it. */
@@ -32092,6 +32094,7 @@ function createCodexConversation({ session, transcript: transcriptNow, newestTur
 	/** The newest turn the last read had, and when that began. */
 	let newest = null;
 	let readAt = 0;
+	let isRead = false;
 	let isWanted = true;
 	let onceMoreAt = null;
 	let notBefore = 0;
@@ -32129,7 +32132,10 @@ function createCodexConversation({ session, transcript: transcriptNow, newestTur
 				standIn();
 			} else {
 				problem = null;
+				const isUndated = read.turns.some(({ said }) => said.some(({ at }) => at === null));
 				take(read);
+				if (!isRead && isUndated && since < startedAt - JUST_JOINED_MS) missingUntil = startedAt;
+				isRead = true;
 				readAt = startedAt;
 				notBefore = Date.now() + (Date.now() - startedAt) * REST;
 			}
@@ -32269,7 +32275,8 @@ function createCodexConversation({ session, transcript: transcriptNow, newestTur
 			return {
 				...known,
 				turnOpen: turnOpen || told.length > 0,
-				working
+				working,
+				...!isRead && { isRead }
 			};
 		}
 	};
@@ -47665,15 +47672,15 @@ function createRelay({ send, now = Date.now }) {
 			for (const [id, stream] of streams) passOne(id, stream, conversation, patterns);
 		}
 	};
-	function passOne(id, stream, { said, missingUntil, turnOpen }, patterns) {
+	function passOne(id, stream, { said, missingUntil, turnOpen, isRead }, patterns) {
 		const live = liveAt.get(id);
-		if (!stream.begun) {
+		if (!stream.begun && isRead !== false) {
 			stream.begun = true;
 			const from = stream.from;
 			const first = from === null ? 0 : said.findIndex((s) => Date.parse(s.at) > from);
 			for (const s of first < 0 ? said : said.slice(0, first)) stream.done.add(s.id);
 			if (missingUntil !== null && (from !== null && from >= live ? missingUntil > from : missingUntil >= live)) stream.missed = true;
-		} else if (missingUntil !== null && missingUntil !== stream.missingUntil && missingUntil >= live && !said.some((s) => s.id === stream.last)) stream.missed = true;
+		} else if (stream.begun && missingUntil !== null && missingUntil !== stream.missingUntil && missingUntil >= live && !said.some((s) => s.id === stream.last)) stream.missed = true;
 		stream.missingUntil = missingUntil;
 		stream.last = said.at(-1)?.id ?? stream.last;
 		const news = said.filter((s) => !stream.done.has(s.id) && Date.parse(s.at) >= live);

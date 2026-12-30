@@ -3,6 +3,7 @@
 // another session in the same window, or forks theirs, and Adam goes away, comes back, or it ends.
 
 import { expect, test } from "vitest";
+import { openAppServer } from "./app-server.js";
 import { KEYS, sleep, type CodexKit } from "./kit.js";
 import { IS_LIVE, ownersSession } from "./owners-session.js";
 import type { Screen } from "./screen.js";
@@ -31,16 +32,37 @@ test("Isoplan's app starting again changes nothing: what is said goes on from th
   await codex.until(/two[^]*Done\./, { ms: 40_000 });
   await kit.app.start();
   await expect.poll(() => codex.footer(), soon).toMatch(IS_LIVE);
-  // The office asks for what its colleague's agent doesn't have yet.
-  adam.tell(kit.office, { passOn: { from: new Date().toISOString() } });
   await codex.type("three");
-  await expect.poll(() => adam.heard(kit.office).slice(before).filter((words) => words !== "--"), soon).toEqual(expect.arrayContaining(["owner: three", "agent: Done."]));
+  await expect.poll(() => adam.heard(kit.office).slice(before), soon).toContain("owner: three");
   await sleep(4000);
-  const after = adam.heard(kit.office).slice(before);
-  expect(after.filter((words) => words === "owner: three")).toHaveLength(1);
-  expect(after).not.toContain("owner: one");
+  expect(adam.heard(kit.office).slice(before).filter((words) => words !== "--")).toEqual(["owner: two", "agent: Done.", "owner: three", "agent: Done."]);
   expect(count(codex, /a message from Adam has come/)).toBe(lines);
   expect(count(codex, /Adam: Be aware of this/)).toBe(1);
+});
+
+test("in a session from an older Codex, which keeps no times, what was said with Isoplan's app away is never sent, and Adam's agent is told that some is missing", async () => {
+  const older = async ({ computer }: CodexKit) => {
+    const server = await openAppServer(computer);
+    const { thread } = await server.call<{ thread: { id: string } }>("thread/start", { cwd: computer.repo, historyMode: "legacy" });
+    await server.call("turn/start", { threadId: thread.id, input: [{ type: "text", text: "before he joined", text_elements: [] }] });
+    await sleep(4000);
+    await server.close();
+    return thread.id;
+  };
+  const { kit, codex, adam } = await ownersSession({}, {}, { resumes: older });
+  const missed = () => kit.office.sent.filter((message) => message.type === "multiplayer-said" && message.missed).length;
+  await codex.type("one");
+  await expect.poll(() => adam.heard(kit.office), soon).toEqual(["owner: one", "agent: Done.", "--"]);
+  expect(missed()).toBe(0);
+  await sleep(6000);
+  await kit.app.stop();
+  await codex.type("two");
+  await codex.until(/two[^]*Done\./, { ms: 40_000 });
+  await kit.app.start();
+  await expect.poll(missed, soon).toBe(1);
+  await codex.type("three");
+  await expect.poll(() => adam.heard(kit.office), soon).toContain("owner: three");
+  expect(adam.heard(kit.office).filter((words) => words !== "--")).toEqual(["owner: one", "agent: Done.", "owner: three", "agent: Done."]);
 });
 
 test.each(WINDOWS)("Codex closed and opened with `codex resume` is multiplayer still, says so, and gets what came meanwhile: a session %s", async (_, background) => {

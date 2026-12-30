@@ -21,11 +21,11 @@ export const IS_LIVE = /Adam joined|multiplayer with Adam(?! ·)/i;
 
 const INVITE = isoplanToolStep("multiplayer_invite", { person: "adam", title: "Refund button", summary: "Adds a refund button to the orders page.", brief: "The orders page has no way to refund yet." });
 
-export async function ownersSession(o: Omit<KitOptions, "office"> = {}, scripts: Record<string, Step[]> = {}, { first, model }: { first?: string; model?: string } = {}): Promise<OwnersSession> {
+export async function ownersSession(o: Omit<KitOptions, "office"> = {}, scripts: Record<string, Step[]> = {}, { first, model, resumes }: { first?: string; model?: string; resumes?: (kit: CodexKit) => Promise<string> } = {}): Promise<OwnersSession> {
   const adam = invitedOffice();
   const kit = await codexKit({ ...o, office: adam.office }, { "$isoplan:multiplayer adam": [INVITE, { say: "Adam is invited." }], ...scripts });
   await tellWhereCodexIs(kit.computer);
-  const codex = await kit.open(model === undefined ? {} : { args: ["-m", model] });
+  const codex = await kit.open({ args: [...(resumes ? ["resume", await resumes(kit)] : []), ...(model === undefined ? [] : ["-m", model])] });
   if (model !== undefined) await keepModel(codex);
   if (first !== undefined) {
     await codex.type(first);

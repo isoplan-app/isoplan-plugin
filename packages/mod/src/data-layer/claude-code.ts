@@ -166,8 +166,8 @@ export interface SourceRead {
   conversation?: SessionConversation;
 }
 
-/** A session's conversation as one pass read it. */
-export type SessionConversation = Conversation & { turnOpen: boolean; working: boolean };
+/** A session's conversation as one pass read it. `isRead` is false while only another coding agent's hooks told of it (runner/multiplayer/conversation-from-codex.ts), so what was said before them isn't known yet. */
+export type SessionConversation = Conversation & { turnOpen: boolean; working: boolean; isRead?: false };
 
 /**
  * A file the session's agents read with Read, `file` relative to its repo's root, `project` as for

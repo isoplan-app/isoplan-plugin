@@ -39,7 +39,12 @@ export function invitedOffice({ refuses }: { refuses?: string } = {}): InvitedOf
   let invitations = 0;
   let fact: MultiplayerFact | null = null;
   const points = new Map<string, MultiplayerPoint>();
-  const state = (of: string | undefined): Message => ({ type: "multiplayer-state", sessions: fact && of === session ? [fact] : [] });
+  /** When he joined, and when the last was said that his agent has. */
+  let since = 0;
+  let had: string | null = null;
+  const state = (of: string | undefined, more: Partial<MultiplayerFact> = {}): Message => ({ type: "multiplayer-state", sessions: fact && of === session ? [{ ...fact, ...more }] : [] });
+  /** On a connection that has just opened: how long ago he joined, and from where to pass on. */
+  const openingState = (of: string | undefined) => state(of, fact?.state === "live" && fact.listening ? { liveSeconds: (Date.now() - since) / 1000, passOn: had === null ? {} : { from: had } } : {});
   /** Each that the session's agent isn't known to have as it stands. */
   const unshown = new Map<string, number>();
 
@@ -67,7 +72,7 @@ export function invitedOffice({ refuses }: { refuses?: string } = {}): InvitedOf
       tell(office, {});
     },
     tell,
-    joins: (office) => tell(office, { state: "live", liveSeconds: 0.5, listening: true, passOn: {} }),
+    joins: (office) => ((since = Date.now() - 500), (had = null), tell(office, { state: "live", liveSeconds: 0.5, listening: true, passOn: {} })),
     sends(office, { id = `mpp-${(points.size + 1).toString(16).padStart(12, "0")}`, ...more }) {
       if (points.has(id)) change(id, more);
       else points.set(id, { id, multiplayer: fact!.id, from: "Adam", round: 1, revision: 1, state: "sent", at: NOW(), ...more });
@@ -85,7 +90,7 @@ export function invitedOffice({ refuses }: { refuses?: string } = {}): InvitedOf
       replies: {
         full(message, of, say) {
           if (!(message.facts as { session?: { multiplayer?: boolean } }).session?.multiplayer) return undefined;
-          say(state(of), of);
+          say(openingState(of), of);
           if (of === session) for (const id of unshown.keys()) say({ type: "multiplayer-point", point: points.get(id)! }, of);
           return undefined;
         },
@@ -100,6 +105,10 @@ export function invitedOffice({ refuses }: { refuses?: string } = {}): InvitedOf
           fact = { ...rest, state: "invited" };
           say(state(of), of);
           return { type: "multiplayer-answer", key, ok: true, multiplayer: fact };
+        },
+        "multiplayer-said"({ said }) {
+          had = (said as { at: string }[]).at(-1)?.at ?? had;
+          return undefined;
         },
         "multiplayer-point-shown"({ point, revision }) {
           if (unshown.get(String(point)) === revision) unshown.delete(String(point));

@@ -60,16 +60,17 @@ export function createRelay({ send, now = Date.now }: { send: (message: Multipla
     },
   };
 
-  function passOne(id: string, stream: Stream, { said, missingUntil, turnOpen }: SessionConversation, patterns: Pattern[] | null): void {
+  function passOne(id: string, stream: Stream, { said, missingUntil, turnOpen, isRead }: SessionConversation, patterns: Pattern[] | null): void {
     const live = liveAt.get(id)!;
-    if (!stream.begun) {
+    // Not read yet, there is nothing to find the beginning in; what is there is new.
+    if (!stream.begun && isRead !== false) {
       stream.begun = true;
       // By place, not by time alone: lines aren't always written in the order of their times.
       const from = stream.from;
       const first = from === null ? 0 : said.findIndex((s) => Date.parse(s.at) > from);
       for (const s of first < 0 ? said : said.slice(0, first)) stream.done.add(s.id);
       if (missingUntil !== null && (from !== null && from >= live ? missingUntil > from : missingUntil >= live)) stream.missed = true;
-    } else if (missingUntil !== null && missingUntil !== stream.missingUntil && missingUntil >= live && !said.some((s) => s.id === stream.last)) {
+    } else if (stream.begun && missingUntil !== null && missingUntil !== stream.missingUntil && missingUntil >= live && !said.some((s) => s.id === stream.last)) {
       // Memory moved on past everything the last pass saw: some may have come and gone between the two.
       stream.missed = true;
     }
