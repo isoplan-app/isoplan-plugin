@@ -120,8 +120,9 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
     if (marked.result === "cannot-tell") return cannotTell(marked.why);
     if (!marked.blocks.length) return cannotTell("git finds no conflict in the other side's lines");
     Object.assign(conflict, { state: "touches", places: theirs } satisfies Partial<OpenConflict>);
+    const noteCame = told;
     told = true;
     telling.open(open.files());
-    await telling.note(about, { agent: conflict.agent, starts: await here.notes.startsTurn(other), text: await here.notes.found({ file: conflict.file, with: other, blocks: marked.blocks, noMoreRounds: conflict.noMoreRounds }) });
+    await telling.note(about, { agent: conflict.agent, starts: await here.notes.startsTurn(other), text: await here.notes.found({ file: conflict.file, with: other, blocks: marked.blocks, noMoreRounds: conflict.noMoreRounds, noteCame }) });
   }
 }

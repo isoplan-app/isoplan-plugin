@@ -18,6 +18,7 @@ import type { RunGit } from "../handoff/git.js";
 import { cantTell, type CannotTell } from "./cant-tell.js";
 import { changesSince, WAYS, type Changes } from "./changed-lines.js";
 import { editStillHere } from "./edit-still-here.js";
+import { createFewAtOnce } from "./few-at-once.js";
 import { createFileHistories, type FileHistory } from "./file-history.js";
 import { fileWithKey } from "./file-with-key.js";
 import { withGitApart, type GitApart } from "./git-apart.js";
@@ -73,10 +74,14 @@ interface Looked {
   history: FileHistory;
 }
 
+/** How many files are compared at a time. What an agent waits for with its tool isn't held up by them. */
+const COMPARED_AT_ONCE = 3;
+
 /** One for as long as the app runs, since it keeps what doesn't change. Every `file` is an absolute path. `linesMax`: the most lines one side sends the other. */
 export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; timeoutMs: number; linesMax: number }): Comparisons {
   const secrets = createRepoSecrets(run);
   const histories = createFileHistories();
+  const inTurn = createFewAtOnce(COMPARED_AT_ONCE);
 
   const lookedAt = <T>(at: string, work: (looked: Looked) => Promise<T>, edited: number | null = null): Promise<T | CannotTell> =>
     withGitApart(at, { run, timeoutMs }, async (git) => {
@@ -127,7 +132,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
     },
 
     numbers: (at, edited) =>
-      lookedAt(at, async ({ git, secret, file, history }) => {
+      inTurn(() => lookedAt(at, async ({ git, secret, file, history }) => {
         const versions = await versionsToTell(git, history, file.path);
         const [changes, texts] = await Promise.all([changesSince(git, versions, file.id), textsOf(git, versions)]);
         const told = versions.flatMap((id) => {
@@ -137,10 +142,10 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
           return changed && changed.length <= MAX_CONFLICT_CHANGES ? [{ version, changed }] : [];
         });
         return { result: "numbers", numbers: { now: nowHash(secret, file), versions: told, history: historySaid(history, file.path, secret) } };
-      }, edited),
+      }, edited)),
 
     compare: (at, theirs, edited) =>
-      lookedAt<Compared>(at, async (looked) => {
+      inTurn(() => lookedAt<Compared>(at, async (looked) => {
         const { git, secret, file, history } = looked;
         const isSame = theirs.now === nowHash(secret, file);
         // The same as an earlier version, neither side has what its agent changed. A file no commit has yet is new.
@@ -160,7 +165,7 @@ export function createComparisons({ run, timeoutMs, linesMax }: { run: RunGit; t
         const lines = { version, places: whereTheyTouch(held(ofVersion, version, mine.histogram), theirChanges).map(({ from, count, lines }) => ({ from, count, lines })) };
         if (!lines.places.length) cantTell("only some of git's ways to compare find that the two touch");
         return { result: "touches", lines: sendable(lines), secret: ofVersion, around: aroundThem(looked, text, mine.histogram, lines.places) };
-      }, edited),
+      }, edited)),
 
     marked: (at, theirs, theirName) =>
       lookedAt(at, async (looked) => {

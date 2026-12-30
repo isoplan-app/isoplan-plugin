@@ -22,6 +22,6 @@ test("the first note of a conflict counts, from the office or from Isoplan's app
 });
 
 test("what follows about the same conflict doesn't, nor the line that starts a turn, nor another agent's words", async () => {
-  const after = [await real.leftToPeople({ ...about, why: OFFICES }), await real.agreedButChanged(about), await real.notTaken({ file: about.file, instead: "Fit them." }), await real.startsTurn(about.with), await real.forLead("Fix the total"), "Isoplan: welcome"];
+  const after = [await real.found({ ...about, noteCame: true }), await real.leftToPeople({ ...about, why: OFFICES }), await real.agreedButChanged(about), await real.notTaken({ file: about.file, instead: "Fit them." }), await real.startsTurn(about.with), await real.forLead("Fix the total"), "Isoplan: welcome"];
   expect(after.map(conflictNotesIn)).toEqual(after.map(() => 0));
 });
