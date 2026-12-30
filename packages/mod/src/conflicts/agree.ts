@@ -3,7 +3,8 @@
 // agent what came of it. An agree is refused until its file has the lines.
 //
 // The agent doesn't wait for the other side, only for the office, and not for long: what couldn't be sent
-// goes once the office is back, under the same call's id, and what comes of it then is a note.
+// goes once the office is back, under the same call's id, and what comes of it then is a note. That holds
+// though this app or the session's window is closed meanwhile (unsent.ts).
 
 import { conflictOutcomeRound, type ConflictOutcomeAnswerMessage, type ConflictOutcomeMessage } from "@isoplan/protocol";
 import type { Told } from "../pipe/pipe.js";
@@ -17,6 +18,7 @@ import type { Around } from "./secret-near.js";
 import { seal, type NotSealed, type SealedAs, type Unsealed } from "./seal.js";
 import { forgetConflict, linesBeside, toldOf, wasShown } from "./told.js";
 import type { SaidOnConflict } from "./tool-arguments.js";
+import { sayOutcome, unsentTo, waitsToBeSent } from "./unsent.js";
 
 /** How long the tool call waits for the office. */
 const OFFICE_MS = 15_000;
@@ -37,7 +39,7 @@ export function agree(here: ConflictsHere, mine: SessionConflicts, office: (serv
     if ("text" in built) return built;
     conflict.comparing?.abort();
     conflict.lastSaid = built;
-    const answer = to.outcome(built);
+    const answer = sayOutcome(here, mine, to, conflict, built);
     const now = await within(answer, officeMs);
     if (now) return answered(here, mine, to, conflict, said, now);
     // The office let the repo go meanwhile.
@@ -52,7 +54,15 @@ function whenAnswered(here: ConflictsHere, mine: SessionConflicts, office: Offic
   void answer.then((late) => late && mine.open.inTurn(conflict.id, () => answeredLate(here, mine, office, conflict, late))).catch((err) => here.log(`conflict ${conflict.id}: ${String((err as Error)?.message ?? err)}`));
 }
 
-// An app that started again since knows only of what the office tells it: before a proposal that is nothing.
+/** The connection is there: what the agent said before this app started again, or its window was closed, goes now. */
+export function sendUnsent(here: ConflictsHere, mine: SessionConflicts, office: Office): void {
+  for (const { id, message } of unsentTo(here, mine, office)) {
+    const conflict = mine.open.get(id);
+    if (conflict) whenAnswered(here, mine, office, conflict, sayOutcome(here, mine, office, conflict, message));
+  }
+}
+
+// An app that started again since knows only of what the office tells it, and of what waited to be sent: before a proposal that is nothing.
 const nothingOpen = (file: string) =>
   `Nothing was sent: Isoplan has no conflict open for you in ${file}. Either it is over, or Isoplan started again since, and the other agent wasn't told. If you fitted another agent's change into the file, tell your person with the conflict_resolved tool. ${CARRY_ON}`;
 
@@ -80,6 +90,8 @@ async function outcome(here: ConflictsHere, mine: SessionConflicts, conflict: Op
   // The agent can put its own words right, and not the file's lines.
   const hit = scan([said.title, said.summary, said.why ?? ""].join("\n"), patterns);
   if (hit !== null) return refused(patterns ? `Nothing was sent: what you wrote looks as if it has a secret in it (${hit}). Say it without that, and call it again.` : "Nothing was sent: Isoplan can't check for secrets on this computer, so nothing may leave it. Tell your person.");
+  // This app started again since: what the agent said before that is all it knows of the conflict until the office answers.
+  if (!conflict.places && waitsToBeSent(here, mine, conflict)) return refused(`Nothing was sent: what you said about ${file} before is still to be sent, once the Isoplan office can be reached. ${CARRY_ON} You are told if there is anything left for you to do.`);
   // The two never knew where they touch, or this app started again since and couldn't open what was said.
   if (!conflict.places) return refused(`Nothing was sent: Isoplan doesn't know where the two touch in ${file} any more. Tell your person what there is to decide with ${nameForPeople(conflict.with)}.`);
   const { version, exchange } = conflict.places;

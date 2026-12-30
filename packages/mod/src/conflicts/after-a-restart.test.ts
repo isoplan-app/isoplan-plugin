@@ -1,5 +1,6 @@
 // An Isoplan app that starts again in the middle of a conflict (isoplan-app#490): what it kept on its own computer
-// is enough to go on, for as long as the conflict is open; and without what was kept, the agent has the note that two changes to a file always gave.
+// is enough to go on, for as long as the conflict is open; what the agent said still goes; and without what
+// was kept, the agent has the note that two changes to a file always gave.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -122,6 +123,78 @@ test("the side that answers starts again between its key and its answer: the oth
   expect(new Set(keys).size).toBe(3);
   await kim.says(proposal);
   await until(() => note(sam), "the proposal");
+});
+
+test.each([
+  ["a proposal", proposal, "proposed"],
+  ["a 'leave it to the people'", { outcome: "leave-to-people", file: "src/cart.ts", title: "Cart total", summary: "One rounds up, the other down.", why: "Both are asked for." }, "for-people"],
+])("%s, said while the office couldn't be reached, is sent though the app has started again since", async (_what, said, state) => {
+  const { office, kim, sam } = await touching();
+  kim.took = null;
+  void kim.says(said);
+  await until(() => kept(kim)[0]?.unsent, "what waits to be sent");
+  // As it is sent: sealed.
+  for (const word of ["Cart total", "both 5", "rounds"]) expect(keptBy(kim).join()).not.toContain(word);
+  await kim.restarts();
+  await until(() => office.state === state, "it to arrive");
+  await until(() => note(sam), "the other side to hear of it");
+  await until(() => !kept(kim)[0]?.unsent, "it to be let go of");
+  expect(office.got.filter((m) => m.type === "conflict-outcome")).toHaveLength(1);
+  if (state === "for-people") {
+    await until(() => notice(kim) && notice(sam), "both lines");
+    expect(await kim.read()).toEqual(["Conflict with Sam · Cart total · high severity: talk to Sam about it. | One rounds up, the other down."]);
+    return;
+  }
+  // And its app goes on from there.
+  expect((await sam.given())[0]).toContain("sam's 5\n=======\nboth 5\n");
+  sam.clone.change("sam's 5\n", "both 5\n");
+  await sam.says(agree);
+  await until(() => notice(kim) && notice(sam), "both lines");
+  expect(await kim.read()).toEqual([expect.stringMatching(/^Conflict resolved with Sam's agent/)]);
+});
+
+test("one that waits for an office that stays away through several restarts: the agent is told so when it says more, and it goes once", async () => {
+  const { office, kim, sam } = await touching();
+  const away = office.sendOf(kim);
+  kim.took = null;
+  void kim.says(proposal);
+  await until(() => kept(kim)[0]?.unsent, "what waits to be sent");
+  let isAway = true;
+  const { sendOf } = office;
+  office.sendOf = (side) => (side === kim ? (message) => !isAway && away(message) : sendOf.call(office, side));
+  for (let n = 0; n < 2; n++) await kim.restarts();
+  expect(kim.app.openFiles(kim.session)).toEqual([{ path: kim.clone.file, with: "Sam" }]);
+  expect(await kim.says(proposal)).toMatchObject({ failed: true, text: expect.stringMatching(/^Nothing was sent: what you said about src\/cart\.ts before is still to be sent/) });
+  isAway = false;
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => note(sam), "the proposal");
+  expect(new Set(office.got.flatMap((m) => (m.type === "conflict-outcome" ? [m.key] : []))).size).toBe(1);
+  expect(office.state).toBe("proposed");
+});
+
+test("a window closed before what its agent said could be sent, and opened again: it goes then", async () => {
+  const { office, kim, sam } = await touching();
+  kim.took = null;
+  void kim.says(proposal);
+  await until(() => kept(kim)[0]?.unsent, "what waits to be sent");
+  kim.closes();
+  kim.opensAgain();
+  kim.of.connected(office.server, office.sendOf(kim));
+  await until(() => note(sam), "the proposal");
+  expect(office.state).toBe("proposed");
+});
+
+test("the office has forgotten the conflict by the time it hears what was said: the agent is told, and nothing is kept", async () => {
+  const { office, kim } = await touching();
+  kim.took = null;
+  void kim.says(proposal);
+  await until(() => kept(kim)[0]?.unsent, "what waits to be sent");
+  office.restarts();
+  await kim.restarts();
+  await until(() => note(kim), "a note of it");
+  expect((await kim.given())[0]).toMatch(/^Isoplan: what you said about the conflict in src\/cart\.ts wasn't taken\. /);
+  expect(kim.app.openFiles(kim.session)).toEqual([]);
+  await until(() => !kept(kim).length, "all of it to go");
 });
 
 test("without the key a proposal can't be opened: the agent has the note it always had, once, and settles it by itself", async () => {

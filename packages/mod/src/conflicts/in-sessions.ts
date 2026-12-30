@@ -10,8 +10,8 @@
 //                     compare-agreed.ts       and whether the rest of the two files fits together too
 //                     as-compared.ts          whether a file has changed since it was compared
 //
-// WHAT IS KEPT is in memory, but for what each open conflict is sealed with, which is on this computer's disk
-// until it isn't needed (kept-conflicts.ts). An
+// WHAT IS KEPT is in memory, but for what each open conflict is sealed with, and what the agent said that no
+// office has answered yet: those two are on this computer's disk until they aren't needed (kept-conflicts.ts). An
 // app that starts again is told by the office how each conflict stands, once anything was proposed; before
 // that its agent's tool says that nothing is open, and all is as it was before two changes could be compared.
 // Its connection may be there before it has read the session, so what an office says waits for the first pass:
@@ -21,7 +21,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { ConflictMessage } from "@isoplan/protocol";
 import type { Told } from "../pipe/pipe.js";
-import { agree, lost, sayAgain } from "./agree.js";
+import { agree, lost, sayAgain, sendUnsent } from "./agree.js";
 import { answerCheck } from "./answer-check.js";
 import { createAsCompared } from "./as-compared.js";
 import type { BeingSettled } from "./being-settled.js";
@@ -38,6 +38,7 @@ import type { ConflictRequest } from "./request.js";
 import { createTelling } from "./telling.js";
 import { toldOf, wasShown } from "./told.js";
 import { saidIn } from "./tool-arguments.js";
+import { unsentBefore } from "./unsent.js";
 
 /** One session's, while its app reports it. */
 export interface ConflictsOfSession {
@@ -101,6 +102,7 @@ export function createConflictsInSessions(given: Omit<ConflictsHere, "keys">): C
     const offices = new Map<string, Office>();
     const mine: SessionHere = { session, open: createOpenConflicts(), compared: createAsCompared(), telling, offices, isConnected: (server) => !!offices.get(server)?.isConnected(), unread: [] };
     sessions.set(session, mine);
+    unsentBefore(here, mine);
     return mine;
   };
   const officeOf = ({ offices }: { offices: Map<string, Office> }, server: string) => {
@@ -146,6 +148,7 @@ export function createConflictsInSessions(given: Omit<ConflictsHere, "keys">): C
           // The office takes part, so the agent may need its tool.
           mine.telling.open(mine.open.files());
           for (const conflict of mine.open.all()) if (conflict.server === server) void sayAgain(here, mine, office, conflict).catch(failed("saying it again"));
+          sendUnsent(here, mine, office);
         },
         took(server, message) {
           const office = officeOf(mine, server);
