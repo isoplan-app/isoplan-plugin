@@ -32,6 +32,8 @@ export interface WithKim {
   edited(of?: (agent: string) => boolean): Promise<void>;
   /** The office finds that both edited the file; `last` is who gets its note. The app of each has the other's lines once this is done. */
   bothEdited(last: "codex" | "kim"): Promise<void>;
+  /** This computer's Isoplan app stops and starts again. Once its session is back, the office tells it how the conflict stands. */
+  startsAgain(): Promise<void>;
   /** Kim's agent does as it was asked: it has the proposed line, and agrees. */
   kimAgrees(from: string, to: string): Promise<void>;
 }
@@ -76,6 +78,14 @@ export async function withKim(o: KitOptions, scripts: (w: WithKim) => Record<str
       await expect.poll(() => office.got.some((m) => m.type === "conflict-checked" && m.result !== "key"), soon).toBe(true);
       // The one that asked makes its agent's note of the answer, in git.
       await new Promise((resolve) => setTimeout(resolve, 2000));
+    },
+    async startsAgain() {
+      const hellos = () => kit.office.sent.filter(({ type, session }) => type === "hello" && session === side!.session).length;
+      await kit.app.stop();
+      const before = hellos();
+      await kit.app.start();
+      await expect.poll(hellos, soon).toBeGreaterThan(before);
+      office.tellAgain(side!);
     },
     async kimAgrees(from, to) {
       let given: string[] = [];

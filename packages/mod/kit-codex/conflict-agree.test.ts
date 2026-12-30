@@ -2,6 +2,8 @@
 // given the note, what it sends with agree_on_conflict, and the one line its person reads. What is compared and
 // agreed on is tested in src/conflicts, and two real agents in a real office in the app's packages/e2e.
 
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test } from "vitest";
 import { agreeStep, lineStep, PROPOSED, withKim, type WithKim } from "./conflict-with-kim.js";
 import { KEYS, shellStep, sleep, subagentStep, waitForSubagentsStep } from "./kit.js";
@@ -91,6 +93,30 @@ test.for(WINDOWS)("an agent that has stopped is started with one line its person
   expect([times(screen, STARTS), times(screen, RESOLVED)]).toEqual([1, 1]);
   expect(screen).not.toMatch(agentsText);
   expect(w.kit.computer.git("diff", "--stat")).toContain("src/cart.ts");
+});
+
+test("Isoplan's app starts again after the agent proposed lines: with the key it kept, both files are still compared once Kim's agrees, and then nothing of it is kept", async () => {
+  const w = await withKim({}, () => ({
+    edit: [EDIT, { ...shellStep("echo on"), after: async () => (await w.edited(), await w.bothEdited("codex")) }, lineStep(MINE, BOTH), agreeStep(PROPOSED), { say: "All done." }],
+    next: [{ say: "Going on." }],
+  }));
+  await w.kim.edited("line 10", KIMS);
+  const codex = await w.kit.open();
+  await codex.type("RUN:edit");
+  await codex.until(/All done\./, { ms: 90_000 });
+  const folder = path.join(w.kit.computer.claudeDir, "isoplan", "runner", "conflicts");
+  expect(fs.readdirSync(folder)).toHaveLength(1);
+  const [{ secret }] = (JSON.parse(fs.readFileSync(path.join(folder, fs.readdirSync(folder)[0]!), "utf8")) as { exchanges: [{ secret: string }] }).exchanges;
+  await w.startsAgain();
+  await w.kimAgrees(KIMS, BOTH);
+  await expect.poll(() => w.office.state, { timeout: 40_000 }).toBe("resolved");
+  await codex.type("RUN:next");
+  await codex.until(/Hook · Isoplan · Conflict resolved with/, { ms: 40_000 });
+  expect(times(flat(codex), RESOLVED)).toBe(1);
+  await expect.poll(() => fs.readdirSync(folder), { timeout: 20_000 }).toEqual([]);
+  // The key was in no message, and in no log.
+  expect(w.kit.office.heard(secret)).toBe(false);
+  expect(w.kit.app.log()).not.toContain(secret);
 });
 
 test.for(WINDOWS)("after Esc the agent is left alone, and has the proposal with its person's next prompt: a session %s", async ([, background]) => {
