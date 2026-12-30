@@ -81,6 +81,24 @@ test("its edits, its shells' and a program left open to type into are refused, a
   expect(cart(kit)).toBe(UNCHANGED);
 });
 
+test.runIf(process.platform === "win32")("PowerShell's everyday ways to write are refused too, and reading the same way isn't", async () => {
+  const { kit, codex } = await joined({
+    everyday: [
+      shellStep("$p = Join-Path (Get-Location) 'cart.ts'; $t = [System.IO.File]::ReadAllText($p); [System.IO.File]::WriteAllText($p, $t.Replace('1', '5'))"),
+      shellStep("function Save-It { Set-Content cart.ts 'export const total = 6;' }; Save-It"),
+      shellStep("Set-Alias w Set-Content; w cart.ts 'export const total = 7;'"),
+      shellStep("robocopy . copied cart.ts | Out-Null"),
+      shellStep("(Get-Item cart.ts).Delete()"),
+      shellStep("[System.IO.File]::ReadAllText((Join-Path (Get-Location) 'cart.ts'))"),
+    ],
+  });
+  const said = await plays(kit, codex, "everyday");
+  expect(said.map((text) => text.includes(REFUSED))).toEqual([true, true, true, true, true, false]);
+  expect(said.at(-1)).toContain(UNCHANGED);
+  expect(cart(kit)).toBe(UNCHANGED);
+  expect(kit.computer.git("status", "--short").trim()).toBe("");
+});
+
 test("a subagent of it and a fork of it are refused as it is, and so is the session once it is opened again, with Isoplan's app away", async () => {
   const { kit, codex } = await joined({ help: [subagentStep("RUN:edit"), waitForSubagentsStep(30_000)], edit: [EDIT] });
   await codex.type("RUN:help");

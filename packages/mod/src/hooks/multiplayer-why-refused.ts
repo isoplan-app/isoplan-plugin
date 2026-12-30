@@ -8,16 +8,20 @@
 //   on the remote from a temporary folder too, the tools that rewrite code (-code-tools.ts), and the package managers'
 //   installs (-packages.ts);
 // - any of those behind a command that only runs another, and text run as a command (-behind.ts), which is refused
-//   too when it can't be read, as what a pipe gives a shell.
+//   too when it can't be read, as what a pipe gives a shell;
+// - .NET's own ways to do so from PowerShell (-dotnet.ts).
 // The refusal says which command it was and why (-named.ts), and how it would go through, for one that can.
 //
 // It is a heuristic, as shell-writes.ts is, and nobody is promised more. These aren't checked, and can still write:
 // the tools of other plugins and of MCP servers (one for GitHub can merge a pull request), a script, a test, an
-// inline program (`node -e`), and a tool named in none of the lists.
+// inline program (`node -e`, or one piped to `python -`), what sed and awk write from their own script (`w file`,
+// `print > "file"`), an editor fed its commands (`ed`, `ex`), a PowerShell command whose name a variable holds
+// (`& $c`), a program that runs elsewhere (`wsl`, `docker run`), and a tool named in none of the lists.
 
 import { psArgs, shellFiles, type ShellCommand, type Word } from "../data-layer/shell-writes.js";
 import { lineRun, simplest, startsOf } from "./multiplayer-read-only-behind.js";
 import { codeToolChange } from "./multiplayer-read-only-code-tools.js";
+import { dotNetChange } from "./multiplayer-read-only-dotnet.js";
 import { fileChange } from "./multiplayer-read-only-files.js";
 import { ghChange } from "./multiplayer-read-only-gh.js";
 import { gitChange, gitThatRuns, withoutWorkTree } from "./multiplayer-read-only-git.js";
@@ -57,11 +61,14 @@ export function whyRefused(command: string, cwd: string | null, o: Folders & Ask
     const why = whyOf(c, o, lines);
     if (why !== null) return why;
   }
+  const called = o.powershell ? dotNetChange(text, o.temporary) : null;
+  if (called !== null) return `\`${called}\` ${CHANGES}`;
   return unread ? unreadable("a command in `$( )`") : null;
 }
 
 const unreadable = (what: string) => `what ${what} would run can't be read beforehand; type that command out in full`;
 const OUTSIDE = "outside the system's temporary folder";
+const CHANGES = `changes, or may change, something ${OUTSIDE}`;
 
 // Why one simple command is refused.
 function whyOf(c: ShellCommand, { home, temporary, alsoRefused }: Folders & Asked, lines: number): string | null {
@@ -104,7 +111,7 @@ function whyOf(c: ShellCommand, { home, temporary, alsoRefused }: Folders & Aske
     const install = option === null ? installThatRuns(name, args) : null;
     if (install) return `${named(each)} can install more than the lockfile says; \`${install}\` goes through`;
     const instead = name === "git" ? gitThatRuns(args) : null;
-    return `${named(each, option)} changes, or may change, something ${OUTSIDE}${instead ? `; ${instead}` : ""}`;
+    return `${named(each, option)} ${CHANGES}${instead ? `; ${instead}` : ""}`;
   }
   return null;
 }
@@ -144,8 +151,6 @@ function alsoWritten(name: string, args: Args, c: ShellCommand): Args {
       return file ? [file] : [];
     }
     if (name !== "new-item" && name !== "ni") return [];
-    const type = named.itemtype ?? named.type;
-    if (type && type !== true && /^(directory|d)$/i.test(type.text)) return [];
     const called = named.name && named.name !== true ? named.name : undefined;
     return path ? [path] : called ? [called] : [];
   }

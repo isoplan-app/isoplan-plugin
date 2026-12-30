@@ -48,7 +48,7 @@ export function withTemporary(command: string, shell: ShellCommand["shell"], own
 export type TemporaryPath = (text: string) => string | null;
 
 // What only running the command shows of a name is a word of its own there.
-function temporaryPath(text: string, own: readonly string[]): string | null {
+export function temporaryPath(text: string, own: readonly string[]): string | null {
   if (text.includes("..") || text.length > LONGEST_PATH) return null;
   let known = text;
   // From the inside out, for one in another.

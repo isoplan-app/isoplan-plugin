@@ -19691,7 +19691,12 @@ const unread = (name) => ({
 const simplest = (c, outside) => (c.shell === "powershell" ? inBlocks(c) : [c]).flatMap((each) => unwrapped(each, c.shell, outside));
 function inBlocks({ args, program }) {
 	const parts = [[]];
-	const add = (w) => void parts.at(-1).push(w);
+	const blocks = [];
+	let block = null;
+	const add = (w) => {
+		parts.at(-1).push(w);
+		block?.push(w);
+	};
 	for (const w of program ? [program, ...args] : args) {
 		if (!w.braces) {
 			add(w);
@@ -19708,18 +19713,24 @@ function inBlocks({ args, program }) {
 		};
 		for (const brace of w.braces) {
 			upTo(brace.at, brace.typed);
-			if (w.text[brace.at] === "{") add({
-				text: "{",
-				unsafe: false,
-				start: brace.typed,
-				end: brace.typed + 1
-			});
-			else parts.push([]);
+			if (w.text[brace.at] === "{") {
+				block = parts.at(-1).length ? [] : null;
+				if (block) blocks.push(block);
+				add({
+					text: "{",
+					unsafe: false,
+					start: brace.typed,
+					end: brace.typed + 1
+				});
+			} else {
+				parts.push([]);
+				block = null;
+			}
 			[at, start] = [brace.at + 1, brace.typed + 1];
 		}
 		upTo(w.text.length, w.end);
 	}
-	return parts.flatMap(([first, ...rest]) => first ? [{
+	return [...parts, ...blocks].flatMap(([first, ...rest]) => first ? [{
 		name: commandName(first),
 		args: rest,
 		program: first
@@ -19739,6 +19750,7 @@ function unwrapped({ name, args, program }, shell, outside, finds = 0) {
 			name = commandName(program);
 		}
 		name = shell === "powershell" && name === "icm" ? "invoke-command" : toolOf(name);
+		if (shell === "powershell" && /^(set-alias|new-alias|sal|nal)$/.test(name)) return [unread(name)];
 		if (!Object.hasOwn(WRAPPERS, name)) {
 			const behind = launched({
 				name,
@@ -19826,12 +19838,19 @@ function launched({ name, args, program }) {
 	if (at < 0) return null;
 	const command = args[at].text;
 	if (isJsManager(name)) {
-		if (command === "exec" || command === "dlx" || command === "x") return from(at + 1, [
-			"-p",
-			"--package",
-			"-w",
-			"--workspace"
-		]);
+		if (command === "exec" || command === "dlx" || command === "x") {
+			const run = from(at + 1, [
+				"-p",
+				"--package",
+				"-w",
+				"--workspace"
+			]);
+			const dashes = run === "nothing" ? -1 : run.args.findIndex((a) => a.text === "--");
+			return run === "nothing" || dashes < 0 ? run : {
+				...run,
+				args: run.args.filter((_, i) => i !== dashes)
+			};
+		}
 		if (command === "workspace" && name === "yarn") return args[at + 2] ? {
 			name,
 			args: args.slice(at + 2),
@@ -19963,6 +19982,405 @@ function started(args) {
 	return !given || given.startsWith("$") || /(^|\s)-e/i.test(given) ? "unread" : null;
 }
 //#endregion
+//#region src/hooks/multiplayer-read-only-temporary-bash.ts
+const SYSTEM = /* @__PURE__ */ new Set([
+	"TMPDIR",
+	"TEMP",
+	"TMP"
+]);
+const MADE$1 = "/tmp/made";
+const LONGEST$1 = 1e3;
+const USED = /\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)(?::?[-=]([^{}]*)|%%?\/)?\}/g;
+/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
+function bashWithTemporary(command, path, system) {
+	if (!command.includes("$") && !command.includes("`")) return command;
+	const first = given$2(command, path, system);
+	let text = systemOut(command, (name) => !first.has(name), path, system);
+	text = mktempOut(text, path);
+	for (let pass = 0; pass < 5; pass++) {
+		const held = given$2(text, path, system);
+		const next = text.replace(USED, (whole, bare, braced) => nearest(held.get(bare ?? braced)) ?? whole);
+		if (next === text || next.length > 65536) return next;
+		text = next;
+	}
+	return text;
+}
+const nearest = (held) => !held?.length || held.includes(null) ? null : held.reduce((a, b) => b.split("/").length < a.split("/").length ? b : a);
+function systemOut(command, theirs, path, system) {
+	for (let pass = 0; pass < 3; pass++) {
+		const next = command.replace(USED, (whole, bare, braced, or) => {
+			const name = bare ?? braced;
+			const other = (or ?? "").replace(/^(["'])(.*)\1$/s, "$2");
+			return SYSTEM.has(name) && theirs(name) && (!other || path(systemOut(other, theirs, path, system)) !== null) ? whole.endsWith("/}") && !other ? "/tmp" : system : whole;
+		});
+		if (next === command) break;
+		command = next;
+	}
+	return command;
+}
+function given$2(command, path, system) {
+	const all = /* @__PURE__ */ new Map();
+	const give = (name, value) => {
+		const from = value !== null && SYSTEM.has(name) && !all.has(name) ? systemOut(value, (n) => n === name, path, system) : value;
+		const held = all.get(name) ?? [];
+		held.push(from === null ? null : path(from));
+		all.set(name, held);
+	};
+	const assigns = (w) => {
+		const m = /^([A-Za-z_]\w*)(\[[^\]]*\]|\+|\[[^\]]*\]\+)?=(.*)$/s.exec(w.text);
+		if (m) give(m[1], m[2] ? null : m[3]);
+		return m !== null;
+	};
+	for (const { words } of commandWords(command, "bash")) {
+		let i = 0;
+		while (words[i] && /^(while|until|if|elif|then|do|else|!|\{|time)$/.test(words[i].text)) i++;
+		while (words[i] && assigns(words[i])) i++;
+		const [name, ...args] = words.slice(i);
+		if (!name) continue;
+		if (/^(export|local|declare|typeset|readonly)$/.test(name.text)) args.forEach(assigns);
+		else if (name.text === "for" || name.text === "select") args.slice(0, 1).forEach((w) => give(w.text, null));
+		else if (/^(read|mapfile|readarray|getopts)$/.test(name.text)) args.forEach((w) => give(w.text, null));
+		else if (name.text === "printf" && args[0]?.text === "-v" && args[1]) give(args[1].text, null);
+	}
+	return all;
+}
+function mktempOut(command, path) {
+	if (!command.includes("mktemp")) return command;
+	let out = "";
+	let from = 0;
+	for (const s of substitutions(command, "bash").sort((a, b) => a.from - b.from)) {
+		if (s.from < from || s.text.length > LONGEST$1 || !/^\s*mktemp\b/.test(s.text)) continue;
+		const commands = [];
+		shellFiles(s.text, null, {
+			everyRedirect: true,
+			onCommand: (c) => void commands.push(c)
+		});
+		if (!commands.length || !commands.every((c) => c.name === "mktemp" && c.outputs.every((w) => w.text === "/dev/null") && makesTemporary(c, path))) continue;
+		out += command.slice(from, s.from) + MADE$1;
+		from = s.to;
+	}
+	return out + command.slice(from);
+}
+function makesTemporary({ args }, path) {
+	const { flags, plain, values } = split(args, [
+		"-p",
+		"-t",
+		"--suffix"
+	]);
+	if (args.some((a) => a.text.includes(".."))) return false;
+	const folder = values.get("-p") ?? values.get("--tmpdir");
+	if (folder && path(folder.text) === null) return false;
+	const inIt = folder !== void 0 || flags.some((f) => f === "--tmpdir" || /^-[a-z]*t$/.test(f));
+	return plain.every((w) => /^[\\/~$]|^[A-Za-z]:/.test(w.text) ? path(w.text) !== null : inIt);
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-temporary-powershell.ts
+const FILE = "/tmp/made";
+const NAME$1 = "made";
+const DEEPEST = 10;
+/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
+function powershellWithTemporary(command, path, system) {
+	const first = given$1(command, path);
+	let text = command.replace(/\$env:LOCALAPPDATA[\\/]Temp(?![\w.-])|\$\{env:LOCALAPPDATA\}[\\/]Temp(?![\w.-])/gi, "/tmp").replace(/\$(env:(?:TEMP|TMP|TMPDIR))(?!\w)|\$\{(env:(?:TEMP|TMP|TMPDIR))\}/gi, (whole, bare, braced) => first.has((bare ?? braced).toLowerCase()) ? whole : system).replace(/\$\(\s*\[(?:System\.)?IO\.Path\]::GetTempPath\(\)\s*\)/gi, "/tmp/");
+	for (let pass = 0; pass < 5; pass++) {
+		const held = given$1(text, path);
+		const next = bracketsOut(text.replace(/\$(?:\{((?:env:)?\w+)\}|((?:env:)?[A-Za-z_]\w*)(?!\w))(?!\s*[-+*/]?=(?!=))/gi, (whole, braced, bare) => nearest(held.get((braced ?? bare).toLowerCase())) ?? whole), path);
+		if (next === text || next.length > 65536) return next;
+		text = next;
+	}
+	return text;
+}
+function given$1(command, path) {
+	const all = /* @__PURE__ */ new Map();
+	if (!command.includes("$")) return all;
+	const give = (name, value) => {
+		const key = name.toLowerCase();
+		const held = all.get(key) ?? [];
+		held.push(value);
+		all.set(key, held);
+	};
+	const readers = /* @__PURE__ */ new Map();
+	for (const { text, words } of commandWords(command, "powershell")) words.forEach((w, i) => {
+		if (!w.unsafe || /["']/.test(text[w.start])) return;
+		const [, name, how] = /^\{?(?:\[[\w.[\]]+\])?\$\{?((?:env:)?\w+)\}?(?:([-+*/]?)=(?!=)|$)/i.exec(w.text) ?? [];
+		if (name === void 0) return;
+		const next = words[i + 1];
+		const sign = how !== void 0 ? w : next && /^[-+*/]?=(?!=)/.test(next.text) ? next : null;
+		if (!sign) {
+			if (i === 0 && next?.text === "in") give(name, null);
+			return;
+		}
+		if (how || /^[-+*/]/.test(sign === w ? "" : sign.text)) return give(name, null);
+		const reader = readers.get(text) ?? readerOf(text);
+		readers.set(text, reader);
+		const value = reader.sum(text.indexOf("=", sign.start) + 1, 0);
+		give(name, value && /^[^\S\n]*(?:[;|)}#\r\n]|$)/.test(text.slice(value.end, value.end + 200)) ? path(value.text) : null);
+	});
+	return all;
+}
+function bracketsOut(command, path) {
+	if (!/\/tmp|GetTemp|New-TemporaryFile/i.test(command)) return command;
+	const reader = readerOf(command);
+	let out = "";
+	for (let i = 0; i < command.length;) {
+		const ch = command[i];
+		const to = ch === "'" || ch === "\"" ? reader.quote(i)?.end : void 0;
+		const value = ch === "(" || ch === "[" ? reader.term(i, 0) : null;
+		const known = value && path(value.text);
+		out += known ?? command.slice(i, to ?? i + 1);
+		i = known ? value.end : to ?? i + 1;
+	}
+	return out;
+}
+function readerOf(src) {
+	const runs = new Map(substitutions(src, "powershell").map((s) => [s.from, s.to]));
+	const past = (pattern, at) => {
+		pattern.lastIndex = at;
+		const found = pattern.exec(src);
+		return found && {
+			text: found[0],
+			end: at + found[0].length
+		};
+	};
+	const variable = (at) => runs.get(at) ?? past(/\$(?:\{[\w:]+\}|[\w:]+)/y, at)?.end;
+	const sum = (at, deep) => {
+		let all = term(at, deep);
+		while (all) {
+			const plus = past(/\s*\+/y, all.end);
+			if (!plus) return all;
+			const next = term(plus.end, deep);
+			all = next && {
+				text: all.text + next.text,
+				end: next.end
+			};
+		}
+		return null;
+	};
+	const term = (from, deep) => {
+		if (deep > DEEPEST) return null;
+		const at = past(/\s*/y, from).end;
+		const ch = src[at];
+		if (ch === "'" || ch === "\"") return quote(at);
+		if (ch === "(") {
+			const inside = sum(at + 1, deep + 1);
+			const end = inside && past(/\s*\)/y, inside.end)?.end;
+			return end ? asked({
+				text: inside.text,
+				end
+			}) : null;
+		}
+		if (ch === "[") return type(at, deep);
+		if (ch === "$") {
+			const end = variable(at);
+			return end === void 0 ? null : asked({
+				text: NAME$1,
+				end
+			});
+		}
+		const word = past(/[\w./:\\~%-]+/y, at);
+		return word && (command(word.text.toLowerCase(), word.end, deep) ?? word);
+	};
+	const quote = (at) => {
+		const double = src[at] === "\"";
+		let text = "";
+		for (let i = at + 1; i < src.length;) {
+			const ch = src[i];
+			if (ch === src[at] && src[i + 1] !== ch) return {
+				text,
+				end: i + 1
+			};
+			const run = double && ch === "$" ? variable(i) : void 0;
+			const two = ch === src[at] || double && ch === "`";
+			text += run !== void 0 ? NAME$1 : two ? src[i + 1] ?? "" : ch;
+			i = run ?? i + (two ? 2 : 1);
+		}
+		return null;
+	};
+	const type = (at, deep) => {
+		const found = past(/\[(?:System\.)?(?:IO\.Path\]::(?:GetTempPath|GetTempFileName|GetRandomFileName)|guid\]::NewGuid)\(\)/iy, at);
+		if (found) return asked({
+			text: /GetTempPath/i.test(found.text) ? "/tmp/" : /GetTempFileName/i.test(found.text) ? FILE : NAME$1,
+			end: found.end
+		});
+		const parts = [];
+		for (let end = past(/\[(?:System\.)?IO\.Path\]::Combine\(/iy, at)?.end; end !== void 0;) {
+			const part = sum(end, deep + 1);
+			const after = part && past(/\s*[,)]/y, part.end);
+			if (!after) return null;
+			parts.push(part.text);
+			if (after.text.endsWith(")")) return {
+				text: joined$2(parts),
+				end: after.end
+			};
+			end = after.end;
+		}
+		return null;
+	};
+	const command = (name, at, deep) => {
+		if (!/^(join-path|new-item|ni|mkdir|md|new-temporaryfile|new-guid|get-random|get-date)$/.test(name)) return null;
+		const named = /* @__PURE__ */ new Map();
+		const plain = [];
+		let end = at;
+		for (let next = past(NEXT_WORD, end); next; next = past(NEXT_WORD, end)) {
+			const option = past(/-[A-Za-z]+(?!\S)/y, next.end);
+			const value = option && !/^-(force|recurse)$/i.test(option.text) ? past(/[^\S\n]+(?=[^\s;|)}&#-])/y, option.end) : null;
+			const given = option && !value ? {
+				text: "",
+				end: option.end
+			} : term(value?.end ?? next.end, deep + 1);
+			if (!given) return null;
+			if (option) named.set(option.text.toLowerCase(), given.text);
+			else plain.push(given.text);
+			end = given.end;
+		}
+		if (name === "new-temporaryfile") return {
+			text: FILE,
+			end
+		};
+		if (name === "new-guid" || name === "get-random" || name === "get-date") return {
+			text: NAME$1,
+			end
+		};
+		const path = named.get("-path") ?? plain.shift();
+		if (path === void 0) return null;
+		const rest = name === "join-path" ? [named.get("-childpath") ?? plain.shift() ?? "", ...plain] : [named.get("-name") ?? ""];
+		return {
+			text: joined$2([path, ...rest]),
+			end
+		};
+	};
+	const asked = (value) => {
+		const members = past(/(?:\.\w+(?:\([^()\n]*\))?)+/y, value.end);
+		if (!members) return value;
+		return value.text === NAME$1 || /^(?:\.(?:FullName|Path|ToString\(\)|Trim\(\)))+$/i.test(members.text) ? {
+			text: value.text,
+			end: members.end
+		} : null;
+	};
+	return {
+		sum,
+		term,
+		quote
+	};
+}
+const NEXT_WORD = /[^\S\n]+(?=[^\s;|)}&#])/y;
+const joined$2 = (parts) => parts.filter((p) => p !== "").map((p, i) => (i ? p.replace(/^[\\/]+/, "") : p).replace(/[\\/]+$/, "")).join("/");
+//#endregion
+//#region src/hooks/multiplayer-read-only-temporary.ts
+const TEMPORARY = [
+	"/tmp",
+	"/private/tmp",
+	"/var/tmp",
+	"/var/folders",
+	"/private/var/folders"
+];
+const LONGEST_PATH = 1024;
+function inTemporary(p, own) {
+	const same = (s) => (isWindowsPath(s) || /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s).replace(/\/+$/, "");
+	const at = same(normalize(p));
+	return [...TEMPORARY, ...own.map((t) => normalize(t))].some((t) => at === same(t) || at.startsWith(same(t) + "/"));
+}
+function isTemporary(w, place, own) {
+	let known = w;
+	if (w.unsafe) {
+		const at = w.text.search(/[*?$`<%]/);
+		if (/^[$`<%]/.test(w.text) || at >= 0 && /(^|[\\/])\.\.([\\/]|$)/.test(w.text.slice(at))) return false;
+		known = {
+			text: at < 0 ? w.text : /^(.*[\\/])?/s.exec(w.text.slice(0, at))[0] || ".",
+			unsafe: false
+		};
+	}
+	const p = place(known);
+	return p !== null && inTemporary(p, own);
+}
+/** The command with each temporary folder or file that a variable names, or a command in it makes, written out. */
+function withTemporary(command, shell, own) {
+	const path = (text) => temporaryPath(text, own);
+	const system = own.some((folder) => folder.endsWith("/")) ? "/tmp/" : "/tmp";
+	if (shell === "bash") return bashWithTemporary(command, path, system);
+	if (shell === "powershell") return powershellWithTemporary(command, path, system);
+	const given = new Set([...command.matchAll(/\bset\s+(?:\/[ap]\s+)?"?(TEMP|TMP)\s*=/gi)].map((m) => m[1].toUpperCase()));
+	return command.replace(/%(TEMP|TMP)%/gi, (whole, name) => given.has(name.toUpperCase()) ? whole : "/tmp");
+}
+function temporaryPath(text, own) {
+	if (text.includes("..") || text.length > LONGEST_PATH) return null;
+	let known = text;
+	for (let before = ""; before !== known;) {
+		before = known;
+		known = known.replace(/\$?\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`|\$\$|\$\{[^{}]*\}|\$\w+/g, "made");
+	}
+	const path = known.replace(/[^\w.:\\/~-]/g, "-").replace(/^\/([A-Za-z])(?=\/)/, "$1:").replace(/\\/g, "/");
+	return isAbsolute(path) && inTemporary(path, own) ? path : null;
+}
+//#endregion
+//#region src/hooks/multiplayer-read-only-dotnet.ts
+const TYPE = String.raw`(?:System\.)?IO\.(File|Directory|StreamWriter|FileStream)`;
+const CALLED = new RegExp(String.raw`\[${TYPE}\]::(\w+)$`, "i");
+const MADE = new RegExp(`^${TYPE}$`, "i");
+const FIRST$1 = [0];
+const BOTH = [0, 1];
+function changed$1(type, method) {
+	if (/^(streamwriter|filestream)$/i.test(type)) return /^new$/i.test(method) ? FIRST$1 : [];
+	if (/^(move|replace)$/i.test(method)) return BOTH;
+	if (/^copy$/i.test(method)) return [1];
+	return /^(writeall|appendall|appendtext|create|open(write)?$|delete|encrypt|decrypt|set(?!currentdirectory))/i.test(method) ? FIRST$1 : [];
+}
+const READS = /^\((?:[^,()]|\([^()]*\))*,(?:[^,()]|\([^()]*\))*,\s*['"]?(?:\[[\w.]+\]::)?Read['"]?\s*[,)]/i;
+const ITS_OWN = /\.(Delete|MoveTo|CreateText|AppendText|OpenWrite|CreateSubdirectory)$/i;
+const TO_A_FILE = /\.(CopyTo|Save)$/i;
+/** The first such call that may change something outside the temporary folders, as the refusal names it; null with none. `text`: with its temporary folders written out. */
+function dotNetChange(text, own) {
+	for (const line of commandWords(text, "powershell")) for (const [i, word] of line.words.entries()) {
+		const found = callAt(line.text, line.words, i, word);
+		if (found && !found.files.every((file) => file !== void 0 && temporaryPath(file, own) !== null)) return found.said;
+	}
+	return null;
+}
+function callAt(text, words, i, word) {
+	if (word.start === void 0 || word.end - word.start !== word.text.length) return null;
+	const opens = text[word.end] === "(" ? word.end : -1;
+	const type = MADE.exec(word.text)?.[1];
+	if (type) {
+		if (!words.slice(0, i).some((w) => /(^|=)new-object$/i.test(w.text))) return null;
+		if (opens >= 0) return reads(type, "new", text.slice(opens)) ? null : {
+			said: `New-Object ${word.text}`,
+			files: given(text, opens).slice(0, 1)
+		};
+		const at = words[i + 1]?.text.startsWith("-") ? words[i + 2] : words[i + 1];
+		return {
+			said: `New-Object ${word.text}`,
+			files: at?.start === void 0 ? given(text, at ? -1 : word.end) : [readerOf(text).sum(at.start, 0)?.text]
+		};
+	}
+	if (opens < 0) return null;
+	const [called, of, method] = CALLED.exec(word.text) ?? [];
+	if (of) {
+		const which = reads(of, method, text.slice(opens)) ? [] : changed$1(of, method);
+		const files = which.length ? given(text, opens) : [];
+		return which.length ? {
+			said: called,
+			files: which.map((n) => files[n])
+		} : null;
+	}
+	const its = ITS_OWN.exec(word.text);
+	if (its) return {
+		said: `${its[0]}()`,
+		files: [void 0]
+	};
+	const to = TO_A_FILE.exec(word.text);
+	return to ? {
+		said: `${to[0]}()`,
+		files: given(text, opens).slice(0, 1)
+	} : null;
+}
+const reads = (type, method, from) => (/^filestream$/i.test(type) || /^open$/i.test(method)) && READS.test(from);
+function given(text, opens) {
+	const { sum } = readerOf(text);
+	const first = text[opens] === "(" ? sum(opens + 1, 0) : null;
+	const comma = first && /^\s*,/.exec(text.slice(first.end, first.end + 200));
+	return [first?.text, comma ? sum(first.end + comma[0].length, 0)?.text : void 0];
+}
+//#endregion
 //#region src/hooks/multiplayer-read-only-files.ts
 const files = (words) => {
 	const named = words.filter((w) => w !== void 0);
@@ -19989,6 +20407,15 @@ const COMMANDS = {
 		return has$1(flags, /^--dry-run$/) || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
 	},
 	unlink: (args) => files(split(args).plain),
+	mkdir: (args) => files(split(args, ["-m", "--mode"]).plain),
+	robocopy: (args) => {
+		const { switches, plain } = slashed(args);
+		return has$1(switches, /^l$/i) ? null : files(has$1(switches, /^move?$/i) ? plain.slice(0, 2) : plain.slice(1, 2));
+	},
+	xcopy: (args) => {
+		const { switches, plain } = slashed(args);
+		return has$1(switches, /^l$/i) || !plain.length ? null : filesOrFolder(plain.slice(1, 2));
+	},
 	ln: (args) => {
 		const { plain, values } = split(args, [
 			"-t",
@@ -20082,6 +20509,13 @@ const COMMANDS = {
 		return !plain.length || flags.includes("--spider") || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
 	}
 };
+function slashed(args) {
+	const isSwitch = (w) => /^\/{1,2}(?!tmp$)[a-z?-]+(:\S*)?$/i.test(w.text);
+	return {
+		switches: args.filter(isSwitch).map((w) => w.text.replace(/^\/+/, "")),
+		plain: args.filter((w) => !isSwitch(w))
+	};
+}
 function zipped(args) {
 	const { flags, plain } = split(args, ["-S", "--suffix"]);
 	return has$1(flags, /^(-[a-zA-Z0-9]*[clt]|--stdout|--to-stdout|--list|--test$)/) ? null : files(plain.filter((w) => w.text !== "-"));
@@ -20161,9 +20595,15 @@ function powershellFiles(name, args) {
 	if (/^(start-process|saps|start)$/.test(name)) return files([word("redirectstandardoutput"), word("redirectstandarderror")]);
 	return null;
 }
+function foldersMade(args) {
+	const { named, positional } = psArgs(args);
+	const path = Object.entries(named).find(([key]) => "path".startsWith(key))?.[1];
+	return [...path && path !== true ? [path] : [], ...positional];
+}
 /** What one of these commands writes or deletes; null for any other command. */
 function fileChange(name, args, shell) {
 	if (name === "rmdir" || name === "rd" && shell === "cmd") return shell === "powershell" ? null : files(shell === "cmd" ? args.filter((a) => !/^\/[a-z]$/i.test(a.text)) : split(args).plain);
+	if (shell !== "bash" && (name === "mkdir" || name === "md")) return files(shell === "cmd" ? args : foldersMade(args));
 	return (shell === "powershell" ? powershellFiles(name, args) : null) ?? (Object.hasOwn(COMMANDS, name) ? COMMANDS[name](args) : null);
 }
 //#endregion
@@ -20518,6 +20958,7 @@ function gitChange(all) {
 	const output = WITH_OUTPUT.has(command) ? values.get("--output") : void 0;
 	if (output) return { files: [output] };
 	if (ALWAYS.has(command)) return "its folder";
+	if (own.some((w, i) => own[i - 1]?.text === "-c" && w.text.toLowerCase().startsWith(`alias.${command.toLowerCase()}=`))) return "anywhere";
 	return Object.hasOwn(SOMETIMES, command) ? SOMETIMES[command](args) : null;
 }
 //#endregion
@@ -20561,337 +21002,6 @@ function optionToBlame(args, refused) {
 	return null;
 }
 //#endregion
-//#region src/hooks/multiplayer-read-only-temporary-bash.ts
-const SYSTEM = /* @__PURE__ */ new Set([
-	"TMPDIR",
-	"TEMP",
-	"TMP"
-]);
-const MADE = "/tmp/made";
-const LONGEST$1 = 1e3;
-const USED = /\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)(?::?[-=]([^{}]*)|%%?\/)?\}/g;
-/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
-function bashWithTemporary(command, path, system) {
-	if (!command.includes("$") && !command.includes("`")) return command;
-	const first = given$1(command, path, system);
-	let text = systemOut(command, (name) => !first.has(name), path, system);
-	text = mktempOut(text, path);
-	for (let pass = 0; pass < 5; pass++) {
-		const held = given$1(text, path, system);
-		const next = text.replace(USED, (whole, bare, braced) => nearest(held.get(bare ?? braced)) ?? whole);
-		if (next === text || next.length > 65536) return next;
-		text = next;
-	}
-	return text;
-}
-const nearest = (held) => !held?.length || held.includes(null) ? null : held.reduce((a, b) => b.split("/").length < a.split("/").length ? b : a);
-function systemOut(command, theirs, path, system) {
-	for (let pass = 0; pass < 3; pass++) {
-		const next = command.replace(USED, (whole, bare, braced, or) => {
-			const name = bare ?? braced;
-			const other = (or ?? "").replace(/^(["'])(.*)\1$/s, "$2");
-			return SYSTEM.has(name) && theirs(name) && (!other || path(systemOut(other, theirs, path, system)) !== null) ? whole.endsWith("/}") && !other ? "/tmp" : system : whole;
-		});
-		if (next === command) break;
-		command = next;
-	}
-	return command;
-}
-function given$1(command, path, system) {
-	const all = /* @__PURE__ */ new Map();
-	const give = (name, value) => {
-		const from = value !== null && SYSTEM.has(name) && !all.has(name) ? systemOut(value, (n) => n === name, path, system) : value;
-		const held = all.get(name) ?? [];
-		held.push(from === null ? null : path(from));
-		all.set(name, held);
-	};
-	const assigns = (w) => {
-		const m = /^([A-Za-z_]\w*)(\[[^\]]*\]|\+|\[[^\]]*\]\+)?=(.*)$/s.exec(w.text);
-		if (m) give(m[1], m[2] ? null : m[3]);
-		return m !== null;
-	};
-	for (const { words } of commandWords(command, "bash")) {
-		let i = 0;
-		while (words[i] && /^(while|until|if|elif|then|do|else|!|\{|time)$/.test(words[i].text)) i++;
-		while (words[i] && assigns(words[i])) i++;
-		const [name, ...args] = words.slice(i);
-		if (!name) continue;
-		if (/^(export|local|declare|typeset|readonly)$/.test(name.text)) args.forEach(assigns);
-		else if (name.text === "for" || name.text === "select") args.slice(0, 1).forEach((w) => give(w.text, null));
-		else if (/^(read|mapfile|readarray|getopts)$/.test(name.text)) args.forEach((w) => give(w.text, null));
-		else if (name.text === "printf" && args[0]?.text === "-v" && args[1]) give(args[1].text, null);
-	}
-	return all;
-}
-function mktempOut(command, path) {
-	if (!command.includes("mktemp")) return command;
-	let out = "";
-	let from = 0;
-	for (const s of substitutions(command, "bash").sort((a, b) => a.from - b.from)) {
-		if (s.from < from || s.text.length > LONGEST$1 || !/^\s*mktemp\b/.test(s.text)) continue;
-		const commands = [];
-		shellFiles(s.text, null, {
-			everyRedirect: true,
-			onCommand: (c) => void commands.push(c)
-		});
-		if (!commands.length || !commands.every((c) => c.name === "mktemp" && c.outputs.every((w) => w.text === "/dev/null") && makesTemporary(c, path))) continue;
-		out += command.slice(from, s.from) + MADE;
-		from = s.to;
-	}
-	return out + command.slice(from);
-}
-function makesTemporary({ args }, path) {
-	const { flags, plain, values } = split(args, [
-		"-p",
-		"-t",
-		"--suffix"
-	]);
-	if (args.some((a) => a.text.includes(".."))) return false;
-	const folder = values.get("-p") ?? values.get("--tmpdir");
-	if (folder && path(folder.text) === null) return false;
-	const inIt = folder !== void 0 || flags.some((f) => f === "--tmpdir" || /^-[a-z]*t$/.test(f));
-	return plain.every((w) => /^[\\/~$]|^[A-Za-z]:/.test(w.text) ? path(w.text) !== null : inIt);
-}
-//#endregion
-//#region src/hooks/multiplayer-read-only-temporary-powershell.ts
-const FILE = "/tmp/made";
-const NAME$1 = "made";
-const DEEPEST = 10;
-/** `system`: the system's own folder as it stands in its variables, with a slash at its end where they have one. */
-function powershellWithTemporary(command, path, system) {
-	const first = given(command, path);
-	let text = command.replace(/\$env:LOCALAPPDATA[\\/]Temp(?![\w.-])|\$\{env:LOCALAPPDATA\}[\\/]Temp(?![\w.-])/gi, "/tmp").replace(/\$(env:(?:TEMP|TMP|TMPDIR))(?!\w)|\$\{(env:(?:TEMP|TMP|TMPDIR))\}/gi, (whole, bare, braced) => first.has((bare ?? braced).toLowerCase()) ? whole : system).replace(/\$\(\s*\[(?:System\.)?IO\.Path\]::GetTempPath\(\)\s*\)/gi, "/tmp/");
-	for (let pass = 0; pass < 5; pass++) {
-		const held = given(text, path);
-		const next = bracketsOut(text.replace(/\$(?:\{((?:env:)?\w+)\}|((?:env:)?[A-Za-z_]\w*)(?!\w))(?!\s*[-+*/]?=(?!=))/gi, (whole, braced, bare) => nearest(held.get((braced ?? bare).toLowerCase())) ?? whole), path);
-		if (next === text || next.length > 65536) return next;
-		text = next;
-	}
-	return text;
-}
-function given(command, path) {
-	const all = /* @__PURE__ */ new Map();
-	if (!command.includes("$")) return all;
-	const give = (name, value) => {
-		const key = name.toLowerCase();
-		const held = all.get(key) ?? [];
-		held.push(value);
-		all.set(key, held);
-	};
-	const readers = /* @__PURE__ */ new Map();
-	for (const { text, words } of commandWords(command, "powershell")) words.forEach((w, i) => {
-		if (!w.unsafe || /["']/.test(text[w.start])) return;
-		const [, name, how] = /^\{?(?:\[[\w.[\]]+\])?\$\{?((?:env:)?\w+)\}?(?:([-+*/]?)=(?!=)|$)/i.exec(w.text) ?? [];
-		if (name === void 0) return;
-		const next = words[i + 1];
-		const sign = how !== void 0 ? w : next && /^[-+*/]?=(?!=)/.test(next.text) ? next : null;
-		if (!sign) {
-			if (i === 0 && next?.text === "in") give(name, null);
-			return;
-		}
-		if (how || /^[-+*/]/.test(sign === w ? "" : sign.text)) return give(name, null);
-		const reader = readers.get(text) ?? readerOf(text);
-		readers.set(text, reader);
-		const value = reader.sum(text.indexOf("=", sign.start) + 1, 0);
-		give(name, value && /^[^\S\n]*(?:[;|)}#\r\n]|$)/.test(text.slice(value.end, value.end + 200)) ? path(value.text) : null);
-	});
-	return all;
-}
-function bracketsOut(command, path) {
-	if (!/\/tmp|GetTemp|New-TemporaryFile/i.test(command)) return command;
-	const reader = readerOf(command);
-	let out = "";
-	for (let i = 0; i < command.length;) {
-		const ch = command[i];
-		const to = ch === "'" || ch === "\"" ? reader.quote(i)?.end : void 0;
-		const value = ch === "(" || ch === "[" ? reader.term(i, 0) : null;
-		const known = value && path(value.text);
-		out += known ?? command.slice(i, to ?? i + 1);
-		i = known ? value.end : to ?? i + 1;
-	}
-	return out;
-}
-function readerOf(src) {
-	const runs = new Map(substitutions(src, "powershell").map((s) => [s.from, s.to]));
-	const past = (pattern, at) => {
-		pattern.lastIndex = at;
-		const found = pattern.exec(src);
-		return found && {
-			text: found[0],
-			end: at + found[0].length
-		};
-	};
-	const variable = (at) => runs.get(at) ?? past(/\$(?:\{[\w:]+\}|[\w:]+)/y, at)?.end;
-	const sum = (at, deep) => {
-		let all = term(at, deep);
-		while (all) {
-			const plus = past(/\s*\+/y, all.end);
-			if (!plus) return all;
-			const next = term(plus.end, deep);
-			all = next && {
-				text: all.text + next.text,
-				end: next.end
-			};
-		}
-		return null;
-	};
-	const term = (from, deep) => {
-		if (deep > DEEPEST) return null;
-		const at = past(/\s*/y, from).end;
-		const ch = src[at];
-		if (ch === "'" || ch === "\"") return quote(at);
-		if (ch === "(") {
-			const inside = sum(at + 1, deep + 1);
-			const end = inside && past(/\s*\)/y, inside.end)?.end;
-			return end ? asked({
-				text: inside.text,
-				end
-			}) : null;
-		}
-		if (ch === "[") return type(at, deep);
-		if (ch === "$") {
-			const end = variable(at);
-			return end === void 0 ? null : asked({
-				text: NAME$1,
-				end
-			});
-		}
-		const word = past(/[\w./:\\~%-]+/y, at);
-		return word && (command(word.text.toLowerCase(), word.end, deep) ?? word);
-	};
-	const quote = (at) => {
-		const double = src[at] === "\"";
-		let text = "";
-		for (let i = at + 1; i < src.length;) {
-			const ch = src[i];
-			if (ch === src[at] && src[i + 1] !== ch) return {
-				text,
-				end: i + 1
-			};
-			const run = double && ch === "$" ? variable(i) : void 0;
-			const two = ch === src[at] || double && ch === "`";
-			text += run !== void 0 ? NAME$1 : two ? src[i + 1] ?? "" : ch;
-			i = run ?? i + (two ? 2 : 1);
-		}
-		return null;
-	};
-	const type = (at, deep) => {
-		const found = past(/\[(?:System\.)?(?:IO\.Path\]::(?:GetTempPath|GetTempFileName|GetRandomFileName)|guid\]::NewGuid)\(\)/iy, at);
-		if (found) return asked({
-			text: /GetTempPath/i.test(found.text) ? "/tmp/" : /GetTempFileName/i.test(found.text) ? FILE : NAME$1,
-			end: found.end
-		});
-		const parts = [];
-		for (let end = past(/\[(?:System\.)?IO\.Path\]::Combine\(/iy, at)?.end; end !== void 0;) {
-			const part = sum(end, deep + 1);
-			const after = part && past(/\s*[,)]/y, part.end);
-			if (!after) return null;
-			parts.push(part.text);
-			if (after.text.endsWith(")")) return {
-				text: joined$2(parts),
-				end: after.end
-			};
-			end = after.end;
-		}
-		return null;
-	};
-	const command = (name, at, deep) => {
-		if (!/^(join-path|new-item|ni|mkdir|md|new-temporaryfile|new-guid|get-random|get-date)$/.test(name)) return null;
-		const named = /* @__PURE__ */ new Map();
-		const plain = [];
-		let end = at;
-		for (let next = past(NEXT_WORD, end); next; next = past(NEXT_WORD, end)) {
-			const option = past(/-[A-Za-z]+(?!\S)/y, next.end);
-			const value = option && !/^-(force|recurse)$/i.test(option.text) ? past(/[^\S\n]+(?=[^\s;|)}&#-])/y, option.end) : null;
-			const given = option && !value ? {
-				text: "",
-				end: option.end
-			} : term(value?.end ?? next.end, deep + 1);
-			if (!given) return null;
-			if (option) named.set(option.text.toLowerCase(), given.text);
-			else plain.push(given.text);
-			end = given.end;
-		}
-		if (name === "new-temporaryfile") return {
-			text: FILE,
-			end
-		};
-		if (name === "new-guid" || name === "get-random" || name === "get-date") return {
-			text: NAME$1,
-			end
-		};
-		const path = named.get("-path") ?? plain.shift();
-		if (path === void 0) return null;
-		const rest = name === "join-path" ? [named.get("-childpath") ?? plain.shift() ?? "", ...plain] : [named.get("-name") ?? ""];
-		return {
-			text: joined$2([path, ...rest]),
-			end
-		};
-	};
-	const asked = (value) => {
-		const members = past(/(?:\.\w+(?:\([^()\n]*\))?)+/y, value.end);
-		if (!members) return value;
-		return value.text === NAME$1 || /^(?:\.(?:FullName|Path|ToString\(\)|Trim\(\)))+$/i.test(members.text) ? {
-			text: value.text,
-			end: members.end
-		} : null;
-	};
-	return {
-		sum,
-		term,
-		quote
-	};
-}
-const NEXT_WORD = /[^\S\n]+(?=[^\s;|)}&#])/y;
-const joined$2 = (parts) => parts.filter((p) => p !== "").map((p, i) => (i ? p.replace(/^[\\/]+/, "") : p).replace(/[\\/]+$/, "")).join("/");
-//#endregion
-//#region src/hooks/multiplayer-read-only-temporary.ts
-const TEMPORARY = [
-	"/tmp",
-	"/private/tmp",
-	"/var/tmp",
-	"/var/folders",
-	"/private/var/folders"
-];
-const LONGEST_PATH = 1024;
-function inTemporary(p, own) {
-	const same = (s) => (isWindowsPath(s) || /^[A-Za-z]:/.test(s) ? s.toLowerCase() : s).replace(/\/+$/, "");
-	const at = same(normalize(p));
-	return [...TEMPORARY, ...own.map((t) => normalize(t))].some((t) => at === same(t) || at.startsWith(same(t) + "/"));
-}
-function isTemporary(w, place, own) {
-	let known = w;
-	if (w.unsafe) {
-		const at = w.text.search(/[*?$`<%]/);
-		if (/^[$`<%]/.test(w.text) || at >= 0 && /(^|[\\/])\.\.([\\/]|$)/.test(w.text.slice(at))) return false;
-		known = {
-			text: at < 0 ? w.text : /^(.*[\\/])?/s.exec(w.text.slice(0, at))[0] || ".",
-			unsafe: false
-		};
-	}
-	const p = place(known);
-	return p !== null && inTemporary(p, own);
-}
-/** The command with each temporary folder or file that a variable names, or a command in it makes, written out. */
-function withTemporary(command, shell, own) {
-	const path = (text) => temporaryPath(text, own);
-	const system = own.some((folder) => folder.endsWith("/")) ? "/tmp/" : "/tmp";
-	if (shell === "bash") return bashWithTemporary(command, path, system);
-	if (shell === "powershell") return powershellWithTemporary(command, path, system);
-	const given = new Set([...command.matchAll(/\bset\s+(?:\/[ap]\s+)?"?(TEMP|TMP)\s*=/gi)].map((m) => m[1].toUpperCase()));
-	return command.replace(/%(TEMP|TMP)%/gi, (whole, name) => given.has(name.toUpperCase()) ? whole : "/tmp");
-}
-function temporaryPath(text, own) {
-	if (text.includes("..") || text.length > LONGEST_PATH) return null;
-	let known = text;
-	for (let before = ""; before !== known;) {
-		before = known;
-		known = known.replace(/\$?\(\([^()]*\)\)|\$\([^()]*\)|`[^`]*`|\$\$|\$\{[^{}]*\}|\$\w+/g, "made");
-	}
-	const path = known.replace(/[^\w.:\\/~-]/g, "-").replace(/^\/([A-Za-z])(?=\/)/, "$1:").replace(/\\/g, "/");
-	return isAbsolute(path) && inTemporary(path, own) ? path : null;
-}
-//#endregion
 //#region src/hooks/multiplayer-why-refused.ts
 const READ_AT_MOST = 32768;
 const LINES_AT_MOST = 6;
@@ -20918,10 +21028,13 @@ function whyRefused(command, cwd, o, lines = 0) {
 		const why = whyOf(c, o, lines);
 		if (why !== null) return why;
 	}
+	const called = o.powershell ? dotNetChange(text, o.temporary) : null;
+	if (called !== null) return `\`${called}\` ${CHANGES}`;
 	return unread ? unreadable("a command in `$( )`") : null;
 }
 const unreadable = (what) => `what ${what} would run can't be read beforehand; type that command out in full`;
 const OUTSIDE = "outside the system's temporary folder";
+const CHANGES = `changes, or may change, something ${OUTSIDE}`;
 function whyOf(c, { home, temporary, alsoRefused }, lines) {
 	const isIn = (p) => p !== null && inTemporary(p, temporary);
 	const outside = (w, place = c.place) => !isDevice(w.text) && !isTemporary(w, place, temporary);
@@ -20966,7 +21079,7 @@ function whyOf(c, { home, temporary, alsoRefused }, lines) {
 		const install = option === null ? installThatRuns(name, args) : null;
 		if (install) return `${named$4(each)} can install more than the lockfile says; \`${install}\` goes through`;
 		const instead = name === "git" ? gitThatRuns(args) : null;
-		return `${named$4(each, option)} changes, or may change, something ${OUTSIDE}${instead ? `; ${instead}` : ""}`;
+		return `${named$4(each, option)} ${CHANGES}${instead ? `; ${instead}` : ""}`;
 	}
 	return null;
 }
@@ -21025,8 +21138,6 @@ function alsoWritten(name, args, c) {
 			return file ? [file] : [];
 		}
 		if (name !== "new-item" && name !== "ni") return [];
-		const type = named.itemtype ?? named.type;
-		if (type && type !== true && /^(directory|d)$/i.test(type.text)) return [];
 		const called = named.name && named.name !== true ? named.name : void 0;
 		return path ? [path] : called ? [called] : [];
 	}

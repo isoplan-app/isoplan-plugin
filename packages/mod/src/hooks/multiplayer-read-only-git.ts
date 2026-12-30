@@ -142,5 +142,7 @@ export function gitChange(all: Args): Change {
   const output = WITH_OUTPUT.has(command) ? values.get("--output") : undefined;
   if (output) return { files: [output] };
   if (ALWAYS.has(command)) return "its folder";
+  // A command of its own making, which may do anything.
+  if (own.some((w, i) => own[i - 1]?.text === "-c" && w.text.toLowerCase().startsWith(`alias.${command.toLowerCase()}=`))) return "anywhere";
   return Object.hasOwn(SOMETIMES, command) ? SOMETIMES[command]!(args) : null;
 }

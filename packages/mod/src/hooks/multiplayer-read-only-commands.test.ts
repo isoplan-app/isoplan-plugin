@@ -85,6 +85,19 @@ const REFUSED: Record<string, Partial<Record<Shell, string[]>>> = {
     powershell: ["npm init -y", "pnpm.cmd install", ".venv\\Scripts\\Activate.ps1; pip install x"],
     cmd: ["npm it", ".venv\\Scripts\\activate.bat && pip install x"],
   },
+  "PowerShell's everyday ways to write": {
+    powershell: [
+      "[IO.File]::WriteAllText('C:/w/shop/cart.ts','x')", "[System.IO.File]::WriteAllText((Join-Path $PWD 'cart.ts'),'x')", "$p='cart.ts'; [IO.File]::WriteAllText($p,'x')", "$c=Get-Content cart.ts -Raw; [System.IO.File]::WriteAllText(\"$PWD\\cart.ts\", $c.Replace('1','2'))", "[System.IO.File]::AppendAllText('cart.ts','x')", "[System.IO.File]::WriteAllLines('cart.ts', $x)", "[IO.File]::WriteAllBytes($p, $b)",
+      "[IO.File]::Delete('cart.ts')", "[System.IO.File]::Copy(\"$env:TEMP\\a.ts\",'cart.ts',$true)", "[IO.File]::Move('cart.ts', \"$env:TEMP\\b\")", "[IO.File]::Replace('a','b',$null)", "[IO.File]::Open('cart.ts','Create')", "[IO.File]::OpenWrite('cart.ts')", "[IO.File]::Open('cart.ts','Create','Write','Read')", "[void][IO.Directory]::CreateDirectory('x')", "[IO.Directory]::Delete('src', $true)", "[system.io.directory]::Move('a','b')",
+      "if ($true) { [IO.File]::Delete('a') }", "foreach ($f in $fs) {[IO.File]::Delete($f)}", "Write-Host \"done $([IO.File]::Delete('a'))\"", "powershell -Command \"[IO.File]::Delete('a')\"",
+      "$sw = New-Object System.IO.StreamWriter 'cart.ts'; $sw.Write('x'); $sw.Close()", "$sw = New-Object IO.StreamWriter('cart.ts', $true)", "$sw = New-Object -TypeName System.IO.StreamWriter -ArgumentList 'cart.ts'", "$sw=[System.IO.StreamWriter]::new('cart.ts')", "[IO.FileStream]::new('cart.ts', 'Create')",
+      "(Get-Item cart.ts).Delete()", "$x = (gi 'cart.ts').MoveTo('b.ts')", "Get-ChildItem *.ts | % { $_.Delete() }", "(gi a.ts).CopyTo('b.ts')", "$xml.Save('shop.csproj')",
+      "function f { Set-Content cart.ts x }; f", "function f($a) { Set-Content cart.ts $a }; f 1", "filter f { Remove-Item $_ }; gci | f", ". { sc cart.ts x }", "Start-Job { Set-Content C:/w/shop/cart.ts x }", "Start-Job -Name a -ScriptBlock { git push }", "Measure-Command { git commit -am x }",
+      "Set-Alias w Set-Content; w cart.ts x", "New-Alias -Name w -Value Set-Content; w cart.ts x", "sal w sc; w cart.ts x", "robocopy a b", "robocopy a b *.ts /E", "robocopy $env:TEMP b /MIR", "robocopy src $env:TEMP\\s /MOVE /E", "xcopy a b /E", "xcopy a", "mkdir foo", "mkdir -p foo/bar", "md foo", "New-Item -ItemType Directory foo",
+    ],
+    bash: ["powershell -NoProfile -Command \"[IO.File]::WriteAllText('a.ts','x')\"", "mkdir foo", "mkdir -p src/a", "robocopy a b //E", "npm exec prettier -- --write .", "npm exec eslint -- --fix src", "npm exec vitest run -- -u", "git -c alias.x='commit -am x' x", "git -c alias.x='!rm a' x"],
+    cmd: ["xcopy a b /E", "robocopy a b /E", "mkdir foo", "md foo"],
+  },
 };
 
 const RUNS: Record<string, Partial<Record<Shell, string[]>>> = {
@@ -178,6 +191,15 @@ const RUNS: Record<string, Partial<Record<Shell, string[]>>> = {
     powershell: ["$dir = New-Item -ItemType Directory \"$env:TEMP\\t\"; Set-Location $dir; git init", "$dir = New-Item -ItemType Directory -Force -Path (Join-Path $env:TEMP \"t\"); Set-Content $dir\\a x", "$dir = Join-Path $env:TEMP (\"try-\" + [guid]::NewGuid()); New-Item -ItemType Directory $dir | Out-Null; Set-Content $dir\\a x", "$dir = Join-Path $env:TEMP (\"try-\" + [guid]::NewGuid().ToString('N').Substring(0, 8)); Set-Content $dir\\a x", "$env:LOG = \"$env:TEMP\\x.log\"; npm test > $env:LOG", "$t = [IO.Path]::Combine($env:TEMP, 'try', 'a.ts'); Set-Content $t x", "$t = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName()); 'x' > $t", "Set-Content $env:LOCALAPPDATA\\Temp\\a x", "$t = \"$env:LOCALAPPDATA\\Temp\\try\"; Set-Content \"$t\\a\" x", "Set-Content $Env:Temp\\a x", "$tmp = $env:TEMP; Set-Content $tmp\\a x", "$tmp = Join-Path $env:TEMP 'try'; Remove-Item $tmp -Recurse -Force", "$t = (New-Item -ItemType Directory -Path \"$env:TEMP\\t\" -Force).FullName; Set-Content $t\\a x", "$t = \"$env:TEMP\\a.ts\"; Write-Host \"$t=x\"; Set-Content $t x",
       "$t = [System.IO.Path]::GetTempPath() + 'x.txt'; Set-Content $t x", "Set-Content \"$([IO.Path]::GetTempPath())x.txt\" x", "Set-Content \"$([System.IO.Path]::GetTempPath())\\x.txt\" x"],
   },
+  "what only looks like PowerShell's everyday ways to write": {
+    powershell: [
+      "rg '[IO.File]::Delete('", "rg \"\\.Delete\\(\" src", "Select-String -Pattern '.Delete()' src/a.ts", "# [IO.File]::Delete('a')\nGet-Content a.ts", "[IO.File]::ReadAllText('cart.ts')", "[System.IO.File]::ReadAllLines(\"$PWD\\cart.ts\").Count", "[IO.File]::Exists('a')", "[IO.File]::OpenRead('a')", "[IO.File]::Open('a.ts', 'Open', 'Read')", "[IO.File]::Open($p,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)", "[IO.Directory]::GetFiles('src')", "[IO.Path]::GetFullPath('a')", "$r = [IO.StreamReader]::new('a.ts'); $r.ReadToEnd()", "New-Object System.Text.StringBuilder", "New-Object PSObject -Property @{ rm = 'x' }", "$s.Replace('a','b')",
+      "[IO.File]::WriteAllText(\"$env:TEMP\\a.ts\", 'x')", "$t = Join-Path $env:TEMP 'a.ts'; [IO.File]::WriteAllText($t, $c)", "[System.IO.File]::WriteAllText([System.IO.Path]::GetTempPath() + 'a.ts', 'x')", "[IO.File]::Copy('cart.ts', \"$env:TEMP\\cart.ts\")", "[IO.Directory]::CreateDirectory(\"$env:TEMP\\try\")", "$sw = [IO.StreamWriter]::new(\"$env:TEMP\\a.log\")", "$sw = New-Object IO.StreamWriter \"$env:TEMP\\a.log\"", "(gi a.ts).CopyTo(\"$env:TEMP\\a.ts\")",
+      "function f { Get-Content cart.ts }; f", "function f($a) { git log -- $a }; f src", "Start-Job { npm test } | Wait-Job | Receive-Job", "Measure-Command { npm test }", "gci | Sort-Object { $_.Length }", "gci | Where-Object { $_.Name -match 'a' } | Select-Object @{ n = 'x'; e = { $_.Name } }", "git show stash@{0}", "robocopy src $env:TEMP\\s /E", "robocopy a b /L", "xcopy src $env:TEMP\\s /E", "mkdir $env:TEMP\\try", "New-Item -ItemType Directory $env:TEMP\\try", "Get-Alias rm",
+    ],
+    bash: ["mkdir -p /tmp/out", "D=$(mktemp -d); mkdir \"$D/a\"", "robocopy src /tmp/s //E", "npm exec prettier -- --check .", "npm exec vitest run -- src/a.test.ts", "git -c color.ui=always log", "git -c core.pager=cat diff"],
+    cmd: ["robocopy a b /L", "xcopy src %TEMP%\\s", "mkdir %TEMP%\\try"],
+  },
 };
 
 const each = (list: typeof REFUSED) => Object.entries(list).flatMap(([what, shells]) => (Object.entries(shells) as [Shell, string[]][]).flatMap(([shell, commands]) => commands.map((command) => [what, shell, command] as const)));
@@ -240,6 +262,10 @@ test.each([
 const CHANGES = "changes, or may change, something outside the system's temporary folder";
 const OUTPUT = "goes, or may go, to a file outside the system's temporary folder";
 test.each<[Shell, string, string]>([
+  ["powershell", "$c = 'x'; [System.IO.File]::WriteAllText('src/a.ts', $c)", `\`[System.IO.File]::WriteAllText\` ${CHANGES}`],
+  ["powershell", "(Get-Item a.ts).Delete()", `\`.Delete()\` ${CHANGES}`],
+  ["powershell", "Set-Alias w Set-Content; w a.ts x", "what `set-alias` would run can't be read beforehand; type that command out in full"],
+  ["powershell", "function f { Set-Content cart.ts x }; f", `\`set-content cart.ts x\` ${CHANGES}`],
   ["bash", "npm test; git commit -am 'the whole message'", `\`git commit\` ${CHANGES}`],
   ["bash", "sudo rm -rf src", `\`rm -rf src\` ${CHANGES}`],
   ["bash", "for f in *; do git add \"$f\"; done", `\`git add\` ${CHANGES}`],
