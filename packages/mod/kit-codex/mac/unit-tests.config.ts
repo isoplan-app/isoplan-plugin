@@ -10,6 +10,9 @@ const areas = [
   "wake",
   "connect",
   "codex",
+  "conflicts",
+  "multiplayer",
+  "runner/multiplayer",
   "pipe",
   "open-url",
   "hooks",
@@ -17,7 +20,7 @@ const areas = [
   "data-layer/agent-events",
   "data-layer/{claude-code,detached,git,home,identity}.test.ts",
   "session-folder.test.ts",
-  "runner/{agent-*,codex-*,environment,lifecycle,main,offices,processes,registry,runner,start-*,strays,take-*}.test.ts",
+  "runner/{agent-*,codex-*,colleague-*,conflicts-*,owner-*,environment,lifecycle,main,offices,processes,registry,runner,start-*,strays,take-*}.test.ts",
   "handoff/{check-conflict,focus,git*,index-copy,take,work-so-far}.test.ts",
 ];
 const inAnyCase = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
