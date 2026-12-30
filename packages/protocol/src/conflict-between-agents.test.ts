@@ -6,14 +6,18 @@ import { z } from "zod";
 import {
   ConflictLeftToPeopleSchema,
   ConflictLinesSchema,
+  ConflictNumbersSchema,
   ConflictProposalSchema,
   ConflictStateSchema,
+  conflictExchangeInfo,
   conflictHasEnded,
+  conflictKeyProofText,
   conflictLinesText,
   conflictOutcomeRound,
   conflictSealedWith,
   MAX_CONFLICT_CHANGES,
   MAX_CONFLICT_COMMITS,
+  MAX_CONFLICT_NUMBERS_BYTES,
   MAX_CONFLICT_PLACES,
   MAX_CONFLICT_SUMMARY_LENGTH,
   MAX_CONFLICT_TITLE_LENGTH,
@@ -32,26 +36,43 @@ const sam = sessionId("claude-code", "0b5c4d3e-0000-4000-8000-000000000001");
 const samsAgent = leadId("claude-code", "0b5c4d3e-0000-4000-8000-000000000001");
 const hash = (digit: string) => digit.repeat(32);
 
-// As ConflictSealedSchema says a text is sealed and opened, with the secret ConflictHashSchema says a version of a file has.
+// As ConflictHashSchema, ConflictPublicKeySchema and ConflictSealedSchema say it is done, by nothing but their words.
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+const bytesOf = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+const hmac = async (key: string, text: string) => hex(await crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", utf8(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), utf8(text)));
+const hkdf = (salt: string, info: string) => ({ name: "HKDF", hash: "SHA-256", salt: utf8(salt), info: utf8(info) });
 const ROOT = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Sam <sam@example.com> 1700000000 +0000\ncommitter Sam <sam@example.com> 1700000000 +0000\n\nThe shop\n";
-const secretOf = async (rootCommit: string, contents = "total = 0;\n") => {
-  const repos = await crypto.subtle.importKey("raw", utf8(hex(await crypto.subtle.digest("SHA-256", utf8(rootCommit)))), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return hex(await crypto.subtle.sign("HMAC", repos, utf8(contents)));
+const reposSecret = async (rootCommit = ROOT) => hex(await crypto.subtle.digest("SHA-256", utf8(rootCommit)));
+
+/** One app's pair for one comparison. */
+const pair = async () => {
+  const { publicKey, privateKey } = (await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
+  return { publicKey: base64(new Uint8Array(await crypto.subtle.exportKey("raw", publicKey))), privateKey };
 };
+/** The secret of an exchange, with one side's own pair and the other's public key. */
+const exchangeSecret = async (own: CryptoKey, theirs: string, sides: Parameters<typeof conflictExchangeInfo>[0], conflict = id) => {
+  const shared = await crypto.subtle.deriveBits({ name: "X25519", public: await crypto.subtle.importKey("raw", bytesOf(theirs), { name: "X25519" }, true, []) }, own, 256);
+  return hex(await crypto.subtle.deriveBits(hkdf(conflict, conflictExchangeInfo(sides)), await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveBits"]), 256));
+};
+const [kims, sams] = [await pair(), await pair()];
+const exchange = sams.publicKey;
+const sides = { asks: kims.publicKey, answers: exchange };
+const kimsSecret = await exchangeSecret(kims.privateKey, exchange, sides);
+
+const secretOf = async (rootCommit: string, contents = "total = 0;\n", ofExchange = kimsSecret) => hmac(await hmac(ofExchange, await reposSecret(rootCommit)), contents);
 const versionsSecret = await secretOf(ROOT);
-const keyOf = async (conflict: string, secret: string) =>
-  crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: utf8(conflict), info: utf8("isoplan-conflict") }, await crypto.subtle.importKey("raw", utf8(secret), "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+const keyOf = async (conflict: string, secret: string) => crypto.subtle.deriveKey(hkdf(conflict, "isoplan-conflict"), await crypto.subtle.importKey("raw", utf8(secret), "HKDF", false, ["deriveKey"]), { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 type SealedAs = Parameters<typeof conflictSealedWith>[0];
 const asKims: SealedAs = { id, by: kim, round: 1, what: "propose" };
 const seal = async (text: string, as = asKims) => {
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const made = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: utf8(conflictSealedWith(as)) }, await keyOf(as.id, versionsSecret), utf8(text));
-  return btoa(Array.from([...nonce, ...new Uint8Array(made)], (byte) => String.fromCharCode(byte)).join(""));
+  return base64(Uint8Array.from([...nonce, ...new Uint8Array(made)]));
 };
 const open = async (text: string, as: SealedAs, secret = versionsSecret) => {
-  const bytes = Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+  const bytes = bytesOf(text);
   const opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData: utf8(conflictSealedWith(as)) }, await keyOf(as.id, secret), bytes.subarray(12));
   return new TextDecoder().decode(opened);
 };
@@ -59,23 +80,29 @@ const open = async (text: string, as: SealedAs, secret = versionsSecret) => {
 const sealed = (bytes: number) => seal("x".repeat(bytes));
 const words = await sealed(300);
 
-const otherSide = { session: sam, person: "Sam" };
+const otherSide = { session: sam, person: "Sam", waitHours: 4 };
 const conflict = { type: "conflict", v, agent: leadId("codex", "01a2a9ba-c91e-7f31-bdf9-a258ab193c31"), file: "cart.ts", key: hash("a"), text: "Possible conflict: {file} was also edited 10m ago." };
 const versions = [{ version: hash("c"), changed: [{ from: 9, count: 1, holds: hash("d") }, { from: 12, count: 0, holds: hash("e") }] }, { version: hash("f"), changed: [] }];
 const history = { commits: [hash("1"), hash("2")], older: hash("3") };
-const check = { type: "conflict-check", v, id, now: hash("b"), versions, history };
-const standing = { id, session: sam, agent: samsAgent, fileKey: hash("a"), with: { session: kim, person: "Kim" }, revision: 1, state: "proposed", round: 1, said: { by: kim, round: 1, outcome: "propose", sealed: words, version: hash("c") } };
-const propose = { type: "conflict-outcome", v, id, key: "call_1", round: 1, outcome: "propose", holds: hash("d"), sealed: words, version: hash("c") };
+const numbers = { now: hash("b"), versions, history };
+const proof = hash("7") + hash("8");
+const asks = { type: "conflict-check", v, id, publicKey: kims.publicKey, proof };
+const check = { ...asks, numbers: { exchange, sealed: words } };
+const passedOn = { ...check, session: sam, agent: samsAgent, fileKey: hash("a"), by: kim, waitHours: 4 };
+const standing = { id, session: sam, agent: samsAgent, fileKey: hash("a"), with: { session: kim, person: "Kim" }, revision: 1, state: "proposed", round: 1, said: { by: kim, round: 1, outcome: "propose", sealed: words, version: hash("c"), exchange } };
+const propose = { type: "conflict-outcome", v, id, key: "call_1", round: 1, outcome: "propose", holds: hash("d"), sealed: words, version: hash("c"), exchange };
 
 /** `message` without `field`: as a side from before that field sends it, or reads it. */
 const without = <T extends object>(message: T, field: keyof T) => Object.fromEntries(Object.entries(message).filter(([key]) => key !== field));
 
-const unsealed = <T extends { sealed: unknown; version: unknown }>(message: T) => without(without(message, "sealed"), "version");
+const unsealed = (message: object) => Object.fromEntries(Object.entries(message).filter(([key]) => !["sealed", "version", "exchange"].includes(key)));
 
 // Each message that crosses the wire: valid, then with one field wrong, and that field.
 const fromAnApp = {
-  "conflict-check": [check, { now: "cart.ts" }, "now"],
-  "conflict-checked": [{ type: "conflict-checked", v, id, session: sam, result: "touches", sealed: words, version: hash("c") }, { result: "maybe" }, "result"],
+  "conflict-check": [asks, { publicKey: "cart.ts" }, "publicKey"],
+  "conflict-check with numbers": [check, { numbers: { exchange } }, "numbers.sealed"],
+  "conflict-checked key": [{ type: "conflict-checked", v, id, session: sam, answers: kims.publicKey, result: "key", publicKey: exchange, proof }, { proof: "yes" }, "proof"],
+  "conflict-checked": [{ type: "conflict-checked", v, id, session: sam, answers: kims.publicKey, result: "touches", sealed: words, version: hash("c"), exchange }, { result: "maybe" }, "result"],
   "conflict-outcome propose": [propose, { outcome: "insist" }, "outcome"],
   "conflict-outcome agree": [{ ...unsealed(propose), outcome: "agree" }, { holds: undefined }, "holds"],
   "conflict-outcome leave-to-people": [{ ...without(propose, "holds"), outcome: "leave-to-people", round: 0 }, { sealed: undefined }, "sealed"],
@@ -85,10 +112,10 @@ const fromAnApp = {
 const fromTheOffice = {
   "conflict with the other side": [{ ...conflict, between: { id, ...otherSide } }, { between: { id: "c-1", ...otherSide } }, "between.id"],
   "conflict with everything there is to say of the other side": [{ ...conflict, between: { id, ...otherSide, title: "Cart work", own: true, closed: true, shownBefore: true, noMoreRounds: true, again: true } }, { between: { id, ...otherSide, own: false } }, "between.own"],
-  "conflict-check passed on": [{ ...check, session: sam, agent: samsAgent, fileKey: hash("a") }, { fileKey: "src/cart.ts" }, "fileKey"],
-  "conflict-check passed on, of a conflict that is agreed": [{ ...check, session: sam, agent: samsAgent, fileKey: hash("a"), agreed: true }, { agreed: false }, "agreed"],
+  "conflict-check passed on": [passedOn, { fileKey: "src/cart.ts" }, "fileKey"],
+  "conflict-check passed on, of a conflict that is agreed": [{ ...passedOn, agreed: true }, { agreed: false }, "agreed"],
   "conflict-compare": [{ type: "conflict-compare", v, id, session: kim }, { session: "" }, "session"],
-  "conflict-checked passed on": [{ type: "conflict-checked", v, id, session: sam, result: "clean" }, { session: "" }, "session"],
+  "conflict-checked passed on": [{ type: "conflict-checked", v, id, session: sam, answers: kims.publicKey, result: "clean" }, { session: "" }, "session"],
   "conflict-told": [{ type: "conflict-told", v, conflict: standing }, { conflict: { ...standing, state: "lost" } }, "conflict.state"],
   "conflict-told a session was told before": [{ type: "conflict-told", v, conflict: { ...standing, noMoreRounds: true }, shownBefore: true }, { shownBefore: false }, "shownBefore"],
   "conflict-outcome-answer": [{ type: "conflict-outcome-answer", v, id, key: "call_1", ok: true, conflict: standing }, { ok: "yes" }, "ok"],
@@ -113,10 +140,10 @@ test("a check reaches the other app only as the office passes it on, with whose 
 
 describe("what the office can read", () => {
   // Every field an agent's words, a line or a path could stand in, put beside the seal by a mistaken app.
-  const readable = { title: "Cart total", summary: "Adds the tax first.", why: "The tax came last.", severity: "medium", lines: "total += tax;\n", file: "src/cart.ts", path: "src/cart.ts" };
+  const readable = { now: "100644 src/cart.ts", versions, history, title: "Cart total", summary: "Adds the tax first.", why: "The tax came last.", severity: "medium", lines: "total += tax;\n", file: "src/cart.ts", path: "src/cart.ts" };
   const passes = (message: unknown, parse: (value: unknown) => { ok: boolean }) => JSON.stringify(parse(message));
 
-  test.each(["conflict-check", "conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people", "conflict-told-shown", "conflict-changed"] as const)("%s: what stands beside the seal is dropped as it arrives", (name) => {
+  test.each(["conflict-check", "conflict-check with numbers", "conflict-checked key", "conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people", "conflict-told-shown", "conflict-changed"] as const)("%s: what stands beside the seal is dropped as it arrives", (name) => {
     const [message] = fromAnApp[name];
     expect(parseDataLayerMessage({ ...message, ...readable })).toEqual({ ok: true, message });
   });
@@ -125,10 +152,10 @@ describe("what the office can read", () => {
     for (const text of ["total += tax;\n".repeat(20), '{"title":"Cart total"}', "", words.slice(0, 36)]) expect(parseDataLayerMessage({ ...propose, sealed: text })).toMatchObject({ ok: false, kind: "invalid" });
   });
 
-  test("a changed place in a check has only numbers and a hash, and a commit is only a hash", () => {
-    const message = { ...check, versions: [{ ...versions[0], changed: [{ from: 9, count: 1, holds: hash("d"), lines: "total += tax;\n" }] }], history: { ...history, message: "Count the tax" } };
-    expect(passes(message, parseDataLayerMessage)).not.toContain("tax");
-    for (const commits of [["9d2f0c4b7a16e385d0c1b2a3f4e5d6c7b8a90123"], [{ commit: hash("1") }]]) expect(parseDataLayerMessage({ ...check, history: { commits } })).toMatchObject({ ok: false, kind: "invalid" });
+  test("a changed place in a check has only numbers and a hash, and a commit is only a hash: the other computer isn't told more either", () => {
+    const said = { ...numbers, versions: [{ ...versions[0], changed: [{ from: 9, count: 1, holds: hash("d"), lines: "total += tax;\n" }] }], history: { ...history, message: "Count the tax" } };
+    expect(JSON.stringify(ConflictNumbersSchema.parse(said))).not.toContain("tax");
+    for (const commits of [["9d2f0c4b7a16e385d0c1b2a3f4e5d6c7b8a90123"], [{ commit: hash("1") }]]) expect(ConflictNumbersSchema.safeParse({ ...numbers, history: { commits } }).success).toBe(false);
   });
 });
 
@@ -141,33 +168,34 @@ describe("bounds", () => {
     expect(checked(await sealed(1))).toMatchObject({ ok: true });
   });
 
-  test("a check has its most versions, each with its most changes, and stays far under the office's 4 MiB message", () => {
-    const full = (n: number, changes: number) => ({ ...check, versions: Array.from({ length: n }, () => ({ version: hash("c"), changed: Array.from({ length: changes }, (_, i) => ({ from: 1_000_000 + 2 * i, count: 1, holds: hash("d") })) })) });
-    expect(parseDataLayerMessage(full(MAX_CONFLICT_VERSIONS, MAX_CONFLICT_CHANGES))).toMatchObject({ ok: true });
-    expect(JSON.stringify(full(MAX_CONFLICT_VERSIONS, MAX_CONFLICT_CHANGES)).length).toBeLessThan(1024 * 1024);
-    expect(parseDataLayerMessage(full(MAX_CONFLICT_VERSIONS + 1, 1))).toMatchObject({ ok: false });
-    expect(parseDataLayerMessage(full(1, MAX_CONFLICT_CHANGES + 1))).toMatchObject({ ok: false });
-    // A file this side has no earlier version of: the other side can still see that both are the same now.
-    expect(parseDataLayerMessage(full(0, 0))).toMatchObject({ ok: true });
-  });
-
-  test("a check names its most commits, none, or doesn't say", () => {
-    const named = (commits: number) => parseDataLayerMessage({ ...check, history: { commits: Array.from({ length: commits }, () => hash("1")) } });
-    expect(named(MAX_CONFLICT_COMMITS)).toMatchObject({ ok: true });
-    expect(named(0)).toMatchObject({ ok: true });
-    expect(named(MAX_CONFLICT_COMMITS + 1)).toMatchObject({ ok: false });
-    expect(parseDataLayerMessage(without(check, "history"))).toEqual({ ok: true, message: without(check, "history") });
+  test("a file in numbers has its most versions, each with its most changes and the largest numbers, and is then still taken, far under the office's 4 MiB message", async () => {
+    const full = (n: number, changes: number, commits = MAX_CONFLICT_COMMITS) => ({
+      now: hash("b"),
+      versions: Array.from({ length: n }, () => ({ version: hash("c"), changed: Array.from({ length: changes }, () => ({ from: Number.MAX_SAFE_INTEGER, count: Number.MAX_SAFE_INTEGER, holds: hash("d") })) })),
+      history: { commits: Array.from({ length: commits }, () => hash("1")), older: hash("3") },
+    });
+    const takes = (said: object) => ConflictNumbersSchema.safeParse(said).success;
+    const most = full(MAX_CONFLICT_VERSIONS, MAX_CONFLICT_CHANGES);
+    expect(takes(most)).toBe(true);
+    expect(JSON.stringify(most).length).toBeLessThan(MAX_CONFLICT_NUMBERS_BYTES);
+    const sent = async (bytes: number) => ({ ...asks, numbers: { exchange, sealed: await sealed(bytes) } });
+    expect(parseDataLayerMessage(await sent(MAX_CONFLICT_NUMBERS_BYTES))).toMatchObject({ ok: true });
+    expect(parseDataLayerMessage(await sent(MAX_CONFLICT_NUMBERS_BYTES + 3))).toMatchObject({ ok: false, kind: "invalid" });
+    expect(JSON.stringify(await sent(MAX_CONFLICT_NUMBERS_BYTES)).length).toBeLessThan(1024 * 1024);
+    for (const more of [full(MAX_CONFLICT_VERSIONS + 1, 1), full(1, MAX_CONFLICT_CHANGES + 1), full(1, 1, MAX_CONFLICT_COMMITS + 1)]) expect(takes(more)).toBe(false);
+    // A file this side has no earlier version of: the other side can still see that both are the same now. One with no commits, or that doesn't say.
+    for (const less of [full(0, 0), full(1, 1, 0), without(full(1, 1), "history")]) expect(takes(less)).toBe(true);
   });
 
   test("a place starts at a line or before the first, with no lines or some", () => {
-    const at = (change: object) => parseDataLayerMessage({ ...check, versions: [{ version: hash("c"), changed: [{ from: 0, count: 0, holds: hash("d"), ...change }] }] });
-    expect(at({})).toMatchObject({ ok: true });
-    for (const wrong of [{ from: -1 }, { count: -1 }, { from: 1.5 }]) expect(at(wrong)).toMatchObject({ ok: false });
+    const at = (change: object) => ConflictNumbersSchema.safeParse({ ...numbers, versions: [{ version: hash("c"), changed: [{ from: 0, count: 0, holds: hash("d"), ...change }] }] }).success;
+    expect(at({})).toBe(true);
+    for (const wrong of [{ from: -1 }, { count: -1 }, { from: 1.5 }]) expect(at(wrong)).toBe(false);
   });
 
   // A note is today's whatever else it says: no name or title of the office's may cost the agent the note.
   test("a long name or title doesn't cost the later agent its note", () => {
-    const message = { ...conflict, between: { id, session: sam, person: "S".repeat(1000), title: "t".repeat(5000) } };
+    const message = { ...conflict, between: { id, session: sam, person: "S".repeat(1000), title: "t".repeat(5000), waitHours: 4 } };
     expect(parseOfficeServerMessage(message)).toEqual({ ok: true, message });
   });
 });
@@ -181,6 +209,18 @@ test("only a comparison that found lines that touch sends any, and it always doe
   expect(parseDataLayerMessage(unsealed(checked))).toMatchObject({ ok: false });
 });
 
+test("a result says which check it answers; a side that gives up on its own says cannot-tell, and answers none", () => {
+  const { answers: _, ...own } = { ...unsealed(fromAnApp["conflict-checked"][0]) } as Record<string, unknown>;
+  expect(parseDataLayerMessage({ ...own, result: "cannot-tell" })).toMatchObject({ ok: true });
+  for (const result of ["same", "clean"]) expect(parseDataLayerMessage({ ...own, result })).toMatchObject({ ok: false });
+  expect(parseDataLayerMessage({ ...fromAnApp["conflict-checked key"][0], answers: undefined })).toMatchObject({ ok: false });
+});
+
+test("only an answer with a key has one, with its proof", () => {
+  const key = fromAnApp["conflict-checked key"][0];
+  for (const wrong of [{ publicKey: undefined }, { proof: undefined }, { result: "clean" }, { publicKey: "AAAA" }]) expect(parseDataLayerMessage({ ...key, ...wrong })).toMatchObject({ ok: false });
+});
+
 test("a proposal has its lines and their hash, an agree the hash of its own file's, and both name a proposal's round", () => {
   const send = (change: object) => parseDataLayerMessage({ ...propose, ...change });
   for (const wrong of [{ holds: undefined }, { sealed: undefined }, { round: 0 }, { outcome: "agree", round: 0 }, { outcome: "agree", holds: undefined }, { outcome: "leave-to-people", sealed: undefined }]) expect(send(wrong)).toMatchObject({ ok: false });
@@ -188,9 +228,11 @@ test("a proposal has its lines and their hash, an agree the hash of its own file
   expect(send({ outcome: "leave-to-people", holds: undefined, round: 0 })).toMatchObject({ ok: true });
 });
 
-test("a sealed text comes with the version its key is made from, so an app that restarted can open it", () => {
-  for (const name of ["conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people"] as const) expect(parseDataLayerMessage({ ...fromAnApp[name][0], version: undefined })).toMatchObject({ ok: false });
-  expect(parseDataLayerMessage({ ...fromAnApp["conflict-outcome agree"][0], version: hash("c") })).toMatchObject({ ok: false });
+test("a sealed text comes with the version and the exchange its key is made from, so an app that restarted can open it", () => {
+  for (const name of ["conflict-checked", "conflict-outcome propose", "conflict-outcome leave-to-people"] as const) {
+    for (const gone of [{ version: undefined }, { exchange: undefined }]) expect(parseDataLayerMessage({ ...fromAnApp[name][0], ...gone })).toMatchObject({ ok: false });
+  }
+  for (const more of [{ version: hash("c") }, { exchange }]) expect(parseDataLayerMessage({ ...fromAnApp["conflict-outcome agree"][0], ...more })).toMatchObject({ ok: false });
 });
 
 test("an outcome's round is the proposal's own number, and of any other the proposal's it answers", () => {
@@ -253,20 +295,37 @@ describe("what is sealed", () => {
     expect(conflictLinesText(proposal)).toBe(texts[0]);
   });
 
-  // So an app that restarted, and holds nothing of the conflict, can go on.
-  test("a told conflict and a clone of the repo are all it takes to read what was said, and its first commit isn't enough", async () => {
+  // So an app that restarted, and holds nothing else of the conflict, can go on.
+  test("a told conflict, the exchange's secret and a clone of the repo are all it takes to read what was said, and no two of them are enough", async () => {
     const told = parseOfficeServerMessage({ type: "conflict-told", v, conflict: { ...standing, said: { ...standing.said, sealed: await seal(JSON.stringify(proposal)) } } });
     if (!told.ok || told.message.type !== "conflict-told") throw new Error("not told");
     const { said, ...conflict } = told.message.conflict;
     expect(ConflictProposalSchema.parse(JSON.parse(await open(said.sealed, { id: conflict.id, by: said.by, round: said.round, what: said.outcome })))).toEqual(proposal);
     await expect(open(said.sealed, asKims, await secretOf("another root commit"))).rejects.toThrow();
     await expect(open(said.sealed, asKims, await secretOf(ROOT, "total = 1;\n"))).rejects.toThrow();
+    // Every message of the conflict and the clone: the two public keys, and no secret of theirs.
+    for (const guess of [exchange, kims.publicKey, await hmac(exchange, kims.publicKey)]) await expect(open(said.sealed, asKims, await secretOf(ROOT, undefined, guess))).rejects.toThrow();
+  });
+
+  test("the two apps make the same secret of an exchange, each with its own private key, and another conflict's or comparison's is another", async () => {
+    expect(await exchangeSecret(sams.privateKey, kims.publicKey, sides)).toBe(kimsSecret);
+    const later = await pair();
+    const others = [await exchangeSecret(kims.privateKey, exchange, sides, "cf-ff"), await exchangeSecret(later.privateKey, exchange, { ...sides, asks: later.publicKey }), await exchangeSecret(kims.privateKey, exchange, { asks: exchange, answers: kims.publicKey })];
+    expect(new Set([kimsSecret, ...others]).size).toBe(4);
+  });
+
+  test("a key's proof is good for its conflict, side and comparison alone", async () => {
+    const as = { id, by: sam, publicKey: exchange, answers: kims.publicKey };
+    const texts = [as, { ...as, id: "cf-ff" }, { ...as, by: kim }, { ...as, publicKey: kims.publicKey }, { ...as, answers: exchange }, { ...as, answers: null }].map(conflictKeyProofText);
+    expect(new Set(texts).size).toBe(texts.length);
+    const proved = await hmac(await reposSecret(), conflictKeyProofText(as));
+    expect(parseDataLayerMessage({ ...fromAnApp["conflict-checked key"][0], proof: proved })).toMatchObject({ ok: true });
   });
 
   test("a sealed text opens only as what it was sealed as: its conflict, its sender, its round and what it is", async () => {
     const text = await seal("total += tax;");
     expect(await open(text, { ...asKims })).toBe("total += tax;");
-    for (const other of [{ id: "cf-ff" }, { by: sam }, { round: 2 }, { what: "leave-to-people" as const }, { what: "lines" as const }]) await expect(open(text, { ...asKims, ...other })).rejects.toThrow();
+    for (const other of [{ id: "cf-ff" }, { by: sam }, { round: 2 }, { what: "leave-to-people" as const }, { what: "lines" as const }, { what: "numbers" as const }]) await expect(open(text, { ...asKims, ...other })).rejects.toThrow();
   });
 });
 
