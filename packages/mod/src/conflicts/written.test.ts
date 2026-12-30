@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
-import { written } from "./written.js";
+import { fileAsItIs, written } from "./written.js";
 
 const LONG_AGO = new Date(Date.now() - 3600_000);
 function file(): string {
@@ -33,6 +33,32 @@ test("one that hasn't changed since the call isn't, until it does", async () => 
   const then = new Date(called + 10);
   setTimeout(() => fs.utimesSync(at, then, then), 60);
   expect(await waiting).toBe(true);
+});
+
+test("one whose permissions alone change isn't: Codex changes those of every file in the folder before its first patch, on Windows", async () => {
+  const at = oldFile();
+  const called = Date.now() - 1000;
+  const asHeard = fileAsItIs(at);
+  fs.chmodSync(at, 0o444);
+  expect(fs.statSync(at).ctimeMs).toBeGreaterThan(called);
+  expect(await written(at, called, once({ asHeard }))).toBe(false);
+  fs.chmodSync(at, 0o666);
+  const waiting = written(at, called, once({ asHeard, withinMs: 5000 }));
+  setTimeout(() => fs.writeFileSync(at, "two\n"), 60);
+  expect(await waiting).toBe(true);
+});
+
+test("an older file that is moved into its place, or copied there with its times, is another than when the call was heard of", async () => {
+  const at = oldFile();
+  const asHeard = fileAsItIs(at);
+  const other = oldFile();
+  fs.renameSync(other, at);
+  expect(await written(at, Date.now(), once({ asHeard }))).toBe(true);
+  const [copied, before] = [oldFile(), new Date(LONG_AGO.getTime() - 60_000)];
+  const itsOwn = fileAsItIs(copied);
+  fs.writeFileSync(copied, "two\n");
+  fs.utimesSync(copied, before, before);
+  expect(await written(copied, Date.now(), once({ asHeard: itsOwn }))).toBe(true);
 });
 
 test("a file system that keeps times to the second or two may give a moment before the call: that counts once it had time to be written", async () => {

@@ -19,7 +19,7 @@ export async function answerCheck({ comparisons, edited, patterns, log }: Pick<C
   try {
     const mine = edited.find(session, check.agent, check.fileKey);
     if (!mine) return cannotTell("this app doesn't know where the file is");
-    if (!(await written(mine.path, mine.at, { withinMs: writeMs }))) return cannotTell("its own agent's change isn't in the file yet");
+    if (!(await written(mine.path, mine.at, { withinMs: writeMs, asHeard: mine.asHeard }))) return cannotTell("its own agent's change isn't in the file yet");
     const compared = await comparisons.compare(mine.path, check);
     if (compared.result === "cannot-tell") return cannotTell(compared.why);
     if (compared.result !== "touches") return answer(compared.result);

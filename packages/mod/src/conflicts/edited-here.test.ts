@@ -21,9 +21,22 @@ test("an agent's edit is found by its file's key, and stays known after it is to
   const here = createEditedHere();
   here.pass(KIM, { edited: new Map([[editedKey(lead(KIM), "k1"), { path: cart, at: 5 }]]), agents: [agent(lead(KIM))], folder: dir });
   here.pass(KIM, { edited: new Map(), agents: [agent(lead(KIM))], folder: dir });
-  expect(here.find(KIM, lead(KIM), "k1")).toEqual({ path: cart, at: 5 });
+  expect(here.find(KIM, lead(KIM), "k1")).toMatchObject({ path: cart, at: 5 });
   expect(here.find(KIM, lead(KIM), "k2")).toBe(null);
   expect(here.find(SAM, lead(SAM), "k1")).toBe(null);
+});
+
+test("what a file was when an edit of it was heard of stays with that edit, and a newer edit has its own", () => {
+  const { dir, cart } = files();
+  const here = createEditedHere();
+  const pass = (at: number) => here.pass(KIM, { edited: new Map([[editedKey(lead(KIM), "k1"), { path: cart, at }]]), agents: [], folder: dir });
+  const size = () => here.find(KIM, lead(KIM), "k1")!.asHeard!.size;
+  pass(5);
+  fs.writeFileSync(cart, "longer\n");
+  pass(5);
+  expect(size()).toBe(2);
+  pass(6);
+  expect(size()).toBe(7);
 });
 
 test("of an agent it doesn't know, it is the newest edit of the file in that session", () => {

@@ -67,7 +67,7 @@ export async function compareWithOther(here: ConflictsHere, mine: SessionConflic
 
   let [late, longest]: (ReturnType<typeof setTimeout> | undefined)[] = [];
   try {
-    if (!(await written(path, edit.at, { withinMs: writeMs, signal }))) return void (signal.aborted || cannotTell("the agent's change isn't in the file"));
+    if (!(await written(path, edit.at, { withinMs: writeMs, asHeard: edit.asHeard, signal }))) return void (signal.aborted || cannotTell("the agent's change isn't in the file"));
     late = setTimeout(() => {
       if (!signal.aborted) today();
     }, here.compareMs());

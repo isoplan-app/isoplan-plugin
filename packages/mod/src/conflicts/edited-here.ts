@@ -8,6 +8,10 @@ import path from "node:path";
 import { leadId, parseSessionId } from "@isoplan/protocol/session-id";
 import { editedKey, type EditedFile, type EditedFiles } from "../data-layer/edited-files.js";
 import { pathKey } from "../data-layer/git.js";
+import { fileAsItIs, type FileAsItWas } from "./written.js";
+
+/** `asHeard`: the file as it was when this computer's app heard of the edit, which may be before it was written; null when it wasn't there. */
+export type EditHere = EditedFile & { asHeard: FileAsItWas | null };
 
 /** One pass over a session, as the data layer read it. */
 export interface SessionPass {
@@ -20,7 +24,7 @@ export interface SessionPass {
 export interface EditedHere {
   pass(session: string, pass: SessionPass): void;
   /** Where `agent`'s edit of the file with this key is, or else that session's newest one; null when this computer knows of none. */
-  find(session: string, agent: string, key: string): EditedFile | null;
+  find(session: string, agent: string, key: string): EditHere | null;
   /** Whether `other` edited this very file too: a session in the same folder. */
   shares(file: string, key: string, other: string): boolean;
   /** A path in the session's folder, for what holds for the whole repo; null when it isn't known. */
@@ -34,7 +38,7 @@ export interface EditedHere {
 }
 
 interface Known {
-  edited: Map<string, EditedFile>;
+  edited: Map<string, EditHere>;
   agents: SessionPass["agents"];
   folder: string;
   closedAt: number | null;
@@ -57,7 +61,10 @@ export function createEditedHere({ now = Date.now, keepMs = KEEP_MS }: { now?: (
   return {
     pass(session, { edited, agents, folder }) {
       const known = sessions.get(session) ?? { edited: new Map(), agents, folder, closedAt: null };
-      for (const [key, file] of edited) known.edited.set(key, file);
+      for (const [key, file] of edited) {
+        const before = known.edited.get(key);
+        if (before?.at !== file.at || before.path !== file.path) known.edited.set(key, { ...file, asHeard: fileAsItIs(file.path) });
+      }
       sessions.set(session, Object.assign(known, { agents, folder, closedAt: null }));
     },
     find: (session, agent, key) => sessions.get(session)?.edited.get(editedKey(agent, key)) ?? inFile(session, key).sort((a, b) => b.at - a.at)[0] ?? null,
