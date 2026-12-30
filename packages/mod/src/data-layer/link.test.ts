@@ -222,10 +222,10 @@ test("link: a conflict between two agents goes to the session's own part in it, 
   // A welcome may come more than once on a connection.
   say({ type: "welcome", projects: [], agreesOnConflicts: true });
   say({ type: "welcome", projects: ["x"], agreesOnConflicts: true });
-  const between = { id: "cf-01", session: "claude-code:sam", person: "Sam" };
+  const between = { id: "cf-01", session: "claude-code:sam", person: "Sam", waitHours: 4 };
   say({ ...note, between });
   say({ ...note, agent: "claude-code:someone-else", between });
-  const checked = { type: "conflict-checked", id: "cf-01", session: "claude-code:sam", result: "clean" };
+  const checked = { type: "conflict-checked", id: "cf-01", session: "claude-code:sam", answers: Buffer.alloc(32, 7).toString("base64"), result: "clean" };
   say(checked);
   await until(() => took.length === 2);
   expect(connected).toBe(1);
