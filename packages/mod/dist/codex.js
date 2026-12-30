@@ -16769,6 +16769,94 @@ function rejectionsRead(shown) {
 /** The handovers waiting, every office's together. */
 const waitingHandovers = (shown) => [...shown.waiting?.values() ?? []].flat();
 //#endregion
+//#region src/codex/footer/held-up.ts
+const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
+const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
+//#endregion
+//#region src/codex/footer/offered-invitation.ts
+/** What to type for each. They never change place: where one can't be done, its number is left out. */
+const INVITATION_NUMBERS = {
+	join: 1,
+	remindLater: 2,
+	decline: 3
+};
+/** Until when each is hidden in a session, by its id. */
+const hidden = /* @__PURE__ */ new WeakMap();
+function hideInvitation({ shown }, id, until) {
+	hidden.set(shown, new Map(hidden.get(shown)).set(id, until));
+}
+/** Those that wait and aren't hidden here, in an office that takes this session. */
+const waitingInvitations = (thread, now = Date.now()) => [...thread.shown.invitations.values()].flat().filter((invitation) => !isHeldUp(thread.shown, invitation) && (hidden.get(thread.shown)?.get(invitation.id) ?? 0) <= now);
+/** Those this session could join, were its hooks and Isoplan's app there. */
+const joinableInvitations = (thread, now) => isLead(thread) && isFresh(thread) && thread.shown.colleagueOf === null ? waitingInvitations(thread, now).filter(({ here }) => here) : [];
+/** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
+function offeredInvitation(thread, now) {
+	const { app, hooks, list, doing } = thread.shown;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
+	return joinableInvitations(thread, now)[0] ?? null;
+}
+//#endregion
+//#region src/codex/footer/offered-handover.ts
+/** What to type for each. They never change place: where one can't be done, its number is left out. */
+const HANDOVER_NUMBERS = {
+	take: 1,
+	remindLater: 2,
+	reject: 3
+};
+/** The handovers for this session's repo, while nothing was asked of it yet. */
+const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
+/** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
+const waitsForPairing = (shown, { server }) => shown.offices.get(server)?.state === "pairing";
+/** The handovers this session could take, were its hooks and Isoplan's app there. */
+const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
+/** Those it could take once their office is updated, or this computer paired with it. */
+const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
+/** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
+function offeredHandover(thread) {
+	const { app, hooks, list, doing, remindChoices } = thread.shown;
+	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
+	const [handover] = takeableHandovers(thread);
+	if (!handover) return null;
+	return {
+		handover,
+		canRemindLater: !!handover.id && remindChoices.length > 0,
+		canReject: !!handover.id && !!handover.rejectable
+	};
+}
+//#endregion
+//#region src/codex/footer/drawn-offer.ts
+const READ_MS = 2e3;
+const OFFER_CHANGED_TEXT = "What Isoplan offers under the prompt has just changed. Read it, then type the number again.";
+const NOTHING_DRAWN = {
+	now: null,
+	last: null,
+	since: 0
+};
+function offered(thread) {
+	const invitation = offeredInvitation(thread);
+	const handover = invitation ? null : offeredHandover(thread)?.handover;
+	return invitation ? `invitation ${invitation.id}` : handover ? `handover ${handover.code}` : null;
+}
+/** The session's footer is drawn. */
+function offerDrawn(thread, at = Date.now()) {
+	const now = offered(thread);
+	const { last, since } = thread.drawnOffer;
+	thread.drawnOffer = now === null || now === last ? {
+		now,
+		last,
+		since
+	} : {
+		now,
+		last: now,
+		since: last === null ? 0 : at
+	};
+}
+/** What a number typed for what is offered comes to where its person may have read something else: it does nothing. Null where it counts. */
+const offerChanged = (thread, at = Date.now()) => offered(thread) === thread.drawnOffer.now && at - thread.drawnOffer.since >= READ_MS ? null : {
+	to: "person",
+	say: OFFER_CHANGED_TEXT
+};
+//#endregion
 //#region src/codex/thread/thread.ts
 const newThread = (id, known) => ({
 	id,
@@ -16777,6 +16865,7 @@ const newThread = (id, known) => ({
 	snapshot: null,
 	readAt: null,
 	drawnDoing: null,
+	drawnOffer: NOTHING_DRAWN,
 	isPrompted: false,
 	promptAt: null,
 	owed: [],
@@ -17470,61 +17559,6 @@ const thenEnter = () => ({
 	text: together("then Enter"),
 	isMust: true
 });
-//#endregion
-//#region src/codex/footer/held-up.ts
-const NOTHING_IS_SENT = /* @__PURE__ */ new Set(["source-not-taken", "pairing"]);
-const isHeldUp = (shown, { server }) => NOTHING_IS_SENT.has(shown.offices.get(server)?.state);
-//#endregion
-//#region src/codex/footer/offered-invitation.ts
-/** What to type for each. They never change place: where one can't be done, its number is left out. */
-const INVITATION_NUMBERS = {
-	join: 1,
-	remindLater: 2,
-	decline: 3
-};
-/** Until when each is hidden in a session, by its id. */
-const hidden = /* @__PURE__ */ new WeakMap();
-function hideInvitation({ shown }, id, until) {
-	hidden.set(shown, new Map(hidden.get(shown)).set(id, until));
-}
-/** Those that wait and aren't hidden here, in an office that takes this session. */
-const waitingInvitations = (thread, now = Date.now()) => [...thread.shown.invitations.values()].flat().filter((invitation) => !isHeldUp(thread.shown, invitation) && (hidden.get(thread.shown)?.get(invitation.id) ?? 0) <= now);
-/** Those this session could join, were its hooks and Isoplan's app there. */
-const joinableInvitations = (thread, now) => isLead(thread) && isFresh(thread) && thread.shown.colleagueOf === null ? waitingInvitations(thread, now).filter(({ here }) => here) : [];
-/** Null while none is offered. An open list has the numbers to itself, and nothing is offered while something is being done. */
-function offeredInvitation(thread, now) {
-	const { app, hooks, list, doing } = thread.shown;
-	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing) return null;
-	return joinableInvitations(thread, now)[0] ?? null;
-}
-//#endregion
-//#region src/codex/footer/offered-handover.ts
-/** What to type for each. They never change place: where one can't be done, its number is left out. */
-const HANDOVER_NUMBERS = {
-	take: 1,
-	remindLater: 2,
-	reject: 3
-};
-/** The handovers for this session's repo, while nothing was asked of it yet. */
-const handoversHere = (thread) => isLead(thread) && isFresh(thread) ? waitingHandovers(thread.shown).filter((handover) => handover.here) : [];
-/** Whether this computer must be paired with the handover's office before anything can be done with it, in this session or a new one. */
-const waitsForPairing = (shown, { server }) => shown.offices.get(server)?.state === "pairing";
-/** The handovers this session could take, were its hooks and Isoplan's app there. */
-const takeableHandovers = (thread) => handoversHere(thread).filter((handover) => !isHeldUp(thread.shown, handover));
-/** Those it could take once their office is updated, or this computer paired with it. */
-const heldUpHandovers = (thread) => handoversHere(thread).filter((handover) => isHeldUp(thread.shown, handover));
-/** Null while none is offered. An open list has the numbers to itself, and so has an invitation; and nothing is offered while something is being done. */
-function offeredHandover(thread) {
-	const { app, hooks, list, doing, remindChoices } = thread.shown;
-	if (thread.readAt === null || app !== "up" || hooks !== "approved" || list || doing || offeredInvitation(thread)) return null;
-	const [handover] = takeableHandovers(thread);
-	if (!handover) return null;
-	return {
-		handover,
-		canRemindLater: !!handover.id && remindChoices.length > 0,
-		canReject: !!handover.id && !!handover.rejectable
-	};
-}
 //#endregion
 //#region src/codex/footer/handover-line.ts
 const REASON_COLUMNS = 300;
@@ -25748,7 +25782,7 @@ const handoverChoiceStep = (parts) => async (prompt) => {
 	const offered = number === remindLater || number === reject ? offeredHandover(prompt.thread) : null;
 	const at = number === remindLater && offered?.canRemindLater ? "later" : number === reject && offered?.canReject ? "reject" : null;
 	if (!at || await prompt.typedBy() === "program") return null;
-	return showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
+	return offerChanged(prompt.thread) ?? showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: "The choices are in Isoplan's footer under the prompt. Type a number, then Enter." });
 };
 //#endregion
 //#region src/runner/prompts.ts
@@ -26223,7 +26257,7 @@ const invitationChoiceStep = (parts) => async (prompt) => {
 	const { remindLater, decline } = INVITATION_NUMBERS;
 	const at = number === remindLater && thread.shown.remindChoices.length ? "later" : number === decline ? "decline" : null;
 	if (!at || !offeredInvitation(thread) || await prompt.typedBy() === "program") return null;
-	return showMenu(parts, prompt, invitationMenu(parts, thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
+	return offerChanged(thread) ?? showMenu(parts, prompt, invitationMenu(parts, thread, { at }), { inFooter: "The choices are in Isoplan's footer under the prompt. Type a number, then Enter." });
 };
 //#endregion
 //#region src/codex/menus/open-list.ts
@@ -28299,14 +28333,14 @@ const whileJoiningStep = (parts) => (prompt) => isJoining(prompt.thread) ? typed
 const waitingInvitationStep = (parts) => async (prompt) => {
 	if (numberIn(prompt.text) !== INVITATION_NUMBERS.join || !offeredInvitation(prompt.thread) || await prompt.typedBy() === "program") return null;
 	const invitation = offeredInvitation(prompt.thread);
-	return invitation && joinForPerson(parts, prompt, invitation);
+	return invitation && (offerChanged(prompt.thread) ?? joinForPerson(parts, prompt, invitation));
 };
 //#endregion
 //#region src/codex/take/waiting-handover.ts
 const waitingHandoverStep = (parts) => async (prompt) => {
 	if (numberIn(prompt.text) !== HANDOVER_NUMBERS.take || !offeredHandover(prompt.thread) || await prompt.typedBy() === "program") return null;
 	const handover = offeredHandover(prompt.thread)?.handover;
-	return handover ? takeForPerson(parts, prompt, {
+	return handover ? offerChanged(prompt.thread) ?? takeForPerson(parts, prompt, {
 		code: handover.code,
 		office: handover.server,
 		from: handover.from,
@@ -30294,7 +30328,7 @@ const server = createMcpServer({
 	],
 	resources: [footerResource({
 		threads,
-		draw: (thread) => (thread.drawnDoing = thread.shown.doing, draw(thread)),
+		draw: (thread) => (thread.drawnDoing = thread.shown.doing, offerDrawn(thread), draw(thread)),
 		seen: footerSeen,
 		log
 	})],

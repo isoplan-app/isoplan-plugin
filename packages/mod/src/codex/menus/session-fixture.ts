@@ -14,6 +14,7 @@ import type { WaitingHandover } from "../../band/handover-rows.js";
 import { numberedChoices } from "../../band/numbered-list.js";
 import { defaults, tempRoot } from "../../data-layer/fixture.js";
 import type { ChangeDone, SettingsChange } from "../../settings/office.js";
+import { offerDrawn } from "../footer/drawn-offer.js";
 import { waitingInvitationStep, whileJoiningStep } from "../join/waiting-invitation.js";
 import type { Form, FormAnswer, Forms } from "../mcp/forms.js";
 import { multiplayerCommand } from "../multiplayer/command.js";
@@ -124,6 +125,7 @@ export async function testSession({ arrows, approvals = "never", footer = true, 
       if (!footer) return;
       thread.snapshot = { thread: id, approvals, isUsed: false } as Snapshot;
       thread.readAt = Date.now();
+      offerDrawn(thread);
     };
     return {
       parts,

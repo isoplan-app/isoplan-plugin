@@ -12,6 +12,7 @@ import { candidatesOf, machineHomeIo } from "../../data-layer/home.js";
 import { nodeIo } from "../../data-layer/io.js";
 import { git, remoteAndClone } from "../../handoff/fixture.js";
 import { connectedComputer, standInOffice } from "../../handoff/office-fixture.js";
+import { NOTHING_DRAWN, offerDrawn } from "../footer/drawn-offer.js";
 import type { ToolCall } from "../mcp/tools.js";
 import type { CodexParts } from "../parts.js";
 import { readPluginFiles } from "../plugin-files.js";
@@ -84,6 +85,10 @@ export async function codexSession({ handoff = {} as object, on = {} as Record<s
   const never = new AbortController().signal;
   /** A call of the model's, by the session's lead unless `more` says another. */
   const call = (more: Partial<ToolCall> = {}): ToolCall => ({ thread: THREAD, session: THREAD, callId: "call-1", signal: never, forms: { ask: async () => ({ did: "unseen" }) }, ...more });
-  const prompt = (text: string, signal = never): PersonsPrompt => ({ text, thread, folder: clone, signal, forms: { ask: async () => ({ did: "unseen" }) }, typedBy: async () => "person" });
+  const prompt = (text: string, signal = never): PersonsPrompt => {
+    // Its footer offers what waited as the first one was typed, unless a test drew it.
+    if (thread.drawnOffer === NOTHING_DRAWN) offerDrawn(thread);
+    return { text, thread, folder: clone, signal, forms: { ask: async () => ({ did: "unseen" }) }, typedBy: async () => "person" };
+  };
   return { root, remote, clone, giver, office, app, told, parts, thread, handover, call, prompt, heard: () => office.heard.map((m) => m.type), branch: () => git(clone, "branch", "--show-current") };
 }

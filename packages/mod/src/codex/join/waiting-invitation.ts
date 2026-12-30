@@ -2,6 +2,7 @@
 // whatever is typed while that is on its way waits for it. Joining is the person's own to do: a number that
 // a program sent (prompt/typed-by.ts) isn't this step's.
 
+import { offerChanged } from "../footer/drawn-offer.js";
 import { INVITATION_NUMBERS, offeredInvitation } from "../footer/offered-invitation.js";
 import type { CodexParts } from "../parts.js";
 import { numberIn } from "../prompt/for-isoplan.js";
@@ -20,5 +21,5 @@ export const waitingInvitationStep =
     if (numberIn(prompt.text) !== INVITATION_NUMBERS.join || !offeredInvitation(prompt.thread) || (await prompt.typedBy()) === "program") return null;
     // Asked again, as it may have gone by now.
     const invitation = offeredInvitation(prompt.thread);
-    return invitation && joinForPerson(parts, prompt, invitation);
+    return invitation && (offerChanged(prompt.thread) ?? joinForPerson(parts, prompt, invitation));
   };

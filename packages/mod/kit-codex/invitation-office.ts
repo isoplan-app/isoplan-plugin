@@ -19,6 +19,8 @@ export interface InvitationOffice {
   options: OfficeOptions;
   /** Adam invites the person here: it waits for them. */
   invites(office: Office, more?: Partial<typeof INVITATION & { project: string }>): void;
+  /** Adam takes it back before it is answered. */
+  takesItBack(): void;
   /** What is waited for before an accept is answered. */
   beforeJoin: (() => Promise<unknown>) | null;
   /** The session that joined, by the id its facts go by; null before. */
@@ -63,6 +65,10 @@ export function invitationOffice(): InvitationOffice {
       office = here;
       waiting = [{ id: MULTIPLAYER, from: "Adam", project, page: `https://acme.example/multiplayer/${MULTIPLAYER}`, ...INVITATION, ...more }];
       here.sayToApp({ v: 1, ...invitations() });
+    },
+    takesItBack() {
+      waiting = [];
+      office!.sayToApp({ v: 1, ...invitations() });
     },
     tell(change) {
       fact = { ...fact!, ...change };

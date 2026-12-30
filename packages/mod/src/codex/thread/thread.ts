@@ -2,6 +2,7 @@
 // server of its own, but may hand one process's thread to another at any time (a session opened again, a
 // /clear), so everything is kept by the thread's id, and only what can be lost: Isoplan's app has the rest.
 
+import { NOTHING_DRAWN, type DrawnOffer } from "../footer/drawn-offer.js";
 import type { Snapshot } from "./snapshot.js";
 import { nothingShown, type Shown } from "./shown.js";
 
@@ -16,6 +17,8 @@ export interface Thread {
   readAt: number | null;
   /** What the footer Codex shows now says is being done (`Shown.doing`); it is up to a second old. */
   drawnDoing: string | null;
+  /** What that footer offers with its numbers. */
+  drawnOffer: DrawnOffer;
   /** A prompt of the person's has gone to the model, as this process saw it. */
   isPrompted: boolean;
   /** When a prompt last came in it, one that Isoplan used too; null while none did. */
@@ -31,7 +34,7 @@ export interface Thread {
   shown: Shown;
 }
 
-const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, drawnDoing: null, isPrompted: false, promptAt: null, owed: [], toSay: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
+const newThread = (id: string, known: Partial<Shown>): Thread => ({ id, session: id, folder: null, snapshot: null, readAt: null, drawnDoing: null, drawnOffer: NOTHING_DRAWN, isPrompted: false, promptAt: null, owed: [], toSay: [], settingsKey: null, mayAsk: new Map(), shown: { ...nothingShown(), ...known } });
 
 /** Whether it is a session's lead, as far as is known: a subagent's thread is only told from one by its hooks. */
 export const isLead = (thread: Pick<Thread, "id" | "session">): boolean => thread.session === thread.id;

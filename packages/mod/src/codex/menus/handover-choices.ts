@@ -2,6 +2,7 @@
 // reminded of it, and whether to reject it, as Isoplan's menus ask it. `1`, which takes it, is left to
 // take/waiting-handover.ts, the step after this one.
 
+import { offerChanged } from "../footer/drawn-offer.js";
 import { HANDOVER_NUMBERS, offeredHandover } from "../footer/offered-handover.js";
 import type { CodexParts } from "../parts.js";
 import { numberIn } from "../prompt/for-isoplan.js";
@@ -18,5 +19,5 @@ export const handoverChoiceStep =
     const offered = number === remindLater || number === reject ? offeredHandover(prompt.thread) : null;
     const at = number === remindLater && offered?.canRemindLater ? "later" : number === reject && offered?.canReject ? "reject" : null;
     if (!at || (await prompt.typedBy()) === "program") return null;
-    return showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
+    return offerChanged(prompt.thread) ?? showMenu(parts, prompt, handoverMenu(parts, prompt.thread, { at }), { inFooter: HANDOVER_LIST_TEXT });
   };
