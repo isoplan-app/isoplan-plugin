@@ -55,9 +55,9 @@ const broke = await install();
 if (broke) runs.push(broke);
 else {
   console.log("3 of 5  Isoplan's own tests of what is different on a Mac");
-  runs.push(await vitest("Isoplan's own tests", path.join(mod, "kit-codex", "mac", "unit-tests.config.ts"), 15));
-  console.log("4 of 5  Isoplan in a real Codex. This is the long one");
-  runs.push(await vitest("Isoplan in a real Codex", path.join(mod, "kit-codex", "vitest.config.ts"), 60));
+  runs.push(await vitest("Isoplan's own tests", path.join(mod, "kit-codex", "mac", "unit-tests.config.ts"), 25));
+  console.log("4 of 5  Isoplan in a real Codex. This one and the next are the long ones");
+  runs.push(await vitest("Isoplan in a real Codex", path.join(mod, "kit-codex", "vitest.config.ts"), 120));
   console.log(`5 of 5  ${TWO_AGENTS}`);
   runs.push(await twoAgents({ root, claude, branch: appBranch, pnpm }));
 }

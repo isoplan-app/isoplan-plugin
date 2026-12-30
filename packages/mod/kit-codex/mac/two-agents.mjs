@@ -4,12 +4,20 @@
 // for its sign-in in the Keychain, as it always does, and there is none.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { hasSameProtocol, linkProtocol } from "./link-protocol.mjs";
 import { runStep } from "./run-step.mjs";
 import { brokeOff, notRun, testsRun } from "./tests-run.mjs";
 
 export const TWO_AGENTS = "Codex and Claude Code together";
+
+/**
+ * How many of its files run at a time. It runs them one by one, which took 73 minutes on Windows; two at a time
+ * took 38. Each has two coding agents, an office and at times a browser, so it needs about twice the room of a file
+ * that has Codex alone (../at-a-time.ts).
+ */
+const atATime = () => Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 4), Math.floor(os.totalmem() / (6 * 2 ** 30))));
 
 /**
  * As it opens, Claude Code makes itself the program for claude-cli:// links, with an app in its home folder
@@ -49,6 +57,6 @@ export async function twoAgents({ root, claude, branch, pnpm }) {
   // Chromium without a window, into the home folder the tests have here: some open the office's page. Without it those say so themselves.
   await step("browser", 10, ["--filter", "@isoplan/e2e", "exec", "playwright", "install", "--only-shell", "chromium"]);
   const report = path.join(logs, "agents.json");
-  done = await step("agents", 60, ["--filter", "@isoplan/e2e", "run", "test:agents", "--reporter=default", "--reporter=json", `--outputFile.json=${report}`], { ISOPLAN_PLUGIN: plugin, CLAUDE_BIN: claudeCode(root, claude) });
+  done = await step("agents", 120, ["--filter", "@isoplan/e2e", "run", "test:agents", "--fileParallelism", `--maxWorkers=${atATime()}`, "--reporter=default", "--reporter=json", `--outputFile.json=${report}`], { ISOPLAN_PLUGIN: plugin, CLAUDE_BIN: claudeCode(root, claude) });
   return testsRun(TWO_AGENTS, report, done);
 }
