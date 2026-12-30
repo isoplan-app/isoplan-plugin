@@ -348,7 +348,8 @@ test("a person who joins in the session they ask in is asked for by that session
   const { ask, run, joined } = open();
   const here = { ...join, here: true as const };
   expect(await ask(here, false)).toEqual({ text: personOnlyText(), failed: true });
-  await ask(here);
+  await ask({ ...here, again: true });
   await run({ type: "multiplayer", v: 1, token: "t", session: "s1", cwd: "C:/w", request: { ...join, session: "codex:other" } as MultiplayerRequest }, true);
   expect(joined.map((j) => (j as [string, { from?: unknown }])[1].from)).toEqual([{ source: "claude-code", session: "s1", cwd: "C:/w" }, undefined]);
+  expect(joined[0]).toMatchObject([server, { again: true }]);
 });

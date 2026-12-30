@@ -89,6 +89,25 @@ test("an accept the office may have taken stands: it is sent again on its next c
   expect(recorded.length).toBe(1);
 });
 
+test("an accept that an app before this one may have sent waits for the office, however long that is away, and is sent again; only an office that takes none ends that", async () => {
+  const { joins, sent, recorded, link } = open();
+  const told = joins.join({ ...about, again: true });
+  expect(sent).toEqual([]);
+  link.up = false;
+  joins.linked("ws://a", invitations());
+  link.up = true;
+  joins.linked("ws://a", invitations());
+  expect(sent).toEqual([["ws://a", accept]]);
+  joins.joined("ws://a", joined());
+  expect(await told).toEqual({ text: "", start });
+  expect(recorded.length).toBe(1);
+
+  const other = open();
+  const toldThere = other.joins.join({ ...about, again: true });
+  other.joins.linked("ws://a", invitations(false));
+  expect(await toldThere).toEqual({ text: INVITATION_UNREACHABLE, failed: true });
+});
+
 test("a session that can't be written down doesn't join: its part is ended at the office, and its person is told", async () => {
   const { joins, ended } = open({ add: () => Promise.reject(new Error("no room")) });
   joins.linked("ws://a", invitations());

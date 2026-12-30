@@ -12857,10 +12857,19 @@ function createColleagueSessions({ file, onlyReads, log }) {
 		...onlyReads && { onlyReads },
 		log
 	});
+	const unwritten = /* @__PURE__ */ new Map();
+	const get = (session) => record.get(session) ?? unwritten.get(session) ?? null;
 	return {
 		...record,
+		get,
+		any: () => unwritten.size > 0 || record.any(),
+		officeSays(entry) {
+			if (get(entry.session)) return;
+			unwritten.set(entry.session, entry);
+			record.add(entry).then(() => void unwritten.delete(entry.session), (err) => log(`couldn't write down that ${entry.session} is a colleague's: ${err.message}`));
+		},
 		tell(session, hooks) {
-			const s = record.get(session);
+			const s = get(session);
 			if (s) hooks?.send({
 				type: "multiplayer-colleague-session",
 				owner: s.owner

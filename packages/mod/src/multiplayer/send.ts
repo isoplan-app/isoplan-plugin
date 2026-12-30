@@ -62,7 +62,7 @@ export interface MultiplayerRequestsOptions {
   outbox: Pick<Outbox, "send">;
   sessions: Pick<SessionsMultiplayer, "ownerSaid" | "shown" | "awaitsOffice">;
   ends: Pick<Ends, "end">;
-  invitations: { answer(server: string, a: Parameters<Invitations["answer"]>[1] & { from?: JoiningSession }): Told | Promise<Told> };
+  invitations: { answer(server: string, a: Parameters<Invitations["answer"]>[1] & { from?: JoiningSession; again?: true }): Told | Promise<Told> };
   /** The coding agent a session runs in, by its bare id: Claude Code's by default. */
   sourceOf?(session: string): Source;
   /** Sends one message to one office as the session and gives its answer; by default on a link of its own. */

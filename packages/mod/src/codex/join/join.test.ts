@@ -172,5 +172,6 @@ test("with Isoplan's app starting again meanwhile, it is asked again once it has
   const joining = s.type("1");
   await expect.poll(() => s.asked.length).toBe(1);
   expect(await joining).toMatchObject({ to: "model" });
-  expect(s.asked).toHaveLength(3);
+  // The one that stopped may have sent it: the next is told, so that it waits for the office however long that takes.
+  expect(s.asked.map(({ request }) => (request as { again?: true }).again)).toEqual([undefined, true, true]);
 }, 20000);

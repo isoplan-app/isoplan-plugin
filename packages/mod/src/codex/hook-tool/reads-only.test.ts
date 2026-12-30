@@ -88,6 +88,9 @@ test("where the record can't say any more, a session it was known to hold stays 
   expect(await other.call(NOORS, "apply_patch", PATCH)).toBeNull();
   other.threads.of(NOORS).shown.colleagueOf = "Adam";
   expect(await other.call(NOORS, "apply_patch", PATCH)).toContain("Adam");
+  // The office's word of it comes first of all, to a session that joined with the app away.
+  other.threads.of(OWN).shown.multiplayer.set("wss://acme.example", [{ id: "mp-1", role: "colleague", other: "Adam", state: "live", listening: true }]);
+  expect(await other.call(OWN, "apply_patch", PATCH)).toContain("Adam");
   // Read again at the next call, with nothing kept of a failure.
   other.hasNoors();
   other.threads.of(NOORS).shown.colleagueOf = null;

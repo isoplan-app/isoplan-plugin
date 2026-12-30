@@ -7,7 +7,8 @@
 //   so the session is on it before anyone hears that it joined; one that can't be written down doesn't join.
 // - An accept that went out stands: the office may have taken it, so it is sent again on that office's
 //   next connection until it is answered, and the office answers the same one again as it did the first
-//   time. Whoever asked waits for that however long it takes, or stops waiting.
+//   time. Whoever asked waits for that however long it takes, or stops waiting. The same goes for one that
+//   an app before this one may have sent, which stopped before it was answered.
 // - Only an office that said on this connection that it takes one is sent it: an older one would close it.
 
 import { randomUUID } from "node:crypto";
@@ -29,8 +30,8 @@ export interface JoiningSession {
 }
 
 export interface Joins {
-  /** Joins `multiplayer` of the office at `server` in this session: `start` is what it joined, or `failed` with why not. */
-  join(about: { server: string; multiplayer: string } & JoiningSession): Promise<Told>;
+  /** Joins `multiplayer` of the office at `server` in this session: `start` is what it joined, or `failed` with why not. `again`: the accept may have gone out before. */
+  join(about: { server: string; multiplayer: string; again?: true } & JoiningSession): Promise<Told>;
   /** The office's invitations came: on a new connection, what it hasn't answered is sent again. */
   linked(server: string, message: Pick<MultiplayerInvitationsMessage, "joinsFromSession">): void;
   /** The runner's link to it closed. */
@@ -90,11 +91,11 @@ export function createJoins(o: JoinsOptions): Joins {
       const key = keyOf(about.server, about.multiplayer, about.session);
       const same = joins.get(key);
       if (same) return same.told;
-      if (!taking.has(about.server)) return unreachable();
+      if (!taking.has(about.server) && !about.again) return unreachable();
       let settle!: Join["settle"];
       const told = new Promise<Told>((resolve) => (settle = resolve));
       const join: Join = { about, isSent: false, told, settle };
-      if (!send(join)) return unreachable();
+      if (!(taking.has(about.server) && send(join)) && !about.again) return unreachable();
       joins.set(key, join);
       return told;
     },

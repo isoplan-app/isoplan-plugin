@@ -21131,10 +21131,19 @@ function createColleagueSessions({ file, onlyReads, log }) {
 		...onlyReads && { onlyReads },
 		log
 	});
+	const unwritten = /* @__PURE__ */ new Map();
+	const get = (session) => record.get(session) ?? unwritten.get(session) ?? null;
 	return {
 		...record,
+		get,
+		any: () => unwritten.size > 0 || record.any(),
+		officeSays(entry) {
+			if (get(entry.session)) return;
+			unwritten.set(entry.session, entry);
+			record.add(entry).then(() => void unwritten.delete(entry.session), (err) => log(`couldn't write down that ${entry.session} is a colleague's: ${err.message}`));
+		},
 		tell(session, hooks) {
-			const s = record.get(session);
+			const s = get(session);
 			if (s) hooks?.send({
 				type: "multiplayer-colleague-session",
 				owner: s.owner
@@ -21267,6 +21276,8 @@ function opensToType({ name, args }, { isFed }) {
 //#region src/codex/hook-tool/reads-only.ts
 /** The refusal. `isLive`: its multiplayer session is going on, so the owner hears what it says it would change. */
 const refusal = (owner, why, isLive) => `Isoplan: not run, since this session is there to read ${owner}'s work, not to change it: ${why}. ` + (isLive ? "Say what you would change instead. " : "") + `Trying something out in the system's temporary folder works, with a shell command.` + (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
+/** What an office says of the multiplayer session that this one is a colleague's in, until it ends. */
+const livePart = ({ multiplayer }) => [...multiplayer.values()].flat().find(({ role, state }) => role === "colleague" && state !== "ended");
 const thisComputer = () => ({
 	platform: process.platform,
 	home: os.homedir(),
@@ -21321,12 +21332,11 @@ function readsOnly({ claudeDir, config, originOf, transcriptOf, machine = thisCo
 	}
 	return async ({ shown }, event) => {
 		const failed = (what) => (err) => (log(`${what} failed: ${String(err?.stack ?? err)}`), void 0);
-		const owner = await ownerOf(event).catch(failed("the look-up of a colleague's session")) ?? known.get(event.session) ?? shown.colleagueOf;
+		const owner = await ownerOf(event).catch(failed("the look-up of a colleague's session")) ?? known.get(event.session) ?? shown.colleagueOf ?? livePart(shown)?.other ?? null;
 		if (owner === null) return null;
 		const reason = await why(event).catch(failed("the check of a colleague's command"));
 		if (reason === null) return null;
-		const isLive = [...shown.multiplayer.values()].flat().some(({ role, state }) => role === "colleague" && state !== "ended");
-		return refusal(owner, reason ?? "Isoplan's check of what it would change failed", isLive);
+		return refusal(owner, reason ?? "Isoplan's check of what it would change failed", livePart(shown) !== void 0);
 	};
 }
 //#endregion
@@ -24317,6 +24327,8 @@ const AGAIN_MS$3 = 500;
 const APP_AWAY_MS = 6e5;
 const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
 async function askToJoin(parts, thread, folder, { server, id }) {
+	/** An app that didn't answer may have sent it. */
+	let mayBeOut = false;
 	for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS$3))) {
 		if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
 		const request = {
@@ -24325,7 +24337,8 @@ async function askToJoin(parts, thread, folder, { server, id }) {
 			personKey: thread.settingsKey,
 			multiplayer: id,
 			answer: "accept",
-			here: true
+			here: true,
+			...mayBeOut && { again: true }
 		};
 		const said = await parts.askApp({
 			type: "multiplayer",
@@ -24334,7 +24347,7 @@ async function askToJoin(parts, thread, folder, { server, id }) {
 			request
 		}, "answer");
 		if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
-		if (said === "refused") away = Date.now();
+		if (said === "refused") [away, mayBeOut] = [Date.now(), true];
 	}
 	return { why: APP_GONE_TEXT };
 }

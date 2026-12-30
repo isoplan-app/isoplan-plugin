@@ -7,7 +7,8 @@
 // Whether a session is a colleague's is read from this computer's own record of them
 // (multiplayer/colleague-sessions.ts) at each call: so it holds with Isoplan's app away, once the
 // multiplayer session has ended, and when Codex opens the session again. A copy of one is recorded by the
-// app as it starts; with the app away, its own file says whose copy it is (interface/origin.ts).
+// app as it starts; with the app away, its own file says whose copy it is (interface/origin.ts). What an
+// office says of the session counts too, which comes a moment before the record of one that joined here.
 //
 // No other session is ever refused. While the record can't be read, only the sessions known from before,
 // or from the app, are taken for a colleague's: any other goes on, and is looked up again at its next call.
@@ -23,6 +24,7 @@ import { isAbsolute } from "../../data-layer/git.js";
 import { whyRefused, type Folders } from "../../hooks/multiplayer-why-refused.js";
 import { colleagueSessionsPath, createColleagueSessions, type ColleagueSessions } from "../../multiplayer/colleague-sessions.js";
 import type { OriginOf } from "../interface/origin.js";
+import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { opensToType } from "./open-shell.js";
 
@@ -47,6 +49,9 @@ const refusal = (owner: string, why: string, isLive: boolean) =>
   (isLive ? "Say what you would change instead. " : "") +
   `Trying something out in the system's temporary folder works, with a shell command.` +
   (isLive ? "" : " For changes of their own, the person here opens a new Codex session.");
+
+/** What an office says of the multiplayer session that this one is a colleague's in, until it ends. */
+const livePart = ({ multiplayer }: Shown) => [...multiplayer.values()].flat().find(({ role, state }) => role === "colleague" && state !== "ended");
 
 const thisComputer = (): Folders & { platform: NodeJS.Platform } => ({
   platform: process.platform,
@@ -93,11 +98,10 @@ export function readsOnly({ claudeDir, config, originOf, transcriptOf, machine =
 
   return async ({ shown }, event) => {
     const failed = (what: string) => (err: unknown) => (log(`${what} failed: ${String((err as Error)?.stack ?? err)}`), undefined);
-    const owner = (await ownerOf(event).catch(failed("the look-up of a colleague's session"))) ?? known.get(event.session) ?? shown.colleagueOf;
+    const owner = (await ownerOf(event).catch(failed("the look-up of a colleague's session"))) ?? known.get(event.session) ?? shown.colleagueOf ?? livePart(shown)?.other ?? null;
     if (owner === null) return null;
     const reason = await why(event).catch(failed("the check of a colleague's command"));
     if (reason === null) return null;
-    const isLive = [...shown.multiplayer.values()].flat().some(({ role, state }) => role === "colleague" && state !== "ended");
-    return refusal(owner, reason ?? "Isoplan's check of what it would change failed", isLive);
+    return refusal(owner, reason ?? "Isoplan's check of what it would change failed", livePart(shown) !== undefined);
   };
 }

@@ -183,7 +183,7 @@ import { createPairLinks } from "./pair-links.js";
 import { createSharedOffices } from "./shared-offices.js";
 import { startDir, startPlaces, startWhere, tidyStarts } from "./start-where.js";
 import { colleagueSessionsPath, createColleagueSessions, reportedAs } from "../multiplayer/colleague-sessions.js";
-import { createColleagueStarts, type ColleagueModel } from "../multiplayer/colleague-start.js";
+import { createColleagueStarts, onALine, type ColleagueModel } from "../multiplayer/colleague-start.js";
 import { createEnds, heldEndsPath } from "../multiplayer/ends.js";
 import { createSessionsMultiplayer } from "../multiplayer/in-sessions.js";
 import { recordCopy } from "../multiplayer/copies.js";
@@ -439,6 +439,10 @@ async function worker(): Promise<number> {
     heardDir: path.join(isoplanDir, "heard"),
     recorded: (session) => [...(ownerSessions.servers(session) ?? []), ...(colleagueSessions.get(session) ? [colleagueSessions.get(session)!.server] : [])],
     joined: (session, server) => ownerSessions.live(session, [server]),
+    isColleagues(session, server, other) {
+      colleagueSessions.officeSays({ session, server, owner: onALine(other) || "someone", at: new Date().toISOString() });
+      colleagueSessions.tell(session, codexConnection(session));
+    },
     watch: () =>
       createWatch({
         answerer: { lead: async (session) => (await watchForksOnceStarted?.answerer.lead(session)) ?? null, ask: (...about) => watchForksOnceStarted!.answerer.ask(...about) },
@@ -552,7 +556,7 @@ async function worker(): Promise<number> {
   await ends.resume();
   // Those joined in a session its person has open, where nothing is opened for them.
   const joins = createJoins({ send: answerInvitation, colleagues: colleagueSessions, hooked: (session) => pipe?.hooked(session) ?? null, end: (end) => void ends.end(end).catch((err: Error) => log(`couldn't end ${end.multiplayer} for session ${end.session}: ${err.message}`)), log });
-  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...from }) : invitations.answer(server, a)) };
+  const answers = { answer: (server: string, { from, ...a }: Parameters<typeof invitations.answer>[1] & { from?: JoiningSession; again?: true }) => (from ? joins.join({ server, multiplayer: a.multiplayer, ...(a.again && { again: true }), ...from }) : invitations.answer(server, a)) };
   const multiplayerRequests = createMultiplayerRequests({ appDir, scan: scanText, outbox, sessions: sessionsMultiplayer, ends, invitations: answers, sourceOf, exchange: exchangeAs });
   const pipe: Awaited<ReturnType<typeof createPipeServer>> | null = await createPipeServer({
     claudeDir,

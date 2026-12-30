@@ -21798,10 +21798,19 @@ function createColleagueSessions({ file, onlyReads, log }) {
 		...onlyReads && { onlyReads },
 		log
 	});
+	const unwritten = /* @__PURE__ */ new Map();
+	const get = (session) => record.get(session) ?? unwritten.get(session) ?? null;
 	return {
 		...record,
+		get,
+		any: () => unwritten.size > 0 || record.any(),
+		officeSays(entry) {
+			if (get(entry.session)) return;
+			unwritten.set(entry.session, entry);
+			record.add(entry).then(() => void unwritten.delete(entry.session), (err) => log(`couldn't write down that ${entry.session} is a colleague's: ${err.message}`));
+		},
 		tell(session, hooks) {
-			const s = record.get(session);
+			const s = get(session);
 			if (s) hooks?.send({
 				type: "multiplayer-colleague-session",
 				owner: s.owner
@@ -47755,6 +47764,8 @@ function createSessionsMultiplayer(o) {
 	function tookState(id, s, server, message) {
 		s.facts.set(server, message.sessions);
 		if (message.sessions.some((f) => f.role === "owner" && f.state === "live")) o.joined(id, server);
+		const theirs = message.sessions.find((f) => f.role === "colleague" && f.state === "live" && !s.ending.has(keyOf(server, f.id)));
+		if (theirs && s.source !== "claude-code") o.isColleagues?.(id, server, theirs.other);
 		for (const key of s.ending) if (key.startsWith(keyOf(server, "")) && !message.sessions.some((f) => keyOf(server, f.id) === key && f.state !== "ended")) s.ending.delete(key);
 		relayOn(s, server, message);
 		for (const [key, l] of s.listening) if (l.server === server && factOf(s, l)?.state !== "live") s.listening.delete(key);
@@ -48099,7 +48110,7 @@ function createJoins(o) {
 			const key = keyOf(about.server, about.multiplayer, about.session);
 			const same = joins.get(key);
 			if (same) return same.told;
-			if (!taking.has(about.server)) return unreachable();
+			if (!taking.has(about.server) && !about.again) return unreachable();
 			let settle;
 			const told = new Promise((resolve) => settle = resolve);
 			const join = {
@@ -48108,7 +48119,7 @@ function createJoins(o) {
 				told,
 				settle
 			};
-			if (!send(join)) return unreachable();
+			if (!(taking.has(about.server) && send(join)) && !about.again) return unreachable();
 			joins.set(key, join);
 			return told;
 		},
@@ -50635,6 +50646,15 @@ async function worker() {
 		heardDir: path.join(isoplanDir, "heard"),
 		recorded: (session) => [...ownerSessions.servers(session) ?? [], ...colleagueSessions.get(session) ? [colleagueSessions.get(session).server] : []],
 		joined: (session, server) => ownerSessions.live(session, [server]),
+		isColleagues(session, server, other) {
+			colleagueSessions.officeSays({
+				session,
+				server,
+				owner: onALine(other) || "someone",
+				at: (/* @__PURE__ */ new Date()).toISOString()
+			});
+			colleagueSessions.tell(session, codexConnection(session));
+		},
 		watch: () => createWatch({
 			answerer: {
 				lead: async (session) => await watchForksOnceStarted?.answerer.lead(session) ?? null,
@@ -50797,6 +50817,7 @@ async function worker() {
 		invitations: { answer: (server, { from, ...a }) => from ? joins.join({
 			server,
 			multiplayer: a.multiplayer,
+			...a.again && { again: true },
 			...from
 		}) : invitations.answer(server, a) },
 		sourceOf,

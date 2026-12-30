@@ -19,13 +19,15 @@ const APP_AWAY_MS = 10 * 60_000;
 const APP_GONE_TEXT = "Isoplan on this computer stopped answering, so it isn't known whether you joined. Open a new Codex session: Isoplan offers the invitation there if it still waits.";
 
 export async function askToJoin(parts: Pick<CodexParts, "askApp">, thread: Thread, folder: string, { server, id }: Pick<WaitingInvitation, "server" | "id">): Promise<Joined> {
+  /** An app that didn't answer may have sent it. */
+  let mayBeOut = false;
   for (let away = Date.now(); Date.now() - away < APP_AWAY_MS; await new Promise((resolve) => setTimeout(resolve, AGAIN_MS))) {
     // An app that has just started gives the session a new key with the session's link.
     if (thread.shown.app !== "up" || thread.settingsKey === null) continue;
-    const request = { do: "answer-invitation", server, personKey: thread.settingsKey, multiplayer: id, answer: "accept", here: true };
+    const request = { do: "answer-invitation", server, personKey: thread.settingsKey, multiplayer: id, answer: "accept", here: true, ...(mayBeOut && { again: true }) };
     const said = await parts.askApp<PipeAnswer>({ type: "multiplayer", session: thread.session, cwd: folder, request }, "answer");
     if (typeof said !== "string") return said.answer.start ? { start: said.answer.start } : { why: said.answer.text };
-    if (said === "refused") away = Date.now();
+    if (said === "refused") [away, mayBeOut] = [Date.now(), true];
   }
   return { why: APP_GONE_TEXT };
 }

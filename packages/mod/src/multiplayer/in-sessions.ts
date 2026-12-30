@@ -69,6 +69,8 @@ export interface SessionsMultiplayerOptions {
   recorded(session: string): readonly string[];
   /** An office says a colleague is in this session, which is its person's own (owner-sessions.ts). */
   joined(session: string, server: string): void;
+  /** An office says that this session, which isn't Claude Code's, is a colleague's in `owner`'s multiplayer session, and its person isn't ending that. Before anything more of it is sent. */
+  isColleagues?(session: string, server: string, owner: string): void;
   /** One check of what was heard for each colleague's session. */
   watch(): Watch;
   /** Whether a session (`<source>:<uuid>`) is in a live multiplayer session, each time an office says. */
@@ -131,6 +133,8 @@ export function createSessionsMultiplayer(o: SessionsMultiplayerOptions): Sessio
   function tookState(id: string, s: Session, server: string, message: MultiplayerStateMessage): void {
     s.facts.set(server, message.sessions);
     if (message.sessions.some((f) => f.role === "owner" && f.state === "live")) o.joined(id, server);
+    const theirs = message.sessions.find((f) => f.role === "colleague" && f.state === "live" && !s.ending.has(keyOf(server, f.id)));
+    if (theirs && s.source !== "claude-code") o.isColleagues?.(id, server, theirs.other);
     for (const key of s.ending) if (key.startsWith(keyOf(server, "")) && !message.sessions.some((f) => keyOf(server, f.id) === key && f.state !== "ended")) s.ending.delete(key);
     relayOn(s, server, message);
     // What was heard for one that ended, or that this session is no longer in, waits for nobody.
