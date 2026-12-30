@@ -1,6 +1,6 @@
 // Whether a session's person has a part in the turn that runs: they began it, or typed into it since. What
 // their agent says for them, such as a message to a multiplayer session's owner, asks here first, since
-// Isoplan starts turns of its own for what an agent should hear (runner/idle-start.ts).
+// Isoplan starts turns of its own for what an agent should hear (runner/agent-notes.ts).
 
 import type { AgentEvent } from "../../data-layer/agent-events/event.js";
 import type { Thread } from "../thread/thread.js";

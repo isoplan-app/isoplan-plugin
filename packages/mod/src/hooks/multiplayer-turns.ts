@@ -6,11 +6,12 @@
 // colleague's message, may start one. Claude Code refuses it where they stopped the turn with Escape, and then it
 // waits for their next prompt too.
 //
-// A turn's own text tells: a note this module submits begins `Isoplan:`, inside Claude Code's frame for a
-// plugin's prompt, and so does one the runner starts in a session run from the floor. A prompt of another
-// source (a finished background task, another session) is known from prompt.submit's origin, which never
-// hears this module's own prompts.
+// A turn's own text tells: a note this module submits begins as Isoplan's do (multiplayer/isoplans-own.ts),
+// inside Claude Code's frame for a plugin's prompt, and so does one the runner starts in a session run from
+// the floor. A prompt of another source (a finished background task, another session) is known from
+// prompt.submit's origin, which never hears this module's own prompts.
 
+import { isIsoplansOwn } from "../multiplayer/isoplans-own.js";
 import type { PromptOrigin } from "./host.js";
 
 let persons = false; // the running turn is its person's, or they spoke or answered in it
@@ -20,7 +21,7 @@ let stopped = false; // a turn was stopped, and none of its person's has ended i
 const others = new Set<string>(); // prompts nobody typed, until the turn each starts
 
 /** A prompt this machine's Isoplan wrote: a note, or the first message of a colleague's session. */
-const isIsoplans = (text: string) => /^\s*Isoplan:/.test(text) || /Isoplan's notes for the agent are in /.test(text) || /^\s*The \S+ plugin sent a message:/.test(text);
+const isIsoplans = (text: string) => isIsoplansOwn(text) || /Isoplan's notes for the agent are in /.test(text) || /^\s*The \S+ plugin sent a message:/.test(text);
 
 /** Whether a prompt or a command came from the session's person: typed, or sent from the floor or a remote client. */
 export const isPersons = (origin: PromptOrigin | undefined): boolean =>

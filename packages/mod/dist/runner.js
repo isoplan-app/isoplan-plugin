@@ -15132,6 +15132,10 @@ function homeAsTilde(path, home) {
 	const rest = relativeTo(home, slashed);
 	return rest === null ? slashed : `~/${rest}`;
 }
+//#endregion
+//#region src/multiplayer/isoplans-own.ts
+const ISOPLANS$1 = /^\s*(?:Isoplan:|Possible conflict: |Isoplan has compared the two since: )/;
+const isIsoplansOwn = (text) => ISOPLANS$1.test(text);
 const DIALOG = "AskUserQuestion";
 /** An empty one; `fromStart` false when the transcript is read from somewhere in its middle. */
 const newConversation = (fromStart) => ({
@@ -15238,7 +15242,7 @@ function ownerText(line, text) {
 	return command(text) ?? "";
 }
 const sentFromTheFloor = (origin) => origin?.kind === "plugin" && origin.name === "isoplan" && origin.asUser === true;
-const fromIsoplan = (text) => /^\s*Isoplan:/.test(text) ? "" : typed$1(text);
+const fromIsoplan = (text) => isIsoplansOwn(text) ? "" : typed$1(text);
 const NOT_TYPED = /^\s*(\[Request interrupted by user|<(bash-|local-command-|(task-notification|system-reminder|artifact-content-authored-by-others)[\s>]))/;
 const typed$1 = (text) => command(text) ?? (NOT_TYPED.test(text) ? "" : text.trim());
 function command(text) {

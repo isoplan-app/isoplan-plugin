@@ -64,6 +64,9 @@ test("in a session run from the floor, which names no origin, only what Isoplan 
   const { conversation } = await said((cwd) => [
     line.user(cwd, "Fix the refund", 60, id(floor)),
     line.user(cwd, "Isoplan: Sam sent a message", 59, id(floor)),
+    // Its notes about a conflict that begin in another way: the office's own, and one that follows it.
+    line.user(cwd, 'Possible conflict: src/cart.ts was also edited 3m ago by Kim\'s agent in their session "Vouchers".', 59, id(floor)),
+    line.user(cwd, "Isoplan has compared the two since: Kim's agent changed the same lines of src/cart.ts as you.", 59, id(floor)),
     line.user(cwd, "<system-reminder>x</system-reminder>", 58, id(floor)),
     line.user(cwd, "<artifact-content-authored-by-others>x</artifact-content-authored-by-others>", 57, id(floor)),
     line.user(cwd, "<command-name>/compact</command-name>\n<command-args></command-args>", 56, id(floor)),

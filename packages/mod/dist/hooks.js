@@ -2281,6 +2281,10 @@ function pointsForgotten() {
 	early = [];
 }
 //#endregion
+//#region src/multiplayer/isoplans-own.ts
+const ISOPLANS = /^\s*(?:Isoplan:|Possible conflict: |Isoplan has compared the two since: )/;
+const isIsoplansOwn = (text) => ISOPLANS.test(text);
+//#endregion
 //#region src/hooks/multiplayer-turns.ts
 let persons = false;
 let saidNo = false;
@@ -2288,7 +2292,7 @@ let started$2 = false;
 let stopped = false;
 const others = /* @__PURE__ */ new Set();
 /** A prompt this machine's Isoplan wrote: a note, or the first message of a colleague's session. */
-const isIsoplans = (text) => /^\s*Isoplan:/.test(text) || /Isoplan's notes for the agent are in /.test(text) || /^\s*The \S+ plugin sent a message:/.test(text);
+const isIsoplans = (text) => isIsoplansOwn(text) || /Isoplan's notes for the agent are in /.test(text) || /^\s*The \S+ plugin sent a message:/.test(text);
 /** Whether a prompt or a command came from the session's person: typed, or sent from the floor or a remote client. */
 const isPersons = (origin) => origin?.kind === "composer" || origin?.kind === "bridge" || origin?.kind === "sdk" || origin?.kind === "plugin" && origin.name === "isoplan" && origin.asUser === true;
 /** A prompt came. One typed while a turn runs counts for that turn: its person is there, speaking in it. */
