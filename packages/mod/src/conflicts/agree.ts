@@ -177,9 +177,9 @@ export function lost(here: ConflictsHere, mine: SessionConflicts, office: Office
   mine.telling.notice({ server, id }, 0, { how: "no-answer", with: nameForPeople(side), ...(side.own && { own: true as const }), title, severity, summary });
 }
 
-/** The connection is back: what the agent said last goes again while it waits for the other side, since an office that started again has forgotten it, and only its answer says so. */
+/** The connection is back: what the agent said last goes again while it waits for the other side, since an office that started again has forgotten it, and only its answer says so. What still waits for the office's own answer went again by itself, and that answer is for the agent. */
 export async function sayAgain(here: ConflictsHere, mine: SessionConflicts, office: Office, conflict: OpenConflict): Promise<void> {
-  if (!conflict.lastSaid || !["proposed", "agreed", "no-answer"].includes(conflict.state)) return;
+  if (!conflict.lastSaid || office.waitsFor(conflict.lastSaid) || !["proposed", "agreed", "no-answer"].includes(conflict.state)) return;
   const answer = await office.outcome(conflict.lastSaid);
   if (answer?.code === "unknown-conflict") await mine.open.inTurn(conflict.id, async () => lost(here, mine, office, conflict));
 }

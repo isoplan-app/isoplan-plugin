@@ -51,7 +51,8 @@ import { FILE_KEY_LENGTH } from "./facts.js";
 //   proposal past the last round isn't taken: its words are what the two people read, and the conflict is
 //   `for-people`.
 // - The answer to a check comes too late, or never: Kim's agent has had the note alone. `touches` after
-//   that is a second note. The office answers `cannot-tell` itself for a side it can't reach.
+//   that is a second note. The office answers `cannot-tell` itself for a side it can't reach; but numbers
+//   for one that has just sent its key wait until it is back, for as long as any comparison may take.
 // - Nobody answers in time: the side that waits is told `no-answer`. The proposal stands, so a later answer
 //   still counts. An agent stopped with Esc is one of these, until its person's next prompt.
 // - A window is closed, but its computer's app is connected (`closed`): a check, and `agreed`, go to the

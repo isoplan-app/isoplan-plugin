@@ -99,22 +99,30 @@ export function createKeptConflicts({ folder, log, now = Date.now }: { folder: s
     }
   }
 
+  /** Does `what` with each file whose name is one of these, or isn't. */
+  async function each(isOne: boolean, what: (name: string, file: string) => Promise<void>): Promise<void> {
+    const names = await fs.readdir(folder).catch((err) => (err.code === "ENOENT" ? [] : (couldnt("read", err), [])));
+    for (const name of names) if (NAME.test(name) === isOne) await what(name, path.join(folder, name)).catch((err) => err.code !== "ENOENT" && couldnt("read", err));
+  }
+  /** An app that was killed while it wrote one leaves it beside the others, with the secrets in it. Another app may be writing one just now. */
+  const clearHalfWritten = () =>
+    each(false, async (_name, file) => {
+      if (now() - (await fs.stat(file)).mtimeMs > CLEAR_MS) await removeFile(file);
+    });
+
   return {
     async load() {
-      const names = await fs.readdir(folder).catch((err) => (err.code === "ENOENT" ? [] : (couldnt("read", err), [])));
-      for (const name of names) {
-        const file = path.join(folder, name);
-        try {
-          const one = NAME.test(name) ? asKept(await readWhole(file)) : null;
-          if (one && fileOf(one) === name) kept.set(name, one);
-          // One that is damaged, or was left half written by an app that was killed: another app may be writing one just now.
-          else if (now() - (await fs.stat(file)).mtimeMs > CLEAR_MS || NAME.test(name)) await removeFile(file);
-        } catch (err) {
-          couldnt("read", err);
-        }
-      }
+      await each(true, async (name, file) => {
+        const one = asKept(await readWhole(file));
+        if (one && fileOf(one) === name) kept.set(name, one);
+        else await removeFile(file);
+      });
+      await clearHalfWritten();
       clear();
-      setInterval(clear, CLEAR_MS).unref();
+      setInterval(() => {
+        clear();
+        void clearHalfWritten();
+      }, CLEAR_MS).unref();
       await writing;
     },
     get(whose) {

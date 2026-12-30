@@ -50267,9 +50267,9 @@ function lost(here, mine, office, { id, server, state, proposed, unanswered, wit
 		summary
 	});
 }
-/** The connection is back: what the agent said last goes again while it waits for the other side, since an office that started again has forgotten it, and only its answer says so. */
+/** The connection is back: what the agent said last goes again while it waits for the other side, since an office that started again has forgotten it, and only its answer says so. What still waits for the office's own answer went again by itself, and that answer is for the agent. */
 async function sayAgain(here, mine, office, conflict) {
-	if (!conflict.lastSaid || ![
+	if (!conflict.lastSaid || office.waitsFor(conflict.lastSaid) || ![
 		"proposed",
 		"agreed",
 		"no-answer"
@@ -51308,21 +51308,28 @@ function createKeptConflicts({ folder, log, now = Date.now }) {
 			if (still !== one) change(name, still);
 		}
 	}
+	/** Does `what` with each file whose name is one of these, or isn't. */
+	async function each(isOne, what) {
+		const names = await fs$1.readdir(folder).catch((err) => err.code === "ENOENT" ? [] : (couldnt("read", err), []));
+		for (const name of names) if (NAME.test(name) === isOne) await what(name, path.join(folder, name)).catch((err) => err.code !== "ENOENT" && couldnt("read", err));
+	}
+	/** An app that was killed while it wrote one leaves it beside the others, with the secrets in it. Another app may be writing one just now. */
+	const clearHalfWritten = () => each(false, async (_name, file) => {
+		if (now() - (await fs$1.stat(file)).mtimeMs > CLEAR_MS) await removeFile(file);
+	});
 	return {
 		async load() {
-			const names = await fs$1.readdir(folder).catch((err) => err.code === "ENOENT" ? [] : (couldnt("read", err), []));
-			for (const name of names) {
-				const file = path.join(folder, name);
-				try {
-					const one = NAME.test(name) ? asKept(await readWhole$1(file)) : null;
-					if (one && fileOf(one) === name) kept.set(name, one);
-					else if (now() - (await fs$1.stat(file)).mtimeMs > CLEAR_MS || NAME.test(name)) await removeFile(file);
-				} catch (err) {
-					couldnt("read", err);
-				}
-			}
+			await each(true, async (name, file) => {
+				const one = asKept(await readWhole$1(file));
+				if (one && fileOf(one) === name) kept.set(name, one);
+				else await removeFile(file);
+			});
+			await clearHalfWritten();
 			clear();
-			setInterval(clear, CLEAR_MS).unref();
+			setInterval(() => {
+				clear();
+				clearHalfWritten();
+			}, CLEAR_MS).unref();
 			await writing;
 		},
 		get(whose) {

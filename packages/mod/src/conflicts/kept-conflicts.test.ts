@@ -3,7 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { tempRoot } from "../data-layer/fixture.js";
 import { createConflictKeys } from "./conflict-keys.js";
 import { createKeptConflicts, type Unsent, type Whose } from "./kept-conflicts.js";
@@ -137,6 +137,26 @@ test("a damaged file, one that isn't what its name says, and one left half writt
   expect((await app()).keys.secret(kims, A.name)).toBe(A.secret);
   expect(files()).toEqual([name]);
   expect(log.join()).not.toContain("a".repeat(8));
+});
+
+test("one left half written by an app that was killed goes while the next one runs, which most often starts at once", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  try {
+    clock = Date.now();
+    const { keys } = await app();
+    keys.made(kims, "asks", A);
+    await keys.keep(kims, A.name, 4);
+    const [name] = files() as [string];
+    fs.copyFileSync(path.join(folder, name), path.join(folder, `${name}.123.abcd`));
+    const { kept } = await app();
+    expect(files()).toHaveLength(2);
+    clock += 11 * MINUTE;
+    vi.advanceTimersByTime(10 * MINUTE);
+    await vi.waitFor(() => expect(files()).toEqual([name]));
+    expect(kept.of(kims.session)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a disk that can't be written costs nothing while the app runs: it is said once, by its code alone", async () => {

@@ -19,7 +19,8 @@
 // computers sealed, however much of it they keep: that takes a secret that only the two have. What the root
 // commit is there to stop is an office changed to put its own public keys in place of theirs. For a repo that
 // it can read itself it could do that, and that one case is left. Lines and words take the contents of a
-// version of the file too, so that a guessed root commit isn't enough for it.
+// version of the file too, so that a guessed root commit isn't enough for it, nor that of a private repo that
+// began as a fork of a public one, but for the versions of its files that are public too.
 
 import { createHash } from "node:crypto";
 import { rootCommitOf } from "../data-layer/root-commit.js";

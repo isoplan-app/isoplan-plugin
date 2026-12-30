@@ -225,7 +225,7 @@ test("link: a conflict between two agents goes to the session's own part in it, 
   const between = { id: "cf-01", session: "claude-code:sam", person: "Sam", waitHours: 4 };
   say({ ...note, between });
   say({ ...note, agent: "claude-code:someone-else", between });
-  const checked = { type: "conflict-checked", id: "cf-01", session: "claude-code:sam", result: "cannot-tell" };
+  const checked = { type: "conflict-checked", id: "cf-01", session: "claude-code:sam", answers: Buffer.alloc(32, 7).toString("base64"), result: "clean" };
   say(checked);
   await until(() => took.length === 2);
   expect(connected).toBe(1);
