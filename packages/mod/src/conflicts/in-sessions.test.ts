@@ -442,6 +442,38 @@ test("the office started again: the proposer's person reads that nobody has answ
   expect(await kim.says(proposal)).toMatchObject({ failed: true, text: expect.stringMatching(/no conflict open for you/) });
 });
 
+/** Kim's lines are proposed and in Sam's file, and Sam's agent agrees just as his connection drops. */
+async function agreesAsTheLineDrops() {
+  const all = await bothChanged();
+  const { office, kim, sam } = all;
+  await until(() => note(kim), "the note");
+  await kim.given();
+  kim.clone.change("kim's 5\n", "both 5\n");
+  await kim.says(proposal);
+  await until(() => note(sam), "the proposal");
+  await sam.given();
+  sam.clone.change("sam's 5\n", "both 5\n");
+  let isTried = false;
+  sam.of.connected(office.server, (message) => ((isTried ||= message.type === "conflict-outcome"), false));
+  const said = sam.says({ outcome: "agree", file: "src/cart.ts" });
+  await until(() => isTried, "the agree to be tried");
+  return { ...all, said };
+}
+
+test("the connection drops for a moment while an agent agrees: its tool has the office's answer, and the office is told once", async () => {
+  const { office, sam, said } = await agreesAsTheLineDrops();
+  sam.of.connected(office.server, office.sendOf(sam));
+  expect((await said).text).toMatch(/^Agreed\./);
+  expect(office.got.filter((m) => m.type === "conflict-outcome" && m.outcome === "agree")).toHaveLength(1);
+});
+
+test("the office started again while an agent agreed: the agent hears that it wasn't taken", async () => {
+  const { office, sam, said } = await agreesAsTheLineDrops();
+  office.restarts();
+  sam.of.connected(office.server, office.sendOf(sam));
+  expect(await said).toEqual({ failed: true, text: "This office has no such conflict open for your session." });
+});
+
 test("the app started again before its agent proposed: its tool says so, and how its person still hears of it", async () => {
   const { kim } = await bothChanged();
   await until(() => note(kim), "the note");
