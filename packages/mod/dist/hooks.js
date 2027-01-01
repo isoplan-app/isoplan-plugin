@@ -115,7 +115,7 @@ const expertCreationSuggestionStatusLineText = (line) => `${article(line.name)} 
 /** The one transcript line of a suggestion: why it was made, and where to review it. */
 function expertCreationSuggestionTranscriptText(line) {
 	const where = folderWords(line.folder);
-	const review = `Review it: ${line.url} (or type /isoplan:review-expert-suggestion)`;
+	const review = `Review it on the floor: ${line.url}`;
 	const wide = line.officeWideReason;
 	if (wide) {
 		const when = wide.searchWindowDays === 7 ? "this week" : `in the last ${wide.searchWindowDays} days`;
@@ -6967,15 +6967,6 @@ function register(on) {
 			const said = await multiplayerCommand($, e);
 			if (said) redraw($);
 			return said ?? next(e);
-		}).catch(($, e, next) => next(e));
-		on("command.run", { command: "isoplan:review-expert-suggestion" }, async ($, e, next) => {
-			const said = await offerBeforeCommand($, e.command, e.args);
-			if (!said) return next(e);
-			menu = null;
-			return {
-				...said,
-				isTextDisplayOnly: true
-			};
 		}).catch(($, e, next) => next(e));
 	} catch {}
 	try {

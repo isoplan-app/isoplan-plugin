@@ -18,6 +18,8 @@
 //   logged once per load. A change is the expert's to apply; with both files gone its expert stops,
 //   and its folder is kept. `refresh` reads a key's files again at once, as expert-instance.ts does
 //   after it writes them; `remove` deletes an expert's instance, as its deletion on the floor does.
+// - Switched off (runner.json's `experts.enabled`, off by default: isoplan-app#545), no file is read or
+//   watched and nothing starts, so everything on disk waits as it is for the switch to be turned on.
 // - `start()` settles once every file and every state.json is read: from then every recorded trunk
 //   is known to `isExpertSession`, and an expert that can resume its junior is ready. Git and
 //   groundings run in the background.
@@ -35,6 +37,7 @@ import { watchExpertFiles, type ExpertFiles } from "./expert-files.js";
 import { createHealthLog, type HealthLog } from "./expert-health.js";
 import { expertFileFromRecord, parseExpertInstanceFile, type ExpertInstanceFile } from "./expert-instance-file.js";
 import { readExpertRecords } from "./expert-records-file.js";
+import { readState } from "./expert-state.js";
 import { createExpert, type Expert, type ExpertFailure, type ExpertSettings, type HostedExpert } from "./expert.js";
 import type { RunGit } from "../handoff/git.js";
 import { createWhatWasLearnedForOneExpert, type WhatWasLearnedBinding, type WhatWasLearnedForOneExpert } from "./what-was-learned-for-one-expert.js";
@@ -42,6 +45,8 @@ import { createWhatWasLearnedForOneExpert, type WhatWasLearnedBinding, type What
 export type { HostedExpert } from "./expert.js";
 
 export interface ExpertsOptions {
+  /** runner.json's `experts.enabled`; on when absent. */
+  enabled?: boolean;
   /** <claudeDir>/isoplan/experts */
   expertsDir: string;
   /** <claudeDir>/isoplan/expert-instances */
@@ -81,6 +86,8 @@ export interface RunningExpert {
 }
 
 export interface Experts {
+  /** Whether experts are switched on here. */
+  enabled: boolean;
   /** Settles once the files and each state.json are read; the rest runs in the background. */
   start(): Promise<void>;
   hosted(): HostedExpert[];
@@ -131,6 +138,7 @@ interface Slot {
 const readText = (file: string) => fs.promises.readFile(file, "utf8").catch(() => null);
 
 export function createExperts(o: ExpertsOptions): Experts {
+  const enabled = o.enabled !== false;
   const slots = new Map<string, Slot>();
   const stopped: Expert[] = []; // stopped, kept so their processes are still ended on close
   const trunks = new Set<string>();
@@ -265,7 +273,15 @@ export function createExperts(o: ExpertsOptions): Experts {
   // One key's work at a time, in order.
   const queue = (s: Slot, work: () => Promise<void>) => (s.chain = s.chain.then(work).catch((err: Error) => o.log(`expert ${s.key}: ${err.message}`)));
 
-  const refresh = (key: string) => {
+  // Its trunks' transcripts are still on disk, and never an agent's to ask or the floor's to show.
+  async function knowTrunks() {
+    for (const d of await fs.promises.readdir(o.expertsDir, { withFileTypes: true }).catch(() => [])) {
+      if (d.isDirectory()) for (const g of (await readState(dir(d.name)))?.generations ?? []) trunks.add(g.trunk);
+    }
+  }
+
+  const refresh = async (key: string) => {
+    if (!enabled) return;
     const s = slotOf(key);
     return queue(s, async () => {
       readExpertText(s, await readText(expertFilePath(key)));
@@ -275,7 +291,9 @@ export function createExperts(o: ExpertsOptions): Experts {
   };
 
   return {
+    enabled,
     async start() {
+      if (!enabled) return knowTrunks();
       for (const [folder, read] of [
         [o.expertsDir, readExpertText],
         [o.instancesDir, readInstanceText],

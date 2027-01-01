@@ -10,6 +10,9 @@
 import type { ExpertCode } from "@isoplan/protocol";
 import { quote, type QuestionEnd } from "./text.js";
 
+/** Why no expert can be asked, set up or created while runner.json's `experts.enabled` is off. */
+export const EXPERTS_OFF_WORDS = "experts are switched off on this computer";
+
 /** Who and what a text is about: `id` is the question's, the tool call's. */
 export interface ExpertAbout {
   expert: string;

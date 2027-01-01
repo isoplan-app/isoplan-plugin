@@ -93,6 +93,8 @@ export interface BuilderEmployeeRunsOptions {
   tools: Pick<EmployeeTools, "open">;
   /** The id of the account this runner says hello as: only its answers at review steps are applied. */
   account: string;
+  /** Whether experts are switched on here; on when absent. */
+  expertsEnabled?: boolean;
   /** An expert's subject on this computer, for a trunk's grounding. */
   expertSubject: (expert: string) => string;
   /** A question to one of a step's experts, from run `run` of employee `key` of office `server`, answered by `deadline`: its words. */
@@ -346,7 +348,7 @@ export function createBuilderEmployeeRuns(o: BuilderEmployeeRunsOptions): Builde
     });
   }
 
-  const forksOf = (trunk: EmployeeTrunk, dir: string, server: string, key: string): StepForkDeps => ({ trunk, dir, appDir: o.appDir, settings: o.settings, ask: (run, expert, question, deadline) => o.ask(server, key, run, expert, question, deadline), now });
+  const forksOf = (trunk: EmployeeTrunk, dir: string, server: string, key: string): StepForkDeps => ({ ...(o.expertsEnabled !== undefined && { expertsEnabled: o.expertsEnabled }), trunk, dir, appDir: o.appDir, settings: o.settings, ask: (run, expert, question, deadline) => o.ask(server, key, run, expert, question, deadline), now });
 
   // A trial run's forks: of the employee's own trunk when it runs here and is grounded for the job tried as it is, else of a trunk of the trial run's own.
   async function trialRunForks(server: string, key: string, job: FlowchartJob, dir: string): Promise<TrialRunForks> {

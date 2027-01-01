@@ -963,3 +963,42 @@ test("corrected: with the check on, its word is kept in expert-creation-suggesti
   await sleep(30);
   expect(asked).toHaveLength(1);
 });
+
+test("with experts switched off on this computer: a create-expert-from-suggestion is refused with no clone and no file, nothing is suggested though suggestions are on, and the expert file of a creation under way is neither followed nor deleted; switched on again, that creation has its whole time limit from then", async () => {
+  const root = tempRoot();
+  const isoplanDir = path.join(root, "isoplan");
+  const expertFile = path.join(isoplanDir, "experts", "lexer.json");
+  fs.mkdirSync(path.dirname(expertFile), { recursive: true });
+  fs.mkdirSync(path.join(isoplanDir, "runner"), { recursive: true });
+  fs.writeFileSync(expertFile, "{}");
+  // Begun too long ago to go on: followed, it would fail and its file go.
+  const creation = { request: "r0", expertCreationSuggestionId: "o0", key: "lexer", since: Date.now() - 2 * EXPERT_CREATION_LIMIT_MS, server: A, wrote: true };
+  fs.writeFileSync(path.join(isoplanDir, "runner", "expert-creation-suggestions.json"), JSON.stringify({ version: 1, foldersAlreadySuggested: [], expertCreationSuggestions: [], expertCreations: [creation], held: [] }));
+  const h = await harness({ expertsEnabled: false }, root);
+  h.expertCreationSuggestions.take(0, dismissals());
+  h.expertCreationSuggestions.seen(h.seen([searched("src/parser", 35000)]));
+  h.expertCreationSuggestions.take(0, { type: "create-expert-from-suggestion", v: PROTOCOL_VERSION, request: "r1", expertCreationSuggestionId: "o1", key: "parser", subject: DRAFT.subject, model: "sonnet", area: ["src/parser"], proof: DRAFT.proof, project: PROJECT, by: { id: "claude:ada", name: "Ada" } } as CreateExpertFromSuggestionMessage);
+  await sleep(100);
+  expect(h.sent.map((s) => s.message)).toEqual([{ type: "expert-creation-progress", v: PROTOCOL_VERSION, request: "r1", expertCreationSuggestionId: "o1", state: "failed", detail: "experts are switched off on this computer" }]);
+  expect(h.drafts).toEqual([]);
+  expect(h.clones).toEqual([]);
+  expect(fs.readdirSync(path.join(isoplanDir, "experts"))).toEqual(["lexer.json"]);
+  h.expertCreationSuggestions.close();
+
+  let clock = Date.now();
+  const on = await harness({ now: () => clock }, root);
+  on.expertCreationSuggestions.take(0, dismissals());
+  await sleep(100);
+  expect(fs.existsSync(expertFile)).toBe(true);
+  expect(on.sent.map((s) => s.message)).toMatchObject([{ request: "r0", state: "cloning" }]);
+  on.expertCreationSuggestions.close();
+
+  // Started again within that time, its limit still counts from when they came back on.
+  clock += EXPERT_CREATION_LIMIT_MS - 1000;
+  const again = await harness({ now: () => clock }, root);
+  await sleep(100);
+  expect(fs.existsSync(expertFile)).toBe(true);
+  clock += 2000;
+  await until(() => !fs.existsSync(expertFile));
+  again.expertCreationSuggestions.close();
+});

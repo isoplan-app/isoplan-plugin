@@ -40,6 +40,11 @@
 // - A proof that failed until its tries ran out, on a computer whose record isn't its person's own,
 //   tells the owner once per revision (D20): its answer, secret-checked (a match sends only
 //   `answerHeld`).
+// - Experts switched off on this computer (isoplan-app#545): none runs, so the records aren't read and
+//   nothing here is tied to one. No message then changes a file: an expert off would otherwise look
+//   like one whose file was removed, and lose its folder. What it missed, a deletion included, it
+//   hears from the office once they are on again. A set-up asked for meanwhile is listed as failed,
+//   in memory alone, so the floor says why nothing starts.
 // - The listing (A9): each instance of a server's records, never another server's, by its key and
 //   record, its state and step, its senior and its junior's grounding size, or why it failed.
 // - The records each file here is tied to (`tiedRecords`): an instance file's own server's record,
@@ -50,6 +55,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { MAX_DETAIL_LENGTH, MAX_EXPERT_ANSWER_LENGTH, type ExpertDefinition, type ExpertDefinitionResultMessage, type ExpertDeletedMessage, type ExpertDirectoryEntry, type ExpertDirectoryMessage, type ExpertInstanceState, type ExpertProofFailedMessage, type ExpertRecordMessage, type Project } from "@isoplan/protocol";
+import { EXPERTS_OFF_WORDS } from "../ask/expert-text.js";
 import { renamed } from "./expert-checkout.js";
 import { defaultLocalFields, expertInstanceFileText, fileSaysDefinition, localFieldsOf, ownerExpertFileText, type ExpertLocalFields } from "./expert-instance-file.js";
 import { readExpertRecords, writeExpertRecords, type ExpertRecordOnOneServer, type ExpertRecordsFile, type HeldExpertRecord } from "./expert-records-file.js";
@@ -146,6 +152,8 @@ export function createExpertInstances(o: ExpertInstancesOptions): ExpertInstance
   // Set-ups under way, by key, before the file is written: the folder, once it is found or cloned.
   const setting = new Map<string, { server: string; expertRecordId: string; folder?: string }>();
   const saidKeyTaken = new Set<string>();
+  // Set-ups asked for while experts are off, by server then key: their record.
+  const refusedWhileOff = new Map<string, Map<string, string>>();
   let saving: Promise<void> = Promise.resolve();
 
   const changed = () => listeners.forEach((l) => l());
@@ -317,6 +325,7 @@ export function createExpertInstances(o: ExpertInstancesOptions): ExpertInstance
 
   return {
     async start() {
+      if (!o.experts.enabled) return;
       const keys = await fs.readdir(path.join(o.isoplanDir, "experts"), { withFileTypes: true }).catch(() => []);
       for (const d of keys) {
         if (!d.isDirectory()) continue;
@@ -335,6 +344,11 @@ export function createExpertInstances(o: ExpertInstancesOptions): ExpertInstance
 
     async setUp(server, entry, again = false) {
       const { key, expertRecordId: id } = entry;
+      if (!o.experts.enabled) {
+        log(key, `isn't set up from its record on ${server}: ${EXPERTS_OFF_WORDS}`);
+        refusedWhileOff.set(server, (refusedWhileOff.get(server) ?? new Map<string, string>()).set(key, id));
+        return changed();
+      }
       const running = o.experts.running(key);
       if (running) {
         if (tiedTo(server, key, id)) {
@@ -487,6 +501,9 @@ export function createExpertInstances(o: ExpertInstancesOptions): ExpertInstance
         if (e.employee) continue;
         const running = o.experts.running(e.key);
         if (running?.from === "expert-file" && heldOn(server, e.key)?.record?.expertRecordId !== e.expertRecordId && !out.has(e.key)) out.set(e.key, { key: e.key, expertRecordId: e.expertRecordId, state: "failed", failure: { why: "key-used-here" } });
+      }
+      for (const [key, expertRecordId] of refusedWhileOff.get(server) ?? []) {
+        if (directory?.experts.some((e) => e.expertRecordId === expertRecordId)) out.set(key, { key, expertRecordId, state: "failed", failure: { why: "other", detail: EXPERTS_OFF_WORDS } });
       }
       return [...out.values()];
     },

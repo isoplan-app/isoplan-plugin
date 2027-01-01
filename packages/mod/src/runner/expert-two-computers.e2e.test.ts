@@ -305,7 +305,7 @@ function computer(root: string, person: { id: string; name: string }, server: st
   p.clone(checkout);
   fs.writeFileSync(path.join(claudeDir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: person.id.slice("claude:".length), displayName: person.name } }));
   fs.writeFileSync(path.join(isoplanDir, "config.json"), JSON.stringify({ servers: [{ label: "Office", server }] }));
-  fs.writeFileSync(path.join(isoplanDir, "runner.json"), JSON.stringify({ expertWaitSeconds: 60 }));
+  fs.writeFileSync(path.join(isoplanDir, "runner.json"), JSON.stringify({ experts: { enabled: true }, expertWaitSeconds: 60 }));
   fs.writeFileSync(path.join(isoplanDir, "pairing.json"), JSON.stringify({ accounts: {}, offices: { [server]: { [person.id]: { server, credential: "cred", token: "token", tokenExpires: Date.now() + 86400000 } } } }));
   fs.writeFileSync(path.join(isoplanDir, "claude-binary.json"), JSON.stringify({ path: claudeBinary }));
   return {
@@ -426,7 +426,7 @@ test("two computers, one expert: with one click Valentina's computer sets up its
   // learns a second thing, numbered 2, which Adam's runner isn't there to be sent.
   await adamsRunner.stop();
   await waitFor(() => o.closed(ADAM.id), "Adam's runner gone");
-  fs.writeFileSync(valentina.file("runner.json"), JSON.stringify({ expertWaitSeconds: 1 }));
+  fs.writeFileSync(valentina.file("runner.json"), JSON.stringify({ experts: { enabled: true }, expertWaitSeconds: 1 }));
   expect(await askExpert(valentina, o.url, "toolu_3")).toContain("Expert adr, question toolu_3: the expert is still answering. Explore this yourself meanwhile");
   await waitFor(() => s1.of("asked").some((l) => l.question === "toolu_3"), "the late answer");
   expect(s1.of("asked").find((l) => l.question === "toolu_3")).toMatchObject({ state: "answered", expert: "adr", text: QUESTION, server: o.url });
@@ -437,7 +437,7 @@ test("two computers, one expert: with one click Valentina's computer sets up its
   expect(kept()!.text).toBe(null);
   await waitFor(() => o.learned.length === 2, "her second thing learned kept");
   expect(o.learned[1]).toMatchObject({ arrivalNumber: 2, text: SECOND, files: [{ path: "docs/adr/0004-what-leaves-a-machine.md", commit: p.commit }] });
-  fs.writeFileSync(valentina.file("runner.json"), JSON.stringify({ expertWaitSeconds: 60 }));
+  fs.writeFileSync(valentina.file("runner.json"), JSON.stringify({ experts: { enabled: true }, expertWaitSeconds: 60 }));
 
   // Adam's runner starts again over the same Claude folder: it asks after its own number and chain, and gets the second.
   startWorker(adam, adamApi.url, p);

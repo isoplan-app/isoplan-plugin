@@ -82,8 +82,7 @@
 //   (ExpertReadyLine), once, by the next hooks module to connect when none is now. The open
 //   suggestions of each session are also in
 //   <claude dir>/isoplan/expert-creation-suggestions/<session>.json,
-//   `{ "expertCreationSuggestions": ExpertCreationSuggestionLine[] }`, for
-//   /isoplan:review-expert-suggestion; the file goes when none is open.
+//   `{ "expertCreationSuggestions": ExpertCreationSuggestionLine[] }`; the file goes when none is open.
 // - Make expert (`create-expert-from-suggestion`), only for this runner's own person (`by`): it
 //   finds this computer's checkout of the repo as New session finds folders (repo-folders.ts). With
 //   none, it clones the repo for the expert alone into Isoplan's own hidden folder
@@ -123,8 +122,12 @@
 //   default, isoplan-app#487): off, no session's pass is drafted from, no correction check runs, an
 //   office-wide draft is answered `no-draft` at once, no suggestion waiting to go is sent, and no
 //   session is told of one, so neither its status line nor its transcript says one. A suggestion
-//   already open stays open in its office and in the session's file, for
-//   /isoplan:review-expert-suggestion, and an expert created from one is still made and said ready.
+//   already open stays open in its office and in the session's file, and an expert created from one is
+//   still made and said ready.
+// - With experts themselves switched off (runner.json's `experts.enabled`, isoplan-app#545), so are
+//   suggestions, a create-expert-from-suggestion is refused, and the creations kept aren't followed:
+//   one that got no further would be failed in time, and its expert file deleted. Switched on again,
+//   each has its EXPERT_CREATION_LIMIT_MS from then.
 
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
@@ -149,6 +152,7 @@ import type { RunnerExpertCreationSuggestionMessage, ServerExpertCreationSuggest
 import type { FileReading } from "../data-layer/claude-code.js";
 import type { SessionAreas } from "../data-layer/report-session.js";
 import type { DataLayerLine, ExpertCreationSuggestionLine, ExpertCreationSuggestionRepetition, OfficeWideReason } from "../lines.js";
+import { EXPERTS_OFF_WORDS } from "../ask/expert-text.js";
 import { parseExpertFile } from "./expert-file.js";
 import { findOrCloneProjectCheckoutForExpert } from "./project-checkout-for-expert.js";
 import { windowFor } from "./expert-meter.js";
@@ -199,6 +203,8 @@ export interface ExpertCreationSuggestionOffice {
 }
 
 export interface ExpertCreationSuggestionsOptions {
+  /** Whether experts are switched on here; on when absent. */
+  expertsEnabled?: boolean;
   /** <claude dir>/isoplan */
   isoplanDir: string;
   settings: () => Promise<ExpertCreationSuggestionsRunnerSettings>;
@@ -436,8 +442,8 @@ interface Saved {
   /** Each session's folders already suggested, when, and as which suggestion. */
   foldersAlreadySuggested: { session: string; project: string; folder: string; at: number; expertCreationSuggestionId?: string }[];
   expertCreationSuggestions: ExpertCreationSuggestionRecord[];
-  /** The experts being made here, by the office the request came from, and for `rememberDays` once made or failed, with their last state, which goes again on each new connection. */
-  expertCreations: { request: string; expertCreationSuggestionId: string; key: string; since: number; server: string; state?: "ready" | "failed"; detail?: string; wrote?: boolean; subject?: string }[];
+  /** The experts being made here, by the office the request came from, and for `rememberDays` once made or failed, with their last state, which goes again on each new connection. `limitFrom`: when experts came back on, its time limit counted from then; null while they are off. */
+  expertCreations: { request: string; expertCreationSuggestionId: string; key: string; since: number; server: string; state?: "ready" | "failed"; detail?: string; wrote?: boolean; subject?: string; limitFrom?: number | null }[];
   /** Folders whose draft couldn't be made, by session, until they may be tried again. */
   held: { session: string; project: string; folder: string; until: number }[];
   /** The correction check's verdicts, by message, oldest first: a runner started again never checks a message twice. */
@@ -451,6 +457,8 @@ interface ExpertCreation {
   expertCreationSuggestionId: string;
   key: string;
   since: number;
+  /** What its time limit counts from, when not `since`, which also tells its generation from older ones. */
+  limitFrom?: number;
   state: ExpertCreationProgressState;
   detail?: string;
   /** The state last sent on the office's connection. */
@@ -476,6 +484,7 @@ interface Candidate {
 
 export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOptions): ExpertCreationSuggestions {
   const now = o.now ?? Date.now;
+  const expertsOn = o.expertsEnabled !== false;
   const pollMs = o.pollMs ?? 2000;
   const keptMs = o.keptMs ?? KEPT_MS;
   const file = path.join(o.isoplanDir, "runner", "expert-creation-suggestions.json");
@@ -510,7 +519,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
   // Read again at most every SETTINGS_MS: every session's pass looks at them.
   let read: { at: number; settings: Promise<ExpertCreationSuggestionSettings> } | null = null;
   const settings = () => {
-    if (!read || now() - read.at > SETTINGS_MS) read = { at: now(), settings: o.settings().then((s) => ((on = s.expertCreationSuggestions.enabled === true), (checkOn = on && s.expertCreationSuggestions.correctionCheck === true), s.expertCreationSuggestions)) };
+    if (!read || now() - read.at > SETTINGS_MS) read = { at: now(), settings: o.settings().then((s) => ((on = expertsOn && s.expertCreationSuggestions.enabled === true), (checkOn = on && s.expertCreationSuggestions.correctionCheck === true), { ...s.expertCreationSuggestions, enabled: on })) };
     const mine = read;
     return mine.settings.catch((err: unknown) => (read === mine && (read = null), Promise.reject(err)));
   };
@@ -531,7 +540,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
   };
   const tell = (r: ExpertCreationSuggestionRecord, line: DataLayerLine) => (r.bare ? o.hooked(r.bare)?.send(line) : undefined);
 
-  // The session's file of its open suggestions, for /isoplan:review-expert-suggestion; gone when none is open. One write at
+  // The session's file of its open suggestions; gone when none is open. One write at
   // a time for each session, each with the suggestions open as it runs.
   const sessionWrites = new Map<string, Promise<void>>();
   function writeSessionFile(bare: string | null) {
@@ -885,7 +894,7 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
   }
 
   function tellReady(r: ExpertCreationSuggestionRecord) {
-    const hooks = r.made && !r.told && r.bare ? o.hooked(r.bare) : null;
+    const hooks = expertsOn && r.made && !r.told && r.bare ? o.hooked(r.bare) : null;
     if (!hooks || !r.made) return;
     hooks.send({ type: "expert-ready", server: r.made.server, id: r.id, key: r.made.key, name: expertDisplayName(r.made.key), folder: r.folder });
     r.told = true;
@@ -972,13 +981,17 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       m.working = false;
     }
     if (closed || done(m)) return;
-    if (now() - m.since > EXPERT_CREATION_LIMIT_MS) return setExpertCreationProgress(m, "failed", `it wasn't ready within ${EXPERT_CREATION_LIMIT_MS / 60000} minutes${m.problem ? `; the last look at it failed: ${m.problem}` : ""}`);
+    if (now() - (m.limitFrom ?? m.since) > EXPERT_CREATION_LIMIT_MS) return setExpertCreationProgress(m, "failed", `it wasn't ready within ${EXPERT_CREATION_LIMIT_MS / 60000} minutes${m.problem ? `; the last look at it failed: ${m.problem}` : ""}`);
     if (step) setExpertCreationProgress(m, step);
     m.timer = setTimeout(() => void follow(m).catch(orLog(`follow expert ${m.key}`)), pollMs);
     m.timer.unref?.();
   }
 
   async function createExpertFromSuggestion(index: number, m: CreateExpertFromSuggestionMessage) {
+    if (!expertsOn) {
+      say(`expert ${m.key} isn't created from suggestion ${m.expertCreationSuggestionId}: ${EXPERTS_OFF_WORDS}`);
+      return sendOrQueue(index, { type: "expert-creation-progress", v: PROTOCOL_VERSION, request: m.request, expertCreationSuggestionId: m.expertCreationSuggestionId, state: "failed", detail: EXPERTS_OFF_WORDS });
+    }
     if (expertCreations.has(m.request)) return;
     const server = o.offices[index]!.server;
     // The same suggestion and key asked again, as the office asks once a runner that went mid-creation is
@@ -1123,13 +1136,21 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
         if (parsed?.ok && parsed.expert.name === k.key && parsed.expert.subject === k.subject) k.wrote = true;
       }
       started = true;
+      if (!expertsOn) {
+        for (const k of saved.expertCreations) if (!k.state) k.limitFrom = null;
+        return void save();
+      }
+      if (saved.expertCreations.some((k) => k.limitFrom === null)) {
+        for (const k of saved.expertCreations) if (k.limitFrom === null) k.limitFrom = now();
+        void save();
+      }
       // The expertCreations under way when it stopped are followed again, on their requests, and one whose
       // last state hadn't gone is sent as it was; one for an office no longer listed goes.
       for (const k of saved.expertCreations) {
         const index = indexOf(k.server);
         if (expertCreations.has(k.request)) continue;
         // One kept before expertCreations said whether they wrote their file was kept only once it had.
-        const m: ExpertCreation = { index, request: k.request, expertCreationSuggestionId: k.expertCreationSuggestionId, key: k.key, since: k.since, state: k.state ?? "cloning", ...(k.detail && { detail: k.detail }), sent: null, wrote: k.wrote !== false, working: false, timer: null };
+        const m: ExpertCreation = { index, request: k.request, expertCreationSuggestionId: k.expertCreationSuggestionId, key: k.key, since: k.since, ...(k.limitFrom && { limitFrom: k.limitFrom }), state: k.state ?? "cloning", ...(k.detail && { detail: k.detail }), sent: null, wrote: k.wrote !== false, working: false, timer: null };
         expertCreations.set(m.request, m);
         // A failed one's expert file goes, if it wrote it and it was still there, unless a later creation of its key came since.
         if (k.state === "failed" && m.wrote && !saved.expertCreations.some((x) => x.key === k.key && x.since > k.since)) void clear(m);

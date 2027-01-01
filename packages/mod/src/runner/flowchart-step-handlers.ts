@@ -45,9 +45,10 @@ export interface StepContext<S extends FlowchartStep = FlowchartStep> {
  *   `onlyShown`, a trial run's step that did nothing outside (flowchart-step-only-show.ts).
  * - `failed`: why, in plain words. It is tried again while it has tries left, then fails.
  * - `waits`: its path waits here (a review step), as the path `id`, until `expiresAt`.
+ * - `alsoTookIn`, whatever it did: said on its record line after what it took in.
  * - `limit`: its process ended at the run's limit, which ends the run.
  */
-export type StepResult = ({ wayOut: string; sets?: FlowchartValues; tookIn?: RunRecordValue[]; onlyShown?: true } | { failed: string } | { waits: { id: string; expiresAt: number } } | { limit: JobLimit }) & { tokens?: number };
+export type StepResult = ({ wayOut: string; sets?: FlowchartValues; tookIn?: RunRecordValue[]; onlyShown?: true } | { failed: string } | { waits: { id: string; expiresAt: number } } | { limit: JobLimit }) & { tokens?: number; alsoTookIn?: RunRecordValue[] };
 
 export type StepHandler<S extends FlowchartStep = FlowchartStep> = (c: StepContext<S>) => StepResult | Promise<StepResult>;
 

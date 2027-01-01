@@ -157,7 +157,7 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
     const tried = TRIED.has(step.kind);
     const tries = tried ? (("tries" in step && step.tries) || o.stepTries) : 1;
     const before = valuesOf(p);
-    const tookIn = shown(variablesEachStepReads(step).map((r) => r.variable), before);
+    const reads = shown(variablesEachStepReads(step).map((r) => r.variable), before);
     for (let t = 1; ; t++) {
       p.running = { since: startedAt, try: t };
       await state.setPath(p);
@@ -170,6 +170,7 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
       // The step stays marked running, so the next start finds it cut short.
       if (closed()) return LEFT;
       tokens += r.tokens ?? 0;
+      const tookIn = [...(("tookIn" in r && r.tookIn) || reads), ...(r.alsoTookIn ?? [])];
       delete p.running;
       const triesTaken = tried ? { tries: t } : {};
       if ("limit" in r) {
@@ -192,7 +193,7 @@ export async function walkFlowchartRun(o: WalkFlowchartOptions): Promise<WalkOut
       }
       const values = { ...before, ...r.sets };
       if (r.sets && Object.keys(r.sets).length > 0) await setValues(p, values);
-      await line(p, step, startedAt, { tookIn: r.tookIn ?? tookIn, gaveOut: shown(Object.keys(r.sets ?? {}), values), wayOut: r.wayOut, ...triesTaken, ...(r.onlyShown && { onlyShown: true as const }) });
+      await line(p, step, startedAt, { tookIn, gaveOut: shown(Object.keys(r.sets ?? {}), values), wayOut: r.wayOut, ...triesTaken, ...(r.onlyShown && { onlyShown: true as const }) });
       return goes(p, wayOf(step, r.wayOut));
     }
   }

@@ -13,6 +13,8 @@ import type { ExpertInstances } from "./expert-instance.js";
 import type { ExpertRecordsPerOffice } from "./expert-records-per-office.js";
 
 export interface ExpertRightsOnThisComputerOptions {
+  /** Whether experts are switched on here; on when absent. Off, every line goes on with none, so no session has ask_expert, whatever the office allows. */
+  expertsEnabled?: boolean;
   instances: Pick<ExpertInstances, "ownKeyTakenExperts" | "onChange">;
   store: ExpertRecordsPerOffice;
   /** This computer's person, as a session's `host` names them. */
@@ -39,6 +41,7 @@ export function createExpertRightsOnThisComputer(o: ExpertRightsOnThisComputerOp
   let ownKeys = "";
 
   async function rewrite(session: string, cwd: string, line: FromOffice<ExpertRightsMessage>) {
+    if (o.expertsEnabled === false) return o.send(session, { ...line, experts: [] });
     const server = line.server ?? "";
     const own = o.instances.ownKeyTakenExperts(server);
     const taken = new Set(own.map((r) => r.key));
@@ -77,6 +80,6 @@ export function createExpertRightsOnThisComputer(o: ExpertRightsOnThisComputerOp
       byServer.set(line.server ?? "", { cwd, line });
       queue(session, () => rewrite(session, cwd, line));
     },
-    rights: (session, server) => rewritten.get(`${session}\n${server}`) ?? o.store.rights(server, session),
+    rights: (session, server) => (o.expertsEnabled === false ? [] : (rewritten.get(`${session}\n${server}`) ?? o.store.rights(server, session))),
   };
 }
