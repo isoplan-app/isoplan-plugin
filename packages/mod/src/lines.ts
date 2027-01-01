@@ -7,6 +7,7 @@
 import type { AskedMessage, AskRightsMessage, AttemptRightsMessage, ConflictMessage, ErrorMessage, ExpertCreationSuggestionMessage, ExpertCreationSuggestionRepetition, ExpertRightsMessage, GateMessage, LeadMessage, LeadQuestionMessage, LeadRightsMessage, TaskAnswerMessage, TaskRefusedMessage, TaskEscalationMessage, TaskReportMessage } from "@isoplan/protocol";
 import type { MultiplayerLine } from "./multiplayer/lines.js";
 import type { HeldKind } from "./task/text.js";
+import type { VersionsOnDisk } from "./update/version-text.js";
 
 /**
  * The link to the office server. `waiting`: nothing to report yet, so not connected.
@@ -206,6 +207,14 @@ export interface AnswerTaken {
  */
 export interface UpdatedLine {
   type: "updated";
+}
+
+/**
+ * Which versions of the plugin are on this computer's disk, from the pipe's end itself (src/update/
+ * plugin-versions.ts): as it starts, and each time one changes.
+ */
+export interface PluginVersionsLine extends VersionsOnDisk {
+  type: "plugin-versions";
 }
 
 /**
@@ -449,7 +458,7 @@ export interface TitleReply {
  * `lead-message` a message to this session from its lead, with the office it came through (isoplan-app#362).
  * The lines about multiplayer sessions are in multiplayer/lines.ts (isoplan-app#530).
  */
-export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ProfileOfferLine | ProfileOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage> | MultiplayerLine;
+export type DataLayerLine = StatusLine | SettingsKeyLine | TitleAskLine | PairLine | WaitsLine | HandoversWaitingLine | HandoverRejectedLine | NoticesLine | RemindLaterChoicesLine | WindowLine | OwnerAnswerLine | UpdatedLine | PluginVersionsLine | SupersededLine | RunnerLine | ConnectionLine | IntroduceLine | OwnerMessageLine | LogLine | HeldEndedLine | ExpertCreationSuggestionLine | ExpertCreationSuggestionEndedLine | ExpertReadyLine | ExpertSetUpOfferLine | ExpertSetUpOfferEndedLine | EmployeeCreationSuggestionLine | EmployeeCreationSuggestionEndedLine | EmployeeBuilderToolsLine | ProfileOfferLine | ProfileOfferEndedLine | ConflictMessage | ErrorMessage | FromOffice<AskedMessage> | FromOffice<AskRightsMessage> | FromOffice<ExpertRightsMessage> | LeadRightsLine | TaskAnswerMessage | TaskRefusedMessage | FromOffice<AttemptRightsMessage> | TaskReportMessage | FromOffice<LeadQuestionMessage> | FromOffice<LeadMessage> | FromOffice<TaskEscalationMessage> | FromOffice<GateMessage> | MultiplayerLine;
 
 /** A server's `lead-rights`, with the office it came from and that office's label (isoplan-app#253). */
 export type LeadRightsLine = FromOffice<LeadRightsMessage> & { label?: string };

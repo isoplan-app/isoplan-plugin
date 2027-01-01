@@ -45,6 +45,8 @@ export interface Host {
     append?(input: { message: { type: "user"; content: { type: "text"; text: string }[] } }): Promise<{ deny?: string }>;
     /** The engine's version (`2.1.312`) and the release it is built from (`2.1.312-dev` for a development build). Not in every Claude Code build: call it inside a try. */
     version?(): Promise<{ version: string; base?: string }>;
+    /** Every surface the session is on: `terminal` first, then the remote ones. Not in every Claude Code build: call it inside a try. */
+    surfaces?(): Promise<readonly string[]>;
   };
   /** Not in every Claude Code build (2.1.312 has it): call it inside a try, never read it as a value. */
   prompt?: {
@@ -115,7 +117,7 @@ export interface Host {
   };
 }
 
-/** The band above the prompt's input (`AbovePrompt`), or a tool call's row (`ToolUse`), as much of either as this module reads. */
+/** The band above the prompt's input (`AbovePrompt`), a tool call's row (`ToolUse`), or the status line under the prompt (`StatusLine`, on the terminal alone), as much of each as this module reads. */
 export interface RenderInput {
   surface: string;
   component: string;
@@ -245,5 +247,7 @@ export interface On {
   (event: "ui.key", hook: Hook<UiKeyInput, Record<string, never>>): Registration<UiKeyInput, Record<string, never>>;
   /** A hook on `{ command }` alone hears that command. */
   (event: "command.run", matcher: { command: string }, hook: Hook<CommandRunInput, CommandRunResult>): Registration<CommandRunInput, CommandRunResult>;
-  (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
+  /** Another surface, such as a phone, joins the session or leaves it. Not in every Claude Code build. */
+  (event: "session.attach" | "session.detach", hook: Hook<{ surface?: string }, unknown>): Registration<{ surface?: string }, unknown>;
+  (event: "ui.render", matcher: { component: "AbovePrompt" | "ToolUse" | "StatusLine" }, hook: Hook<RenderInput, RenderNode>): Registration<RenderInput, RenderNode>;
 }
