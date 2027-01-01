@@ -12,7 +12,7 @@ import net from "node:net";
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson$2(io, userPath, true)).server;
+	const asked = (await readJson$3(io, userPath, true)).server;
 	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$3.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
@@ -56,7 +56,7 @@ function officeNamed(offices, name) {
 * block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
 */
 async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson$2(io, defaultsPath), await readJson$2(io, userPath, true));
+	return overridden(await readJson$3(io, defaultsPath), await readJson$3(io, userPath, true));
 }
 const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function overridden(defaults, user) {
@@ -102,7 +102,7 @@ function isWebSocketUrl(value) {
 	const url = new URL(value);
 	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$3.has(url.hostname);
 }
-async function readJson$2(io, p, optional = false) {
+async function readJson$3(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
 		const text = await io.read(p);
@@ -12827,7 +12827,7 @@ function compareVersions(a, b) {
 const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
 /** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
 async function installs(plugins) {
-	const record = await readJson$1(path.join(plugins, "installed_plugins.json"));
+	const record = await readJson$2(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
 	if (record?.version !== 2 || !isObject$2(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
@@ -12845,7 +12845,7 @@ async function installs(plugins) {
 }
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
-	const value = (await readJson$1(file))?.enabledPlugins;
+	const value = (await readJson$2(file))?.enabledPlugins;
 	return isObject$2(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
@@ -12880,7 +12880,7 @@ async function enabledFor(place, id, project) {
 	return true;
 }
 async function isInPluginDirs(dirs, name) {
-	for (const dir of dirs) if ((await readJson$1(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
+	for (const dir of dirs) if ((await readJson$2(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
 	return false;
 }
 async function managedFiles(managed) {
@@ -12904,7 +12904,7 @@ async function gitRoot(dir) {
 	}
 }
 const isObject$2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-async function readJson$1(file) {
+async function readJson$2(file) {
 	try {
 		const value = JSON.parse((await fs$1.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 		return isObject$2(value) ? value : null;
@@ -13092,6 +13092,8 @@ function valueAt(text, wanted) {
 }
 /** The true or false setting at `wanted`, each part of its key by itself. */
 const tomlFlag = (text, wanted) => valueAt(text, wanted)?.isTrue ?? null;
+/** The same for one whose value is a word in quotes. */
+const tomlString = (text, wanted) => valueAt(text, wanted)?.text ?? null;
 //#endregion
 //#region src/install/codex-plugin-switch.ts
 /** `plugin` is the plugin's folder, <home>/plugins/cache/<marketplace>/<plugin>. */
@@ -17157,7 +17159,12 @@ const nothingShown = () => ({
 	multiplayer: /* @__PURE__ */ new Map(),
 	colleagueOf: null,
 	isFirst: false,
-	hasNewerPlugin: false,
+	versions: {
+		active: null,
+		installed: null,
+		available: null,
+		isOutdated: false
+	},
 	codexTooOld: null,
 	hooks: "unknown",
 	list: null,
@@ -17346,11 +17353,13 @@ const oneLine$2 = (text) => text.replace(/[\p{Cc}\s]+/gu, " ").replace(/[\u200e\
 const NO_BREAK = "\xA0";
 /** `text` as one word, so it isn't spread over two rows: a number with what it does. */
 const together = (text) => text.replaceAll(" ", NO_BREAK);
+/** Isoplan's, as Codex doesn't say which theme it has. */
+const BLUE = isoplanBlue(null);
 /** Isoplan's name, before all else. */
 const LABEL = {
 	type: "text",
 	props: {
-		color: isoplanBlue(null),
+		color: BLUE,
 		weight: "bold"
 	},
 	children: [BAND_LABEL]
@@ -17417,7 +17426,12 @@ function flow(pieces, items, size) {
 		if (said === null) continue;
 		if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf$1(piece)]), size.columns));
 		texts.push(said);
-		children.push("\xA0 ", ...said === piece.text ? piece.elements ?? withLinks(said) : [said]);
+		const drawn = said === piece.text ? piece.elements ?? withLinks(said) : [said];
+		children.push("\xA0 ", ...piece.color ? [{
+			type: "text",
+			props: { color: piece.color },
+			children: drawn
+		}] : drawn);
 		shown.push(piece);
 		if (cutAfter !== null) break;
 	}
@@ -18577,8 +18591,6 @@ function ownerPieces(thread) {
 }
 //#endregion
 //#region src/band/status-text.ts
-/** A newer version of the plugin is on this computer than the session runs. */
-const updatedText = (words) => `${words.reload} to update`;
 /** The runner can't be reached: it is being started, or, by why, it won't be. */
 const runnerDownText = (words, held) => held === "held-off" ? `this session isn't reaching the office: ${words.runner} is holding off for up to an hour (${words.runnerLog} says why)` : held === "not-installed" ? `this session isn't reaching the office: ${words.runner} isn't installed; ${words.installRunner}` : `this session isn't reaching the office until ${words.runner} is back; starting it`;
 const OTHER_WINDOW_TEXT$1 = "this session is reported from its other window";
@@ -18637,6 +18649,17 @@ const notConnectedStatus = (words) => `not connected · start an office at ${STA
 const notConnectedSentence = (words) => `This computer isn't connected to an Isoplan office yet. Start one at ${START_URL}, or open your team's office in the browser and press ${words.connectButton}.`;
 notConnectedStatus(CLAUDE_CODE_CONNECT_WORDS);
 notConnectedSentence(CLAUDE_CODE_CONNECT_WORDS);
+//#endregion
+//#region src/update/version-text.ts
+/** Whether another version than the session's is on this computer, which the session can switch to. */
+const canSwitch = ({ active, installed, isOutdated }) => isOutdated || active !== null && installed !== null && installed !== active;
+/** `enable`: how the session switches to the installed version, e.g. "use /reload-plugins to enable it"; without it, only that it is installed. Undefined when there is nothing to say. */
+function versionText(versions, enable) {
+	const { active, installed, available } = versions;
+	const newer = canSwitch(versions) ? `${installed !== null && installed !== active ? `v${installed}` : "newer version"} installed${enable ? `, ${enable}` : ""}` : available !== null && available !== active ? `v${available} available` : null;
+	if (active === null) return newer ?? void 0;
+	return newer === null ? `v${active}` : `v${active} (${newer})`;
+}
 //#endregion
 //#region src/codex/footer/app-log.ts
 function appLogFile(env = process.env, home = os.homedir()) {
@@ -18712,12 +18735,34 @@ function officePieces(thread, { alone }) {
 	if (!offices.length) return alone ? [{ text: "ready" }] : [];
 	const isSaid = new Set(heldUpHandovers(thread).map(({ server }) => server));
 	const texts = offices.filter((line) => !(line.state === "source-not-taken" && isSaid.has(line.server)) && !(line.state === "pairing" && shown.pairings.has(line.server)) && (alone || !IS_WELL.has(line.state))).flatMap((line) => officeText(line, void 0) ?? []).map((text) => theirs(text, Infinity));
-	const introduces = alone && shown.isFirst && shown.app === "up" && !shown.hasNewerPlugin && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+	const introduces = alone && shown.isFirst && shown.app === "up" && !canSwitch(shown.versions) && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
 	return texts.map((text, i) => introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text });
 }
-const updatedPiece = () => ({ text: updatedText(CODEX_WORDS) });
+/** How a session gets the version that is installed: it keeps the one it opened with. */
+const ENABLE_TEXT = `${CODEX_WORDS.reload} to enable it`;
+/** The plugin's version, and a newer one that is here. `alone`: its own only, beside what says already what to do. Nothing when it can't be read. */
+function versionPieces({ versions }, { alone = false } = {}) {
+	const said = alone ? {
+		...versions,
+		installed: null,
+		available: null,
+		isOutdated: false
+	} : versions;
+	const text = versionText(said, ENABLE_TEXT);
+	return text === void 0 ? [] : [{
+		text,
+		shorter: versionText(said)
+	}];
+}
+/** That a newer version is installed, for one who has no footer of Isoplan's; null when none is. */
+const installedText = ({ versions }) => canSwitch(versions) ? versionText(versions, ENABLE_TEXT) : null;
 //#endregion
 //#region src/codex/footer/draw.ts
+/** How the session stands with Isoplan is in its blue, as in Claude Code; what came in from someone is not. */
+const inBlue = (pieces) => pieces.map((piece) => ({
+	...piece,
+	color: BLUE
+}));
 /** Isoplan's part while no menu is open; empty outside every office, where it shows nothing of itself. */
 function isoplanPieces(thread) {
 	const { shown } = thread;
@@ -18732,12 +18777,12 @@ function isoplanPieces(thread) {
 		isMust: true
 	}]];
 	const blocked = inTheWay(thread);
-	if (blocked) return [...said, blocked];
+	if (blocked) return [...said, ...inBlue([blocked, ...versionPieces(shown, { alone: true })])];
 	const toActOn = [
 		...said,
 		...multiplayerPieces(thread),
 		...ownerPieces(thread),
-		...pairingPieces(shown),
+		...inBlue(pairingPieces(shown)),
 		...invitationPieces(thread),
 		...takePieces(thread),
 		...heldUpPieces(thread),
@@ -18747,11 +18792,7 @@ function isoplanPieces(thread) {
 	const pieces = [...toActOn, ...shown.conflict ? conflictPieces(shown.conflict, { alone: !toActOn.length }) : []];
 	const offices = officePieces(thread, { alone: !pieces.length });
 	if (!pieces.length && !offices.length) return [];
-	return [
-		...pieces,
-		...offices,
-		...shown.app === "up" && shown.hasNewerPlugin ? [updatedPiece()] : []
-	];
+	return [...pieces, ...inBlue([...offices, ...versionPieces(shown)])];
 }
 const RUNS = /* @__PURE__ */ new Set([
 	"approved",
@@ -22365,7 +22406,7 @@ const withoutFooter = (text, isTableOurs) => footerIn(text) === "isoplan" ? take
 //#endregion
 //#region src/install/json-edit.ts
 /** The file's value, with each part's place in it. Throws when it isn't JSON. */
-function readJson(text) {
+function readJson$1(text) {
 	JSON.parse(text);
 	let at = 0;
 	const skip = () => {
@@ -22466,7 +22507,7 @@ const refuse = (why) => {
 	throw new Error(why);
 };
 function eventsOf(text) {
-	const root = readJson(text);
+	const root = readJson$1(text);
 	if (root.kind !== "object") return refuse("it isn't a JSON object");
 	const once = (object) => new Set(object.members.map((m) => m.name)).size === object.members.length || refuse("a name is in it twice");
 	once(root);
@@ -22551,7 +22592,7 @@ function ourPlaces(text) {
 	}
 }
 /** Whether nothing is left in a file that Isoplan made. */
-const isBare = (text) => isSame(text, readJson(text), { hooks: {} });
+const isBare = (text) => isSame(text, readJson$1(text), { hooks: {} });
 //#endregion
 //#region src/codex/install/own-parts.ts
 const hooksPath = (home) => path.join(home, "hooks.json");
@@ -23234,17 +23275,52 @@ async function inCodex(parts, { codex, found, findCodex = recordRunningCodex }) 
 //#endregion
 //#region src/codex/install/newer-plugin.ts
 const LOOK_MS$3 = 1e4;
+const readJson = async (file) => {
+	const value = await fs$1.readFile(file, "utf8").then(JSON.parse).catch(() => null);
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+};
+const newer = (a, b) => compareVersions(a, b) < 0 ? b : a;
+/** The version Codex's copy of the marketplace has of the plugin in `root`, `<home>/plugins/cache/<marketplace>/<plugin>/<version>`; null when it can't be read. */
+async function offeredVersion(root) {
+	const [, home, marketplace, name] = /^(.+)[\\/]plugins[\\/]cache[\\/]([^\\/]+)[\\/]([^\\/]+)[\\/][^\\/]+[\\/]?$/.exec(root) ?? [];
+	if (!home || !marketplace) return null;
+	const config = await fs$1.readFile(configPath(home), "utf8").catch(() => "");
+	const setting = (key) => tomlString(config, [
+		"marketplaces",
+		marketplace,
+		key
+	]);
+	const copy = setting("source_type") === "local" ? setting("source") : path.join(home, ".tmp", "marketplaces", marketplace);
+	if (!copy) return null;
+	const listed = (await readJson(path.join(copy, ".agents", "plugins", "marketplace.json")) ?? await readJson(path.join(copy, ".claude-plugin", "marketplace.json")))?.plugins;
+	const source = Array.isArray(listed) ? listed.find((one) => one?.name === name)?.source : void 0;
+	const folder = typeof source === "string" ? source : source?.path;
+	const version = typeof folder === "string" ? (await readJson(path.join(copy, folder, ".codex-plugin", "plugin.json")))?.version : null;
+	return typeof version === "string" ? version : null;
+}
 /** Answers what looks, though no more often than every `LOOK_MS`. It never fails. */
 function createNewerPlugin({ plugin: { root, version }, found, now = Date.now }) {
-	let isOver = path.basename(root) !== version;
+	const isCodexs = path.basename(root) === version;
 	let lookedAt = -Infinity;
+	let said = JSON.stringify({
+		installed: version,
+		available: null
+	});
 	return async () => {
-		if (isOver || now() - lookedAt < LOOK_MS$3) return;
+		if (!isCodexs || now() - lookedAt < LOOK_MS$3) return;
 		lookedAt = now();
-		const beside = await fs$1.readdir(path.dirname(root)).catch(() => []);
-		if (isOver || !beside.some((name) => /^\d+\.\d+\.\d+/.test(name) && compareVersions(version, name) < 0)) return;
-		isOver = true;
-		found();
+		const beside = await fs$1.readdir(path.dirname(root)).catch(() => null);
+		if (!beside) return;
+		const installed = beside.filter((name) => /^\d+\.\d+\.\d+/.test(name)).reduce(newer, version);
+		const offered = await offeredVersion(root).catch(() => null);
+		const versions = {
+			installed,
+			available: offered !== null && compareVersions(installed, offered) < 0 ? offered : null
+		};
+		const text = JSON.stringify(versions);
+		if (text === said) return;
+		said = text;
+		found(versions);
 	};
 }
 //#endregion
@@ -23810,7 +23886,7 @@ function unsaid({ thread, text }) {
 		}),
 		needsUpdating(shown),
 		...[...pairingPieces(shown), ...heldUpPieces(thread)].map(({ text }) => text),
-		shown.hasNewerPlugin ? updatedText(CODEX_WORDS) : null
+		installedText(shown)
 	];
 	const before = said$2.get(thread) ?? /* @__PURE__ */ new Set();
 	said$2.set(thread, before);
@@ -28964,7 +29040,7 @@ function takeLine(thread, line) {
 			shown.isFirst = true;
 			break;
 		case "updated":
-			shown.hasNewerPlugin = true;
+			shown.versions.isOutdated = true;
 			break;
 		case "settings-key":
 			thread.settingsKey = line.key;
@@ -28978,7 +29054,7 @@ function takeLine(thread, line) {
 			break;
 		case "superseded":
 			shown.app = "elsewhere";
-			if (line.reason === "newer") shown.hasNewerPlugin = true;
+			if (line.reason === "newer") shown.versions.isOutdated = true;
 			break;
 		case "held-ended":
 			if (line.what === "end of the multiplayer session") heldEndRefused(thread, line);
@@ -31172,17 +31248,22 @@ const silence = createAppSilence({
 	},
 	log
 });
-let hasNewerPlugin = false;
+const versions = {
+	active: plugin.version === "0.0.0" ? null : plugin.version,
+	installed: null,
+	available: null,
+	isOutdated: false
+};
 const threads = createThreads(() => ({
 	...installed,
 	isAppSilent: silence.isSilent(),
-	...hasNewerPlugin && { hasNewerPlugin }
+	versions: { ...versions }
 }));
 const lookForNewer = createNewerPlugin({
 	plugin,
-	found() {
-		hasNewerPlugin = true;
-		for (const { shown } of threads.all()) shown.hasNewerPlugin = true;
+	found(onDisk) {
+		Object.assign(versions, onDisk);
+		for (const { shown } of threads.all()) Object.assign(shown.versions, onDisk);
 	}
 });
 const found = (part) => {

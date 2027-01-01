@@ -7,7 +7,7 @@ import type { Host, On, ToolCallInput, ToolCallResult } from "./host.js";
 import { BAND_LABEL, ISOPLAN_BLUE } from "./band.js";
 import { NOT_CONNECTED_SENTENCE } from "../connect/not-connected.js";
 
-type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "prompt.edit"?: Function; "ui.key"?: Function; "ui.render"?: Function };
+type Hooks = { "session.start"?: Function; "session.end"?: Function; "tool.call"?: Function; "turn.start"?: Function; "turn.complete"?: Function; "config.set"?: Function; "prompt.edit"?: Function; "ui.key"?: Function; "ui.render"?: Function; "session.attach"?: Function; "session.detach"?: Function };
 
 interface HostOptions {
   /** How many restart waits end; the one after that never does, so the loop stops there. */
@@ -40,6 +40,10 @@ interface HostOptions {
   heldTimers?: boolean;
   /** $.process.run, in place of one that answers every command as an answered ask. */
   run?: Host["process"]["run"];
+  /** The version plugin.json names as the module loads; no $.fs.read, as in an older build, unless given. */
+  plugin?: string;
+  /** The surfaces $.session.surfaces answers, read again at each ask; none, as in an older build, unless given. */
+  surfaces?: string[];
   /** Claude Code's environment, as $.env.get reads it: Windows Terminal's, which draws links, unless given. */
   env?: Record<string, string>;
 }
@@ -60,7 +64,7 @@ function feed() {
 }
 
 // A host whose data layer writes `lines` and then exits (or stays up).
-function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme, transcript = [], env = { WT_SESSION: "1" } }: HostOptions = {}) {
+function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noNode = false, later, feed, usage, version, submit, commandRun, abort, heldTimers = false, run, theme, transcript = [], plugin, surfaces, env = { WT_SESSION: "1" } }: HostOptions = {}) {
   const status: (string | undefined)[] = [];
   const written: [string, string][] = [];
   const spawned: (readonly string[])[] = [];
@@ -78,7 +82,7 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
   let now = 0;
   const $: Host = {
     plugin: { root: "C:\\plugins\\isoplan" },
-    session: { id: async () => session.id, cwd: async () => "C:/w/repo", ...(transcript ? { messages: async ({ last }: { last: number }) => transcript.slice(-last) } : {}), ...(usage ? { usage } : {}), ...(version ? { version: async () => version } : {}) },
+    session: { id: async () => session.id, cwd: async () => "C:/w/repo", ...(transcript ? { messages: async ({ last }: { last: number }) => transcript.slice(-last) } : {}), ...(usage ? { usage } : {}), ...(version ? { version: async () => version } : {}), ...(surfaces ? { surfaces: async () => [...surfaces] } : {}) },
     ...(submit ? { prompt: { submit } } : {}),
     ...(commandRun ? { command: { run: commandRun } } : {}),
     ...(abort ? { turn: { abort } } : {}),
@@ -110,7 +114,11 @@ function host(lines: DataLayerLine[], { wakes = 0, runMs = 0, stays = false, noN
     tool: { register: async (tool) => (tools.push(tool.name), specs.push(tool), { tool: `mcp__plugin_isoplan__${tool.name}` }) },
     agent: { list: async () => agents },
     model: { complete: async () => ({ isAnswered: true, text: "Fixing the wizard" }) },
-    fs: { write: async (p, text) => void written.push([p, text]), exists: async () => !folder.gone },
+    fs: {
+      write: async (p, text) => void written.push([p, text]),
+      exists: async () => !folder.gone,
+      ...(plugin ? { read: async (file: string) => (file === "C:/plugins/isoplan/.claude-plugin/plugin.json" ? JSON.stringify({ name: "isoplan", version: plugin }) : Promise.reject(new Error("ENOENT"))) } : {}),
+    },
     ui: {
       status: (text) => void status.push(text),
       log: (text, options) => void (options?.to !== "debug" && logged.push(text)),
@@ -134,6 +142,8 @@ let hooks: Hooks;
 let catches: Hooks;
 // The command.run hooks, by the command each hears.
 let commands: Record<string, Function>;
+// What draws the status line on the terminal (status-line.ts).
+let statusLineHook: Function;
 beforeEach(async () => {
   vi.resetModules(); // the module keeps the session's state
   const { register } = await import("./register.js");
@@ -144,6 +154,7 @@ beforeEach(async () => {
     if (event === "command.run") return (commands[(matcher as { command: string }).command] = hook!), { catch: () => {} };
     // The band's drawing is the one these tests draw; what a conflict's rows show is kit/conflict.test.ts's and conflict-agree.test.ts's.
     if (["ToolUse", "ToolResult", "conflict"].includes((matcher as { component?: string }).component!)) return { catch: () => {} };
+    if ((matcher as { component?: string }).component === "StatusLine") return (statusLineHook = hook!), { catch: () => {} };
     hooks[event] = hook ?? (matcher as Function);
     return { catch: (handler: Function) => void (catches[event] = handler) };
   }) as unknown as On;
@@ -562,23 +573,90 @@ test("hooks: once a newer version is on disk, the status line says to reload, be
   await stopped(h);
   expect(h.status).toEqual([
     "dev ✓",
-    "dev ✓ · type /reload-plugins to update",
-    "dev can't be reached; retrying in 2s · type /reload-plugins to update",
-    "the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s · type /reload-plugins to update",
+    "newer version installed, use /reload-plugins to enable it · dev ✓",
+    "newer version installed, use /reload-plugins to enable it · dev can't be reached; retrying in 2s",
+    "newer version installed, use /reload-plugins to enable it · the link to Isoplan's runner stopped (node exited with code 0); restarting in 1s",
   ]);
   // Before any other status, the note stands alone.
   vi.resetModules();
   const { register } = await import("./register.js");
   register(((event: keyof Hooks, hook: Function) => ((hooks[event] = hook), { catch: () => {} })) as unknown as On);
   const first = await start([{ type: "updated" }], { stays: true });
-  await vi.waitFor(() => expect(first.status.at(-1)).toBe("type /reload-plugins to update"));
+  await vi.waitFor(() => expect(first.status.at(-1)).toBe("newer version installed, use /reload-plugins to enable it"));
+});
+
+const onDisk = (installed: string | null, available: string | null = null): DataLayerLine => ({ type: "plugin-versions", installed, available });
+
+test("hooks: the status line leads with the version this session runs; in brackets, a newer one as available, then as installed with how to enable it", async () => {
+  const lines = feed();
+  const h = await start([onDisk("1.2.0"), connected], { feed: lines, stays: true, plugin: "1.2.0" });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("v1.2.0 · dev ✓"));
+  lines.push([onDisk("1.2.0", "1.3.0")]);
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("v1.2.0 (v1.3.0 available) · dev ✓"));
+  lines.push([onDisk("1.3.0")]);
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("v1.2.0 (v1.3.0 installed, use /reload-plugins to enable it) · dev ✓"));
+  // Another newer one meanwhile: the one to switch to is what the person can act on.
+  lines.push([{ type: "updated" }, onDisk("1.3.0", "1.4.0")]);
+  await vi.waitFor(() => expect(h.status).toHaveLength(6));
+  expect(h.status.at(-1)).toBe("v1.2.0 (v1.3.0 installed, use /reload-plugins to enable it) · dev ✓");
+});
+
+test("hooks: in a repo no office takes, the version shows only once there is another to switch to", async () => {
+  const lines = feed();
+  const h = await start([onDisk("1.2.0", "1.3.0"), { type: "status", server: "ws://127.0.0.1:4747/data-layer", state: "not-approved" }], { feed: lines, stays: true, plugin: "1.2.0" });
+  await vi.waitFor(() => expect(h.status).toEqual([undefined, undefined]));
+  lines.push([onDisk("1.3.0")]);
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("v1.2.0 (v1.3.0 installed, use /reload-plugins to enable it)"));
+  lines.push([onDisk("1.2.0")]);
+  await vi.waitFor(() => expect(h.status.at(-1)).toBeUndefined());
+});
+
+// The status line as the terminal draws it: its words and colour, under `theirs`.
+async function statusDrawn(h: ReturnType<typeof host>, theirs: unknown = "theirs") {
+  const tree = (await statusLineHook(h.$, { surface: "terminal", component: "StatusLine", props: { maxRows: 5 } }, async () => theirs)) as Drawn | string;
+  if (typeof tree === "string") return tree;
+  const [above, line] = tree.props.children as [unknown, Drawn];
+  const words = (node: Drawn | string): string => (typeof node === "string" ? node : (node.props.children ?? []).map(words).join(""));
+  return { above, text: words(line), color: line.props.color };
+}
+
+test("hooks: once Claude Code asks for its status line, Isoplan's is drawn there, in the blue of the theme, below the person's own, and leaves $.ui.status", async () => {
+  const lines = feed();
+  const h = await start([onDisk("1.2.0"), connected], { feed: lines, stays: true, plugin: "1.2.0", theme: "dark" });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("v1.2.0 · dev ✓"));
+  expect(await statusDrawn(h)).toEqual({ above: "theirs", text: "Isoplan · v1.2.0 · dev ✓", color: ISOPLAN_BLUE.dark });
+  expect(h.status.at(-1)).toBeUndefined();
+  const before = h.status.length;
+  lines.push([onDisk("1.3.0")]);
+  await vi.waitFor(async () => expect(await statusDrawn(h)).toMatchObject({ text: "Isoplan · v1.2.0 (v1.3.0 installed, use /reload-plugins to enable it) · dev ✓" }));
+  expect(h.status).toHaveLength(before);
+  await hooks["config.set"]!(h.$, { key: "theme", value: "light" }, async () => ({}));
+  expect(await statusDrawn(h)).toMatchObject({ color: ISOPLAN_BLUE.light });
+  // Nothing to say: the person's own status line is left as it is.
+  lines.push([onDisk("1.2.0"), { type: "status", server: "ws://127.0.0.1:4747/data-layer", label: "dev", state: "not-approved" }]);
+  await vi.waitFor(async () => expect(await statusDrawn(h)).toBe("theirs"));
+});
+
+test("hooks: while the session is on a phone too, the status line is in $.ui.status, which every surface shows, and not drawn a second time on the terminal", async () => {
+  const surfaces = ["terminal"];
+  const h = await start([connected], { stays: true, surfaces });
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("dev ✓"));
+  expect(await statusDrawn(h)).toMatchObject({ text: "Isoplan · dev ✓" });
+  surfaces.push("mobile");
+  await hooks["session.attach"]!(h.$, { surface: "mobile" }, async () => ({}));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("dev ✓"));
+  expect(await statusDrawn(h)).toBe("theirs");
+  surfaces.pop();
+  await hooks["session.detach"]!(h.$, { surface: "mobile" }, async () => ({}));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBeUndefined());
+  expect(await statusDrawn(h)).toMatchObject({ text: "Isoplan · dev ✓" });
 });
 
 test("hooks: a data layer that hands the session to a reloaded one is tried again only a minute later, and the status line asks for the reload", async () => {
   const h = await start([connected, { type: "superseded", reason: "newer" }], { wakes: 1 });
   await vi.waitFor(() => expect(h.spawned).toHaveLength(2));
   expect(h.slept[0]).toBe(60000);
-  expect(h.status).toContain("type /reload-plugins to update");
+  expect(h.status).toContain("newer version installed, use /reload-plugins to enable it");
   // Each run keeps the time this window's module started, so it never counts as the later window.
   expect(h.spawned[1]).toEqual(h.spawned[0]);
 });
@@ -639,7 +717,7 @@ test("hooks: once this copy's folder has gone, nothing is started again, and the
   // Claude Code cleans the old version up while the data layer is down, waiting to restart.
   h.$.clock.sleep = async (ms) => void (h.slept.push(ms), (h.folder.gone = true));
   await hooks["session.start"]!(h.$, { cwd: "C:/w/repo" }, async () => ({ cwd: "C:/w/repo" }));
-  await vi.waitFor(() => expect(h.status.at(-1)).toBe("type /reload-plugins to update"));
+  await vi.waitFor(() => expect(h.status.at(-1)).toBe("newer version installed, use /reload-plugins to enable it"));
   expect(h.spawned).toHaveLength(1);
   expect(h.slept).toHaveLength(1);
 });

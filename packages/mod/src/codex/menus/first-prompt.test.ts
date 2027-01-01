@@ -67,8 +67,8 @@ test("the link to pair this computer, what needs updating and a newer plugin are
   expect(await session.type("Go on", "program")).toBeNull();
   expect(await session.type("Go on")).toEqual({ to: "on", say: "Acme: Pair this machine: https://acme.example/pair/k1" });
   expect(await session.type("Go on")).toBeNull();
-  shown.hasNewerPlugin = true;
-  expect(await session.type("$isoplan:take")).toEqual({ to: "person", say: expect.stringMatching(/^Give the handover's take code[^]*\nclose Codex and open it again to update$/), agentGoesOn: true });
+  Object.assign(shown.versions, { active: "1.2.0", installed: "1.3.0" });
+  expect(await session.type("$isoplan:take")).toEqual({ to: "person", say: expect.stringMatching(/^Give the handover's take code[^]*\nv1\.2\.0 \(v1\.3\.0 installed, close Codex and open it again to enable it\)$/), agentGoesOn: true });
   shown.app = "too-old";
   expect(await session.type("Go on")).toEqual({ to: "on", say: "this session isn't reaching the office: Isoplan on this computer needs updating; close Codex and open it again" });
   shown.codexTooOld = "0.170.0";

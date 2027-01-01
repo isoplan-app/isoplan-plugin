@@ -98,7 +98,7 @@ test("Codex's own items are beside Isoplan's words where there is room for all o
   expect(codex.colorOf("· ~")).toBe("#7f7f7f");
 }, 120_000);
 
-test("colour is Isoplan's name and a conflict's meter, by how bad it is; the words need none", async () => {
+test("colour is Isoplan's name and how the session stands with it, and a conflict's meter, by how bad it is; the words need none", async () => {
   const { codex, rows } = await footerStates();
   const conflict = { title: "Cart rounding", summary: "Kept both.", with: "Sam", file: "cart.ts" } as const;
   const meter: Record<string, unknown> = {};
@@ -113,6 +113,20 @@ test("colour is Isoplan's name and a conflict's meter, by how bad it is; the wor
   expect(codex.colorOf("Isoplan")).toBe("#7aa7f5");
   for (const plain of ["Handover from Sam", ...NUMBERS]) expect(codex.colorOf(plain), plain).toBe(null);
 });
+
+test("the plugin's version is after the offices, with a newer one in brackets, all in Isoplan's blue and whole in a narrow window too", async () => {
+  const { codex, rows } = await footerStates();
+  const active = "1.2.0";
+  for (const [versions, said] of [
+    [{ active, installed: null, available: null, isOutdated: false }, "v1.2.0"],
+    [{ active, installed: active, available: "1.3.0", isOutdated: false }, "v1.2.0 (v1.3.0 available)"],
+    [{ active, installed: "1.3.0", available: null, isOutdated: false }, "v1.2.0 (v1.3.0 installed, close Codex and open it again to enable it)"],
+  ] as const)
+    for (const cols of [120, 50]) {
+      expect((await rows({ ...base, versions }, { cols, rows: 30 })).join(" ").replace(/\s+/g, " "), `${cols}`).toContain(`Isoplan Acme ✓ ${said}`);
+      for (const word of ["Isoplan", "Acme ✓", "v1.2.0"]) expect(codex.colorOf(word), `${cols}: ${word}`).toBe("#7aa7f5");
+    }
+}, 120_000);
 
 test.for<[Approvals, object]>([
   ["never", { approvals: "never" }],
