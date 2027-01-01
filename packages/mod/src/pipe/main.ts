@@ -27,6 +27,7 @@ import { profileDir } from "../profile/folder.js";
 import { accountsOrigin } from "../profile/origin.js";
 import { startRunner } from "../runner/start.js";
 import { checkForUpdatesWithoutOffice } from "../update/check-without-office.js";
+import { watchPluginVersions } from "../update/plugin-versions.js";
 import { alive } from "../wake/lock.js";
 import { relay } from "./client.js";
 import { askNotices } from "./notices.js";
@@ -66,6 +67,8 @@ export async function pipeMain(argv: string[], appDir: string): Promise<number> 
   const place: Place = { claudeDir, plugins: pluginsDir(claudeDir, process.env), managed: managedDir(process.platform), pluginDirs: pluginDirsOf(process.env) };
   // dist/data-layer.js names the plugin's copy, as Claude Code's records and the wake hook know it (state.ts).
   const self = path.join(here, "data-layer.js");
+  // For the status line, with an office or with none.
+  watchPluginVersions({ plugins: place.plugins, self, cwd, changed: (versions) => out({ type: "plugin-versions", ...versions }) });
   // An outdated copy installs nothing, so it never hands the wake hook and the runner back to older code.
   const outdated = (await newestDataLayer(place.plugins, self, cwd).catch(() => self)) !== self;
   // The desktop app installs in the background while the session runs (startMachine's `app`).

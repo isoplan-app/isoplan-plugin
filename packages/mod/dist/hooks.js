@@ -2980,7 +2980,7 @@ function shellFiles(command, cwd, { powershell = false, cmd = false, home = null
 		reads: [],
 		dirs: []
 	};
-	const at = (w) => place(w, dir, win, home);
+	const at = (w) => place$1(w, dir, win, home);
 	const keep = (set, p) => {
 		if (p) set.add(p);
 	};
@@ -3025,8 +3025,8 @@ function shellFiles(command, cwd, { powershell = false, cmd = false, home = null
 				outputs,
 				environment,
 				windows: win,
-				runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place(w, d, win, home)),
-				place: (w, d = from) => place(w, d, win, home),
+				runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place$1(w, d, win, home)),
+				place: (w, d = from) => place$1(w, d, win, home),
 				writes: (as, given) => pick(shell, as, CMD_WRITERS, PS_WRITERS, WRITERS)?.([...given], ctx) ?? [],
 				runs: (as, given) => {
 					const line = shellLine(as, [...given], command, true);
@@ -3097,7 +3097,7 @@ function shellFiles(command, cwd, { powershell = false, cmd = false, home = null
 		}
 		told(words[0], words.slice(1), s.writes);
 		environment = activated(name, words, at) ?? (name === "deactivate" ? null : environment);
-		keep(found.dirs, runsIn(name, args, dir, (w, from) => place(w, from, win, home)));
+		keep(found.dirs, runsIn(name, args, dir, (w, from) => place$1(w, from, win, home)));
 		const writer = pick(shell, name, CMD_WRITERS, PS_WRITERS, WRITERS);
 		if (writer) for (const w of writer(args, ctx)) keep(found.writes, at(w));
 		const reader = pick(shell, name, CMD_READERS, PS_READERS, READERS);
@@ -3613,7 +3613,7 @@ function newItem(args) {
 		unsafe: path.unsafe || name.unsafe
 	} : name];
 }
-function place(w, dir, win, home = null) {
+function place$1(w, dir, win, home = null) {
 	if (!w || w.unsafe || !w.text || w.text.startsWith("/dev/") || /^(nul|\$null)$/i.test(w.text)) return null;
 	const tilde = /^~(?=[\\/]|$)/.test(w.text);
 	if (w.text.startsWith("~") && !(tilde && home)) return null;
@@ -6453,6 +6453,53 @@ function multiplayerForgotten($) {
 	bandForgotten();
 }
 //#endregion
+//#region src/update/version-text.ts
+/** Whether another version than the session's is on this computer, which the session can switch to. */
+const canSwitch = ({ active, installed, isOutdated }) => isOutdated || active !== null && installed !== null && installed !== active;
+/** `enable`: how the session switches to the installed version, e.g. "use /reload-plugins to enable it". Undefined when there is nothing to say. */
+function versionText(versions, enable) {
+	const { active, installed, available } = versions;
+	const newer = canSwitch(versions) ? `${installed !== null && installed !== active ? `v${installed}` : "newer version"} installed, ${enable}` : available !== null && available !== active ? `v${available} available` : null;
+	if (active === null) return newer ?? void 0;
+	return newer === null ? `v${active}` : `v${active} (${newer})`;
+}
+//#endregion
+//#region src/hooks/plugin-version.ts
+const ENABLE_TEXT = "use /reload-plugins to enable it";
+const versions = {
+	active: null,
+	installed: null,
+	available: null,
+	isOutdated: false
+};
+/** Never fails: a build without $.fs.read, or a folder that is gone, leaves the version unsaid. */
+async function readActiveVersion($) {
+	try {
+		const { version } = JSON.parse(await $.fs.read(`${$.plugin.root.replace(/\\/g, "/")}/.claude-plugin/plugin.json`));
+		if (typeof version === "string" && version) versions.active = version;
+	} catch {}
+}
+function versionsCame({ installed, available }) {
+	Object.assign(versions, {
+		installed,
+		available
+	});
+}
+/** The runner, or this copy's folder having gone, says that another version is on disk. */
+function newerIsInstalled() {
+	versions.isOutdated = true;
+}
+/** What the status line says of the version beside `text`, which may already ask for /reload-plugins. With no `text`, as in a repo no office takes, only a version to switch to is said. */
+function versionBeside(text, { asksToReload = false } = {}) {
+	if (text === void 0 && !canSwitch(versions)) return void 0;
+	return versionText(asksToReload ? {
+		active: versions.active,
+		installed: null,
+		available: null,
+		isOutdated: false
+	} : versions, ENABLE_TEXT);
+}
+//#endregion
 //#region src/hooks/profile-offer.ts
 const SHOWN_MS = 1e3;
 let offer = null;
@@ -6599,6 +6646,73 @@ async function openProfilePage($, url) {
 	if (why !== null) $.ui.log(profileNotOpenedText(why, url));
 }
 //#endregion
+//#region src/hooks/status-line.ts
+let line;
+let isAsked = false;
+let isElsewhere = false;
+let isInStatus = false;
+const isDrawnHere = () => isAsked && !isElsewhere;
+function showStatusLine($, text) {
+	line = text;
+	place($);
+}
+function place($) {
+	if (!isDrawnHere()) {
+		$.ui.status(line);
+		isInStatus = line !== void 0;
+	} else if (isInStatus) {
+		$.ui.status(void 0);
+		isInStatus = false;
+	}
+	if (!isAsked) return;
+	try {
+		$.ui.invalidate("ui.render");
+	} catch {}
+}
+async function readSurfaces($) {
+	try {
+		const was = isElsewhere;
+		isElsewhere = (await $.session.surfaces()).some((surface) => surface !== "terminal");
+		if (isElsewhere !== was) place($);
+	} catch {}
+}
+async function drawn($, e, next, theme) {
+	if (!isAsked) {
+		isAsked = true;
+		if (isDrawnHere() && isInStatus) {
+			$.ui.status(void 0);
+			isInStatus = false;
+		}
+	}
+	const theirs = await next(e);
+	if (line === void 0 || !isDrawnHere()) return theirs;
+	const { Box, Text } = $.ui.resolve(e);
+	return Box({
+		flexDirection: "column",
+		children: [theirs, Text({
+			color: isoplanBlue(theme),
+			children: [Text({
+				bold: true,
+				children: [BAND_LABEL]
+			}), ` · ${line}`]
+		})]
+	});
+}
+async function surfacesChanged($, e, next) {
+	const result = await next(e);
+	readSurfaces($);
+	return result;
+}
+/** `theme`: the Claude Code theme's name, as it is when the line is drawn. */
+function registerStatusLine(on, theme) {
+	try {
+		on("session.attach", surfacesChanged);
+		on("session.detach", surfacesChanged);
+		on("ui.render", { component: "StatusLine" }, ($, e, next) => drawn($, e, next, theme())).catch(($, e, next) => next(e));
+	} catch {}
+}
+const startStatusLine = ($) => void readSurfaces($);
+//#endregion
 //#region src/hooks/terminal-links.ts
 const PROGRAMS = /* @__PURE__ */ new Set([
 	"iTerm.app",
@@ -6713,7 +6827,6 @@ const floorWaits = /* @__PURE__ */ new Map();
 const questionCalls = /* @__PURE__ */ new Set();
 let waitsDir = null;
 let shownStatus;
-let updated = false;
 let introducing = false;
 let superseded = null;
 let marking = Promise.resolve();
@@ -6730,6 +6843,7 @@ function register(on) {
 		readTheme($);
 		readTerminal($);
 		readConflictPrompt($);
+		startStatusLine($);
 		if (!started) {
 			started = true;
 			run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -6948,6 +7062,7 @@ function register(on) {
 		}
 	}).catch(($, e, next) => next(e));
 	on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
+	registerStatusLine(on, () => theme);
 	on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
 }
 async function askBoth($, e, next) {
@@ -7178,13 +7293,14 @@ async function checkSession($) {
 	if (id && running && id !== running) stop?.();
 }
 async function run($) {
+	await readActiveVersion($);
 	const script = $.plugin.root.replace(/\\/g, "/") + "/dist/pipe.js";
 	let failures = 0;
 	const since = await $.clock.now();
 	const can = [...await submits($) ? ["--messages"] : [], ...await endsTurns($) ? ["--ends-turns"] : []];
 	for (;;) {
 		if (!await isThere($, script)) {
-			updated = true;
+			newerIsInstalled();
 			show($, void 0);
 			return;
 		}
@@ -7294,7 +7410,7 @@ async function run($) {
 		}
 		stop = null;
 		if (superseded) {
-			if (superseded === "newer") updated = true;
+			if (superseded === "newer") newerIsInstalled();
 			show($, superseded === "newer" ? void 0 : superseded === "earlier" ? EARLIER_TEXT : OTHER_WINDOW_TEXT);
 			superseded = null;
 			failures = 0;
@@ -7328,7 +7444,11 @@ function handle($, text) {
 			show($, statusText());
 			break;
 		case "updated":
-			updated = true;
+			newerIsInstalled();
+			show($, shownStatus);
+			break;
+		case "plugin-versions":
+			versionsCame(line);
 			show($, shownStatus);
 			break;
 		case "superseded":
@@ -7507,9 +7627,8 @@ function handle($, text) {
 }
 function show($, text) {
 	shownStatus = text;
-	$.ui.status(updated && text !== EARLIER_TEXT ? [text, UPDATED_TEXT].filter(Boolean).join(" · ") : text);
+	showStatusLine($, [versionBeside(text, { asksToReload: text === EARLIER_TEXT }), text].filter(Boolean).join(" · ") || void 0);
 }
-const UPDATED_TEXT = "type /reload-plugins to update";
 const RUNNER_DOWN_TEXT = {
 	starting: "this session isn't reaching the office until Isoplan's runner is back; starting it",
 	"held-off": "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",

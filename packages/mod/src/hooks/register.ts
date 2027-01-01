@@ -4,10 +4,10 @@
 // src/pipe), which it starts for the session and keeps running: Claude Code gives a hooks module no
 // sockets of its own. "The data layer" below is the runner reporting the session, whose lines come
 // through that pipe. It shows the link
-// to each office in one status line, by the office's label (`internal ✓ · dev ✓`, #105; Claude Code
-// puts `isoplan:` before it), or, with no office on this computer, how to get one (connect/not-connected.ts),
-// leaving out an office that doesn't take the repo, with "type /reload-plugins to update" beside it once the data layer says
-// a newer version of the plugin is on disk (src/update), writes the room titles the data layer asks for on the owner's own login,
+// to each office in one status line, in Isoplan blue (status-line.ts), by the office's label (`internal ✓ · dev ✓`, #105),
+// or, with no office on this computer, how to get one (connect/not-connected.ts),
+// leaving out an office that doesn't take the repo, after the version of the plugin the session runs and, in
+// brackets, a newer one that is available or installed (plugin-version.ts), writes the room titles the data layer asks for on the owner's own login,
 // and adds the office server's conflict notes to the agent's next tool result, each followed by
 // prompts/conflict.md: the agent checks in git whether the two changes would conflict, and only when
 // they would, fits them together and calls conflict_resolved, whose row is drawn as a notice in
@@ -226,8 +226,10 @@ import { heardForResult, isMultiplayerLine, multiplayerForgotten, multiplayerHel
 import { keyCame, looksAtWorkOf, type AgentNotes, type NoteAbout } from "./multiplayer-state.js";
 import { multiplayerToolCall } from "./multiplayer-tools.js";
 import { agentStopped, turnStarted } from "./multiplayer-turns.js";
+import { newerIsInstalled, readActiveVersion, versionBeside, versionsCame } from "./plugin-version.js";
 import { profileOfferCame, profileOfferDrawn, profileOfferEdit, profileOfferGone, profileOfferKey, profileOfferTurn } from "./profile-offer.js";
 import { closeSettings, offerBeforeCommand, openSettings, settingsDrawn, settingsEdit, settingsForgotten, settingsKey, settingsKeyCame, settingsOpen } from "./settings-menu.js";
+import { registerStatusLine, showStatusLine, startStatusLine } from "./status-line.js";
 import { terminalDrawsLinks } from "./terminal-links.js";
 import type { CommandRunInput, CommandRunResult, Host, On, RenderInput, RenderNode, ToolCallInput, ToolCallResult } from "./host.js";
 
@@ -390,8 +392,7 @@ const floorWaits = new Map<string, (answer: OwnerAnswerLine) => void>();
 // The id of each question's call this module has run, waiting or done.
 const questionCalls = new Set<string>();
 let waitsDir: string | null = null; // where the waits are marked, as the data layer said
-let shownStatus: string | undefined; // the status line, without the update note
-let updated = false; // a newer version of the plugin is on disk, loaded at /reload-plugins
+let shownStatus: string | undefined; // the status line, without the plugin's version
 // The status line ends with the one-time introduction of the headless commands (an `introduce` line),
 // until the session's id changes or one of those commands runs.
 let introducing = false;
@@ -411,6 +412,7 @@ export function register(on: On): void {
     void readTheme($);
     void readTerminal($);
     void readConflictPrompt($);
+    startStatusLine($);
     if (!started) {
       started = true;
       void run($).catch((err) => $.ui.log("isoplan: the loop keeping the link to the runner failed: " + message(err), { to: "debug" }));
@@ -633,6 +635,7 @@ export function register(on: On): void {
 
   // The band above the prompt (isoplan-app#469); a drawing that fails leaves the band to the rest.
   on("ui.render", { component: "AbovePrompt" }, band).catch(($, e, next) => next(e));
+  registerStatusLine(on, () => theme);
   // conflict_resolved's row, drawn as the conflict notice (conflict-register.ts); any other row, and one that fails, is the engine's.
   on("ui.render", { component: "ToolUse" }, ($, e, next) => conflictRow($, e, next, theme)).catch(($, e, next) => next(e));
 }
@@ -863,13 +866,14 @@ async function checkSession($: Host): Promise<void> {
 }
 
 async function run($: Host): Promise<void> {
+  await readActiveVersion($);
   const script = $.plugin.root.replace(/\\/g, "/") + "/dist/pipe.js";
   let failures = 0;
   const since = await $.clock.now();
   const can = [...((await submits($)) ? ["--messages"] : []), ...((await endsTurns($)) ? ["--ends-turns"] : [])];
   for (;;) {
     if (!(await isThere($, script))) {
-      updated = true;
+      newerIsInstalled();
       show($, undefined);
       return;
     }
@@ -969,7 +973,7 @@ async function run($: Host): Promise<void> {
     }
     stop = null;
     if (superseded) {
-      if (superseded === "newer") updated = true;
+      if (superseded === "newer") newerIsInstalled();
       show($, superseded === "newer" ? undefined : superseded === "earlier" ? EARLIER_TEXT : OTHER_WINDOW_TEXT);
       superseded = null;
       failures = 0;
@@ -1013,7 +1017,11 @@ function handle($: Host, text: string): void {
       show($, statusText());
       break;
     case "updated":
-      updated = true;
+      newerIsInstalled();
+      show($, shownStatus);
+      break;
+    case "plugin-versions":
+      versionsCame(line);
       show($, shownStatus);
       break;
     case "superseded":
@@ -1186,16 +1194,13 @@ function handle($: Host, text: string): void {
   }
 }
 
-// The status line: `text`, with the update note beside it once there is one. The mod reloads with
-// the plugin, so a reload clears the note.
+// The status line: the plugin's version first, so a long `text` never pushes it off, then `text`.
 function show($: Host, text: string | undefined): void {
   shownStatus = text;
-  // The earlier copy's line already asks for /reload-plugins.
-  $.ui.status(updated && text !== EARLIER_TEXT ? [text, UPDATED_TEXT].filter(Boolean).join(" · ") : text);
+  showStatusLine($, [versionBeside(text, { asksToReload: text === EARLIER_TEXT }), text].filter(Boolean).join(" · ") || undefined);
 }
 
-// Claude Code puts `isoplan:` (the plugin's name) before the line, so none of it names Isoplan first.
-const UPDATED_TEXT = "type /reload-plugins to update";
+// The line is led by Isoplan's name (status-line.ts; Claude Code's own by `isoplan:`), so none of it names Isoplan first.
 const RUNNER_DOWN_TEXT = {
   starting: "this session isn't reaching the office until Isoplan's runner is back; starting it",
   "held-off": "this session isn't reaching the office: Isoplan's runner is holding off for up to an hour (runner.log says why)",
