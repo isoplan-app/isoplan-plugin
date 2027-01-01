@@ -35,10 +35,16 @@ const unread = (name: string): Behind => ({ name, args: [], program: null, unrea
 export const simplest = (c: ShellCommand, outside: (w: Word) => boolean): Behind[] => (c.shell === "powershell" ? inBlocks(c) : [c]).flatMap((each) => unwrapped(each, c.shell, outside));
 
 // PowerShell's blocks go on after one another on a line, with spaces between them or without (`try{a}catch{b}`):
-// what is in each, and what stands before it, the brace that opens it a word of its own.
+// what is in each, and what stands before it, the brace that opens it a word of its own. A block that a command is
+// given, or a function is made of (`Start-Job { … }`), is a part of its own too.
 function inBlocks({ args, program }: Simple): Simple[] {
   const parts: Word[][] = [[]];
-  const add = (w: Word) => void parts.at(-1)!.push(w);
+  const blocks: Word[][] = [];
+  let block: Word[] | null = null;
+  const add = (w: Word) => {
+    parts.at(-1)!.push(w);
+    block?.push(w);
+  };
   for (const w of program ? [program, ...args] : args) {
     if (!w.braces) {
       add(w);
@@ -50,13 +56,19 @@ function inBlocks({ args, program }: Simple): Simple[] {
     };
     for (const brace of w.braces) {
       upTo(brace.at, brace.typed);
-      if (w.text[brace.at] === "{") add({ text: "{", unsafe: false, start: brace.typed, end: brace.typed + 1 });
-      else parts.push([]);
+      if (w.text[brace.at] === "{") {
+        block = parts.at(-1)!.length ? [] : null;
+        if (block) blocks.push(block);
+        add({ text: "{", unsafe: false, start: brace.typed, end: brace.typed + 1 });
+      } else {
+        parts.push([]);
+        block = null;
+      }
       [at, start] = [brace.at + 1, brace.typed + 1];
     }
     upTo(w.text.length, w.end);
   }
-  return parts.flatMap(([first, ...rest]) => (first ? [{ name: commandName(first), args: rest, program: first }] : []));
+  return [...parts, ...blocks].flatMap(([first, ...rest]) => (first ? [{ name: commandName(first), args: rest, program: first }] : []));
 }
 
 // A tool's own script for PowerShell is that tool (`npx.ps1`); one of any other name is a script.
@@ -75,6 +87,8 @@ function unwrapped({ name, args, program }: Simple, shell: ShellCommand["shell"]
       name = commandName(program);
     }
     name = shell === "powershell" && name === "icm" ? "invoke-command" : toolOf(name);
+    // Which command a name of its own stands for from there on isn't followed.
+    if (shell === "powershell" && /^(set-alias|new-alias|sal|nal)$/.test(name)) return [unread(name)];
     if (!Object.hasOwn(WRAPPERS, name)) {
       const behind = launched({ name, args, program });
       if (behind === null) break;
@@ -134,7 +148,12 @@ function launched({ name, args, program }: Simple): Simple | "nothing" | null {
   if (at < 0) return null;
   const command = args[at]!.text;
   if (isJsManager(name)) {
-    if (command === "exec" || command === "dlx" || command === "x") return from(at + 1, ["-p", "--package", "-w", "--workspace"]);
+    if (command === "exec" || command === "dlx" || command === "x") {
+      const run = from(at + 1, ["-p", "--package", "-w", "--workspace"]);
+      // What comes after `--` is for the tool, without that.
+      const dashes = run === "nothing" ? -1 : run.args.findIndex((a) => a.text === "--");
+      return run === "nothing" || dashes < 0 ? run : { ...run, args: run.args.filter((_, i) => i !== dashes) };
+    }
     if (command === "workspace" && name === "yarn") return args[at + 2] ? { name, args: args.slice(at + 2), program } : "nothing";
     // A tool of the project's by its name: after `run`, or for all but npm on its own.
     const script = command === "run" || command === "run-script" ? firstPlain(args.slice(at + 1)) + at + 1 : name === "npm" || isJsCommand(command) ? -1 : at;

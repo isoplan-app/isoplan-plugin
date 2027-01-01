@@ -812,9 +812,11 @@ test("stop: no message starts a turn until its person's own turn has ended, and 
   await line(point({ id: "mpp-2", text: "And tax." }));
   expect(h.wakes).toEqual([]);
   // A turn nobody asked for doesn't free them.
-  await turn("Isoplan: a report from a session you started");
-  await turnEnd();
-  expect(h.wakes).toEqual([]);
+  for (const own of ["Isoplan: a report from a session you started", 'Possible conflict: src/cart.ts was also edited 3m ago by Kim\'s agent in their session "Vouchers".']) {
+    await turn(own);
+    await turnEnd();
+    expect(h.wakes).toEqual([]);
+  }
   expect((await prompt("not that, do this", {}, "stopped")).join()).toContain("> The refund total");
   expect(sent("point-shown")).toEqual([]);
   const beside = (await prompt("not that, do this")).join();

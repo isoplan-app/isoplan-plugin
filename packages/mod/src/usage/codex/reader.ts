@@ -8,47 +8,43 @@
 // day on nothing is said. A damaged file is left out with a line in the log, since one broken file says nothing about
 // the rest. A count out of time stops between two files.
 
-import os from "node:os";
-import path from "node:path";
-import { claudePaths } from "../../data-layer/claude-paths.js";
 import { daysBefore } from "../day.js";
 import type { EditedReposOptions } from "../edited-repos.js";
 import type { AgentUsage, Day, Span, UsageReader } from "../types.js";
 import { takeOutFrom, unreadOf } from "../unread.js";
-import { daysOf } from "./days.js";
+import { addedUp, daysOf } from "./days.js";
 import { zstdUnzip, type Unzip } from "./lines.js";
 import { repoOfEdits } from "./placing.js";
 import { earlier, readFile } from "./read-file.js";
-import { codexHomeOf, sessionFiles, type SessionFile } from "./session-files.js";
-import { stateFrom, type FileCount, type KeptFile, type Problem } from "./state.js";
+import { sessionFiles, type SessionFile } from "./session-files.js";
+import { stateFrom, type CodexState, type FileCount, type KeptFile, type Problem } from "./state.js";
 import { Damaged, UnknownShape } from "./values.js";
+import { daysLeftOut, isLeftOut, leavingOut, type CodexHome } from "./whose-codex.js";
 
 export interface CodexReaderOptions extends Omit<EditedReposOptions, "remembered"> {
-  codexHome: string;
+  /** Codex's own folders, given those of the last count. */
+  homes: (counted: readonly string[]) => Promise<CodexHome[]>;
   /** The person's home folder. */
   home: string;
   /** How a compressed file is opened; null when this Node can't. */
   unzip?: Unzip | null;
 }
 
-export const readCodexUsage: UsageReader = (context) => {
-  const home = os.homedir();
-  return codexReader({ codexHome: codexHomeOf(process.env, home), claudeDir: path.resolve(claudePaths(process.env, home).dir), home })(context);
-};
-
-export function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }: CodexReaderOptions): UsageReader {
+export function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }: CodexReaderOptions): UsageReader {
   return async ({ previous, log, outOfTime }): Promise<AgentUsage> => {
     const state = stateFrom(previous?.state);
     const repoOf = repoOfEdits({ ...places, remembered: state.checkouts });
-    const files = await sessionFiles(codexHome);
+    const homes = await homesToCount(state.homes);
+    const files = await filesIn(homes, state);
+    state.homes = homes.map((codexHome) => codexHome.path);
     let unopened = 0;
 
-    const read = async (file: SessionFile, kept: KeptFile | undefined): Promise<KeptFile | undefined> => {
-      const but = (problem: Problem): KeptFile => ({ stamp: file.stamp, problem, ...(kept?.count && { count: kept.count }) });
+    const read = async (file: FoundFile, kept: KeptFile | undefined): Promise<KeptFile | undefined> => {
+      const but = (problem: Problem): KeptFile => ({ stamp: file.stamp, home: file.home, problem, ...(kept?.count && { count: kept.count }) });
       if (file.compressed && !unzip) return { ...but("compressed"), stamp: "" };
       try {
         const count = await readFile(file, { unzip, repoOf, home });
-        return count ? { stamp: file.stamp, count } : kept;
+        return count ? { stamp: file.stamp, home: file.home, count } : kept;
       } catch (err) {
         if (err instanceof UnknownShape) return but("unknown-shape");
         if (err instanceof Damaged) return but("damaged");
@@ -81,7 +77,14 @@ export function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }: C
     if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 
     const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-    const days = daysOf(counts);
+    // Those that leave out the same days are counted together: a session may be in one CODEX_HOME and its subagent in another.
+    const leaving = new Map<ReturnType<typeof daysLeftOut>, FileCount[]>();
+    for (const [name, { home, count }] of Object.entries(state.files)) {
+      if (!count) continue;
+      const leftOut = daysLeftOut(homes.find(({ path }) => path === home)!, name);
+      leaving.set(leftOut, leaving.get(leftOut) ?? []).get(leftOut)!.push(count);
+    }
+    const days = addedUp([...leaving].map(([leftOut, some]) => leavingOut(leftOut, daysOf(some))));
     const written = new Map(files.map((file) => [file.name, file.written]));
     const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({ from: count?.replies.days.at(-1) ?? dayInName(name), to: written.get(name)! }));
     const readable = Object.values(state.files).flatMap((kept) => (kept.problem ? [] : (kept.count?.replies.days ?? [])));
@@ -93,6 +96,33 @@ export function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }: C
     if (completeFrom && completeFrom >= stopped) completeFrom = null;
     return { completeFrom, readable: false, unread: takeOutFrom(stopped, days, unread), days, state };
   };
+}
+
+interface FoundFile extends SessionFile {
+  home: string;
+}
+
+/**
+ * Every session file of `homes`, each session once. One may be in two after its folder was copied: then it is the
+ * one last written, as the session may have gone on in either. What `state` has of one that isn't counted here any
+ * more goes from it.
+ */
+async function filesIn(homes: CodexHome[], state: CodexState): Promise<FoundFile[]> {
+  const found = new Map<string, FoundFile>();
+  for (const home of homes) {
+    if (isLeftOut(home)) continue;
+    for (const file of await sessionFiles(home.path)) {
+      const other = found.get(file.name);
+      if (daysLeftOut(home, file.name) !== "all" && (!other || file.writtenAt > other.writtenAt)) found.set(file.name, { ...file, home: home.path });
+    }
+  }
+  for (const [name, kept] of Object.entries(state.files)) {
+    // One counted before that was kept was in the only home there was then.
+    kept.home = found.get(name)?.home ?? kept.home ?? homes[0]?.path;
+    const home = homes.find(({ path }) => path === kept.home);
+    if (!home || daysLeftOut(home, name) === "all") delete state.files[name];
+  }
+  return [...found.values()];
 }
 
 /** What files that can't be read leave of the count: it is complete only `after` a day, and nothing is said from the day it `stopped`. */

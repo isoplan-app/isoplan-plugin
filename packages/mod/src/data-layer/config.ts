@@ -26,6 +26,10 @@ export interface Config {
   /** How long an agent's check-in on another (a message sent, its output read) stays in the facts. */
   checkInSeconds: number;
   touchedWindowMinutes: number;
+  /** How long an agent's note about a file another agent changed too waits for the two sides' Isoplan apps to find out whether git could merge the two (src/conflicts), from when its own change is in the file. */
+  conflictCompareSeconds: number;
+  /** The most lines one side of such a conflict sends the other, encrypted; with more, the agent checks in git as before. */
+  conflictLinesMax: number;
   touchedTools: string[];
   shellTools: string[];
   helperPrompts: string[];
@@ -34,11 +38,27 @@ export interface Config {
   gitCacheSeconds: number;
   /** A session folder git can't place is a workspace when it holds between one and this many repos directly. */
   workspaceRepos: number;
+  /** How long what is known of a session that a coding agent's hooks tell of is kept after it was last heard of (agent-events/saved-state.ts). */
+  agentSessionKeepDays: number;
+  /** Such a session has ended once its agent's connection to the runner has been gone for this long. */
+  agentGoneSeconds: number;
+  /** It has ended too once its footer, which its agent draws about once a second while the session is open, hasn't been for this long. */
+  footerQuietSeconds: number;
+  /** A session whose footer hasn't been read for this long isn't on a screen now: longer than between two reads, about a second. */
+  footerSilentSeconds: number;
+  /** How long before its window ended a session's footer may have been read last, for that window to be the one that showed it (runner/closed-windows.ts). */
+  windowEndSeconds: number;
+  /** How soon after one session's footer was read last another's is first read, where the other took its place in the same window (runner/left-for-another.ts). */
+  sameWindowSeconds: number;
+  /** An agent of it whose model call failed has ended its turn once nothing has followed for this long (agent-events/turns.ts). Codex makes the call again within seconds, unless it has no network or its server asks for a longer wait. */
+  failedCallSeconds: number;
+  /** The session is open on a screen now when its footer was drawn, or its agent did something, within this long. */
+  footerFreshSeconds: number;
   /** How often the list of repos the office takes is checked again (approved.ts). */
   approvedRefreshMinutes: number;
   /** A copy of that list not confirmed by the server for this long approves nothing. */
   approvedMaxAgeMinutes: number;
-  /** How often the plugin looks for a newer version of itself and installs it (src/update); 0 turns that off. */
+  /** How often the plugin looks for a newer version of itself and installs it (src/update), in Claude Code and in Codex; 0 turns that off. */
   updateCheckHours: number;
   /** How long the runner, reporting a session whose transcript has nothing to report yet, waits for it before it stops. */
   factsWaitSeconds: number;
@@ -60,6 +80,37 @@ export interface Config {
   remindLaterTomorrowHour: number;
   /** How long a session that handed work over stays askable after its handover is taken (the runner answers its questions). */
   handoverAskableDays: number;
+  /** How long a hook of Codex's is held for Isoplan's app to answer it; Codex itself gives most of them 10 s. */
+  codexHookAnswerSeconds: number;
+  /** At most how often Isoplan's app is told that a Codex session is still on a screen: less than a second, so that it is with each read of the footer (`footerSilentSeconds`). */
+  codexFooterTellSeconds: number;
+  /**
+   * The room Isoplan's part of Codex's footer keeps to, for all but what the person must see whole: Codex
+   * gives a footer four rows at most and says nothing of the window's size, so this is for the narrowest
+   * one it should read on, and leaves the last row to Codex's own items.
+   */
+  codexFooterRows: number;
+  codexFooterColumns: number;
+  /** How long Codex may take to say whether the person let Isoplan's hooks run, and how soon it is asked again when it couldn't. */
+  codexHooksCheckSeconds: number;
+  /** How long after a Codex, or the app itself, has started no check is made for a newer version of its plugin (src/update/codex-updates.ts): Codex looks itself then, and gives each of the few git commands that takes 30 s. */
+  codexOwnUpdateCheckSeconds: number;
+  /** The most a tool of Isoplan's answers Codex's model with, in bytes: Codex cuts the middle out of a longer answer without saying so. */
+  codexToolAnswerMaxBytes: number;
+  /** The longest a menu of Isoplan's in Codex waits for an office or for Isoplan's app: to read the settings, and for a change. */
+  codexMenuWaitSeconds: number;
+  /** How long the code that confirms a settings change can be typed, where Codex shows Isoplan's menus as numbered lists. */
+  codexConfirmCodeSeconds: number;
+  /** Where Codex refused to start its agent for a note, after how many seconds each further try is made; then the note waits for the agent's next turn. */
+  codexQueueAgainSeconds: number[];
+  /** How long a Codex session's first prompt is held, for a person with a footer of their own, until it is known whether a handover waits. */
+  codexFirstPromptWaitSeconds: number;
+  /** How long a person who joins a multiplayer session in their Codex session waits for its office before they are told that it is slow, and then for a look at the owner's branch. */
+  codexJoinWaitSeconds: number;
+  /** How long Isoplan goes on trying to join one whose office gives no answer, before the session goes on without. */
+  codexJoinGiveUpMinutes: number;
+  /** While one waits, how often Codex is asked whether such a person has opened a session that could take it. */
+  codexPopupLookSeconds: number;
   /** The Isoplan accounts address a person's profile lives on (isoplan-app#531). */
   accounts: string;
   /** Whether this computer counts its person's sessions for their Isoplan profile. The counts stay here until they connect it to their account. */

@@ -16,7 +16,8 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnHidden, startDetached, systemPlaces } from "./report-session.js";
+import { spawnHidden, systemPlaces } from "../install/machine-start.js";
+import { startDetached } from "./report-session.js";
 import { runPipe } from "../pipe/main.js";
 
 const argv = process.argv.slice(2);

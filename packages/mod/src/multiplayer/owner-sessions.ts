@@ -26,6 +26,8 @@ export interface OwnerSessions {
   live(session: string, servers: readonly string[]): void;
   /** The offices whose multiplayer session it was in, or null when no colleague ever joined it. */
   servers(session: string): readonly string[] | null;
+  /** Whether a colleague ever joined any. */
+  any(): boolean;
   /** Whether no colleague joined a session that `servers` says null for (session-record.ts). */
   isWhole(): boolean;
 }
@@ -47,6 +49,7 @@ export function createOwnerSessions({ file, onlyReads, log }: { file: string; on
   return {
     load: record.load,
     servers,
+    any: () => unwritten.size > 0 || record.any(),
     isWhole: record.isWhole,
     live(session, more) {
       const all = [...new Set([...(servers(session) ?? []), ...more])];

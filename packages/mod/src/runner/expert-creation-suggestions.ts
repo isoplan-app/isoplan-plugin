@@ -145,6 +145,7 @@ import {
   type Project,
   type ServerExpertCreationSuggestionEndedMessage,
 } from "@isoplan/protocol";
+import { parseSessionId } from "@isoplan/protocol/session-id";
 import type { RunnerExpertCreationSuggestionMessage, ServerExpertCreationSuggestionMessage } from "../data-layer/link.js";
 import type { FileReading } from "../data-layer/claude-code.js";
 import type { SessionAreas } from "../data-layer/report-session.js";
@@ -853,9 +854,10 @@ export function createExpertCreationSuggestions(o: ExpertCreationSuggestionsOpti
       if (closed) return;
       if (!message) return sendOrQueue(index, { type: "expert-creation-suggestion-ended", v: PROTOCOL_VERSION, id: m.request, why: "no-draft" });
       const first = m.sessions[0]!;
+      const named = parseSessionId(first);
       // Its session isn't suggested the same folder again on its own.
       saved.foldersAlreadySuggested.push({ session: first, project, folder: m.folder, at: now(), expertCreationSuggestionId: m.request });
-      saved.expertCreationSuggestions.push({ ...record(message, first.startsWith("claude-code:") ? first.slice("claude-code:".length) : null, [server]), officeWideReason: { searchedBySessions: m.searchedBySessions, searchWindowDays: m.searchWindowDays } });
+      saved.expertCreationSuggestions.push({ ...record(message, named?.source === "claude-code" ? named.id : null, [server]), officeWideReason: { searchedBySessions: m.searchedBySessions, searchWindowDays: m.searchWindowDays } });
       await save();
       flush(index);
     } finally {

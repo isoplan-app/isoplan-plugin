@@ -14,12 +14,10 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, join } from "../../data-layer/git.js";
 import { shellFiles } from "../../data-layer/shell-writes.js";
+import { conflictNotesIn } from "../conflict-note.js";
 import { localDay } from "../day.js";
 import type { Day } from "../types.js";
 import type { Cursor, SessionDay, SessionState, TokenCounts } from "./state.js";
-
-/** How the office server's conflict notes start (live.ts there); the plugin gives them to the agent as they are. */
-export const CONFLICT_NOTE = "Possible conflict: ";
 
 /** The entrypoints of a run a script started: `claude -p` and the Agent SDK. */
 const SCRIPT = /^sdk-/;
@@ -79,7 +77,7 @@ export function foldLine(line: Buffer, c: FoldContext): Folded {
     const typed = typedSkill(ev);
     if (typed && !again && first(ev.uuid, c)) add((day(c, localDay(at)).skills ??= {}), typed, 1);
   } else if (ev.type === "attachment" && ev.attachment?.type === "hook_additional_context" && Array.isArray(ev.attachment.content)) {
-    const notes = ev.attachment.content.filter((t: unknown) => typeof t === "string" && t.startsWith(CONFLICT_NOTE)).length;
+    const notes = ev.attachment.content.filter((t: unknown) => typeof t === "string" && conflictNotesIn(t) > 0).length;
     if (notes && !again && first(ev.uuid, c)) day(c, localDay(at)).conflicts = (day(c, localDay(at)).conflicts ?? 0) + notes;
   }
   if (at > c.cursor.lastAt) c.cursor.lastAt = at;

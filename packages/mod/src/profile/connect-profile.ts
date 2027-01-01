@@ -9,6 +9,7 @@
 import { connectLockPath } from "../connect/connect.js";
 import { shown } from "../connect/link.js";
 import { parseProfileLink } from "../connect/profile-link.js";
+import { CLAUDE_CODE_CONNECT_WORDS, type ConnectWords } from "../connect/words.js";
 import { alive, releaseLock, takeLock } from "../wake/lock.js";
 import { keepAccount, readAccount } from "./account-file.js";
 import { computerIdOf, keepComputerId } from "./computer-file.js";
@@ -29,6 +30,8 @@ export interface ConnectProfileOptions {
   start: () => Promise<boolean>;
   log: (text: string) => void;
   post?: ProfilePost;
+  /** What it calls the coding agents on this computer; Claude Code's when not given. */
+  words?: ConnectWords;
 }
 
 const TITLE = "Connect this computer to your Isoplan profile";
@@ -51,7 +54,7 @@ export async function connectProfile(text: string, o: ConnectProfileOptions): Pr
   }
 }
 
-async function connectOne(text: string, { claudeDir, origin, machine, ask, tell, start, log, post = profilePost() }: ConnectProfileOptions): Promise<boolean> {
+async function connectOne(text: string, { claudeDir, origin, machine, ask, tell, start, log, post = profilePost(), words = CLAUDE_CODE_CONNECT_WORDS }: ConnectProfileOptions): Promise<boolean> {
   const folder = profileDir(claudeDir);
   const fail = async (why: string) => {
     log(`profile not connected: ${why}`);
@@ -127,7 +130,7 @@ async function connectOne(text: string, { claudeDir, origin, machine, ask, tell,
   }
   log("profile connected");
   const running = await start().catch(() => false);
-  await tell("Isoplan", `This computer is connected to ${email}. ${running ? "Its totals will show on your profile page shortly." : "Its totals will show on your profile page after your next session in Claude Code."}`);
+  await tell("Isoplan", `This computer is connected to ${email}. ${running ? "Its totals will show on your profile page shortly." : `Its totals will show on your profile page after your next session in ${words.anyAgent}.`}`);
   return true;
 }
 

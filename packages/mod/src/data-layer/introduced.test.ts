@@ -11,3 +11,11 @@ test("the headless commands are introduced once per Claude config folder: the fi
   expect(await introduceOnce(file)).toBe(false);
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test("Codex's own commands are introduced once too, whether or not Claude Code's were", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "isoplan-introduced-"));
+  expect(await introduceOnce(introducedPath(dir))).toBe(true);
+  expect(await introduceOnce(introducedPath(dir, "codex"))).toBe(true);
+  expect(await introduceOnce(introducedPath(dir, "codex"))).toBe(false);
+  await fs.rm(dir, { recursive: true, force: true });
+});

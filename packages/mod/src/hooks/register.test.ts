@@ -152,8 +152,8 @@ beforeEach(async () => {
   commands = {};
   const on = ((event: keyof Hooks | "command.run", matcher: Function | object, hook?: Function) => {
     if (event === "command.run") return (commands[(matcher as { command: string }).command] = hook!), { catch: () => {} };
-    // The band's drawing is the one these tests draw; conflict_resolved's row is kit/conflict.test.ts's.
-    if ((matcher as { component?: string }).component === "ToolUse") return { catch: () => {} };
+    // The band's drawing is the one these tests draw; what a conflict's rows show is kit/conflict.test.ts's and conflict-agree.test.ts's.
+    if (["ToolUse", "ToolResult", "conflict"].includes((matcher as { component?: string }).component!)) return { catch: () => {} };
     if ((matcher as { component?: string }).component === "StatusLine") return (statusLineHook = hook!), { catch: () => {} };
     hooks[event] = hook ?? (matcher as Function);
     return { catch: (handler: Function) => void (catches[event] = handler) };

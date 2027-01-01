@@ -20,10 +20,10 @@ export interface SessionVersions extends VersionsOnDisk {
 /** Whether another version than the session's is on this computer, which the session can switch to. */
 export const canSwitch = ({ active, installed, isOutdated }: SessionVersions): boolean => isOutdated || (active !== null && installed !== null && installed !== active);
 
-/** `enable`: how the session switches to the installed version, e.g. "use /reload-plugins to enable it". Undefined when there is nothing to say. */
-export function versionText(versions: SessionVersions, enable: string): string | undefined {
+/** `enable`: how the session switches to the installed version, e.g. "use /reload-plugins to enable it"; without it, only that it is installed. Undefined when there is nothing to say. */
+export function versionText(versions: SessionVersions, enable?: string): string | undefined {
   const { active, installed, available } = versions;
-  const newer = canSwitch(versions) ? `${installed !== null && installed !== active ? `v${installed}` : "newer version"} installed, ${enable}` : available !== null && available !== active ? `v${available} available` : null;
+  const newer = canSwitch(versions) ? `${installed !== null && installed !== active ? `v${installed}` : "newer version"} installed${enable ? `, ${enable}` : ""}` : available !== null && available !== active ? `v${available} available` : null;
   if (active === null) return newer ?? undefined;
   return newer === null ? `v${active}` : `v${active} (${newer})`;
 }

@@ -135,3 +135,14 @@ test("what didn't go because the link was down isn't taken for sent", () => {
   relay.pass(talk([say("a", 5)]), []);
   expect(ids()).toEqual(["a"]);
 });
+
+test("where to begin is looked for once the conversation was read, and what a coding agent told by itself before that goes at once", () => {
+  const { relay, sent, ids } = relayed();
+  relay.state(state(fact({ passOn: { from: ago(50) } })));
+  relay.pass(talk([], { turnOpen: false, isRead: false }), []);
+  expect(sent).toEqual([]);
+  relay.pass(talk([say("now", 1)], { isRead: false }), []);
+  expect(ids()).toEqual(["now"]);
+  relay.pass(talk([say("had", 90), say("had too", 50), say("new", 30), say("now", 1)]), []);
+  expect(ids()).toEqual(["now", "new"]);
+});

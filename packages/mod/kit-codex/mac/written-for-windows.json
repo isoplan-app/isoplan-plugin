@@ -1,0 +1,16 @@
+{
+  "why": "Each says what Isoplan does on Windows, and works out that computer's paths with the path rules of the one it runs on. It fails on a Mac whatever Isoplan does there.",
+  "tests": [
+    "desktop app: downloaded from the release, checked",
+    "desktop app: an archive whose size or sha256 isn't the manifest's",
+    "desktop app: a hold-off holds off only the version that failed",
+    "desktop app: what an install killed mid-download left",
+    "desktop app: turned off in runner.json",
+    "desktop app: a plugin version naming a newer app",
+    "a version manager's or Homebrew's path is chosen when it leads to the same node",
+    "taking from the floor: a worktree beside the clone on the handoff's branch",
+    "into Orca: the clone added to Orca, Orca's own worktree",
+    "win32, in a terminal: the folder offered for the branch",
+    "in Orca: the folder Orca gives for the branch, trusted"
+  ]
+}

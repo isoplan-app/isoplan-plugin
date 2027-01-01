@@ -5,16 +5,16 @@
 
 ## Summary
 
-- Model: GitHub flow, with three release tracks: plugin (version bump on `main`), protocol (`protocol-v*`), desktop app (`app-v*`)
+- Model: GitHub flow, with three release tracks: plugin (`pnpm release-plugin`, merged to `main`), protocol (`protocol-v*`), desktop app (`app-v*`)
 - Default branch: `main`
-- Ship it means: merged to `main`, the local plugin checkout pulled and tested against `internal`, then a `plugin.json` version bump merged; plus a protocol release when `packages/protocol` changed, and a desktop app release when `packages/app` changed
+- Ship it means: merged to `main`, the local plugin checkout pulled and tested against `internal`, then a plugin release made with `pnpm release-plugin <x.y.z>` merged; plus a protocol release when `packages/protocol` changed, and a desktop app release when `packages/app` changed
 - Ship it ends at: `plugin installs`
 
 ## Branches
 
 | Branch | Protected | Purpose | Deploys to |
 |---|---|---|---|
-| `main` | no | The released plugin is whatever `plugin.json` version is on `main` | `plugin installs`, only when `plugin.json`'s version changes |
+| `main` | no | The released plugin: for Claude Code whatever `plugin.json` version is on `main`, for Codex what is in `released-for-codex/` there | `plugin installs`, only with a release: `pnpm release-plugin` changes both |
 
 ## Working branches
 
@@ -42,14 +42,14 @@
 
 | Environment | Deploys from | Trigger | Approval | Verify |
 |---|---|---|---|---|
-| `local plugin` | `main` | by hand after each merge: fast-forward `C:\Users\adamr\Projects\Isoplan\isoplan-plugin` (the plugin loads from it) and stop Isoplan's background processes | none | tested against `internal`; `/reload-plugins` in open sessions |
-| `plugin installs` | `main` | merge of a `packages/mod/.claude-plugin/plugin.json` version bump | none | an install shows the new version after `updateCheckHours` |
+| `local plugin` | `main` | by hand after each merge: fast-forward `C:\Users\adamr\Projects\Isoplan\isoplan-plugin` (the plugin loads from it) and stop Isoplan's background processes. Codex there follows `main` once its marketplace is added with `--sparse` (README, Release) | none | tested against `internal`; `/reload-plugins` in open sessions |
+| `plugin installs` | `main` | merge of a branch that `pnpm release-plugin <x.y.z>` ran on | none | an install shows the new version after `updateCheckHours`, in Claude Code and in Codex |
 | `npm-publish` | `protocol-v*` tag | release published (`.github/workflows/publish-protocol.yml`) | required reviewer adamlinscott | `npm view @isoplan/protocol version` shows it |
 | `desktop app` | `app-v*` tag | release published (`.github/workflows/app-release.yml`; Windows on windows-latest, macOS on the self-hosted MacBook) | none | the release has `isoplan-app-<platform>-<arch>.json` manifests attached |
 
 ## Releases
 
-- Trigger: plugin: a PR bumping `packages/mod/.claude-plugin/plugin.json` and `packages/mod/package.json`; protocol: bump `packages/protocol/package.json` on `main`, then `gh release create protocol-v<x.y.z> --target main`; desktop app: bump `packages/app/package.json` and `packages/mod/app-release.json`, then `gh release create app-v<x.y.z>`
+- Trigger: plugin: a PR with what `pnpm release-plugin <x.y.z>` changes, run on a branch that has all of `main`, and again after a rebase (it sets the version, rebuilds `dist` and writes `released-for-codex/`; never bump by hand); protocol: bump `packages/protocol/package.json` on `main`, then `gh release create protocol-v<x.y.z> --target main`; desktop app: bump `packages/app/package.json` and `packages/mod/app-release.json`, then `gh release create app-v<x.y.z>`
 - Versioning: semver per package; plugin and app: minor for a new capability a person can use, patch for fixes and additions inside an existing feature; protocol: minor for new or changed messages, patch for fixes
 - Changelog: GitHub release notes for protocol and app; none for the plugin
 - Approval: the npm-publish gate for protocol; a plugin bump only after the change was tested against `internal`
@@ -71,5 +71,6 @@
 
 ## Notes
 
-- Set the plugin version only in `plugin.json`, never in `marketplace.json`
+- The plugin's version is only in `plugin.json`, never in a `marketplace.json`
+- `released-for-codex/` changes only in a release PR; in any other `pnpm test` fails
 - Version numbers are set only in the act of releasing, never in feature PRs

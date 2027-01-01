@@ -13,6 +13,8 @@
 // Nothing here is written to disk: the last KEPT stay in memory for as long as the session is reported,
 // and are read again from the end of its transcript after a restart.
 
+import { isIsoplansOwn } from "./isoplans-own.js";
+
 // A transcript line, read defensively: it is internal to Claude Code, and its shape moves on.
 type Line = Record<string, any>;
 
@@ -26,6 +28,8 @@ export interface Spoken {
   text: string;
   /** In an answer to the agent's question dialog, the owner's own part: `text` may also repeat the question. What was picked comes first, then what was written beside it, on a line of its own. */
   own?: string;
+  /** Who sent it isn't known for sure, so it doesn't show what the owner wants (owner-said.ts). */
+  isUnproven?: true;
 }
 
 /** A session's conversation as far back as memory reaches. */
@@ -139,7 +143,7 @@ function ownerText(line: Line, text: string): string {
 
 const sentFromTheFloor = (origin: Line | undefined) => origin?.kind === "plugin" && origin.name === "isoplan" && origin.asUser === true;
 
-const fromIsoplan = (text: string) => (/^\s*Isoplan:/.test(text) ? "" : typed(text));
+const fromIsoplan = (text: string) => (isIsoplansOwn(text) ? "" : typed(text));
 
 // Claude Code's own records under a person's name: a shell command and its output, an interruption, a note.
 // By their own tags, so that a message of the owner's may begin with one (`<RefundButton> must stay disabled`).

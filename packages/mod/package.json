@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p kit-codex",
     "test": "vitest run",
-    "test:kit": "node kit/run.mjs"
+    "test:kit": "node kit/run.mjs",
+    "test:codex": "node build.mjs && vitest run --config kit-codex/vitest.config.ts"
   },
   "devDependencies": {
     "@isoplan/protocol": "workspace:*",

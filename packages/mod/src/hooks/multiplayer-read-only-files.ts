@@ -18,6 +18,15 @@ const COMMANDS: Record<string, (args: Args) => Change> = {
     return has(flags, /^--dry-run$/) || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
   },
   unlink: (args) => files(split(args).plain),
+  mkdir: (args) => files(split(args, ["-m", "--mode"]).plain),
+  robocopy: (args) => {
+    const { switches, plain } = slashed(args);
+    return has(switches, /^l$/i) ? null : files(has(switches, /^move?$/i) ? plain.slice(0, 2) : plain.slice(1, 2));
+  },
+  xcopy: (args) => {
+    const { switches, plain } = slashed(args);
+    return has(switches, /^l$/i) || !plain.length ? null : filesOrFolder(plain.slice(1, 2));
+  },
   ln: (args) => {
     const { plain, values } = split(args, ["-t", "--target-directory", "-S", "--suffix"]);
     const into = values.get("-t") ?? values.get("--target-directory");
@@ -58,6 +67,12 @@ const COMMANDS: Record<string, (args: Args) => Change> = {
     return !plain.length || flags.includes("--spider") || to?.text === "-" ? null : filesOrFolder(to ? [to] : []);
   },
 };
+
+// The switches of Windows' own copying commands (`/E`, `//E` in Git Bash, `/R:2`), and the rest. `/tmp` is a folder.
+function slashed(args: Args): { switches: string[]; plain: Word[] } {
+  const isSwitch = (w: Word) => /^\/{1,2}(?!tmp$)[a-z?-]+(:\S*)?$/i.test(w.text);
+  return { switches: args.filter(isSwitch).map((w) => w.text.replace(/^\/+/, "")), plain: args.filter((w) => !isSwitch(w)) };
+}
 
 // Both replace the file they are given, unless they write to what reads them.
 function zipped(args: Args): Change {
@@ -114,9 +129,17 @@ function powershellFiles(name: string, args: Args): Change {
   return null;
 }
 
+// PowerShell's own mkdir takes `-p` for its `-Path`.
+function foldersMade(args: Args): Word[] {
+  const { named, positional } = psArgs(args);
+  const path = Object.entries(named).find(([key]) => "path".startsWith(key))?.[1];
+  return [...(path && path !== true ? [path] : []), ...positional];
+}
+
 /** What one of these commands writes or deletes; null for any other command. */
 export function fileChange(name: string, args: Args, shell: ShellCommand["shell"]): Change {
   if (name === "rmdir" || (name === "rd" && shell === "cmd")) return shell === "powershell" ? null : files(shell === "cmd" ? args.filter((a) => !/^\/[a-z]$/i.test(a.text)) : split(args).plain);
+  if (shell !== "bash" && (name === "mkdir" || name === "md")) return files(shell === "cmd" ? args : foldersMade(args));
   const own = shell === "powershell" ? powershellFiles(name, args) : null;
   return own ?? (Object.hasOwn(COMMANDS, name) ? COMMANDS[name]!(args) : null);
 }

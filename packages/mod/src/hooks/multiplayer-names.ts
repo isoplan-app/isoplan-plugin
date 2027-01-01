@@ -14,6 +14,8 @@ export function withCleanNames(line: MultiplayerLine): MultiplayerLine {
       const sessions = line.sessions.map((s) => ({ ...s, other: cleanName(s.other), ...(s.ended !== undefined && { ended: onOneLine(s.ended) }) }));
       return { ...line, sessions, ...(suggestion && { suggestion: { ...suggestion, person: cleanName(suggestion.person) } }) };
     }
+    case "multiplayer-left-behind":
+      return { ...line, other: cleanName(line.other) };
     case "multiplayer-point":
       return { ...line, point: { ...line.point, from: cleanName(line.point.from) } };
     case "multiplayer-invitations":

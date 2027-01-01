@@ -14,13 +14,20 @@ for (const surface of SURFACES) {
   test(`on ${surface} conflict_resolved's row is a box in Isoplan blue with the person, the title, the severity's meter and the summary in the theme's text colour`, async ($) => {
     const ui = await $.ui.mount({ plugin: 'isoplan', surface, component: 'ToolUse', props: row(report) as never })
     expect((await ui.find({ key: 'isoplan-conflict' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#7aa7f5' })
-    expect((await ui.find({ type: 'Text', text: "Isoplan" }))?.props).toMatchObject({ color: '#7aa7f5', bold: true })
-    expect((await ui.find({ type: 'Text', text: " · Conflict with Ada · Cart rounding · " }))?.props.color).toBeUndefined()
-    expect((await ui.find({ type: 'Text', text: '▮▮▮ high' }))?.props).toMatchObject({ color: '#dc2626' })
+    expect((await ui.find({ type: 'Text', text: /^Isoplan$/ }))?.props).toMatchObject({ color: '#7aa7f5', bold: true })
+    expect((await ui.find({ type: 'Text', text: /^ · Conflict with Ada · Cart rounding · $/ }))?.props.color).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^▮▮▮ high$/ }))?.props).toMatchObject({ color: '#dc2626' })
     expect((await ui.find({ type: 'Text', text: report.summary }))?.props.color).toBeUndefined()
     await ui.unmount()
   })
 }
+
+test('one that is resolved says so', async ($) => {
+  const ui = await $.ui.mount({ plugin: 'isoplan', surface: 'terminal', component: 'ToolUse', props: row({ ...report, severity: 'low' }) as never })
+  expect(await ui.find({ type: 'Text', text: /^ · Conflict resolved with Ada's agent · Cart rounding · $/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /^▮▯▯ low$/ }))?.props).toMatchObject({ color: '#16a34a' })
+  await ui.unmount()
+})
 
 for (const surface of SURFACES) {
   test(`on ${surface} a call that failed, or isn't a report, keeps the engine's own row`, async ($) => {

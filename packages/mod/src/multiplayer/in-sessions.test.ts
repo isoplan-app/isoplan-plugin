@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { MultiplayerFact, MultiplayerPoint } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import { expect, test, vi } from "vitest";
 import type { SessionConversation } from "../data-layer/claude-code.js";
 import { tempRoot } from "../data-layer/fixture.js";
@@ -29,17 +30,18 @@ function open(check: Watch["check"] = async () => null, { heardDir = path.join(t
   const joined: [string, string][] = [];
   const live: [string, boolean][] = [];
   const events: string[] = [];
-  const hub = createSessionsMultiplayer({ heardDir, watch: () => ({ turnEnded: () => void events.push("turn ended"), taken: () => void events.push("taken"), check }), live: (...a) => void live.push(a), recorded: () => recorded, joined: (...a) => void joined.push(a), log: () => {}, waitMs: 300 });
-  const connect = (id = "s1") => {
+  const colleagues: unknown[] = [];
+  const hub = createSessionsMultiplayer({ heardDir, watch: () => ({ turnEnded: () => void events.push("turn ended"), taken: () => void events.push("taken"), check }), live: (...a) => void live.push(a), recorded: () => recorded, joined: (...a) => void joined.push(a), isColleagues: (...a) => void colleagues.push(a), log: () => {}, waitMs: 300 });
+  const connect = (id = "s1", source?: Source) => {
     const lines: MultiplayerLine[] = [];
-    return { lines, part: hub.forSession(id, (l) => void lines.push(l)) };
+    return { lines, part: hub.forSession(id, (l) => void lines.push(l), source) };
   };
   const link = () => {
     const sent: Parameters<SendMultiplayer>[0][] = [];
     const send: SendMultiplayer = (m) => (sent.push(m), true);
     return { sent, send };
   };
-  return { hub, heardDir, live, joined, events, connect, link };
+  return { hub, heardDir, live, joined, colleagues, events, connect, link };
 }
 const heardLines = (lines: MultiplayerLine[]) => lines.filter((l): l is MultiplayerHeardLine => l.type === "multiplayer-heard");
 
@@ -200,6 +202,7 @@ test("once the colleague asked to end it, nothing more they heard goes to their 
   await new Promise((r) => setTimeout(r, 30));
   expect(ids(second.lines)).toEqual([]);
   hub.ending("s1", OFFICE.server, "mp-1", false);
+  await until(() => heardLines(second.lines).length > 0);
   expect(ids(second.lines)).toEqual(["s1", "s2", "s3"]);
   // Asked to end before the first of it came.
   const early = connect("s2");
@@ -209,6 +212,7 @@ test("once the colleague asked to end it, nothing more they heard goes to their 
   await new Promise((r) => setTimeout(r, 60));
   expect(ids(early.lines)).toEqual([]);
   hub.ending("s2", OFFICE.server, "mp-1", false);
+  await until(() => heardLines(early.lines).length > 0);
   expect(ids(early.lines)).toEqual(["s1"]);
 });
 
@@ -324,4 +328,40 @@ test("once its person asked to end it, nothing more is passed on, on a link that
   part.took(OFFICE, state(owner({ id: "mp-2" })), second.send);
   await part.passed(said("a", "b", "c", "d"), []);
   expect(ids(second).at(-1)).toBe("d");
+});
+
+test("where this app gives the agent what was heard, the office is told as each message goes in, or once its link is back", () => {
+  const { hub, connect, link, events } = open();
+  const { part } = connect();
+  const [first, second] = [link(), link()];
+  part.took(OFFICE, state(fact()), first.send);
+  part.took(OFFICE, heard(1), first.send);
+  part.took(OFFICE, heard(2), first.send);
+  hub.heardTaken("s1", OFFICE.server, "mp-1", "s1");
+  expect(first.sent).toEqual([{ type: "multiplayer-heard-taken", v: 1, multiplayer: "mp-1", until: at(1) }]);
+  expect(events).toContain("taken");
+  part.closed(OFFICE.server, first.send);
+  hub.heardTaken("s1", OFFICE.server, "mp-1", "s2");
+  // Another multiplayer session, or none here.
+  hub.heardTaken("s1", OFFICE.server, "mp-2", "s2");
+  hub.heardTaken("s9", OFFICE.server, "mp-1", "s2");
+  expect(second.sent).toEqual([]);
+  part.took(OFFICE, state(fact()), second.send);
+  expect(second.sent).toMatchObject([{ until: at(2) }]);
+});
+
+test("that a session is a colleague's, which only the office may still know of one that joined where it was open, is told as the office says so; not of one its person ends", () => {
+  const { hub, connect, link, colleagues } = open();
+  const { part } = connect("s1", "codex");
+  const { send } = link();
+  part.took(OFFICE, state(fact({ role: "owner" })), send);
+  part.took(OFFICE, state(fact({ state: "ended" })), send);
+  expect(colleagues).toEqual([]);
+  part.took(OFFICE, state(fact()), send);
+  expect(colleagues).toEqual([["s1", OFFICE.server, "Adam"]]);
+  hub.ending("s1", OFFICE.server, "mp-1", true);
+  part.took(OFFICE, state(fact()), send);
+  // Isoplan opens Claude Code's itself, on record before it does.
+  connect("s2").part.took(OFFICE, state(fact()), link().send);
+  expect(colleagues).toHaveLength(1);
 });

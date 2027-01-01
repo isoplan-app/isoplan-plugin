@@ -4,6 +4,8 @@
 // words here is made one plain line first (names.ts).
 
 import type { MultiplayerAnswerMessage, MultiplayerPlace, MultiplayerPointKind } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
+import { agentWords } from "../agent-words.js";
 import { cleanName } from "./names.js";
 import type { MultiplayerRequest } from "./request.js";
 
@@ -18,7 +20,7 @@ export const KIND_WORDS: Record<MultiplayerPointKind, string> = {
 };
 
 /** What a person asks for themselves: its answers are read by them, never by an agent. */
-export const forItsPerson = (doing: Doing) => doing === "end" || doing === "answer-invitation";
+export const forItsPerson = (doing: Doing) => doing === "end" || doing === "answer-invitation" || doing === "stop-joining";
 
 // What each request sends, as a sentence names it, and what it is when it isn't sent.
 const NAMES: Record<Doing, string> = {
@@ -29,12 +31,16 @@ const NAMES: Record<Doing, string> = {
   "point-shown": "note",
   end: "request",
   "answer-invitation": "answer",
+  "stop-joining": "request",
 };
 
 const said = (doing: Doing, text: string) => (forItsPerson(doing) ? text : `Isoplan: ${text}`);
 
 export const OFFICE_NEEDS_UPDATING = "Your office needs updating before a session can be multiplayer.";
-export const PERSON_ONLY = "Only this session's person can do that, with /isoplan:multiplayer or in the Isoplan band above the prompt. If they want it, ask them to.";
+export function personOnlyText(source: Source = "claude-code"): string {
+  const { multiplayerCommand, menuPlace } = agentWords(source);
+  return `Only this session's person can do that, with ${multiplayerCommand} or ${menuPlace}. If they want it, ask them to.`;
+}
 export const INVITATION_GONE = "This invitation isn't open any more.";
 export const INVITATION_UNREACHABLE = "Isoplan can't reach the office right now. Try again in a moment, or answer it on the floor.";
 export const ENDS_ONCE_REACHED = "Isoplan can't reach the office right now, so nothing is passed on. It ends as soon as the office can be reached.";
@@ -50,7 +56,7 @@ export const secretText = (doing: Doing, field: string, pattern: string) =>
   notSentText(doing, `There seems to be a secret in the ${field}: something there matches the secret pattern ${pattern}. ${forItsPerson(doing) ? "Take that out and try again." : "Write it again without that."}`);
 
 /** An end that was held while the office couldn't be reached, and then refused: for the session's person, who was told it would end. */
-export const heldEndRefusedText = (why: string) => `Your multiplayer session hasn't ended. ${why} To try again: /isoplan:multiplayer end, or end it on the Isoplan floor.`;
+export const heldEndRefusedText = (why: string, source: Source = "claude-code") => `Your multiplayer session hasn't ended. ${why} To try again: ${agentWords(source).multiplayerCommand} end, or end it on the Isoplan floor.`;
 
 export const POINT_NOT_HERE = "Isoplan on this computer hasn't had that message from the office since it started, so it can't check what your person said about it. Try again in a minute.";
 export const OWNER_DIDNT_SAY =

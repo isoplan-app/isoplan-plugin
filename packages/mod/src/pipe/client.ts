@@ -27,6 +27,8 @@ export interface RelayOptions {
   retryMs: () => Promise<number>;
   sleep?: (ms: number) => Promise<void>;
   readInfo?: (claudeDir: string) => Promise<PipeInfo | null>;
+  /** It is through to this runner; `leave` lets go of it and connects again at once, to the one that is there then. */
+  through?(info: PipeInfo, leave: () => void): void;
 }
 
 const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -46,6 +48,7 @@ export async function relay(o: RelayOptions): Promise<"superseded" | "stopped"> 
   while (o.goOn()) {
     const info = await readInfo(o.claudeDir);
     let superseded = false;
+    let isLeft = false;
     const socket =
       info &&
       (await openPipe(info, (value) => {
@@ -61,9 +64,11 @@ export async function relay(o: RelayOptions): Promise<"superseded" | "stopped"> 
       await new Promise<void>((resolve) => {
         socket.on("close", () => resolve());
         writeLine(socket, { type: "hello", v: 1, token: info.token, ...o.hello } satisfies PipeHello);
+        o.through?.(info, () => ((isLeft = true), socket.destroy()));
       });
       if (superseded) return "superseded";
       if (!o.goOn()) break;
+      if (isLeft) continue;
     }
     if (!down) o.out({ type: "runner", state: "down" });
     down = true;

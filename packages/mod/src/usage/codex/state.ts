@@ -8,7 +8,7 @@ import type { Head } from "./session-head.js";
 import { fields } from "./values.js";
 
 /** Raised when the reading of a file changes, so every file still there is read again. */
-const RULES = 1;
+const RULES = 2;
 
 /** What one file came to: numbers per day, and the repos and skills by name. */
 export interface FileCount extends Pick<Head, "id" | "kind" | "root" | "parent" | "byScript" | "started"> {
@@ -18,6 +18,8 @@ export interface FileCount extends Pick<Head, "id" | "kind" | "root" | "parent" 
   /** The first day it changed a file in a folder that is gone. */
   unplaced: Day | null;
   skills: Record<Day, Record<string, number>>;
+  /** Isoplan's possible-conflict notes its agent was given. Absent in a count from before they were counted. */
+  conflicts?: Record<Day, number>;
 }
 
 /**
@@ -28,12 +30,16 @@ export type Problem = "unknown-shape" | "compressed" | "damaged";
 
 export interface KeptFile {
   stamp: string;
+  /** The CODEX_HOME it was last found in. */
+  home?: string;
   problem?: Problem;
   count?: FileCount;
 }
 
 export interface CodexState {
   rules: number;
+  /** Every CODEX_HOME known at the last pass, in one spelling each (homes.ts). */
+  homes: string[];
   files: Record<string, KeptFile>;
   /** The project id of each checkout files were placed in, for when it is gone (edited-repos.ts). */
   checkouts: Record<string, string>;
@@ -41,8 +47,14 @@ export interface CodexState {
 
 /** The state of the last pass, or an empty one. */
 export function stateFrom(previous: unknown): CodexState {
-  const { rules, files, checkouts } = fields(previous);
+  const { rules, homes, files, checkouts } = fields(previous);
   const kept = structuredClone(fields(files)) as CodexState["files"];
   if (rules !== RULES) for (const file of Object.values(kept)) file.stamp = "";
-  return { rules: RULES, files: kept, checkouts: { ...(fields(checkouts) as CodexState["checkouts"]) } };
+  return { rules: RULES, homes: homesIn(homes), files: kept, checkouts: { ...(fields(checkouts) as CodexState["checkouts"]) } };
 }
+
+/** The names of the `files` of a state that have a count. */
+export const countedIn = (files: unknown): Set<string> => new Set(Object.entries(fields(files)).flatMap(([name, kept]) => (fields(kept).count ? name : [])));
+
+/** `homes` as a state has them; none in one from before it kept them. */
+export const homesIn = (homes: unknown): string[] => (Array.isArray(homes) ? homes.filter((home) => typeof home === "string") : []);

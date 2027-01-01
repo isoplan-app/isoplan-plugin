@@ -52,7 +52,9 @@
 //
 // A conflict note with a `key` (isoplan-app#480) names the file as `{file}`, which is filled in here
 // with the path of the agent's latest edit with that key, so the agent reads the path it knows, which
-// the server never had.
+// the server never had. One with `between` (isoplan-app#490) opens a conflict that the two sessions' apps
+// settle with each other: with `conflicts`, it goes there, as do the messages that follow it, and what
+// that part sends goes out through `sendLive` (src/conflicts/in-sessions.ts).
 //
 // Given `onError`, a throw in any handler the link runs by itself (its socket handlers, its pacing
 // and retry timers, its callbacks on `admit` and `pairing`; in `filter` or `emit`, say) goes to it,
@@ -138,6 +140,7 @@ import {
   type MultiplayerHeardTakenMessage,
   type MultiplayerInvitationAnswerMessage,
   type MultiplayerInvitationsMessage,
+  type MultiplayerJoinedMessage,
   type MultiplayerPointMessage,
   type MultiplayerPointShownMessage,
   type MultiplayerSaidMessage,
@@ -149,6 +152,7 @@ import {
   type RunnerHelloMessage,
   type TakenMessage,
 } from "@isoplan/protocol";
+import { isConflictsMessage, type ConflictsSent, type ConflictsTaken } from "../conflicts/messages.js";
 import type { DataLayerLine } from "../lines.js";
 import type { Welcome } from "./attribution.js";
 import { diffFacts } from "./changes.js";
@@ -189,6 +193,8 @@ export interface LinkOptions {
   onSharing?: (message: SessionSharingMessage | HandoversMessage) => void;
   /** Takes the server's messages about multiplayer sessions (isoplan-app#530); without it, logged as not handled. */
   onMultiplayer?: (message: ServerMultiplayerMessage) => void;
+  /** The session's part in conflicts with other agents, or a runner's for its closed sessions: `connected` once on each connection whose welcome says that the office takes part, `letGo` when the office says nothing more of any. Without it, its messages are logged as not handled. */
+  conflicts?: { connected(): void; took(message: ConflictsTaken): void; letGo?(): void };
   /** The person answered the offer of a profile on their floor (isoplan-app#531); without it, logged as not handled. */
   onEndProfileOffer?: () => void;
   /** Takes the server's expert record messages; without it, logged as not handled. */
@@ -224,7 +230,7 @@ type Outgoing = ReplyMessage | RefusalMessage | TakenMessage;
 export type ServerAsk = RequestMessage | ReleaseMessage | HandoffMessage | DropMessage;
 
 /** What the server tells a session of the multiplayer sessions it takes part in, and a runner of the invitations to one (isoplan-app#530). */
-export type ServerMultiplayerMessage = MultiplayerStateMessage | MultiplayerPointMessage | MultiplayerHeardMessage | MultiplayerInvitationsMessage;
+export type ServerMultiplayerMessage = MultiplayerStateMessage | MultiplayerPointMessage | MultiplayerHeardMessage | MultiplayerInvitationsMessage | MultiplayerJoinedMessage;
 
 /** What a session or a runner says of them on its own link, live: never on a connection the server hasn't sent one of its own on, which an older server would close. */
 export type LiveMultiplayerMessage = MultiplayerSaidMessage | MultiplayerHeardTakenMessage | MultiplayerPointShownMessage | MultiplayerInvitationAnswerMessage;
@@ -254,7 +260,7 @@ export type ServerExpertRecordMessage = ExpertDirectoryMessage | ExpertRecordMes
 export type RunnerExpertRecordMessage = ExpertDefinitionMessage | ExpertRecordWantedMessage | ExpertInstanceStatesMessage | ExpertQuestionMessage | ExpertSetUpOfferedMessage | ExpertProofFailedMessage | ExpertInstanceLearnedMessage | ExpertLearnedWantedAfterMessage | RunnerEmployeeMessage | RunnerEmployeeBuilderMessage;
 
 /** What a runner sends only while the link is up. */
-export type LiveMessage = DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage | ProfileOfferedMessage | ProfileOfferEndedMessage;
+export type LiveMessage = DrivenMessage | RunnerExpertRecordMessage | RunnerExpertCreationSuggestionMessage | HandoverRejectMessage | HandoverRejectionSeenMessage | LiveMultiplayerMessage | ConflictsSent | ProfileOfferedMessage | ProfileOfferEndedMessage;
 
 const SERVER_EXPERT_RECORD_TYPES = new Set<string>(["expert-directory", "expert-record", "expert-definition-result", "expert-deleted", "set-up-expert-instance", "expert-set-up-offer-ended", "expert-questions-asked-on-your-other-computers", "expert-instance-learned-received", "expert-learned-since", "expert-learned-wanted-after-refused", "employee-drafts-received", "employee-draft-decided", "employee-creation-suggestion-ended", "employee-creation-suggestion-job-wanted", "make-an-employee", "employee-job", "employees-on-this-computer", "employee-review-waiting-received", "employee-review-answered", "employee-run-now", "employee-trial-run", "employee-run-record-received", "employee-storage-answer", "employee-builder-answer", "employee-builder-session-start"]);
 
@@ -263,7 +269,7 @@ export interface Link {
   update(facts: Facts): void;
   /** A reply, refusal or taken, first sent at `at` (now, unless it waited elsewhere first). One sent while the link is down goes out after the next hello, unless it is older than OUTBOX_MAX_AGE_MS by then. */
   send(message: Outgoing, at?: number): void;
-  /** A driven message, an expert record message, an expert creation suggestion's, a multiplayer session's or a profile offer's, sent now if the link is up; false when it is down, and the message is dropped. */
+  /** A driven message, an expert record message, an expert creation suggestion's, a multiplayer session's, a conflict's or a profile offer's, sent now if the link is up; false when it is down, and the message is dropped. */
   sendLive(message: LiveMessage): boolean;
   /**
    * The projects the office holds, from this connection's welcome; null before one, and from a
@@ -288,6 +294,7 @@ export function createLink({
   onDrive,
   onSharing,
   onMultiplayer,
+  conflicts,
   onEndProfileOffer,
   onExpertRecordMessages,
   onExpertCreationSuggestionMessages,
@@ -321,6 +328,7 @@ export function createLink({
   let isTaken = false; // the server said the session belongs to someone else
   let refusals = 0; // hellos refused for their token, in a row
   let welcome: Welcome | null = null; // this connection's welcome
+  let agreesOnConflicts = false; // it said that the office takes part in conflicts between two agents
   let stable: ReturnType<typeof setTimeout> | null = null; // counts refusals from zero once the link has stayed up
 
   // A socket handler, timer or promise callback of the link's own, whose throw goes to `onError` when there is one.
@@ -384,6 +392,7 @@ export function createLink({
       isOpen = true;
       seq = 0;
       welcome = null;
+      agreesOnConflicts = false;
       stable = setTimeout(() => (refusals = 0), STABLE_MS);
       const said = typeof hello === "function" ? hello() : hello;
       send(token ? { ...said, token } : said);
@@ -505,6 +514,12 @@ export function createLink({
       // What it allows goes now, not on the next update.
       welcome = { projects: new Set(message.projects.map((p) => p.toLowerCase())), fileKeys: message.fileKeys === true };
       if (!pacing) flush();
+      if (message.agreesOnConflicts && !agreesOnConflicts) {
+        agreesOnConflicts = true;
+        conflicts?.connected();
+      }
+      // It was put back to a version from before these messages.
+      if (!message.agreesOnConflicts) conflicts?.letGo?.();
     } else if (message.type === "repair") {
       if (pacing) clearTimeout(pacing);
       pacing = null;
@@ -523,11 +538,16 @@ export function createLink({
       isTaken = true;
       emit(message);
     } else if (message.type === "conflict" && message.key !== undefined) {
-      emit({ ...message, text: message.text.replaceAll("{file}", pathOf(latest, message.agent, message.key) ?? message.file) });
+      const named = { ...message, text: message.text.replaceAll("{file}", pathOf(latest, message.agent, message.key) ?? message.file) };
+      if (conflicts && isConflictsMessage(named)) conflicts.took(named);
+      else emit(named);
+    } else if (conflicts && isConflictsMessage(message)) {
+      conflicts.took(message);
     } else if (message.type === "conflict" || message.type === "error" || message.type === "asked" || message.type === "ask-rights" || message.type === "expert-rights" || message.type === "lead-rights" || message.type === "task" || message.type === "task-refused" || message.type === "attempt-rights" || message.type === "task-report" || message.type === "lead-question" || message.type === "lead-message" || message.type === "task-escalation" || message.type === "gate") {
       emit(message);
       if (message.type === "error" && message.code === "not-wanted") {
         isUnwanted = true;
+        conflicts?.letGo?.();
         onNotWanted?.();
       }
     } else if (onMessage && (message.type === "request" || message.type === "release" || message.type === "handoff" || message.type === "drop")) {
@@ -536,7 +556,7 @@ export function createLink({
       onDrive(message);
     } else if (onSharing && (message.type === "session-sharing" || message.type === "handovers")) {
       onSharing(message);
-    } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations")) {
+    } else if (onMultiplayer && (message.type === "multiplayer-state" || message.type === "multiplayer-point" || message.type === "multiplayer-heard" || message.type === "multiplayer-invitations" || message.type === "multiplayer-joined")) {
       onMultiplayer(message);
     } else if (onEndProfileOffer && message.type === "end-profile-offer") {
       onEndProfileOffer();

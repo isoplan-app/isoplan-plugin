@@ -27,7 +27,7 @@ async function connected() {
   const write = () => codex.write(id, lines as never, { day: "2026-12-20" });
   write();
   const pass = async (now: Date, counts = true) => {
-    const read = codexReader({ codexHome: codex.codexHome, home: codex.root, claudeDir: folder, scratch: [], sshHost: async (r) => r });
+    const read = codexReader({ homes: async () => [{ path: codex.codexHome }], home: codex.root, claudeDir: folder, scratch: [], sshHost: async (r) => r });
     expect(await countUsage({ folder, readers: counts ? { codex: read } : {}, names, now: () => now, log: () => {} })).toBe("counted");
     expect(await sendTotals({ folder, origin: async () => accounts.origin, hasOffice: async () => false, now: () => now, log: () => {} })).toMatchObject({ state: "sent" });
   };

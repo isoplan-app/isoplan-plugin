@@ -18,7 +18,7 @@
 //         "started": "<ISO time>",     when Isoplan first started a process for it
 //         "lastActivity": "<ISO time>",
 //         "state": "working" | "idle" | "closed",
-//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "builder"?, "multiplayer"?, "multiplayerLive"? }   driven only
+//         "driven": { "room", "project", "office", "owner", "permissions", "asked"?, "transcript", "addDir"?, "name"?, "named"?, "task"?, "lead"?, "builder"?, "multiplayer"?, "multiplayerLive"? }   driven only
 //       }
 //     ]
 //   }
@@ -50,6 +50,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DrivePermissions } from "@isoplan/protocol";
+import { bareId } from "@isoplan/protocol/session-id";
 import { alive } from "../wake/lock.js";
 import { killPid, type Track } from "./claude.js";
 
@@ -90,6 +91,8 @@ export interface DrivenFields {
   named?: true;
   /** The lead's task it was started for (isoplan-app#253): not under the per-project cap. */
   task?: string;
+  /** With `task`: the session whose task it is, whose words it may repeat (multiplayer/task-sessions.ts). */
+  lead?: string;
   /** An employee builder's session (isoplan-app#456): the employee it builds, and the model it runs on. */
   builder?: { employee: string; model: string };
   /** A colleague's session in a multiplayer session (isoplan-app#530): what it runs on each time it opens, without the tools that edit files. Not under the per-project cap. */
@@ -152,13 +155,11 @@ export function processInfo(pid: number, platform: NodeJS.Platform = process.pla
   });
 }
 
-const uuidOf = (session: string) => session.slice(session.indexOf(":") + 1);
-
 /** Whether `info`, what the OS says of the record's pid, shows the process is the one the record names. */
 export function isOurs(record: Pick<ProcessRecord, "spawned" | "session">, info: ProcessInfo | null): boolean {
   if (!info || !record.spawned) return false;
   const spawned = Date.parse(record.spawned);
-  const uuid = uuidOf(record.session);
+  const uuid = bareId(record.session);
   return Number.isFinite(spawned) && Math.abs(info.startMs - spawned) <= SPAWN_MATCH_MS && uuid.length >= 8 && info.command.includes(uuid);
 }
 

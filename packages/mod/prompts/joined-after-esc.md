@@ -1,0 +1,1 @@
+Isoplan: your person pressed Esc, or went on, while they were joining the multiplayer session below, but they joined all the same, so this session is their part in it now. Any message that came with this note is their own, written after that: answer it first. Then begin as the brief says.

@@ -6,6 +6,8 @@
 // itself, in the system's temp folder (out-dir.ts), between prepare and hand-over. With no such edit, or the
 // folder in no repo, it is the session's folder, as before. Subagents' edits don't count: one in a
 // worktree of its own works on that worktree's branch, which isn't the session's work to hand over.
+// A session of another coding agent has no transcript of Claude Code's: what it edited is given as a
+// list, the newest first (workedIn).
 
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -59,7 +61,7 @@ async function nearestFolder(p: string): Promise<string | null> {
 }
 
 /** `cwd`, or the top of another worktree of its repo that the newest of `files` in that repo is in. */
-export async function workedIn(run: RunGit, cwd: string, files: string[], timeoutMs: number): Promise<string> {
+export async function workedIn(run: RunGit, cwd: string, files: readonly string[], timeoutMs: number): Promise<string> {
   const here = files.length ? await placeOf(run, cwd, timeoutMs) : null;
   if (!here) return cwd;
   const looked = new Set<string>();
@@ -75,9 +77,13 @@ export async function workedIn(run: RunGit, cwd: string, files: string[], timeou
   return cwd;
 }
 
-/** The folder session `sessionId`'s hand-over is made from: see the top of this file. */
-export async function workFolder(run: RunGit, cwd: string, projectsDir: string, sessionId: string | undefined, timeoutMs: number): Promise<string> {
+/** The files Claude Code session `sessionId`'s lead edited, newest first, by its transcript; none without one. */
+export async function editedInTranscript(projectsDir: string, sessionId: string | null | undefined): Promise<string[]> {
   const transcript = sessionId ? await createTrunkTranscripts(projectsDir).transcriptOf(sessionId) : null;
-  const text = transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : "";
-  return workedIn(run, cwd, editedFiles(text), timeoutMs);
+  return editedFiles(transcript ? await fs.readFile(transcript, "utf8").catch(() => "") : "");
+}
+
+/** The folder Claude Code session `sessionId`'s hand-over is made from: see the top of this file. */
+export async function workFolder(run: RunGit, cwd: string, projectsDir: string, sessionId: string | undefined, timeoutMs: number): Promise<string> {
+  return workedIn(run, cwd, await editedInTranscript(projectsDir, sessionId), timeoutMs);
 }

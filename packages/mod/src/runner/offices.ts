@@ -60,6 +60,8 @@ export interface AnsweringOffices<M, L = never> {
   sender(index: number): (message: M) => void;
   /** What goes only while the office's link is up: false when it was dropped. */
   live(index: number): (message: L) => boolean;
+  /** Looks at every link now, not at the next `checkMs`: this computer was paired with an office again, say. */
+  look(): void;
   ended: Promise<Ended>;
 }
 
@@ -123,6 +125,7 @@ export function answerOffices<O, M, L = never>(o: AnswerOfficesOptions<O, M, L>)
       }
     },
     live: (i) => (message) => states[i]!.link?.sendLive?.(message) ?? false,
+    look: () => wake(),
     ended,
   };
 }

@@ -18,14 +18,12 @@ export interface SessionFile {
    * a file, so the time alone doesn't.
    */
   stamp: string;
-  /** The day it was last written. */
+  /** The day it was last written, and when (ms). */
   written: Day;
+  writtenAt: number;
 }
 
 const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
-
-/** Codex's own folder: CODEX_HOME, or `.codex` in the person's home folder. */
-export const codexHomeOf = (env: Record<string, string | undefined>, home: string): string => path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
 
 /** Every session file under `codexHome`, each session once: plain before compressed, as Codex reads them. */
 export async function sessionFiles(codexHome: string): Promise<SessionFile[]> {
@@ -42,10 +40,23 @@ export async function sessionFiles(codexHome: string): Promise<SessionFile[]> {
       // Gone between the listing and now: moved or compressed, and found on the next pass.
       const stat = await fs.stat(file).catch(() => null);
       if (!stat?.isFile()) continue;
-      found.set(match[1]!, { name: match[1]!, path: file, compressed, stamp: [compressed ? "zst" : "plain", stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), written: localDay(stat.mtimeMs) });
+      found.set(match[1]!, { name: match[1]!, path: file, compressed, stamp: [compressed ? "zst" : "plain", stat.size, stat.mtimeMs, stat.ctimeMs].join(":"), written: localDay(stat.mtimeMs), writtenAt: stat.mtimeMs });
     }
   }
   return [...found.values()];
+}
+
+/** Whether a session in any of `codexHomes` was written to since `since` (ms). */
+export async function anySessionSince(codexHomes: readonly string[], since: number): Promise<boolean> {
+  for (const codexHome of codexHomes) {
+    const root = path.join(codexHome, "sessions");
+    for (const relative of await namesIn(root).catch(() => [])) {
+      if (!FILE.test(path.basename(relative))) continue;
+      const stat = await fs.stat(path.join(root, relative)).catch(() => null);
+      if (stat?.isFile() && stat.mtimeMs >= since) return true;
+    }
+  }
+  return false;
 }
 
 async function namesIn(root: string): Promise<string[]> {

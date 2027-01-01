@@ -1,9 +1,9 @@
-import { createReadStream, realpath, realpathSync, statSync } from "node:fs";
+import fs, { createReadStream, realpath, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
-import fs from "node:fs/promises";
+import fs$1 from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { pipeline } from "node:stream";
@@ -248,7 +248,7 @@ function nodeIo({ run = runCommand } = {}) {
 		run,
 		async listDir(dir) {
 			try {
-				return (await fs.readdir(dir, { withFileTypes: true })).map((e) => ({
+				return (await fs$1.readdir(dir, { withFileTypes: true })).map((e) => ({
 					name: e.name,
 					isDir: e.isDirectory()
 				}));
@@ -258,7 +258,7 @@ function nodeIo({ run = runCommand } = {}) {
 		},
 		async stat(p) {
 			try {
-				const s = await fs.stat(p);
+				const s = await fs$1.stat(p);
 				return {
 					isDir: s.isDirectory(),
 					mtimeMs: s.mtimeMs,
@@ -268,7 +268,7 @@ function nodeIo({ run = runCommand } = {}) {
 				return null;
 			}
 		},
-		realpath: (p) => fs.realpath(p),
+		realpath: (p) => fs$1.realpath(p),
 		isDirSync: (p) => {
 			try {
 				return statSync(p).isDirectory();
@@ -277,8 +277,8 @@ function nodeIo({ run = runCommand } = {}) {
 			}
 		},
 		async read(p, start, end) {
-			if (start === void 0 || end === void 0) return fs.readFile(p, "utf8");
-			const fh = await fs.open(p, "r");
+			if (start === void 0 || end === void 0) return fs$1.readFile(p, "utf8");
+			const fh = await fs$1.open(p, "r");
 			try {
 				const buf = Buffer.alloc(Math.max(0, end - start));
 				const { bytesRead } = await fh.read(buf, 0, buf.length, start);
@@ -330,7 +330,7 @@ const profileFiles = (folder) => ({
 //#region src/wake/lock.ts
 async function readText(file) {
 	try {
-		const [text, st] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+		const [text, st] = await Promise.all([fs$1.readFile(file, "utf8"), fs$1.stat(file)]);
 		return {
 			text,
 			mtimeMs: st.mtimeMs
@@ -379,7 +379,7 @@ const held = (lock, now, { isAlive = alive, freshMs }) => !!lock && (lock.until 
 * wait, then overwritten, so the plugin's data layer always gets it.
 */
 async function takeLock(file, pid, isAlive = alive, force = false, now = Date.now(), { freshMs, extra = {} } = {}) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	const body = JSON.stringify({
 		pid,
 		...extra
@@ -387,7 +387,7 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 	for (let tries = 0; tries < 5; tries++) {
 		if (tries && force) await new Promise((r) => setTimeout(r, 20 * tries));
 		try {
-			await fs.writeFile(file, body, { flag: "wx" });
+			await fs$1.writeFile(file, body, { flag: "wx" });
 			return true;
 		} catch (err) {
 			if (err.code !== "EEXIST") throw err;
@@ -405,22 +405,22 @@ async function takeLock(file, pid, isAlive = alive, force = false, now = Date.no
 		}
 		const aside = `${file}.${pid}-${Math.random().toString(36).slice(2)}`;
 		try {
-			await fs.rename(file, aside);
+			await fs$1.rename(file, aside);
 		} catch (err) {
 			if (["ENOENT", ...BUSY$1].includes(err.code ?? "")) continue;
 			throw err;
 		}
-		const moved = await fs.readFile(aside, "utf8").catch(() => null);
-		const movedAt = (await fs.stat(aside).catch(() => null))?.mtimeMs;
+		const moved = await fs$1.readFile(aside, "utf8").catch(() => null);
+		const movedAt = (await fs$1.stat(aside).catch(() => null))?.mtimeMs;
 		if (moved !== seen.text || movedAt !== seen.mtimeMs) {
-			await fs.link(aside, file).catch(() => {});
-			await fs.rm(aside, { force: true });
+			await fs$1.link(aside, file).catch(() => {});
+			await fs$1.rm(aside, { force: true });
 			continue;
 		}
-		await fs.rm(aside, { force: true });
+		await fs$1.rm(aside, { force: true });
 	}
 	if (!force) return false;
-	await fs.writeFile(file, body);
+	await fs$1.writeFile(file, body);
 	return true;
 }
 const TAKE_STALE_MS = 5e3;
@@ -436,27 +436,27 @@ const BUSY$1 = [
 async function removeStale(file, seen) {
 	const take = `${file}.take`;
 	try {
-		await fs.writeFile(take, String(process.pid), { flag: "wx" });
+		await fs$1.writeFile(take, String(process.pid), { flag: "wx" });
 	} catch (err) {
 		if (err.code !== "EEXIST") throw err;
-		const st = await fs.stat(take).catch(() => null);
+		const st = await fs$1.stat(take).catch(() => null);
 		if (st && Date.now() - st.mtimeMs < TAKE_STALE_MS) return false;
-		await fs.rm(take, { force: true });
+		await fs$1.rm(take, { force: true });
 		return true;
 	}
 	try {
 		const now = await readText(file);
-		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs.rm(file, { force: true });
+		if (now?.text === seen.text && now.mtimeMs === seen.mtimeMs) await fs$1.rm(file, { force: true });
 	} catch (err) {
 		if (!BUSY$1.includes(err.code ?? "")) throw err;
 	} finally {
-		await fs.rm(take, { force: true });
+		await fs$1.rm(take, { force: true });
 	}
 	return true;
 }
 /** Removes the lock if it still names `pid`. */
 async function releaseLock(file, pid) {
-	if (await lockHolder(file) === pid) await fs.rm(file, { force: true });
+	if (await lockHolder(file) === pid) await fs$1.rm(file, { force: true });
 }
 function alive(pid) {
 	try {
@@ -487,7 +487,7 @@ async function patiently(change) {
 async function readWhole$1(file) {
 	let text;
 	try {
-		text = await patiently(() => fs.readFile(file, "utf8"));
+		text = await patiently(() => fs$1.readFile(file, "utf8"));
 	} catch (err) {
 		if (codeOf(err) === "ENOENT") return null;
 		throw err;
@@ -501,18 +501,18 @@ async function readWhole$1(file) {
 }
 /** Written for its user only: on Windows the mode does nothing, and the file takes its folder's permissions. */
 async function writeWhole(file, value) {
-	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
 	try {
-		await fs.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
-		await patiently(() => fs.rename(temp, file));
+		await fs$1.writeFile(temp, JSON.stringify(value, null, 2) + "\n", { mode: 384 });
+		await patiently(() => fs$1.rename(temp, file));
 	} catch (err) {
-		await fs.rm(temp, { force: true }).catch(() => {});
+		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
 	}
 }
 /** Whether the file is there. A file that can't be looked at counts as there, so nothing is thrown away on a guess. */
-const isThere = (file) => fs.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
+const isThere = (file) => fs$1.stat(file).then(() => true, (err) => codeOf(err) !== "ENOENT");
 //#endregion
 //#region src/profile/counting.ts
 /** Whether counting is stopped: whatever counts asks this before each pass, and before it writes. */
@@ -1530,7 +1530,7 @@ const ipv4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:2
 const ipv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$/;
 const cidrv4 = /^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$/;
 const cidrv6 = /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$/;
-const base64 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
+const base64$1 = /^$|^(?:[0-9a-zA-Z+/]{4})*(?:(?:[0-9a-zA-Z+/]{2}==)|(?:[0-9a-zA-Z+/]{3}=))?$/;
 const base64url = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
 const httpProtocol = /^https?$/;
 const e164 = /^\+[1-9]\d{6,14}$/;
@@ -4799,7 +4799,7 @@ const formatMap = {
 	json_string: "json-string",
 	regex: ""
 };
-const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64], [base64urlCharset, base64url]]);
+const exactPatterns = /* @__PURE__ */ new Map([[base64Charset, base64$1], [base64urlCharset, base64url]]);
 const exactPattern = (p) => exactPatterns.get(p) ?? p;
 const stringProcessor = (schema, ctx, _json, _params) => {
 	const json = _json;
@@ -5647,6 +5647,9 @@ const ZodBase64 = /*@__PURE__*/ $constructor("ZodBase64", (inst, def) => {
 	$ZodBase64.init(inst, def);
 	ZodStringFormat.init(inst, def);
 });
+function base64(params) {
+	return /* @__PURE__ */ _base64(ZodBase64, params);
+}
 const ZodBase64URL = /*@__PURE__*/ $constructor("ZodBase64URL", (inst, def) => {
 	$ZodBase64URL.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -6172,12 +6175,27 @@ const StepTriesSchema = number().int().min(1).max(5);
 /** A list of the job's variables, as a step's field names them. */
 const StepVariablesSchema = array(FlowchartIdSchema).max(30);
 //#endregion
+//#region ../protocol/src/session-id.ts
+/** The coding agents whose sessions an office shows (SourceSchema). */
+const SOURCES = ["claude-code", "codex"];
+const sourceOf = (text) => SOURCES.find((source) => text.startsWith(`${source}:`)) ?? null;
+/** `text` without its source: a session's bare id. One that names no source known here, such as an id that is bare already, stays as it is. */
+function bareId(text) {
+	const source = sourceOf(text);
+	return source ? text.slice(source.length + 1) : text;
+}
+//#endregion
 //#region ../protocol/src/facts.ts
 /** ISO time, with Z or an offset. */
 const Time$2 = datetime({ offset: true });
 /** Tool-specific detail that views never rely on. */
 const Extra = record(string(), unknown()).optional();
-const SourceSchema = _enum(["claude-code"]);
+/**
+* The coding agent a session runs in (SOURCES). A peer refuses a whole message that names a source it
+* doesn't know, so a data layer sends one other than `claude-code` only to a server that says it takes
+* it (the `sources` of `session-sharing`).
+*/
+const SourceSchema = _enum(SOURCES);
 /** A project: one code repository, by its id (see projectId) and a short name. */
 const ProjectSchema = object({
 	id: string().min(1),
@@ -6215,6 +6233,7 @@ const SessionFactSchema = object({
 	asksExperts: literal(true).optional(),
 	multiplayer: literal(true).optional(),
 	multiplayerElsewhere: _enum(["run-there", "joined-there"]).optional(),
+	agreesOnConflicts: literal(true).optional(),
 	copiedFrom: array(string().min(1).max(200)).max(20).optional(),
 	openTodos: number().int().nonnegative().optional(),
 	extra: Extra
@@ -6792,7 +6811,7 @@ const FeedbackStepSchema = object({
 const MAX_STORAGE_KEY_LENGTH = 2e3;
 /** The most days a set keeps its value. */
 const MAX_KEPT_FOR_DAYS = 3650;
-const Key$1 = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
+const Key$2 = array(union([object({ text: string().min(1).max(200) }), object({ variable: FlowchartIdSchema })])).max(10);
 /**
 * Sets `givesTheValue` to the value kept under its key. When nothing is kept there, the variable
 * takes its type's empty value ("", 0, no, an empty list), and a one-of is left unset.
@@ -6801,7 +6820,7 @@ const Key$1 = array(union([object({ text: string().min(1).max(200) }), object({ 
 const GetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("get"),
-	key: Key$1,
+	key: Key$2,
 	givesTheValue: FlowchartIdSchema.optional(),
 	givesWhetherFound: FlowchartIdSchema.optional(),
 	givesWhyItFailed: FlowchartIdSchema.optional()
@@ -6813,7 +6832,7 @@ const GetStepSchema = object({
 const SetStepSchema = object({
 	...everyStepHolds,
 	kind: literal("set"),
-	key: Key$1,
+	key: Key$2,
 	value: ValueFromSchema.optional(),
 	how: _enum(["replace", "add"]),
 	keptForDays: number().int().min(1).max(MAX_KEPT_FOR_DAYS).optional(),
@@ -6823,7 +6842,7 @@ const SetStepSchema = object({
 const RemoveStepSchema = object({
 	...everyStepHolds,
 	kind: literal("remove"),
-	key: Key$1,
+	key: Key$2,
 	givesWhyItFailed: FlowchartIdSchema.optional()
 });
 //#endregion
@@ -7126,6 +7145,389 @@ object({
 });
 new Set(Object.values(WAY_OUT));
 //#endregion
+//#region ../protocol/src/conflict-between-agents.ts
+const Version$2 = literal(1);
+const SessionId$1 = string().min(1).max(200);
+/** The id of the tool call a message was sent by: sent again under it, it is the same message. */
+const Key$1 = string().min(1).max(200);
+const Revision$1 = number().int().positive();
+const Round = number().int().nonnegative();
+const WaitHours = number().positive();
+/** The most that is sealed into one text, in bytes of its JSON as UTF-8. What agents are shown is shorter: that limit is the plugin's own. */
+const MAX_CONFLICT_UNSEALED_BYTES = 32768;
+/** The longest why: a few sentences, never a document. */
+const MAX_CONFLICT_WHY_LENGTH = 1500;
+const SEAL_BYTES = 28;
+const base64Length = (bytes) => Math.ceil(bytes / 3) * 4;
+/** A conflict's id, which the office server makes: `cf-` and random hex. One opened again is a new one. */
+const ConflictIdSchema = string().max(64).regex(/^cf-[0-9a-f]+$/, "cf- and lower-case hex");
+/**
+* The public key of one app for one comparison: an X25519 key's 32 bytes, as base64. Its private half stays
+* in the memory of the app that made it, until the exchange is made. The asking app's names the comparison,
+* and the answering app's, made for that one alone, the exchange.
+*/
+const ConflictPublicKeySchema = string().regex(/^[A-Za-z0-9+/]{43}=$/, "32 bytes, as base64");
+/**
+* What shows a public key to be from a computer with a clone of the repo: HMAC-SHA256 of conflictKeyProofText,
+* in lower-case hex, with the repo's secret as the key (ConflictHashSchema). An app that is sent a key with
+* another proof answers, or goes on as after, `cannot-tell`.
+*/
+const ConflictKeyProofSchema = string().regex(/^[0-9a-f]{64}$/, "64 lower-case hex characters");
+/**
+* What a file or some of its lines hold, or a commit, so two clones can tell that theirs are the same and
+* the office learns none of it: the first FILE_KEY_LENGTH hex characters, lower case, of HMAC-SHA256.
+*
+* With the repo's secret in the exchange as the key, what is hashed is: of a version of the file, git's id for
+* its contents; of the file as it is `now`, its mode in git, a space and that id; of a commit, its SHA, a space
+* and the file's path from its repo's top, as git spells it; and of several commits at once, their SHAs,
+* sorted, joined by line feeds. That secret is the HMAC-SHA256, in lower-case hex, of the repo's secret, with
+* the exchange's as the key. The repo's secret is the SHA-256, in lower-case hex, of the repo's root
+* commit as git stores it (`git cat-file commit`), the root commit being the one a file's key goes by
+* (FileFactSchema). Every clone has it, and no message carries it. That commit's SHA, which keys a file's
+* key, wouldn't do here: an office may know it, since a handover of a repo with one commit names it.
+*
+* Lines are hashed as conflictLinesText has them, with the version's secret as the key: that of the version
+* they are for, in lower-case hex, HMAC-SHA256 of its contents as git stores them, with the repo's
+* secret in the exchange as the key. So a hash can be tested against a guess by nobody who isn't one of the two
+* sides, and an office that got into the exchange, having guessed a root commit that a common tool or a
+* tutorial makes, would have to know the whole file as well.
+*/
+const ConflictHashSchema = string().regex(new RegExp(`^[0-9a-f]{32}$`), `32 lower-case hex characters`);
+/**
+* Words and lines from one app to the other, which only the two can open: JSON (ConflictLinesSchema,
+* ConflictProposalSchema or ConflictLeftToPeopleSchema), secret-checked first, in AES-256-GCM. As base64: a
+* fresh 12-byte nonce, the ciphertext, the 16-byte tag. The key is 32 bytes of HKDF-SHA256, from the secret of
+* a version of the file that both sides have (ConflictHashSchema), the conflict's id as the salt and
+* `isoplan-conflict` as the info. Its additional data is conflictSealedWith. Beside it in each message,
+* `exchange` names the exchange that the version's secret is made in, by its answering side's public key, and
+* `version` is that version's hash, so an app that restarted knows which they are.
+*/
+const ConflictSealedSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(32796));
+/** The later side's file in numbers (ConflictNumbersSchema), sealed the same way, but with the repo's secret in the exchange: which version both have isn't known yet. */
+const ConflictSealedNumbersSchema = base64().min(base64Length(SEAL_BYTES)).max(base64Length(262172));
+const SEALED_FOR = "a sealed text, and only that, names the version and the exchange its key is made from";
+/** `sealed` with both of what an app needs to open it, or none of the three. */
+const isSealedFor = ({ sealed, version, exchange }) => sealed !== void 0 === (version !== void 0) && sealed !== void 0 === (exchange !== void 0);
+const Place = {
+	from: number().int().nonnegative(),
+	count: number().int().nonnegative()
+};
+object({
+	now: ConflictHashSchema,
+	versions: array(object({
+		version: ConflictHashSchema,
+		changed: array(object({
+			...Place,
+			holds: ConflictHashSchema
+		})).max(200)
+	})).max(10),
+	history: object({
+		commits: array(ConflictHashSchema).max(50),
+		older: ConflictHashSchema.optional()
+	}).optional()
+});
+const Lines = {
+	version: ConflictHashSchema,
+	places: array(object({
+		...Place,
+		lines: string().max(MAX_CONFLICT_UNSEALED_BYTES)
+	})).min(1).max(50).superRefine((places, context) => {
+		for (const [n, place] of places.entries()) {
+			const before = places[n - 1];
+			if (before && (place.from <= before.from || place.from < before.from + before.count)) context.addIssue({
+				code: "custom",
+				path: [n, "from"],
+				message: "after the place before it"
+			});
+		}
+	})
+};
+const ForPeople = {
+	title: string().trim().min(1).max(40),
+	summary: string().trim().min(1).max(120),
+	severity: _enum([
+		"low",
+		"medium",
+		"high"
+	])
+};
+const Why = string().trim().min(1).max(MAX_CONFLICT_WHY_LENGTH);
+object(Lines);
+object({
+	...Lines,
+	...ForPeople,
+	why: Why
+});
+object({
+	...ForPeople,
+	why: Why.optional()
+});
+/**
+* The other side of a conflict. `person`: whose session it is; `title`, the session's own; `own`: it is
+* a session of the same person's. `closed`: its window is closed, and its computer's app is
+* connected. The office's own words have no bounds, as a note has none, so none is lost to a long name.
+*/
+const ConflictOtherSideSchema = object({
+	session: SessionId$1,
+	person: string().min(1),
+	title: string().min(1).optional(),
+	own: literal(true).optional(),
+	closed: literal(true).optional()
+});
+/**
+* In a `conflict` note (messages.ts), for its `agent`: the office opened a conflict with this other
+* side, which `conflict-check` begins. `shownBefore`: the agent has had a note of this change, so it
+* is given this one only if lines touch. `noMoreRounds`: the two agreed on this file before and it has
+* changed again too often, so its agent can only leave it to the people. `again`: its lines were found to
+* touch and this session has connected again, so an app that knows of it leaves it at that. `waitHours`: how
+* long this office waits for anything to be said before it leaves a conflict to the people, and so the
+* longest an app keeps an exchange after it last heard of the conflict.
+*/
+const ConflictBetweenSchema = ConflictOtherSideSchema.extend({
+	id: ConflictIdSchema,
+	waitHours: WaitHours,
+	shownBefore: literal(true).optional(),
+	noMoreRounds: literal(true).optional(),
+	again: literal(true).optional()
+});
+/** What an agent does about a conflict: proposes the lines its own file now has, agrees to the other's proposal, or leaves it to the two people. */
+const ConflictOutcomeSchema = _enum([
+	"propose",
+	"agree",
+	"leave-to-people"
+]);
+/**
+* Where a conflict stands. `proposed`: the proposal waits for the side that didn't make it. `agreed`: that
+* side agreed, and whether both files hold the lines, and git can merge the rest of them, isn't known yet.
+* `resolved`: they do, and it can. `opened-again`: they do, and it can't, or can't be told to: this one
+* is over, nobody is shown anything of that, and another takes its place. `for-people`: it is left to the
+* two people, by one of the agents, after the last round, or since the other side's window is `closed`.
+* `no-answer`: only for the side that waits, when the other didn't answer in time, or after an agree
+* didn't have the lines.
+*/
+const ConflictStateSchema = _enum([
+	"proposed",
+	"agreed",
+	"resolved",
+	"opened-again",
+	"for-people",
+	"no-answer"
+]);
+/**
+* A conflict as it stands, for one of its two sessions. It holds everything, so an app that restarted
+* needs nothing from before it but the exchange that what was said is sealed in. `session` and `agent`: that session, and its agent whose edit it is
+* about; `fileKey`: the file's key; `with`: the other side. `revision` goes up each time what this
+* session is told changes, so each side has its own: a `no-answer` is news only to the one that waits.
+* `round`: how many proposals were taken. `said`: the proposal that stands or was agreed to, or, once it
+* is `for-people`, the words of the one that left it there, or of the last proposal; `by` is the session
+* that sealed it, which may be this one. `noMoreRounds`: no further proposal is taken, so this one is
+* agreed to or left to the people.
+*/
+const ConflictStandingSchema = object({
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	with: ConflictOtherSideSchema,
+	revision: Revision$1,
+	state: ConflictStateSchema,
+	round: Round,
+	said: object({
+		by: SessionId$1,
+		round: Round,
+		outcome: ConflictOutcomeSchema.exclude(["agree"]),
+		sealed: ConflictSealedSchema,
+		version: ConflictHashSchema,
+		exchange: ConflictPublicKeySchema
+	}),
+	noMoreRounds: literal(true).optional()
+});
+/**
+* Asks how two changes compare. First with this side's `publicKey` for the comparison and its `proof` alone:
+* answered `conflict-checked` `key`. Then the same again with the file in `numbers`, `sealed` in the `exchange`
+* that the answer began: answered with a result.
+*/
+const ConflictCheckMessageSchema = object({
+	type: literal("conflict-check"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	publicKey: ConflictPublicKeySchema,
+	proof: ConflictKeyProofSchema,
+	numbers: object({
+		exchange: ConflictPublicKeySchema,
+		sealed: ConflictSealedNumbersSchema
+	}).optional()
+});
+/**
+* From the app of `session`, whose file is compared. `key`: its `publicKey` and `proof`, to a check without
+* numbers, or with numbers it can't open since it restarted. Or how the two changes compare: `same`, both files
+* are the same now; `clean`, git can merge them, from the version it would take; `touches`, with its lines
+* where it can't; `cannot-tell`, anything in doubt. Of these, anything but `touches` ends the conflict, until
+* the same id is checked again; of one that is `agreed`, step 7 above says what comes of it.
+*
+* `answers`: the public key of the check it answers. The office passes it on to the other side when that one
+* asked, or answers the one that asked `cannot-tell` itself, naming that one's own `session`. A side that
+* asked may send one of itself, which is only ever `cannot-tell`, and answers no check: it has the other's
+* lines only where the two touch, and `clean` takes them all.
+*/
+const ConflictCheckedMessageSchema = object({
+	type: literal("conflict-checked"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	answers: ConflictPublicKeySchema.optional(),
+	result: _enum([
+		"key",
+		"same",
+		"clean",
+		"touches",
+		"cannot-tell"
+	]),
+	publicKey: ConflictPublicKeySchema.optional(),
+	proof: ConflictKeyProofSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (m.result !== "cannot-tell" && m.answers === void 0) context.addIssue({
+		code: "custom",
+		path: ["answers"],
+		message: `${m.result} is the answer to a check`
+	});
+	for (const field of ["publicKey", "proof"]) if (m.result === "key" !== (m[field] !== void 0)) context.addIssue({
+		code: "custom",
+		path: [field],
+		message: "key, and only it, has a public key and its proof"
+	});
+	if (m.result === "touches" !== (m.sealed !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: "touches, and only it, has lines"
+	});
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+});
+/**
+* What a session's agent does about the conflict. `round`: conflictOutcomeRound. `holds`: the hash of the
+* lines its own file has at the proposal's places, which a proposal and an agree both give: the office
+* takes an agree only with the proposal's own. Answered `conflict-outcome-answer`.
+*/
+const ConflictOutcomeMessageSchema = object({
+	type: literal("conflict-outcome"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	round: Round,
+	outcome: ConflictOutcomeSchema,
+	holds: ConflictHashSchema.optional(),
+	sealed: ConflictSealedSchema.optional(),
+	version: ConflictHashSchema.optional(),
+	exchange: ConflictPublicKeySchema.optional()
+}).superRefine((m, context) => {
+	if (!isSealedFor(m)) context.addIssue({
+		code: "custom",
+		path: ["version"],
+		message: SEALED_FOR
+	});
+	if (m.outcome !== "leave-to-people" && m.holds === void 0) context.addIssue({
+		code: "custom",
+		path: ["holds"],
+		message: `a session that sends ${m.outcome} has the lines in its own file`
+	});
+	if (m.outcome !== "leave-to-people" && m.round === 0) context.addIssue({
+		code: "custom",
+		path: ["round"],
+		message: "the first proposal is round 1"
+	});
+	if (m.outcome !== "agree" && m.sealed === void 0) context.addIssue({
+		code: "custom",
+		path: ["sealed"],
+		message: `${m.outcome} says something to the other side`
+	});
+});
+/**
+* `session` has taken in what it was told at `revision`: its agent or its person was shown what there was
+* to show, or its app answered. The office stops sending that one. `holds`, when it is `agreed`: the
+* hash of the lines its file has now at the places agreed on, sent again each time it changes.
+*/
+const ConflictToldShownMessageSchema = object({
+	type: literal("conflict-told-shown"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1,
+	revision: Revision$1,
+	holds: ConflictHashSchema.optional()
+});
+/**
+* The file isn't as it was when the comparison under this id read it, or when that conflict was resolved,
+* and `session` made no edit that says so. Sent once for an id by an app whose session is open, for about
+* as long as the office counts an edit as recent. Not answered: the office opens another when it is time to.
+*/
+const ConflictChangedMessageSchema = object({
+	type: literal("conflict-changed"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/**
+* The later side's check, passed on: `session` is the one it is for, `agent` its agent that edited the file
+* with this key, and `by` the session that asks, as its proof and its numbers have it. `waitHours`: as in a
+* note's `between`. `agreed`: both files hold the lines agreed on, so what is asked is whether the whole of
+* them fits together. The two agents' own changes needn't be in it any more: the lines may be the old ones.
+*/
+const ConflictCheckPassedOnMessageSchema = ConflictCheckMessageSchema.extend({
+	session: SessionId$1,
+	agent: string().min(1),
+	fileKey: ConflictHashSchema,
+	by: SessionId$1,
+	waitHours: WaitHours,
+	agreed: literal(true).optional()
+});
+/**
+* Both files hold the lines agreed on, as far as their apps said: `session`'s app sends a `conflict-check`
+* under this id, or, when it can't, a `conflict-checked` of its own that says `cannot-tell`. What came of it
+* is told with `conflict-told`. Asked again after a while when nothing came.
+*/
+const ConflictCompareMessageSchema = object({
+	type: literal("conflict-compare"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	session: SessionId$1
+});
+/** The conflict, as it stands. Acked with `conflict-told-shown`. `shownBefore`: the session acked this revision, so its app keeps it, and shows nothing. */
+const ConflictToldMessageSchema = object({
+	type: literal("conflict-told"),
+	v: Version$2,
+	conflict: ConflictStandingSchema,
+	shownBefore: literal(true).optional()
+});
+/**
+* The answer to the outcome with this `key`, with the conflict as it stands after it: its sender isn't
+* told that one again. Refused, `instead` says in one or two plain sentences what its agent does, and
+* `code` why, which may be one this version doesn't know. Two codes are part of this contract, since an app
+* goes by them: `unknown-conflict`, the office doesn't have it (any more), so the app forgets it; and
+* `already-proposed`, the other side's proposal of this round came first, and is the one in `conflict`.
+*/
+const ConflictOutcomeAnswerMessageSchema = object({
+	type: literal("conflict-outcome-answer"),
+	v: Version$2,
+	id: ConflictIdSchema,
+	key: Key$1,
+	ok: boolean(),
+	conflict: ConflictStandingSchema.optional(),
+	code: string().min(1).optional(),
+	instead: string().min(1).optional()
+}).superRefine((m, context) => {
+	if (m.ok === (m.instead !== void 0)) context.addIssue({
+		code: "custom",
+		path: ["instead"],
+		message: "a refusal, and only it, says what to do instead"
+	});
+});
+//#endregion
 //#region ../protocol/src/connected-tool.ts
 /** The most tools one computer's list holds. */
 const MAX_CONNECTED_TOOLS = 1e3;
@@ -7270,7 +7672,7 @@ const MultiplayerChoiceSchema = object({
 * was run or read that proved a blocker; `by`, whether the agent or the owner gave it; `choices`, what
 * the owner chooses between while it waits for them, and `choice`, the label of the one they chose:
 * none once they chose something else. `ownerSaid`: what the owner said, word for word, when they
-* decided in Claude Code; `words` are then the agent's. `words` are the owner's own only when `by` is
+* decided in their own session; `words` are then the agent's. `words` are the owner's own only when `by` is
 * the owner and there is neither a `choice` nor `ownerSaid`: what they typed on the floor.
 */
 const MultiplayerPointSchema = object({
@@ -7415,7 +7817,7 @@ const MultiplayerEndMessageSchema = object({
 });
 /** One message of the owner's conversation with their agent: the owner's own words, or the agent's to them. */
 const MultiplayerSaidSchema = object({
-	/** Its id in the transcript, so one that comes again is known. */
+	/** Its id where the owner's computer read it, in the transcript or from Codex, so one that comes again is known. */
 	id: string().min(1).max(100),
 	from: _enum(["owner", "agent"]),
 	at: Time$1,
@@ -7458,13 +7860,33 @@ const MultiplayerHeardTakenMessageSchema = object({
 	multiplayer: MultiplayerIdSchema,
 	until: Time$1
 });
-/** The runner's person answers an invitation in Claude Code. `place`: where their session opens; without it, run from the floor. */
+/**
+* The runner's person answers an invitation in a session of theirs. `place`: where their session opens;
+* without it, run from the floor. Or `session`: none opens, and they join in this one, which they have
+* open, by the id its facts go by (`codex:<thread id>`). The server may not have heard of it yet, since a
+* Codex session is reported from its first prompt. Sent with `session` only to a server whose
+* `multiplayer-invitations` said `joinsFromSession` on this connection, and answered
+* `multiplayer-joined` there.
+*/
 const MultiplayerInvitationAnswerMessageSchema = object({
 	type: literal("multiplayer-invitation-answer"),
 	v: Version$1,
 	multiplayer: MultiplayerIdSchema,
 	answer: _enum(["accept", "decline"]),
-	place: MultiplayerPlaceSchema.optional()
+	place: MultiplayerPlaceSchema.optional(),
+	session: SessionId.optional()
+}).superRefine((m, context) => {
+	if (m.session === void 0) return;
+	if (m.answer !== "accept") context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "only an accept names the session joined in"
+	});
+	if (m.place !== void 0) context.addIssue({
+		code: "custom",
+		path: ["session"],
+		message: "a session that is open already has no place to open in"
+	});
 });
 /**
 * One multiplayer session, as one of its sessions is told of it. `role`: whether that session is the
@@ -7571,7 +7993,10 @@ const MultiplayerAnswerMessageSchema = object({
 /**
 * The invitations waiting for the runner's person, all of them each time. `from`: who invites them;
 * `project`: the repo's id; `page`: where the invitation is on the floor. `problem`: why the last
-* accept didn't start a session, in one plain sentence.
+* accept didn't start a session, in one plain sentence. `joinsFromSession`: this server takes the
+* `session` of a `multiplayer-invitation-answer`, said each time, even with no invitations. A server from
+* before it drops that field and opens a Claude Code session instead, so without it no invitation is
+* offered in a session that can only be joined in as it is.
 */
 const MultiplayerInvitationsMessageSchema = object({
 	type: literal("multiplayer-invitations"),
@@ -7585,15 +8010,17 @@ const MultiplayerInvitationsMessageSchema = object({
 		view: string().min(1).optional(),
 		page: string().min(1).optional(),
 		problem: string().min(1).optional()
-	})).max(20)
+	})).max(20),
+	joinsFromSession: literal(true).optional()
 });
 /**
 * In a drive `start` with a `folder`, only to a runner whose hello says `multiplayer`: the session is a
-* colleague's in the multiplayer session `id`, under the bare uuid `session`. It is there to read
+* colleague's in the multiplayer session `id`, under the bare uuid `session`. Or in a
+* `multiplayer-joined`: `session` is then the bare id of the open one they joined in. It is there to read
 * the code, not to change it. Its first instruction is the brief the runner writes for the role, from these: the
 * owner's name and session, the colleague's name, what the owner wants a view on, and the title,
 * summary and brief the owner's agent wrote, at `briefAt`. `ownerBranch`: the branch the owner works on,
-* when it is known. The runner picks the model and effort, from its own settings.
+* when it is known. The runner picks the model and effort of one it opens, from its own settings.
 */
 const MultiplayerStartSchema = object({
 	id: MultiplayerIdSchema,
@@ -7607,6 +8034,38 @@ const MultiplayerStartSchema = object({
 	brief: Brief,
 	briefAt: Time$1,
 	ownerBranch: string().min(1).max(500).optional()
+});
+/**
+* The answer to an accept with a `session`, whose `multiplayer` and `session` it repeats. `start`: that
+* session is the colleague's from now on, with what its brief is written from. Only then does the
+* runner record it as a colleague's, since that record is never removed. `problem`: it isn't, and why, in
+* one plain sentence for the runner's person. The accept may come again for the session that has joined,
+* when its answer was lost with the connection: it is answered with the `start` again.
+*/
+const MultiplayerJoinedMessageSchema = object({
+	type: literal("multiplayer-joined"),
+	v: Version$1,
+	multiplayer: MultiplayerIdSchema,
+	session: SessionId,
+	start: MultiplayerStartSchema.optional(),
+	problem: string().min(1).max(500).optional()
+}).superRefine((m, context) => {
+	if (m.start === void 0 === (m.problem === void 0)) context.addIssue({
+		code: "custom",
+		path: ["problem"],
+		message: "a problem, unless there is a start"
+	});
+	if (m.start === void 0) return;
+	if (m.start.id !== m.multiplayer) context.addIssue({
+		code: "custom",
+		path: ["start", "id"],
+		message: "the start is for the multiplayer session it answers"
+	});
+	if (m.start.session !== bareId(m.session)) context.addIssue({
+		code: "custom",
+		path: ["start", "session"],
+		message: "the start is for the session it answers"
+	});
 });
 const Version = literal(1);
 const Seq = number().int().nonnegative();
@@ -7827,6 +8286,13 @@ const HelloMessageSchema = object({
 * (a drive `start` with `multiplayer`) and show its person's invitations to one
 * (`multiplayer-invitations`). The server sends neither to a runner that didn't say it. It says it only
 * beside `drive`.
+* `multiplayerInCodex` (isoplan-app#490, isoplan-app#530): a Codex session here can take part in one too:
+* its person can join in one they have open (the `session` of `multiplayer-invitation-answer`). It says
+* it only beside `multiplayer`, and whether or not anyone uses Codex on this machine. Someone who uses
+* only Codex can't be invited while their Isoplan is too old to say it.
+* `agreesOnConflicts` (isoplan-app#490): for a session of this machine whose window is closed, this runner
+* answers `conflict-check`, and `conflict-told` once it is `agreed`, from the session's folder
+* (conflict-between-agents.ts). The server sends it neither otherwise.
 */
 const RunnerHelloMessageSchema = object({
 	type: literal("runner"),
@@ -7847,7 +8313,9 @@ const RunnerHelloMessageSchema = object({
 	employees: literal(true).optional(),
 	employeeBuilder: literal(true).optional(),
 	sessionSharing: boolean().nullable().optional(),
-	multiplayer: literal(true).optional()
+	multiplayer: literal(true).optional(),
+	multiplayerInCodex: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** All of the session's facts. Sent on connect and on repair. */
 const FullMessageSchema = object({
@@ -8743,7 +9211,7 @@ const ExpertInstanceStatesMessageSchema = object({
 /**
 * A question this computer's session asked the expert `key` (protocol 0.17.0), as a record with no
 * words: never the question's or the answer's text. `id` is the tool call's id, `session` the asking
-* session as its hello names it (`claude-code:<id>`), `blocking` whether its agent waited, `state`
+* session as its hello names it (`<source>:<id>`), `blocking` whether its agent waited, `state`
 * where it stands (`asking`, `answered` or `dropped`, with its `code`), `senior` that its junior asked
 * its senior, and `askedAt` and `endedAt` when it was asked and ended. Sent at each change of state,
 * and again after each new connection's first `expert-directory` until its end has gone. The same
@@ -10140,7 +10608,12 @@ discriminatedUnion("type", [
 	MultiplayerSaidMessageSchema,
 	MultiplayerHeardTakenMessageSchema,
 	MultiplayerEndMessageSchema,
-	MultiplayerInvitationAnswerMessageSchema
+	MultiplayerInvitationAnswerMessageSchema,
+	ConflictCheckMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictOutcomeMessageSchema,
+	ConflictToldShownMessageSchema,
+	ConflictChangedMessageSchema
 ]);
 /** Asks the data layer to send its facts in full. */
 const RepairMessageSchema = object({
@@ -10154,6 +10627,9 @@ const RepairMessageSchema = object({
 * name, and `text` writes the file as `{file}`, which the data layer fills in with the path of
 * `agent`'s latest edit with that key, or with `file` when it has none, so the agent reads the
 * path it knows and the server never had.
+* With `between` (isoplan-app#490), only to a session whose fact says `agreesOnConflicts`: the server
+* opened a conflict with the other session (conflict-between-agents.ts), so the two changes are compared
+* before the agent is given `text`.
 */
 const ConflictMessageSchema = object({
 	type: literal("conflict"),
@@ -10161,7 +10637,8 @@ const ConflictMessageSchema = object({
 	agent: string().min(1),
 	file: string().min(1),
 	key: string().min(1).optional(),
-	text: string().min(1)
+	text: string().min(1),
+	between: ConflictBetweenSchema.optional()
 });
 /**
 * Sent after a hello is let in, by a server that reads where an edit or command lands (#74): the
@@ -10175,7 +10652,8 @@ const WelcomeMessageSchema = object({
 	type: literal("welcome"),
 	v: Version,
 	projects: array(string().min(1)),
-	fileKeys: literal(true).optional()
+	fileKeys: literal(true).optional(),
+	agreesOnConflicts: literal(true).optional()
 });
 /** Something the data layer should show. */
 const ErrorMessageSchema = object({
@@ -10448,6 +10926,12 @@ const HandoversMessageSchema = object({
 * nothing, knows the server is from before; and again whenever it changes. With `set`, the person
 * chose it on the floor just now: the runner writes it to config.json's `sessionSharing`. Sent only
 * to a runner whose hello says `sessionSharing`; one from before goes on sharing.
+* `sources` (isoplan-app#489): the coding agents whose sessions this server takes, by their source.
+* Absent, it takes `claude-code` alone: it is from before other agents, and would refuse a whole
+* message that names one. So a session of another source, its hello and whatever it asks, hands over
+* or takes included, goes only to a server that lists that source on the runner's connection that is
+* up now: a server put back to an earlier version lists none on the next one. Strings, not
+* SourceSchema, so a source newer than the runner doesn't cost it the message.
 *
 * `profileOffers` (isoplan-app#531): this server takes `profile-offered` and `profile-offer-ended`. A
 * runner sends them only to a server that said so on its link, since one from before them writes what
@@ -10460,6 +10944,7 @@ const SessionSharingMessageSchema = object({
 	required: boolean(),
 	requiredRepos: array(string().min(1).max(500)).max(5e3).optional(),
 	set: boolean().optional(),
+	sources: array(string().min(1).max(50)).max(20).optional(),
 	profileOffers: literal(true).optional()
 });
 /**
@@ -11789,10 +12274,16 @@ discriminatedUnion("type", [
 	MultiplayerHeardMessageSchema,
 	MultiplayerAnswerMessageSchema,
 	MultiplayerInvitationsMessageSchema,
+	MultiplayerJoinedMessageSchema,
 	object({
 		type: literal("end-profile-offer"),
 		v: Version
-	})
+	}),
+	ConflictCheckPassedOnMessageSchema,
+	ConflictCheckedMessageSchema,
+	ConflictCompareMessageSchema,
+	ConflictOutcomeAnswerMessageSchema,
+	ConflictToldMessageSchema
 ]);
 new Set(JOB_BUILT_IN_TOOLS);
 new Set(TOOLS_THAT_RUN_COMMANDS_OR_WRITE_FILES);
@@ -12031,7 +12522,7 @@ function renamedUrl(remote, name) {
 	return remote.replace(/:([^:]*)$/, (_, p) => `:${name}${git(p)}`);
 }
 async function readEntries(file) {
-	const parsed = await fs.readFile(file, "utf8").then((text) => JSON.parse(text), () => null);
+	const parsed = await fs$1.readFile(file, "utf8").then((text) => JSON.parse(text), () => null);
 	const out = {};
 	if (!parsed || typeof parsed !== "object") return out;
 	for (const [id, e] of Object.entries(parsed)) {
@@ -12049,11 +12540,11 @@ async function writeEntry(file, id, entry) {
 		...await readEntries(file),
 		[id]: entry
 	};
-	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs$1.mkdir(path.dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
-	await fs.writeFile(temp, JSON.stringify(all, null, 2) + "\n");
-	await fs.rename(temp, file).catch(async (err) => {
-		await fs.rm(temp, { force: true }).catch(() => {});
+	await fs$1.writeFile(temp, JSON.stringify(all, null, 2) + "\n");
+	await fs$1.rename(temp, file).catch(async (err) => {
+		await fs$1.rm(temp, { force: true }).catch(() => {});
 		throw err;
 	});
 }
@@ -12170,7 +12661,7 @@ function createEditedRepos({ claudeDir, remembered, scratch = [
 }
 async function readCheckouts(file) {
 	try {
-		const parsed = JSON.parse(await fs.readFile(file, "utf8"));
+		const parsed = JSON.parse(await fs$1.readFile(file, "utf8"));
 		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? Object.fromEntries(Object.entries(parsed).filter((e) => typeof e[1] === "string")) : {};
 	} catch {
 		return {};
@@ -12208,7 +12699,7 @@ function managedSettingsPath(platform = process.platform, env = process.env) {
 /** How many days Claude Code keeps a transcript: the first of `settings` that says. */
 async function keptDays(settings) {
 	for (const file of settings) {
-		const text = await fs.readFile(file, "utf8").catch(() => "");
+		const text = await fs$1.readFile(file, "utf8").catch(() => "");
 		try {
 			const days = JSON.parse(text.replace(/^\uFEFF/, ""))?.cleanupPeriodDays;
 			if (typeof days === "number" && Number.isFinite(days) && days >= 0) return Math.max(1, Math.floor(days));
@@ -12262,7 +12753,7 @@ async function loadModelNames(modFile, ownFile, log) {
 	return modelNames([...await readShapes(modFile), ...own]);
 }
 async function readShapes(file) {
-	const { patterns } = JSON.parse(await fs.readFile(file, "utf8"));
+	const { patterns } = JSON.parse(await fs$1.readFile(file, "utf8"));
 	return patterns.map((p) => new RegExp(`^(?:${p.regex})$`));
 }
 //#endregion
@@ -12479,6 +12970,7 @@ function shellFiles(command, cwd, { powershell = false, cmd = false, home = null
 				args,
 				program,
 				outputs,
+				isFed: piped || input !== void 0 || !!s.isRead,
 				environment,
 				windows: win,
 				runsIn: (as, given) => runsIn(as, [...given], from, (w, d) => place(w, d, win, home)),
@@ -13091,10 +13583,11 @@ function segments(toks) {
 		if (t.inner) cur.inner.push(...t.inner);
 		if (after === "write") cur.writes.push(t);
 		else if (after === "here-string") cur.given = t.text;
+		else if (after === "read") cur.isRead = true;
 		else if (after !== "skip") cur.words.push(t);
 		after = null;
 	} else if (t.op === "heredoc") cur.given = t.body ?? "";
-	else if (t.op === "write" || t.op === "skip" || t.op === "here-string") after = t.op;
+	else if (t.op === "write" || t.op === "read" || t.op === "skip" || t.op === "here-string") after = t.op;
 	else {
 		end();
 		if (t.op !== ";" || out.at(-1) !== "|") out.push(t.op);
@@ -13257,7 +13750,7 @@ function tokens(src, shell, everyRedirect) {
 				});
 				i = d.end;
 			} else {
-				op(src[i + 1] === "<" ? "here-string" : "skip");
+				op(src[i + 1] === "<" ? "here-string" : "read");
 				i += src[i + 1] === "<" ? 3 : 1;
 			}
 		} else if (ps && (ch === "{" || ch === "}")) {
@@ -13433,6 +13926,13 @@ function skipHeredocs(src, i, heredocs) {
 	}
 	return i;
 }
+//#endregion
+//#region src/usage/conflict-note.ts
+const NOTE = /^(?:Possible conflict: |Isoplan: .+ changed the same lines of .+ as you)/gm;
+/** How many are in `text`, which may be several notes one after the other. */
+const conflictNotesIn = (text) => text.match(NOTE)?.length ?? 0;
+//#endregion
+//#region src/usage/claude/fold-line.ts
 /** The entrypoints of a run a script started: `claude -p` and the Agent SDK. */
 const SCRIPT = /^sdk-/;
 const ASSISTANT = Buffer.from("\"type\":\"assistant\"");
@@ -13463,7 +13963,7 @@ function foldLine(line, c) {
 		const typed = typedSkill(ev);
 		if (typed && !again && first(ev.uuid, c)) add$1(day(c, localDay(at)).skills ??= {}, typed, 1);
 	} else if (ev.type === "attachment" && ev.attachment?.type === "hook_additional_context" && Array.isArray(ev.attachment.content)) {
-		const notes = ev.attachment.content.filter((t) => typeof t === "string" && t.startsWith("Possible conflict: ")).length;
+		const notes = ev.attachment.content.filter((t) => typeof t === "string" && conflictNotesIn(t) > 0).length;
 		if (notes && !again && first(ev.uuid, c)) day(c, localDay(at)).conflicts = (day(c, localDay(at)).conflicts ?? 0) + notes;
 	}
 	if (at > c.cursor.lastAt) c.cursor.lastAt = at;
@@ -13652,7 +14152,7 @@ const TYPE = Buffer.from("\"type\":\"");
 */
 async function readTranscript(file, context, completeFrom, outOfTime) {
 	const { session } = context;
-	const st = await fs.stat(file.path);
+	const st = await fs$1.stat(file.path);
 	const cursor = session.files[file.name] ??= {
 		offset: 0,
 		size: -1,
@@ -13661,7 +14161,7 @@ async function readTranscript(file, context, completeFrom, outOfTime) {
 		lastAt: 0
 	};
 	if (st.size === cursor.size && st.mtimeMs === cursor.mtimeMs && !cursor.stoppedOn) return "read";
-	const handle = await fs.open(file.path, "r");
+	const handle = await fs$1.open(file.path, "r");
 	try {
 		if (cursor.offset > 0 && (st.size < cursor.offset || await tailBefore(handle, cursor.offset) !== cursor.tail)) {
 			cursor.offset = 0;
@@ -13730,7 +14230,7 @@ function stateFrom$1(value) {
 //#region src/usage/claude/transcripts.ts
 /** Every session's transcripts, its lead's first, by session id; null when there is no projects folder. */
 async function listTranscripts(projects) {
-	const top = await fs.readdir(projects, { withFileTypes: true }).catch((err) => {
+	const top = await fs$1.readdir(projects, { withFileTypes: true }).catch((err) => {
 		if (err.code === "ENOENT") return null;
 		throw err;
 	});
@@ -13770,7 +14270,7 @@ async function listTranscripts(projects) {
 	}
 	return sessions;
 }
-const list = (...parts) => fs.readdir(path.join(...parts), { withFileTypes: true }).catch(() => []);
+const list = (...parts) => fs$1.readdir(path.join(...parts), { withFileTypes: true }).catch(() => []);
 //#endregion
 //#region src/profile/driven-sessions.ts
 /** Session id (without `claude-code:`) to the day it was started. */
@@ -13830,7 +14330,7 @@ const clonesFoldersPath = (claudeDir) => path.join(claudeDir, "isoplan", "clones
 /** The folders `clonesFolder` has named on this machine; none when the record is missing or doesn't parse. */
 async function readClonesFolders(claudeDir) {
 	try {
-		const value = JSON.parse(await fs.readFile(clonesFoldersPath(claudeDir), "utf8"));
+		const value = JSON.parse(await fs$1.readFile(clonesFoldersPath(claudeDir), "utf8"));
 		return Array.isArray(value) ? value.filter((f) => typeof f === "string" && path.isAbsolute(f)) : [];
 	} catch {
 		return [];
@@ -13872,7 +14372,7 @@ async function isoplansOwn(claudeDir) {
 }
 /** The ids of the sessions a person drove from the floor. */
 async function drivenFromTheFloor(claudeDir) {
-	const records = parseRegistry(await fs.readFile(registryPath(claudeDir), "utf8").catch(() => ""));
+	const records = parseRegistry(await fs$1.readFile(registryPath(claudeDir), "utf8").catch(() => ""));
 	const recorded = await readDrivenSessions(profileDir(claudeDir)).catch(() => ({}));
 	const listed = (records ?? []).filter((r) => r.kind === "driven" && r.driven?.task === void 0 && !r.driven?.builder);
 	return /* @__PURE__ */ new Set([...Object.keys(recorded), ...listed.map((r) => r.session.slice(r.session.indexOf(":") + 1))]);
@@ -14174,6 +14674,31 @@ function countOf(usage, field) {
 	return value;
 }
 //#endregion
+//#region src/usage/codex/conflicts.ts
+const FROM_HOOK = "hooks.additional_context";
+const notesIn = (part) => conflictNotesIn(String(fields(part).text ?? ""));
+const partsOf = (content) => Array.isArray(content) ? content : [];
+function fromHook({ role, content, internal_chat_message_metadata_passthrough: about }) {
+	if (role !== "developer") return 0;
+	const kinds = fields(about).content_item_kinds;
+	return partsOf(content).reduce((n, part, i) => n + (!Array.isArray(kinds) || kinds[i] === FROM_HOOK ? notesIn(part) : 0), 0);
+}
+function fromTool({ type, server, tool, result }) {
+	if (type !== "McpToolCall" || server !== "isoplan" || tool !== "check_conflict") return 0;
+	return partsOf(fields(result).content).reduce((n, part) => n + notesIn(part), 0);
+}
+function conflictsOf() {
+	const given = {};
+	return {
+		see({ type, payload, day }) {
+			if (!day) return;
+			const notes = type === "response_item" && payload.type === "message" ? fromHook(payload) : type === "event_msg" && payload.type === "item_completed" ? fromTool(fields(payload.item)) : 0;
+			if (notes) given[day] = (given[day] ?? 0) + notes;
+		},
+		result: () => given
+	};
+}
+//#endregion
 //#region src/usage/codex/patches.ts
 const FILE_LINE = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm;
 /** The paths `patch` names, as it writes them. */
@@ -14369,6 +14894,7 @@ function headOf({ type, payload }) {
 	if (type !== "session_meta" || !id || !started) throw new UnknownShape("no session_meta");
 	const spawned = fields(fields(fields(payload.source).subagent).thread_spawn);
 	const root = text(payload.session_id);
+	const forkedFrom = text(payload.forked_from_id);
 	const continues = payload.history_base !== void 0 && payload.history_base !== null;
 	return {
 		id,
@@ -14380,7 +14906,8 @@ function headOf({ type, payload }) {
 		cwd: text(payload.cwd),
 		remote: text(fields(payload.git).repository_url),
 		continues,
-		mayCopy: !continues && text(payload.forked_from_id) !== null,
+		forkedFrom,
+		mayCopy: !continues && forkedFrom !== null,
 		ownFrom: typeof payload.subagent_history_start_ordinal === "number" ? payload.subagent_history_start_ordinal : null
 	};
 }
@@ -14426,7 +14953,8 @@ async function readFile(file, { unzip, repoOf, home }) {
 				own: ownLines(head),
 				replies: repliesOf(head),
 				edits: editsOf(head.cwd, home),
-				skills: skillsOf()
+				skills: skillsOf(),
+				conflicts: conflictsOf()
 			};
 			continue;
 		}
@@ -14435,9 +14963,10 @@ async function readFile(file, { unzip, repoOf, home }) {
 		if (!isOwn) continue;
 		reading.edits.see(entry);
 		reading.skills.see(entry);
+		reading.conflicts.see(entry);
 	}
 	if (!reading) return null;
-	const { head, replies, edits, skills } = reading;
+	const { head, replies, edits, skills, conflicts } = reading;
 	const { id, kind, root, parent, byScript, started } = head;
 	return {
 		id,
@@ -14448,7 +14977,8 @@ async function readFile(file, { unzip, repoOf, home }) {
 		started,
 		replies: replies.result(),
 		...await placesOf(edits.result(), head, repoOf),
-		skills: skills.result()
+		skills: skills.result(),
+		conflicts: conflicts.result()
 	};
 }
 async function* entriesOf(file, unzip) {
@@ -14514,19 +15044,49 @@ function daysOf(counts) {
 		for (const [repo, day] of Object.entries(session.repos)) add(on(day).repos, repo, 1);
 		if (session.unplaced && !Object.keys(session.repos).length) on(session.unplaced).unplaced++;
 		for (const [day, used] of Object.entries(session.skills)) for (const [name, times] of Object.entries(used)) add(on(day).skills, name, times);
+		for (const [day, notes] of session.conflicts) on(day).conflicts += notes;
 	}
 	return Object.fromEntries(Object.entries(days).sort(([a], [b]) => a < b ? -1 : 1));
 }
+/** The days of several counts in one: a session is in one of them only. */
+function addedUp(counts) {
+	if (counts.length === 1) return counts[0];
+	const days = {};
+	for (const [day, { tokens, skills, repos, ...numbers }] of counts.flatMap((of) => Object.entries(of)).sort(([a], [b]) => a < b ? -1 : 1)) {
+		const to = days[day] ??= {
+			started: 0,
+			active: 0,
+			subagents: 0,
+			tokens: {},
+			skills: {},
+			repos: {},
+			unplaced: 0,
+			conflicts: 0
+		};
+		for (const key of [
+			"started",
+			"active",
+			"subagents",
+			"unplaced",
+			"conflicts"
+		]) to[key] += numbers[key];
+		for (const [model, used] of Object.entries(tokens)) addTokens(to.tokens, model, used);
+		for (const [name, times] of Object.entries(skills)) add(to.skills, name, times);
+		for (const [repo, sessions] of Object.entries(repos)) add(to.repos, repo, sessions);
+	}
+	return days;
+}
 function threadsOf(counts) {
 	const threads = /* @__PURE__ */ new Map();
-	for (const { replies, skills, repos, ...count } of [...counts].sort((a, b) => a.started < b.started ? -1 : 1)) {
+	for (const { replies, skills, conflicts, repos, ...count } of [...counts].sort((a, b) => a.started < b.started ? -1 : 1)) {
 		let thread = threads.get(count.id);
 		if (!thread) threads.set(count.id, thread = {
 			...count,
 			unplaced: null,
 			repos: {},
 			replied: /* @__PURE__ */ new Set(),
-			skills: []
+			skills: [],
+			conflicts: []
 		});
 		join(thread, {
 			repos,
@@ -14534,6 +15094,7 @@ function threadsOf(counts) {
 			replied: replies.days
 		});
 		thread.skills.push(...Object.entries(skills));
+		thread.conflicts.push(...Object.entries(conflicts ?? {}));
 	}
 	return threads;
 }
@@ -14550,12 +15111,14 @@ function sessionsOf(threads) {
 			repos: {},
 			unplaced: null,
 			replied: /* @__PURE__ */ new Set(),
-			skills: {}
+			skills: {},
+			conflicts: []
 		});
 		join(session, {
 			...thread,
 			replied: [...thread.replied]
 		});
+		session.conflicts.push(...thread.conflicts);
 		if (thread.kind === "session") for (const [day, used] of thread.skills) for (const [name, times] of Object.entries(used)) add(session.skills[day] ??= {}, name, times);
 	}
 	return [...sessions.values()];
@@ -14606,8 +15169,6 @@ function repoOfEdits(options) {
 //#endregion
 //#region src/usage/codex/session-files.ts
 const FILE = /^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[0-9a-f-]{36}(?:_[0-9a-f-]{36})?)\.jsonl(\.zst)?$/i;
-/** Codex's own folder: CODEX_HOME, or `.codex` in the person's home folder. */
-const codexHomeOf = (env, home) => path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
 /** Every session file under `codexHome`, each session once: plain before compressed, as Codex reads them. */
 async function sessionFiles(codexHome) {
 	const found = /* @__PURE__ */ new Map();
@@ -14620,7 +15181,7 @@ async function sessionFiles(codexHome) {
 			const compressed = Boolean(match[2]);
 			const kept = found.get(match[1]);
 			if (kept && (!kept.compressed || compressed)) continue;
-			const stat = await fs.stat(file).catch(() => null);
+			const stat = await fs$1.stat(file).catch(() => null);
 			if (!stat?.isFile()) continue;
 			found.set(match[1], {
 				name: match[1],
@@ -14632,7 +15193,8 @@ async function sessionFiles(codexHome) {
 					stat.mtimeMs,
 					stat.ctimeMs
 				].join(":"),
-				written: localDay(stat.mtimeMs)
+				written: localDay(stat.mtimeMs),
+				writtenAt: stat.mtimeMs
 			});
 		}
 	}
@@ -14640,7 +15202,7 @@ async function sessionFiles(codexHome) {
 }
 async function namesIn(root) {
 	try {
-		return await fs.readdir(root, { recursive: true });
+		return await fs$1.readdir(root, { recursive: true });
 	} catch (err) {
 		if (err.code === "ENOENT") return [];
 		throw err;
@@ -14649,40 +15211,206 @@ async function namesIn(root) {
 //#endregion
 //#region src/usage/codex/state.ts
 /** Raised when the reading of a file changes, so every file still there is read again. */
-const RULES = 1;
+const RULES = 2;
 /** The state of the last pass, or an empty one. */
 function stateFrom(previous) {
-	const { rules, files, checkouts } = fields(previous);
+	const { rules, homes, files, checkouts } = fields(previous);
 	const kept = structuredClone(fields(files));
 	if (rules !== RULES) for (const file of Object.values(kept)) file.stamp = "";
 	return {
 		rules: RULES,
+		homes: homesIn(homes),
 		files: kept,
 		checkouts: { ...fields(checkouts) }
 	};
 }
+/** The names of the `files` of a state that have a count. */
+const countedIn = (files) => new Set(Object.entries(fields(files)).flatMap(([name, kept]) => fields(kept).count ? name : []));
+/** `homes` as a state has them; none in one from before it kept them. */
+const homesIn = (homes) => Array.isArray(homes) ? homes.filter((home) => typeof home === "string") : [];
+//#endregion
+//#region src/codex/codex-home.ts
+function codexHomeOf(env, home) {
+	const dir = path.resolve(env.CODEX_HOME || path.join(home, ".codex"));
+	try {
+		return fs.realpathSync.native(dir);
+	} catch {
+		return dir;
+	}
+}
+//#endregion
+//#region src/wake/record-file.ts
+async function readRecordFile(file) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		return ["ENOENT", "ENOTDIR"].includes(err.code ?? "") ? { kind: "none" } : {
+			kind: "unreadable",
+			err
+		};
+	}
+	try {
+		const record = JSON.parse(text);
+		if (record && typeof record === "object" && !Array.isArray(record)) return {
+			kind: "read",
+			record
+		};
+	} catch {}
+	return { kind: "damaged" };
+}
+/** Whether there is a record, but not what it says. */
+const isUnknown = (file) => file.kind === "damaged" || file.kind === "unreadable";
+//#endregion
+//#region src/install/runner-copy.ts
+/** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
+const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
+/** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
+const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
+//#endregion
+//#region src/usage/files.ts
+const totalsPath = (folder) => path.join(folder, "totals.json");
+const historyPath = (folder) => path.join(folder, "history.json");
+/** The history kept in `folder`; an empty one when there is none, or it is damaged. It throws when the file is there and can't be opened. */
+async function readHistory(folder, log) {
+	return await readWhole(historyPath(folder), isHistory, log) ?? {
+		v: 1,
+		agents: {}
+	};
+}
+/** Writes both, the history first: totals are always made from it, so a stop in between loses nothing. */
+async function writeUsage(folder, history, totals) {
+	await writeHistory(folder, history);
+	await writeWhole(totalsPath(folder), totals);
+}
+/** The history alone, for a count that didn't get to the end. */
+const writeHistory = (folder, history) => writeWhole(historyPath(folder), history);
+async function readWhole(file, is, log) {
+	let text;
+	try {
+		text = await fs$1.readFile(file, "utf8");
+	} catch (err) {
+		if (err.code === "ENOENT") return null;
+		throw err;
+	}
+	let value = null;
+	try {
+		value = JSON.parse(text);
+	} catch {}
+	if (is(value)) return value;
+	log(`${path.basename(file)} is damaged, so it is set aside`);
+	await fs$1.rename(file, file.replace(/\.json$/, ".damaged.json"));
+	return null;
+}
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+const areCounts = (v) => isObject(v) && Object.values(v).every(isCount);
+const areAgents = (v) => Array.isArray(v) && v.every((a) => AGENTS.includes(a));
+const isAgentDay = (v) => isObject(v) && [
+	v.started,
+	v.active,
+	v.subagents
+].every(isCount) && isObject(v.tokens) && Object.values(v.tokens).every((t) => isObject(t) && [
+	t.written,
+	t.newRead,
+	t.reRead
+].every(isCount));
+const isAgentUsage = (v) => isObject(v) && (v.completeFrom === null || isDay(v.completeFrom)) && typeof v.readable === "boolean" && (v.unread === void 0 || Array.isArray(v.unread) && v.unread.every((s) => isObject(s) && isDay(s.from) && isDay(s.to))) && (v.emptied === void 0 || Array.isArray(v.emptied) && v.emptied.every(isDay)) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isAgentDay(d) && isObject(d) && areCounts(d.skills) && areCounts(d.repos) && isCount(d.unplaced) && isCount(d.conflicts));
+const isHistory = (v) => isObject(v) && v.v === 1 && isObject(v.agents) && Object.values(v.agents).every(isAgentUsage) && (v.failed === void 0 || areAgents(v.failed));
+//#endregion
+//#region src/codex/install/files-record.ts
+const codexFilesPath = (claudeDir) => path.join(claudeDir, "isoplan", "codex-files.json");
+/** Each CODEX_HOME with what is known of it; an entry that isn't whole is passed over. */
+async function readCodexFiles(claudeDir) {
+	const file = await readRecordFile(codexFilesPath(claudeDir));
+	if (file.kind === "unreadable") throw file.err;
+	const homes = isUnknown(file) || file.kind !== "read" ? {} : file.record;
+	return Object.fromEntries(Object.entries(homes).filter((e) => typeof e[1]?.plugin === "string"));
+}
+//#endregion
+//#region src/usage/codex/homes.ts
+/** `named` and those recorded in `claudeDir`, each once, in one spelling. */
+async function codexHomesOf(claudeDir, named) {
+	const recorded = Object.keys(await readCodexFiles(claudeDir).catch(() => ({})));
+	return [...new Set([...named, ...recorded].map((dir) => codexHomeOf({ CODEX_HOME: dir }, "")))];
+}
+//#endregion
+//#region src/usage/codex/whose-codex.ts
+/** Whether nothing in it is counted here. */
+const isLeftOut = ({ leftOut }) => leftOut?.days === "all" && !leftOut.sessions;
+/** Which days are left out here of the session whose file is `name` in it. */
+const daysLeftOut = ({ leftOut }, name) => !leftOut?.sessions || leftOut.sessions.has(name) ? leftOut?.days : void 0;
+/** Every CODEX_HOME that the Isoplan of `claudeDir` knows, `counted` being those of its last count, each with what it leaves out there. */
+async function codexHomesToCount(claudeDir, home, env, counted) {
+	const [known, days] = await Promise.all([codexHomesOf(claudeDir, [codexHomeOf(env, home), ...counted]), codexDaysOfDefaultFolder(claudeDir, home)]);
+	if (days !== "all" && !days.size) return known.map((path) => ({ path }));
+	const theirs = await ofDefaultFolder(home);
+	return known.map((path) => ({
+		path,
+		leftOut: {
+			days,
+			...theirs && !theirs.homes.has(path) && { sessions: theirs.sessions }
+		}
+	}));
+}
+/** The CODEX_HOMEs that the Isoplan of `~/.claude` counts, and the names of the session files it counted; null when it hasn't said, and any may be its. */
+async function ofDefaultFolder(home) {
+	const byDefault = path.join(home, ".claude");
+	const history = await readWhole$1(profileFiles(profileDir(byDefault)).history).catch(() => void 0);
+	const { homes, files } = fields(isHistory(history) ? history.agents.codex?.state : null);
+	const counted = homesIn(homes);
+	return counted.length ? {
+		homes: new Set(await codexHomesOf(byDefault, counted)),
+		sessions: countedIn(files)
+	} : null;
+}
+const realOf = (folder) => fs$1.realpath(folder).catch(() => path.resolve(folder));
+/** The days of Codex's that `~/.claude` answers for, so `claudeDir` leaves them out: all while the Isoplan there counts, then those it sent, and none where `claudeDir` is that folder. */
+async function codexDaysOfDefaultFolder(claudeDir, home) {
+	const byDefault = path.join(home, ".claude");
+	if (await realOf(claudeDir) === await realOf(byDefault)) return /* @__PURE__ */ new Set();
+	if (await countingStopped(profileDir(byDefault))) return /* @__PURE__ */ new Set();
+	const app = runnerAppDir(byDefault);
+	if (await fs$1.access(path.join(app, copiedAs("dist/count-usage.js"))).then(() => true, () => false) && await isCountingOn(app, byDefault)) return "all";
+	return sentCodexDays(profileDir(byDefault)).catch(() => "all");
+}
+/**
+* The days of Codex's that the counter of `folder` may have at accounts, whichever connection it sent
+* them on. sent.json doesn't say whose work a day had, so history.json does; with none that can be used,
+* any day sent may have had Codex's. All of them when sent.json is damaged.
+*/
+async function sentCodexDays(folder) {
+	const files = profileFiles(folder);
+	if (!await isThere(files.sent)) return /* @__PURE__ */ new Set();
+	const days = (await readWhole$1(files.sent))?.days;
+	if (!days || typeof days !== "object") return "all";
+	const history = await readWhole$1(files.history);
+	if (!isHistory(history)) return new Set(Object.keys(days));
+	const codex = history.agents.codex;
+	const held = /* @__PURE__ */ new Set([...Object.keys(codex?.days ?? {}), ...codex?.emptied ?? []]);
+	return new Set(Object.keys(days).filter((day) => held.has(day)));
+}
+/** `all` without `days`. */
+const leavingOut = (days, all) => days === void 0 ? all : Object.fromEntries(Object.entries(all).filter(([day]) => days !== "all" && !days.has(day)));
+/** `countUsage` as that folder's own counter reads it; on when its settings can't be read, so nothing is counted twice meanwhile. */
+const isCountingOn = (app, claudeDir) => loadSettings(nodeIo({ run: null }), path.join(app, "config.json"), path.join(claudeDir, "isoplan", "config.json")).then((config) => config.countUsage, () => true);
 //#endregion
 //#region src/usage/codex/reader.ts
-const readCodexUsage = (context) => {
-	const home = os.homedir();
-	return codexReader({
-		codexHome: codexHomeOf(process.env, home),
-		claudeDir: path.resolve(claudePaths(process.env, home).dir),
-		home
-	})(context);
-};
-function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }) {
+function codexReader({ homes: homesToCount, home, unzip = zstdUnzip, ...places }) {
 	return async ({ previous, log, outOfTime }) => {
 		const state = stateFrom(previous?.state);
 		const repoOf = repoOfEdits({
 			...places,
 			remembered: state.checkouts
 		});
-		const files = await sessionFiles(codexHome);
+		const homes = await homesToCount(state.homes);
+		const files = await filesIn(homes, state);
+		state.homes = homes.map((codexHome) => codexHome.path);
 		let unopened = 0;
 		const read = async (file, kept) => {
 			const but = (problem) => ({
 				stamp: file.stamp,
+				home: file.home,
 				problem,
 				...kept?.count && { count: kept.count }
 			});
@@ -14698,6 +15426,7 @@ function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }) {
 				});
 				return count ? {
 					stamp: file.stamp,
+					home: file.home,
 					count
 				} : kept;
 			} catch (err) {
@@ -14731,7 +15460,13 @@ function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }) {
 		if (damaged.length) log(`${damaged.length} of Codex's session files are damaged and left out`);
 		if (unopened) log(`${unopened} of Codex's session files couldn't be read this time`);
 		const counts = Object.values(state.files).flatMap((kept) => kept.count ?? []);
-		const days = daysOf(counts);
+		const leaving = /* @__PURE__ */ new Map();
+		for (const [name, { home, count }] of Object.entries(state.files)) {
+			if (!count) continue;
+			const leftOut = daysLeftOut(homes.find(({ path }) => path === home), name);
+			leaving.set(leftOut, leaving.get(leftOut) ?? []).get(leftOut).push(count);
+		}
+		const days = addedUp([...leaving].map(([leftOut, some]) => leavingOut(leftOut, daysOf(some))));
 		const written = new Map(files.map((file) => [file.name, file.written]));
 		const unreadFiles = [...unknown, ...compressed].map(([name, { count }]) => ({
 			from: count?.replies.days.at(-1) ?? dayInName(name),
@@ -14759,6 +15494,30 @@ function codexReader({ codexHome, home, unzip = zstdUnzip, ...places }) {
 		};
 	};
 }
+/**
+* Every session file of `homes`, each session once. One may be in two after its folder was copied: then it is the
+* one last written, as the session may have gone on in either. What `state` has of one that isn't counted here any
+* more goes from it.
+*/
+async function filesIn(homes, state) {
+	const found = /* @__PURE__ */ new Map();
+	for (const home of homes) {
+		if (isLeftOut(home)) continue;
+		for (const file of await sessionFiles(home.path)) {
+			const other = found.get(file.name);
+			if (daysLeftOut(home, file.name) !== "all" && (!other || file.writtenAt > other.writtenAt)) found.set(file.name, {
+				...file,
+				home: home.path
+			});
+		}
+	}
+	for (const [name, kept] of Object.entries(state.files)) {
+		kept.home = found.get(name)?.home ?? kept.home ?? homes[0]?.path;
+		const home = homes.find(({ path }) => path === kept.home);
+		if (!home || daysLeftOut(home, name) === "all") delete state.files[name];
+	}
+	return [...found.values()];
+}
 /** What files that can't be read leave of the count: it is complete only `after` a day, and nothing is said from the day it `stopped`. */
 function unreadDays(unread, readTo) {
 	const isOlder = ({ to }) => readTo !== null && to < readTo;
@@ -14770,121 +15529,6 @@ function unreadDays(unread, readTo) {
 const lastDay = (days) => days.reduce((last, day) => last && last > day ? last : day, null);
 const firstDay = (counts) => counts.flatMap((count) => [count.started, ...count.replies.days]).reduce(earlier, null);
 const dayInName = (name) => name.slice(8, 18);
-[
-	"$ErrorActionPreference = 'Stop'",
-	"Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
-	...[`Add-Type -Namespace IsoplanWin -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);'`, "$first = New-Object System.Windows.Forms.Form; [void][IsoplanWin.User32]::ShowWindow($first.Handle, 0); $first.Dispose()"],
-	"[System.Windows.Forms.Application]::EnableVisualStyles()",
-	"$f = New-Object System.Windows.Forms.Form",
-	"$f.Text = $env:ISOPLAN_DIALOG_TITLE",
-	"$f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.StartPosition = 'CenterScreen'; $f.TopMost = $true",
-	"$f.AutoSize = $true; $f.AutoSizeMode = 'GrowAndShrink'; $f.Padding = New-Object System.Windows.Forms.Padding 16",
-	"$layout = New-Object System.Windows.Forms.FlowLayoutPanel; $layout.FlowDirection = 'TopDown'; $layout.AutoSize = $true; $layout.AutoSizeMode = 'GrowAndShrink'",
-	"$label = New-Object System.Windows.Forms.Label; $label.Text = $env:ISOPLAN_DIALOG_TEXT; $label.UseMnemonic = $false; $label.AutoSize = $true; $label.MaximumSize = New-Object System.Drawing.Size 480, 0",
-	"$row = New-Object System.Windows.Forms.FlowLayoutPanel; $row.FlowDirection = 'RightToLeft'; $row.AutoSize = $true; $row.Anchor = 'Right'",
-	"$cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Cancel'; $cancel.UseMnemonic = $false; $cancel.AutoSize = $true; $cancel.DialogResult = 'Cancel'",
-	"$connect = New-Object System.Windows.Forms.Button; $connect.Text = 'Connect'; $connect.UseMnemonic = $false; $connect.AutoSize = $true; $connect.DialogResult = 'OK'",
-	"$row.Controls.AddRange(@($cancel, $connect)); $layout.Controls.AddRange(@($label, $row)); $f.Controls.Add($layout)",
-	"$f.AcceptButton = $cancel; $f.CancelButton = $cancel",
-	`$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 300000; $timer.Add_Tick({ $f.DialogResult = 'Cancel'; $f.Close() })`,
-	"$f.Add_Shown({ $f.Activate(); $cancel.Focus(); $timer.Start() })",
-	"$r = $f.ShowDialog(); $timer.Stop()",
-	"if ($r -eq [System.Windows.Forms.DialogResult]::OK) { exit 0 } else { exit 2 }"
-].join("\n");
-//#endregion
-//#region src/install/install.ts
-/** Where install copies the runner and the defaults it reads, under the plugin's own layout. */
-const runnerAppDir = (claudeDir) => path.join(claudeDir, "isoplan", "runner", "app");
-/** A file's name in the copy: the bundle is an ES module and no package.json beside the copy says so, so it is .mjs, as wake.mjs is. */
-const copiedAs = (file) => file.replace(/\.js$/, ".mjs");
-//#endregion
-//#region src/usage/files.ts
-const totalsPath = (folder) => path.join(folder, "totals.json");
-const historyPath = (folder) => path.join(folder, "history.json");
-/** The history kept in `folder`; an empty one when there is none, or it is damaged. It throws when the file is there and can't be opened. */
-async function readHistory(folder, log) {
-	return await readWhole(historyPath(folder), isHistory, log) ?? {
-		v: 1,
-		agents: {}
-	};
-}
-/** Writes both, the history first: totals are always made from it, so a stop in between loses nothing. */
-async function writeUsage(folder, history, totals) {
-	await writeHistory(folder, history);
-	await writeWhole(totalsPath(folder), totals);
-}
-/** The history alone, for a count that didn't get to the end. */
-const writeHistory = (folder, history) => writeWhole(historyPath(folder), history);
-async function readWhole(file, is, log) {
-	let text;
-	try {
-		text = await fs.readFile(file, "utf8");
-	} catch (err) {
-		if (err.code === "ENOENT") return null;
-		throw err;
-	}
-	let value = null;
-	try {
-		value = JSON.parse(text);
-	} catch {}
-	if (is(value)) return value;
-	log(`${path.basename(file)} is damaged, so it is set aside`);
-	await fs.rename(file, file.replace(/\.json$/, ".damaged.json"));
-	return null;
-}
-const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
-const areCounts = (v) => isObject(v) && Object.values(v).every(isCount);
-const areAgents = (v) => Array.isArray(v) && v.every((a) => AGENTS.includes(a));
-const isAgentDay = (v) => isObject(v) && [
-	v.started,
-	v.active,
-	v.subagents
-].every(isCount) && isObject(v.tokens) && Object.values(v.tokens).every((t) => isObject(t) && [
-	t.written,
-	t.newRead,
-	t.reRead
-].every(isCount));
-const isAgentUsage = (v) => isObject(v) && (v.completeFrom === null || isDay(v.completeFrom)) && typeof v.readable === "boolean" && (v.unread === void 0 || Array.isArray(v.unread) && v.unread.every((s) => isObject(s) && isDay(s.from) && isDay(s.to))) && (v.emptied === void 0 || Array.isArray(v.emptied) && v.emptied.every(isDay)) && isObject(v.days) && Object.entries(v.days).every(([day, d]) => isDay(day) && isAgentDay(d) && isObject(d) && areCounts(d.skills) && areCounts(d.repos) && isCount(d.unplaced) && isCount(d.conflicts));
-const isHistory = (v) => isObject(v) && v.v === 1 && isObject(v.agents) && Object.values(v.agents).every(isAgentUsage) && (v.failed === void 0 || areAgents(v.failed));
-//#endregion
-//#region src/usage/codex/whose-codex.ts
-const realOf = (folder) => fs.realpath(folder).catch(() => path.resolve(folder));
-/** The days of Codex's that `~/.claude` answers for, so `claudeDir` leaves them out: all while the Isoplan there counts, then those it sent, and none where `claudeDir` is that folder. */
-async function codexDaysOfDefaultFolder(claudeDir, home) {
-	const byDefault = path.join(home, ".claude");
-	if (await realOf(claudeDir) === await realOf(byDefault)) return /* @__PURE__ */ new Set();
-	if (await countingStopped(profileDir(byDefault))) return /* @__PURE__ */ new Set();
-	const app = runnerAppDir(byDefault);
-	if (await fs.access(path.join(app, copiedAs("dist/count-usage.js"))).then(() => true, () => false) && await isCountingOn(app, byDefault)) return "all";
-	return sentCodexDays(profileDir(byDefault)).catch(() => "all");
-}
-/**
-* The days of Codex's that the counter of `folder` may have at accounts, whichever connection it sent
-* them on. sent.json doesn't say whose work a day had, so history.json does; with none that can be used,
-* any day sent may have had Codex's. All of them when sent.json is damaged.
-*/
-async function sentCodexDays(folder) {
-	const files = profileFiles(folder);
-	if (!await isThere(files.sent)) return /* @__PURE__ */ new Set();
-	const days = (await readWhole$1(files.sent))?.days;
-	if (!days || typeof days !== "object") return "all";
-	const history = await readWhole$1(files.history);
-	if (!isHistory(history)) return new Set(Object.keys(days));
-	const codex = history.agents.codex;
-	const held = /* @__PURE__ */ new Set([...Object.keys(codex?.days ?? {}), ...codex?.emptied ?? []]);
-	return new Set(Object.keys(days).filter((day) => held.has(day)));
-}
-/** `reader`, with `days` left out of what it counts. It still reads them, for when they are to be counted. */
-const leavingOut = (days, reader) => async (context) => {
-	const usage = await reader(context);
-	return {
-		...usage,
-		days: Object.fromEntries(Object.entries(usage.days).filter(([day]) => !days.has(day)))
-	};
-};
-/** `countUsage` as that folder's own counter reads it; on when its settings can't be read, so nothing is counted twice meanwhile. */
-const isCountingOn = (app, claudeDir) => loadSettings(nodeIo({ run: null }), path.join(app, "config.json"), path.join(claudeDir, "isoplan", "config.json")).then((config) => config.countUsage, () => true);
 //#endregion
 //#region src/usage/emptied-days.ts
 /**
@@ -14973,7 +15617,6 @@ async function countHere({ appDir, claudeDir, home, folder, log, outOfTime }) {
 	const stopped = () => countingStopped(folder);
 	if (await stopped()) return "stopped";
 	const names = await loadModelNames(path.join(appDir, "usage-model-names.json"), path.join(own, "usage-model-names.json"), log);
-	const codexThere = await codexDaysOfDefaultFolder(claudeDir, home);
 	return countUsage({
 		folder,
 		readers: {
@@ -14984,7 +15627,11 @@ async function countHere({ appDir, claudeDir, home, folder, log, outOfTime }) {
 				touchedTools: config.touchedTools,
 				shellTools: config.shellTools
 			}),
-			...codexThere !== "all" && { codex: leavingOut(codexThere, readCodexUsage) }
+			codex: codexReader({
+				homes: (counted) => codexHomesToCount(claudeDir, home, process.env, counted),
+				claudeDir,
+				home
+			})
 		},
 		names,
 		log,

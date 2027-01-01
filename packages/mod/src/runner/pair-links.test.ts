@@ -37,3 +37,13 @@ test("pair links: only a session waiting to pair for that office gets the link, 
   links.pair(pair("2026-11-07T10:30:00Z"));
   expect(waiting).toEqual([link]);
 });
+
+test("pair links: it knows which sessions show an office's link, for the page the browser ends on to name their agent", () => {
+  const links = createPairLinks();
+  const send = () => {};
+  links.sent("s1", { type: "status", server, state: "pairing" }, send);
+  links.sent("s2", { type: "status", server, state: "connected" }, send);
+  expect(links.waitingFor(server)).toEqual(["s1"]);
+  links.sent("s1", { type: "status", server, state: "waiting" }, send);
+  expect(links.waitingFor(server)).toEqual([]);
+});

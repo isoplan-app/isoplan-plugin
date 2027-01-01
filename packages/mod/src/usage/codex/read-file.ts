@@ -1,6 +1,7 @@
 // One session file, read from its first line to its last, into its count.
 
 import type { Day } from "../types.js";
+import { conflictsOf } from "./conflicts.js";
 import { editsOf } from "./edits.js";
 import { linesOf, type Unzip } from "./lines.js";
 import { ownLines, type OwnLines } from "./own-lines.js";
@@ -14,11 +15,11 @@ import { Damaged, entryOf, UnknownShape, type Entry } from "./values.js";
 
 /** Its count; null while it has no first line yet. Throws UnknownShape or Damaged for a file that can't be counted. */
 export async function readFile(file: SessionFile, { unzip, repoOf, home }: { unzip: Unzip | null; repoOf: RepoOfEdit; home: string }): Promise<FileCount | null> {
-  let reading: { head: Head; own: OwnLines; replies: ReturnType<typeof repliesOf>; edits: ReturnType<typeof editsOf>; skills: ReturnType<typeof skillsOf> } | null = null;
+  let reading: { head: Head; own: OwnLines; replies: ReturnType<typeof repliesOf>; edits: ReturnType<typeof editsOf>; skills: ReturnType<typeof skillsOf>; conflicts: ReturnType<typeof conflictsOf> } | null = null;
   for await (const entry of entriesOf(file, unzip)) {
     if (!reading) {
       const head = headOf(entry);
-      reading = { head, own: ownLines(head), replies: repliesOf(head), edits: editsOf(head.cwd, home), skills: skillsOf() };
+      reading = { head, own: ownLines(head), replies: repliesOf(head), edits: editsOf(head.cwd, home), skills: skillsOf(), conflicts: conflictsOf() };
       continue;
     }
     const isOwn = reading.own.isOwn(entry);
@@ -26,11 +27,12 @@ export async function readFile(file: SessionFile, { unzip, repoOf, home }: { unz
     if (!isOwn) continue;
     reading.edits.see(entry);
     reading.skills.see(entry);
+    reading.conflicts.see(entry);
   }
   if (!reading) return null;
-  const { head, replies, edits, skills } = reading;
+  const { head, replies, edits, skills, conflicts } = reading;
   const { id, kind, root, parent, byScript, started } = head;
-  return { id, kind, root, parent, byScript, started, replies: replies.result(), ...(await placesOf(edits.result(), head, repoOf)), skills: skills.result() };
+  return { id, kind, root, parent, byScript, started, replies: replies.result(), ...(await placesOf(edits.result(), head, repoOf)), skills: skills.result(), conflicts: conflicts.result() };
 }
 
 async function* entriesOf(file: SessionFile, unzip: Unzip | null): AsyncGenerator<Entry> {

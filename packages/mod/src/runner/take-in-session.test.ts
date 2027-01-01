@@ -94,3 +94,18 @@ test("a transcript has had a turn once it has a prompt or a reply, not for a Ses
   await fs.appendFile(file, line({ type: "user", message: { role: "user", content: [{ type: "text", text: "fix the build" }] } }));
   expect(await transcriptHasTurns(file)).toBe(true);
 });
+
+test("a take that goes wrong in a Codex session says what to type there, and the log says why", async () => {
+  const logged: string[] = [];
+  const take = createTakeInSession({
+    hooked: () => ({ ...hooks(false, []), source: "codex" }),
+    dir: path.join(tempRoot(), "takes"),
+    isWaiting: () => true,
+    hasTurns: async () => false,
+    uncommitted: async () => Promise.reject(new Error("git went away")),
+    deliveries: { codex: { can: () => true, give: async () => ({ taken: true }) } },
+    log: (text) => void logged.push(text),
+  });
+  expect(await take(SESSION, "K4P9-2QXA")).toEqual({ problem: "Something went wrong in Isoplan on your computer: type $isoplan:take K4P9-2QXA in the session." });
+  expect(logged.join()).toContain("git went away");
+});

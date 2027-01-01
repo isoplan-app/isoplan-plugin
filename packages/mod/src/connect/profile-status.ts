@@ -4,6 +4,7 @@
 // email included: the window named the account, and the person pressed Connect there.
 
 import { runTag } from "./status.js";
+import { CLAUDE_CODE_CONNECT_WORDS, type ConnectWords } from "./words.js";
 
 export type ProfileResult = "connected" | "unsaved" | "cancelled" | "gone" | "busy" | "unreachable" | "no-window" | "outdated" | "failed" | "died";
 
@@ -35,14 +36,20 @@ function failure(why: string): ProfileResult {
 
 const AGAIN = "press Connect this computer on your Isoplan profile page";
 
+/** The sentence for a link no profile page makes: `why` is parseProfileLink's. */
+export const notAProfileLink = (why: string): string => `Not connected, because ${why}; ${AGAIN} to try again.`;
+
 /** The sentence for `result`; null: no answer yet. */
-export function profileResultSentence(result: ProfileResult | null): string {
+export const profileResultSentence = (result: ProfileResult | null): string => profileResultIn(CLAUDE_CODE_CONNECT_WORDS, result);
+
+/** The same, naming the coding agents on this computer. */
+export function profileResultIn(words: ConnectWords, result: ProfileResult | null): string {
   const not = (why: string) => `This computer wasn't connected to an Isoplan profile, because ${why}; ${AGAIN} to try again.`;
   switch (result) {
     case null:
       return "The window on this computer asking to connect it to your Isoplan profile hasn't been answered yet: answer it, then look at your profile page.";
     case "connected":
-      return "This computer is connected to your Isoplan profile. Its totals show on your profile page within a few minutes, or once you have opened a new Claude Code window if Isoplan was only just installed.";
+      return `This computer is connected to your Isoplan profile. Its totals show on your profile page within a few minutes, or once you have opened a new ${words.anyAgent} window if Isoplan was only just installed.`;
     case "unsaved":
       return `Your Isoplan account accepted this computer, but that couldn't be saved here, so nothing will be sent; ${AGAIN} to try again.`;
     case "cancelled":
@@ -56,7 +63,7 @@ export function profileResultSentence(result: ProfileResult | null): string {
     case "no-window":
       return not("the window asking you to connect couldn't be shown on this computer");
     case "outdated":
-      return `This computer wasn't connected to an Isoplan profile, because its Isoplan plugin is too old; update the plugin, open a new Claude Code window, then ${AGAIN}.`;
+      return `This computer wasn't connected to an Isoplan profile, because its Isoplan plugin is too old; update the plugin, open a new ${words.anyAgent} window, then ${AGAIN}.`;
     case "failed":
       return not("something went wrong");
     case "died":

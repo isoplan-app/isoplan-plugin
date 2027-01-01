@@ -25,7 +25,9 @@ export interface Head {
   remote: string | null;
   /** It goes on from another file's lines without copying them. */
   continues: boolean;
-  /** It is a fork that says no such thing: it may start with copies of the other file's lines. */
+  /** The session it was forked from; null for one that is no fork. */
+  forkedFrom: string | null;
+  /** It is a fork that doesn't say that it goes on so: it may start with copies of the other file's lines. */
   mayCopy: boolean;
   /** The first line that is its own, when it says so. */
   ownFrom: number | null;
@@ -37,6 +39,7 @@ export function headOf({ type, payload }: Entry): Head {
   if (type !== "session_meta" || !id || !started) throw new UnknownShape("no session_meta");
   const spawned = fields(fields(fields(payload.source).subagent).thread_spawn);
   const root = text(payload.session_id);
+  const forkedFrom = text(payload.forked_from_id);
   const continues = payload.history_base !== undefined && payload.history_base !== null;
   return {
     id,
@@ -48,7 +51,8 @@ export function headOf({ type, payload }: Entry): Head {
     cwd: text(payload.cwd),
     remote: text(fields(payload.git).repository_url),
     continues,
-    mayCopy: !continues && text(payload.forked_from_id) !== null,
+    forkedFrom,
+    mayCopy: !continues && forkedFrom !== null,
     ownFrom: typeof payload.subagent_history_start_ordinal === "number" ? payload.subagent_history_start_ordinal : null,
   };
 }

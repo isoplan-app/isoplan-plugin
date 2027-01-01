@@ -41,15 +41,20 @@
 // account, never to the office.
 
 import { createHash } from "node:crypto";
-import { AreaPathSchema, MAX_COPIED_FROM, type AgentFact, type AreaFact, type Facts, type FileFact, type Project, type QuestionFact, type WorkflowFact } from "@isoplan/protocol";
-import { attributionCache, createAttribution, type Attribution, type Placed } from "./attribution.js";
+import { AreaPathSchema, MAX_COPIED_FROM, type AgentFact, type AreaFact, type Facts, type Project, type QuestionFact, type WorkflowFact } from "@isoplan/protocol";
+import { leadId, sessionId as idOf } from "@isoplan/protocol/session-id";
+import { attributionCache, createAttribution, type Attribution } from "./attribution.js";
 import type { Config } from "./config.js";
+import type { EditedFiles } from "./edited-files.js";
 import { dirname, isAbsolute, join, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 import type { DirEntry } from "./io.js";
 import { hear, newConversation, type Conversation, type ConversationMemory } from "../multiplayer/conversation.js";
+import { iso } from "./iso-time.js";
+import { addFiles, doingAt, type Touch } from "./placed-files.js";
 import { cutReport } from "./reports.js";
 import { shellFiles } from "./shell-writes.js";
 import { agentsInView, createWorkflowReader, endStatus, listWorkflows, viewWorkflow, workflowLaunch, type RunState, type WorkflowAgentView, type WorkflowFiles, type WorkflowLaunch } from "./workflows.js";
+import { createWorkspaceCheck } from "./workspace-folder.js";
 
 const SOURCE = "claude-code";
 
@@ -136,12 +141,14 @@ export interface SourceRead {
   unstarted?: boolean;
   /** Transcripts that couldn't be read, counted, with the first error. */
   errors: { count: number; first: string | null };
-  /** The bare ids of the sessions it began as a copy of, the latest last (`copiedFrom` in its facts); absent when it is none. */
+  /** The bare ids of the sessions it began as a copy of, the latest last (`copiedFrom` in its facts); absent when it is none, and empty for a copy of which none is known. */
   copiedFrom?: string[];
   /** The session's folder is a workspace above several repos, so its own project is a local path. */
   workspace?: boolean;
   /** The project of each subagent whose worktree is another repo's, by agent id: its checkout goes only where that repo may (forOffice). */
   checkouts?: Record<string, string>;
+  /** Where the files are that its agents edited lately, by agent and key. Never sent (isoplan-app#490). */
+  edited?: EditedFiles;
   /** Whether the call with this id has a result that isn't an error: for a question, that it was answered. */
   answered?: (id: string) => boolean;
   /**
@@ -162,8 +169,8 @@ export interface SourceRead {
   conversation?: SessionConversation;
 }
 
-/** A session's conversation as one pass read it. */
-export type SessionConversation = Conversation & { turnOpen: boolean; working: boolean };
+/** A session's conversation as one pass read it. `isRead` is false while only another coding agent's hooks told of it (runner/multiplayer/conversation-from-codex.ts), so what was said before them isn't known yet. */
+export type SessionConversation = Conversation & { turnOpen: boolean; working: boolean; isRead?: false };
 
 /**
  * A file the session's agents read with Read, `file` relative to its repo's root, `project` as for
@@ -189,7 +196,7 @@ export function createClaudeCode(io: SourceIo) {
   const transcripts = new Map<string, TranscriptState>();
   const metas = new Map<string, { mtimeMs: number; meta: Meta }>();
   const found = new Map<string, string>(); // session id → its transcript, once located
-  const workspaces = new Map<string, { at: number; is: boolean }>(); // folder → whether it is a workspace
+  const isWorkspace = createWorkspaceCheck(io); // whether a folder git can't place holds repos (workspace-folder.ts)
   const places = attributionCache(); // which folders exist and where links lead, across passes
   const searched = new Map<string, number>(); // session id → when every project folder was last searched
   const runs = createWorkflowReader(io); // the session's workflow runs (workflows.ts)
@@ -247,10 +254,10 @@ export function createClaudeCode(io: SourceIo) {
       const checkouts: Record<string, string> = {};
       const { facts, answered, said, readings } = await sessionFacts(c, main, where, workspace, now, config, resolve, place, fail, checkouts, corrected);
       const copiedFrom = [...main.copiedFrom].filter((id) => id !== sessionId).slice(-MAX_COPIED_FROM);
-      if (copiedFrom.length) facts.session.copiedFrom = copiedFrom.map((id) => `${SOURCE}:${id}`);
+      if (copiedFrom.length) facts.session.copiedFrom = copiedFrom.map((id) => idOf(SOURCE, id));
       const heard = main.conversation;
       const conversation = heard ? { said: [...heard.said], missingUntil: heard.missingUntil, turnOpen: main.turnOpen, working: main.turnOpen && now - c.ownMtime <= config.stalledMinutes * 60000 } : undefined;
-      return { facts, status: null, errors, workspace, checkouts, conversation, ...(copiedFrom.length && { copiedFrom }), answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
+      return { facts, status: null, errors, workspace, checkouts, edited: place.edited, conversation, ...(copiedFrom.length && { copiedFrom }), answered, said, readings, firstMessages: main.fromStart ? { at: main.firstAt, messages: [...main.firstMessages] } : null };
     } finally {
       for (const cache of [transcripts, metas]) {
         for (const key of cache.keys()) if (!used.has(key)) cache.delete(key);
@@ -338,23 +345,6 @@ export function createClaudeCode(io: SourceIo) {
     return { id: sessionId, path, size: st.size, ownMtime: st.mtimeMs, lastActive, lights: lit ? "on" : "off", agents, workflows: inView, listed: workflows.map((w) => w.id), subagents };
   }
 
-  // A folder with a repo directly in it.
-  // A folder the person works in that holds repos: one to `workspaceRepos` repos directly in it.
-  // The home folder and the folders above it never are (~/Projects with dozens of repos is not a
-  // piece of work). The answer is looked up again once gitCacheSeconds have passed.
-  async function isWorkspace(dir: string, now: number, config: Config): Promise<boolean> {
-    if (io.home && (pathKey(dir) === pathKey(io.home) || relativeTo(dir, io.home) !== null)) return false;
-    const key = pathKey(dir);
-    const hit = workspaces.get(key);
-    if (hit && now - hit.at <= config.gitCacheSeconds * 1000) return hit.is;
-    const st = await io.stat(dir);
-    let repos = 0;
-    if (st && st.isDir) for (const e of await io.listDir(dir)) if (e.isDir && (await io.stat(join(dir, `${e.name}/.git`)))) repos++;
-    const is = repos >= 1 && repos <= config.workspaceRepos;
-    workspaces.set(key, { at: now, is });
-    return is;
-  }
-
   async function sessionFacts(
     c: Candidate,
     main: TranscriptState,
@@ -368,8 +358,8 @@ export function createClaudeCode(io: SourceIo) {
     checkouts: Record<string, string>,
     corrected: ReadInput["corrected"],
   ): Promise<{ facts: Facts; answered: (id: string) => boolean; said: NonNullable<SourceRead["said"]>; readings: FileReading[] }> {
-    const session = `${SOURCE}:${c.id}`;
-    const lead = `${session}:lead`;
+    const session = idOf(SOURCE, c.id);
+    const lead = leadId(SOURCE, c.id);
     const agentFiles: (AgentFile & { t: TranscriptState; meta: Meta })[] = [];
     const readAgents = async (list: AgentFile[]) => {
       for (const a of list) {
@@ -714,13 +704,6 @@ interface Meta {
   worktreeBranch?: unknown;
 }
 
-interface Touch {
-  at: number;
-  cwd: string | null;
-  name: string;
-  path: string;
-}
-
 interface LastTool {
   name: string;
   file: string | null;
@@ -844,7 +827,7 @@ interface AreaSource {
   lastText: string | null;
 }
 
-const agentId = (id: string) => `${SOURCE}:${id}`;
+const agentId = (id: string) => idOf(SOURCE, id);
 
 // Pushes each question `t` asked that has no result yet, as the protocol shapes it. A call whose
 // input doesn't have that shape (the tool's input is the model's to write) is left out. One of which
@@ -877,32 +860,6 @@ function addQuestions(list: QuestionFact[], agent: string, t: TranscriptState, r
 }
 
 const message = (err: unknown) => String((err && (err as Error).message) || err);
-
-// An ISO time from milliseconds, or from `fallback` when the transcript gave no usable time.
-function iso(ms: number, fallback?: number): string {
-  return new Date(Number.isFinite(ms) ? ms : fallback!).toISOString();
-}
-
-// Pushes { agent, file, key, name, at } to `list` for each file `touches` names by one of `tools`: the
-// file relative to the innermost worktree it is in, its key and its own name, with that repo when it
-// isn't the session's own (attribution.ts), at its newest time, one per repo and file. In no repo: dropped. Whether it may
-// leave the machine is decided later (forOffice). With `withBranch` (edits), the branch of the
-// checkout the newest touch was in, so a conflict note names it (isoplan-app#484); reads go without.
-// Returns the touches still inside the window.
-async function addFiles(list: FileFact[], agent: string, touches: Touch[], tools: string[], now: number, config: Config, place: Attribution, withBranch = false): Promise<Touch[]> {
-  const since = now - config.touchedWindowMinutes * 60000;
-  const kept = touches.filter((t) => t.at >= since);
-  const newest = new Map<string, { placed: Placed; at: number }>();
-  for (const t of kept) {
-    if (!tools.includes(t.name) || !t.cwd) continue;
-    const placed = await place.file(t.path);
-    if (!placed) continue;
-    const key = `${placed.project?.id ?? ""}\n${placed.file}`;
-    if (!((newest.get(key)?.at ?? -Infinity) >= t.at)) newest.set(key, { placed, at: t.at });
-  }
-  for (const { placed: { branch, ...placed }, at } of newest.values()) list.push({ agent, ...placed, ...(withBranch && branch && { branch }), at: iso(at) });
-  return kept;
-}
 
 const tally = (): Tally => ({ input: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0, output: 0 });
 
@@ -1313,18 +1270,13 @@ function checkIns(name: string, input: Record<string, unknown>, writes: readonly
   return [...new Set(ids)].map((to) => ({ to, kind: "read" as const }));
 }
 
-// The agent's last tool call as { kind, file?, name?, since }, the file relative to the worktree it is
-// in, with its own name and its repo when that isn't the session's, as for edits (its key isn't
-// kept: the server matches edits, not what an agent is doing); in no repo the file is dropped. A
-// shell command with no file names the repo its programs ran in. A tool with no kind in DOING shows
-// as nothing; a shell tool's write shows as "write".
+// The agent's last tool call as { kind, file?, name?, since }, placed as doingAt does. A tool with no
+// kind in DOING shows as nothing; a shell tool's write shows as "write".
 async function doingOf(st: TranscriptState, place: Attribution, fallbackMs: number, config: Config): Promise<AgentFact["doing"]> {
   const t = st.lastTool;
   const kind = t && (t.wrote && config.shellTools.includes(t.name) ? "write" : Object.hasOwn(DOING, t.name) ? DOING[t.name] : undefined);
   if (!t || !kind) return null;
-  const placed: Partial<Placed> | null = t.file && t.cwd ? await place.file(t.file) : t.dir ? await place.dir(t.dir) : null;
-  const { key: _key, branch: _branch, ...shown } = placed ?? {};
-  return { kind, ...shown, since: iso(t.at, fallbackMs) };
+  return doingAt(kind, t, place, fallbackMs);
 }
 
 // Areas (see the top of this file).

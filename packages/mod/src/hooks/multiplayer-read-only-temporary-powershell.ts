@@ -85,13 +85,13 @@ function bracketsOut(command: string, path: TemporaryPath): string {
 }
 
 /** What a part of the command gives, as text, and where what follows it begins. */
-interface Read {
+export interface Read {
   text: string;
   end: number;
 }
 
 /** Each reads the part of the command that begins at `at`; null for anything it doesn't know. */
-interface Reader {
+export interface Reader {
   /** Terms with `+` between them. */
   sum(at: number, deep: number): Read | null;
   term(at: number, deep: number): Read | null;
@@ -101,7 +101,7 @@ interface Reader {
 
 // Reads PowerShell's expressions as far as they are made of written text, paths and a few commands. A name that
 // only running the command shows is `made`.
-function readerOf(src: string): Reader {
+export function readerOf(src: string): Reader {
   const runs = new Map(substitutions(src, "powershell").map((s) => [s.from, s.to]));
   const past = (pattern: RegExp, at: number): Read | null => {
     pattern.lastIndex = at;

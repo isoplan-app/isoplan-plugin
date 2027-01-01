@@ -1,5 +1,6 @@
 export * from "./apply-flowchart-job-operation.js";
 export * from "./area-covers.js";
+export * from "./conflict-between-agents.js";
 export * from "./connected-tool.js";
 export * from "./dismissals.js";
 export * from "./employee-builder-parts.js";
@@ -21,5 +22,6 @@ export * from "./job-templates/outreach.js";
 export * from "./messages.js";
 export * from "./multiplayer-sessions.js";
 export * from "./project-id.js";
+export * from "./session-id.js";
 export * from "./step-in-a-trial-run.js";
 export * from "./tool-name-in-words.js";

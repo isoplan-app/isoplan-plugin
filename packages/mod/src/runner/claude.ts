@@ -36,8 +36,8 @@ import type { Config } from "../data-layer/config.js";
 import { nodeIo } from "../data-layer/io.js";
 import type { Answered, Answerer, Ask, FailureKind, Usage } from "./answerer.js";
 import { claudeCommand } from "./claude-binary.js";
+import { namedSession } from "./reported-session.js";
 
-const PREFIX = "claude-code:";
 // The end of the fork's stderr kept for the local log.
 const STDERR_CHARS = 2000;
 // How long a fork that has answered gets to exit by itself.
@@ -109,10 +109,10 @@ export function forkEnv(env: Record<string, string | undefined>): Record<string,
 /** One user turn as a stream-json input line. */
 export const userTurn = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n";
 
-/** A session id names a transcript file and goes on the command line: a plain name, not an option. */
+/** The bare id of a Claude Code session: it names a transcript file and goes on the command line, so it is a plain name, not an option. */
 export const forkableId = (session: string): string | null => {
-  const id = session.startsWith(PREFIX) ? session.slice(PREFIX.length) : null;
-  return id && /^\w[\w-]*$/.test(id) ? id : null;
+  const named = namedSession(session);
+  return named?.source === "claude-code" ? named.id : null;
 };
 
 /** Ends a process and everything it started: on Windows `kill` reaches only the process itself. */

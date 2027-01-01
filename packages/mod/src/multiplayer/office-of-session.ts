@@ -5,7 +5,8 @@
 //
 // While a record can't be read, or was found damaged, nobody can tell which sessions it held. On a
 // computer with one office that changes nothing; with more, no office is sent what a session says then,
-// unless it is known to be that office's.
+// unless it is known to be that office's. The same goes, with one office too, for a fork that may be of a
+// private session, while it isn't known of which it is one (forks.ts).
 
 import type { ColleagueSessions } from "./colleague-sessions.js";
 import type { OwnerSessions } from "./owner-sessions.js";
@@ -23,12 +24,12 @@ export interface OfficeOfSession {
   mayAsk(session: string, server: string): "no" | "any time" | "while recent";
 }
 
-/** `offices`: how many this computer reports to. */
-export function createOfficeOfSession({ colleagues, owners, offices }: { colleagues: Pick<ColleagueSessions, "get" | "isWhole">; owners: Pick<OwnerSessions, "servers" | "isWhole">; offices: number }): OfficeOfSession {
+/** `offices`: how many this computer reports to. `mayBeACopy`: whether a session may be a copy of a private one, for all that is known. */
+export function createOfficeOfSession({ colleagues, owners, offices, mayBeACopy = () => false }: { colleagues: Pick<ColleagueSessions, "get" | "isWhole">; owners: Pick<OwnerSessions, "servers" | "isWhole">; offices: number; mayBeACopy?: (session: string) => boolean }): OfficeOfSession {
   const wordsOnlyFor = (session: string) => {
     const colleague = colleagues.get(session);
     if (colleague) return [colleague.server];
-    return owners.servers(session) ?? (offices > 1 && !(owners.isWhole() && colleagues.isWhole()) ? [] : null);
+    return owners.servers(session) ?? (mayBeACopy(session) || (offices > 1 && !(owners.isWhole() && colleagues.isWhole())) ? [] : null);
   };
   return {
     wordsOnlyFor,

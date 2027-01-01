@@ -204,6 +204,53 @@ test("link: a conflict note with a key names the file by the path of the agent's
   expect(lines.slice(3).map((x) => (x as { text?: string }).text)).toEqual(["Possible conflict: web/src/a.md was also edited 2m ago by Bea's lead", "Possible conflict: a.md was also edited 2m ago by Bea's lead"]);
 });
 
+test("link: a conflict between two agents goes to the session's own part in it, once the office says it takes part, and a note without one is a line as ever (isoplan-app#490)", async () => {
+  const s = await server();
+  const took: unknown[] = [];
+  let connected = 0;
+  const { link: l, lines } = link(s.url, { minIntervalMs: 0, conflicts: { connected: () => void connected++, took: (m) => void took.push(m) } });
+  const key = "0d".repeat(16);
+  l.update({ ...facts("active"), edits: [{ agent: "claude-code:s:lead", file: "docs/a.md", key, name: "a.md", at: new Date().toISOString() }] });
+  await until(() => s.got.length === 2);
+  const say = (message: object) => s.sockets.at(-1)!.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+  // An office from before it says nothing of it.
+  say({ type: "welcome", projects: [] });
+  const note = { type: "conflict", agent: "claude-code:s:lead", file: "a.md", key, text: "{file} was also edited 2m ago by Sam's agent" };
+  say(note);
+  await until(() => lines.length >= 3);
+  expect([connected, took, lines[2]]).toEqual([0, [], { v: PROTOCOL_VERSION, ...note, text: "docs/a.md was also edited 2m ago by Sam's agent" }]);
+  // A welcome may come more than once on a connection.
+  say({ type: "welcome", projects: [], agreesOnConflicts: true });
+  say({ type: "welcome", projects: ["x"], agreesOnConflicts: true });
+  const between = { id: "cf-01", session: "claude-code:sam", person: "Sam", waitHours: 4 };
+  say({ ...note, between });
+  say({ ...note, agent: "claude-code:someone-else", between });
+  const checked = { type: "conflict-checked", id: "cf-01", session: "claude-code:sam", answers: Buffer.alloc(32, 7).toString("base64"), result: "clean" };
+  say(checked);
+  await until(() => took.length === 2);
+  expect(connected).toBe(1);
+  expect(took).toEqual([{ v: PROTOCOL_VERSION, ...note, text: "docs/a.md was also edited 2m ago by Sam's agent", between }, { v: PROTOCOL_VERSION, ...checked }]);
+  expect(lines.slice(3)).toEqual([{ type: "log", text: expect.stringContaining("not an agent of this session") }]);
+});
+
+test("link: an office that doesn't take the repo any more, or was put back to a version from before conflicts between agents, has let go of the session's (isoplan-app#490)", async () => {
+  const s = await server();
+  const said: string[] = [];
+  const { link: l } = link(s.url, { retryBaseMs: 10, notWantedRetryMs: 10, conflicts: { connected: () => void said.push("connected"), took() {}, letGo: () => void said.push("let go") } });
+  l.update(facts("active"));
+  await until(() => s.got.length === 2);
+  const say = (message: object) => s.sockets.at(-1)!.send(JSON.stringify({ v: PROTOCOL_VERSION, ...message }));
+  say({ type: "welcome", projects: [], agreesOnConflicts: true });
+  await until(() => said.length === 1);
+  say({ type: "error", code: "not-wanted", message: "This office doesn't have that repo." });
+  await until(() => said.length === 2);
+  s.sockets.at(-1)!.close();
+  await until(() => s.got.length === 4);
+  say({ type: "welcome", projects: [] });
+  await until(() => said.length === 3);
+  expect(said).toEqual(["connected", "let go", "let go"]);
+});
+
 test("link: a conflict note for an agent outside this session is not passed on", async () => {
   const s = await server();
   const { link: l, lines } = link(s.url, { minIntervalMs: 0 });
@@ -462,6 +509,8 @@ test("link: a throw in its socket handlers goes to onError, and that handler sen
   opening.update(facts("active"));
   await until(() => errors.length === 1);
   expect(String(errors[0])).toBe("Error: boom: on open");
+  // The hello was sent before it threw, and may still be on its way.
+  await until(() => s.got.length > 0);
   expect(types(s.got)).toEqual(["hello"]);
   expect(lines.some((x) => x.type === "status" && x.state === "connected")).toBe(false);
   opening.close();

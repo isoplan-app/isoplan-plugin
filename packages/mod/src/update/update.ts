@@ -39,7 +39,10 @@ import { readSettings, writeSettings } from "../install/install.js";
 import { installs, type Install } from "../install/state.js";
 import { machineNode } from "../runner/claude-binary.js";
 import { forkEnv, killTree } from "../runner/claude.js";
-import { alive, releaseLock, takeLock } from "../wake/lock.js";
+import { oneCheck, type Checked } from "./one-check.js";
+import { failureOf, linesOf, type Ran } from "./said.js";
+
+export type { Checked, Ran };
 
 export const updateRecordPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "update.json");
 export const updateLockPath = (claudeDir: string) => path.join(claudeDir, "isoplan", "update.lock");
@@ -92,14 +95,6 @@ export async function gitChoices(cwd: string, env: Record<string, string | undef
     return r.code === 0 && r.output.trim() !== "";
   };
   return { sshCommand: await set("core.sshCommand"), askPass: await set("core.askPass") };
-}
-
-/** What a command run said: its exit code and the end of its output, or why it didn't run to the end. */
-export interface Ran {
-  code: number | null;
-  output: string;
-  /** It couldn't start, or ran past its time and was stopped. */
-  error?: string;
 }
 
 export type Run = (argv: string[], cwd: string, env: Record<string, string>) => Promise<Ran>;
@@ -163,12 +158,6 @@ export interface UpdateOptions {
   isAlive?: (pid: number) => boolean;
 }
 
-/** What a check did, each step as a line for the log; `ran` is false when it was skipped. */
-export interface Checked {
-  ran: boolean;
-  said: string[];
-}
-
 /** Turns on Claude Code's auto-update for `marketplace` in `settings` (see above); what it changed, or null. */
 export async function turnOnAutoUpdate(settings: string, marketplace: string): Promise<string | null> {
   const current = await readSettings(settings);
@@ -209,19 +198,11 @@ export async function checkForUpdate({
   gapMs,
   run = (argv, at, e) => runHidden(argv, at, { env: e }),
   now = Date.now,
-  isAlive = alive,
+  isAlive,
 }: UpdateOptions): Promise<Checked> {
-  const lock = updateLockPath(claudeDir);
-  // Stale after both commands and every scope could have timed out, with time to spare.
-  if (!(await takeLock(lock, process.pid, isAlive, false, now(), { freshMs: 10 * COMMAND_TIMEOUT_MS }))) return { ran: false, said: [] };
-  try {
-    const recordFile = updateRecordPath(claudeDir);
-    const record = await fs.readFile(recordFile, "utf8").then((text) => JSON.parse(text) as Record<string, unknown>, () => ({}) as Record<string, unknown>);
-    if (typeof record.checkedAt === "number" && now() - record.checkedAt < gapMs) return { ran: false, said: [] };
+  // The lock is stale after both commands and every scope could have timed out, with time to spare.
+  return oneCheck({ lock: updateLockPath(claudeDir), record: updateRecordPath(claudeDir), gapMs, staleMs: 10 * COMMAND_TIMEOUT_MS, now, isAlive }, async (record, write) => {
     const marketplace = id.slice(id.lastIndexOf("@") + 1);
-    const write = () => fs.writeFile(recordFile, JSON.stringify(record) + "\n");
-    record.checkedAt = now();
-    await write();
     const said: string[] = [];
     const turnedOn = await turnOnAutoUpdate(settings, marketplace).catch((err: unknown) => `couldn't turn on Claude Code's auto-update for ${marketplace}: ${(err as Error).message}`);
     if (turnedOn) said.push(turnedOn);
@@ -233,28 +214,17 @@ export async function checkForUpdate({
     }
     const say = async (args: string[], at: string) => {
       const r = await run([...claude, ...args], at, env);
-      const failed = r.error ?? (r.code === null ? "didn't finish" : r.code !== 0 ? `failed with exit code ${r.code}` : null);
-      said.push(`claude ${args.join(" ")}: ${[failed, lastLine(r.output)].filter(Boolean).join(": ")}`);
+      const failed = failureOf(r);
+      said.push(`claude ${args.join(" ")}: ${[failed, linesOf(r.output).at(-1)].filter(Boolean).join(": ")}`);
       return !failed;
     };
-    if (!(await say(["plugin", "marketplace", "update", marketplace], cwd))) return { ran: true, said };
+    if (!(await say(["plugin", "marketplace", "update", marketplace], cwd))) return said;
     for (const step of updateRuns(await installs(plugins), id, cwd)) {
       if (await fs.stat(step.cwd).then((s) => s.isDirectory(), () => false)) await say(step.args, step.cwd);
       else said.push(`claude ${step.args.join(" ")}: skipped, its project folder ${step.cwd} isn't there`);
     }
-    return { ran: true, said };
-  } finally {
-    await releaseLock(lock, process.pid).catch(() => {});
-  }
+    return said;
+  });
 }
-
-// The last line a command printed that says something, without the terminal's colour codes.
-const lastLine = (output: string) =>
-  output
-    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .at(-1) ?? "";
 
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);

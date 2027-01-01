@@ -1,0 +1,11 @@
+{
+  "name": "isoplan",
+  "plugins": [
+    {
+      "name": "isoplan",
+      "source": { "source": "local", "path": "./released-for-codex" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

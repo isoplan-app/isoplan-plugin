@@ -31,12 +31,17 @@ export interface ColleagueSession {
 
 /** `add` rejects when it couldn't write the session down, and then the session mustn't open. */
 export interface ColleagueSessions extends SessionRecord<ColleagueSession> {
+  /** An office says that this one is a colleague's, which isn't on record when the app stopped as it joined: known from now on, and once written also after a restart. */
+  officeSays(entry: ColleagueSession): void;
   /** Tells a hooks module that has registered for `session`, when it is a colleague's; call it before anything of an office's goes to it. */
   tell(session: string, hooks: { send(line: MultiplayerColleagueSessionLine): void } | null | undefined): void;
 }
 
 /** A colleague's session's title, on the floor and in Claude Code: nothing it does changes it. */
 export const colleagueTitle = (owner: string) => `Multiplayer with ${owner}`;
+
+/** What its report is told of it (data-layer/report-session.ts): the one office it goes to, and that title. */
+export const reportedAs = ({ server, owner }: ColleagueSession) => ({ server, title: colleagueTitle(owner) });
 
 const isEntry = (v: unknown): v is ColleagueSession => {
   const s = v as ColleagueSession | null;
@@ -46,10 +51,24 @@ const isEntry = (v: unknown): v is ColleagueSession => {
 /** `onlyReads`: in a script beside the runner, which keeps the record. */
 export function createColleagueSessions({ file, onlyReads, log }: { file: string; onlyReads?: true; log: (text: string) => void }): ColleagueSessions {
   const record = createSessionRecord({ file, about: "The sessions Isoplan opened here as a colleague's in a multiplayer session, and their copies. Written by Isoplan's runner.", isEntry, whose: "the colleague's", ...(onlyReads && { onlyReads }), log });
+  // Those not on disk yet, which count at once.
+  const unwritten = new Map<string, ColleagueSession>();
+  const get = (session: string) => record.get(session) ?? unwritten.get(session) ?? null;
   return {
     ...record,
+    get,
+    any: () => unwritten.size > 0 || record.any(),
+    officeSays(entry) {
+      if (get(entry.session)) return;
+      unwritten.set(entry.session, entry);
+      // One that couldn't be written stays known until the runner stops.
+      record.add(entry).then(
+        () => void unwritten.delete(entry.session),
+        (err: Error) => log(`couldn't write down that ${entry.session} is a colleague's: ${err.message}`),
+      );
+    },
     tell(session, hooks) {
-      const s = record.get(session);
+      const s = get(session);
       if (s) hooks?.send({ type: "multiplayer-colleague-session", owner: s.owner });
     },
   };

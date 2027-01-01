@@ -431,3 +431,20 @@ test("with servers X and Y and config.json's server L left at its default, both 
   expect(after.offices?.[X]?.[ADA.id]?.credential).toBe(CREDENTIAL);
   expect(after.offices?.[Y]?.[ADA.id]?.credential).toBe(CREDENTIAL);
 });
+
+test("the page the browser ends on names the agent the link is shown in: Claude Code, or the one it is told", async () => {
+  const inClaudeCode = setUp();
+  await inClaudeCode.pairing.refused("not-paired", undefined);
+  await inClaudeCode.pairing.token();
+  expect((await inClaudeCode.approve()).text).toContain("This machine is paired with the office. You can close this tab; Claude Code reports to it within a few seconds.");
+
+  const { state, dir, approve, post } = setUp();
+  const inCodex = createPairing({ file: path.join(dir, "codex.json"), lock: path.join(dir, "codex.lock"), writeLock: path.join(dir, "codex.write.lock"), server: SERVER, account: ADA, machine: "sevengill", emit: () => {}, post, now: () => clock, shownIn: () => "Codex" });
+  pairings.push(inCodex);
+  await inCodex.refused("not-paired", undefined);
+  await inCodex.token();
+  expect(state.asks).toHaveLength(1);
+  const page = (await approve()).text;
+  expect(page).toContain("Codex reports to it within a few seconds.");
+  expect(page).not.toContain("Claude");
+});

@@ -41,7 +41,7 @@ async function connected() {
   await keepAccount(folder, { key: String(body.key), email: "ana@example.com", origin: accounts.origin });
   const readers = {
     "claude-code": claudeCodeReader({ claudeDir: c.claudeDir, home: c.home, names, touchedTools: ["Edit"], shellTools: [], settings: [], scratch: [] }),
-    codex: codexReader({ codexHome: codex.codexHome, home: codex.root, claudeDir: c.claudeDir, scratch: [], sshHost: async (r) => r }),
+    codex: codexReader({ homes: async () => [{ path: codex.codexHome }], home: codex.root, claudeDir: c.claudeDir, scratch: [], sshHost: async (r) => r }),
   };
   return {
     accounts,

@@ -18,6 +18,7 @@
 // said it reads them, and a file only by its key and name.
 
 import type { Facts, Project } from "@isoplan/protocol";
+import type { EditedFile } from "./edited-files.js";
 import { fileKey } from "./file-key.js";
 import { dirname, normalize, pathKey, relativeTo, type MaybePromise, type Stat, type Where } from "./git.js";
 
@@ -79,6 +80,8 @@ export interface Attribution {
    * it is in no repo and not in a workspace.
    */
   folder(path: string): Promise<(Landed & { folder: string }) | null>;
+  /** Where the pass's edits are, which `addFiles` puts here: never in the facts. */
+  edited: Map<string, EditedFile>;
 }
 
 /** One pass's: what folders are is remembered across passes in `cache`. */
@@ -124,6 +127,7 @@ export function createAttribution({ folder, where: home, resolve, projectOf, roo
   }
 
   return {
+    edited: new Map(),
     async file(path) {
       const { real: p, where } = await locate(path, false);
       const file = where && relativeTo(where.toplevel, p);

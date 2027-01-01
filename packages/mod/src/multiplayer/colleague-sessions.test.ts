@@ -125,3 +125,14 @@ test("while a record can't tell which sessions a colleague is in, a computer wit
   owners.live("joined", [b]);
   expect([a, b].map((server) => two.mayAsk("joined", server))).toEqual(["no", "no"]);
 });
+
+test("one that an office says is a colleague's counts at once, whoever asks, and is on disk a moment later; what was written down of it before stands", async () => {
+  const t = setUp();
+  const sessions = t.open();
+  sessions.officeSays(ONE);
+  expect([sessions.get(ONE.session), sessions.any()]).toEqual([ONE, true]);
+  await expect.poll(() => t.open().get(ONE.session)).toEqual(ONE);
+  sessions.officeSays({ ...ONE, owner: "Valentina" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect([sessions.get(ONE.session), t.open().get(ONE.session)]).toEqual([ONE, ONE]);
+});

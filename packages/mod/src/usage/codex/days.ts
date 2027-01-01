@@ -29,28 +29,45 @@ export function daysOf(counts: FileCount[]): AgentUsage["days"] {
     // Its repo is unknown only while no file it changed could be placed.
     if (session.unplaced && !Object.keys(session.repos).length) on(session.unplaced).unplaced++;
     for (const [day, used] of Object.entries(session.skills)) for (const [name, times] of Object.entries(used)) add(on(day).skills, name, times);
+    for (const [day, notes] of session.conflicts) on(day).conflicts += notes;
   }
   return Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
+/** The days of several counts in one: a session is in one of them only. */
+export function addedUp(counts: AgentUsage["days"][]): AgentUsage["days"] {
+  if (counts.length === 1) return counts[0]!;
+  const days: AgentUsage["days"] = {};
+  for (const [day, { tokens, skills, repos, ...numbers }] of counts.flatMap((of) => Object.entries(of)).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const to = (days[day] ??= { started: 0, active: 0, subagents: 0, tokens: {}, skills: {}, repos: {}, unplaced: 0, conflicts: 0 });
+    for (const key of ["started", "active", "subagents", "unplaced", "conflicts"] as const) to[key] += numbers[key];
+    for (const [model, used] of Object.entries(tokens)) addTokens(to.tokens, model, used);
+    for (const [name, times] of Object.entries(skills)) add(to.skills, name, times);
+    for (const [repo, sessions] of Object.entries(repos)) add(to.repos, repo, sessions);
+  }
+  return days;
 }
 
 interface Thread extends Pick<FileCount, "id" | "kind" | "root" | "parent" | "byScript" | "started" | "repos" | "unplaced"> {
   replied: Set<Day>;
   skills: [Day, Record<string, number>][];
+  conflicts: [Day, number][];
 }
 
 // A reverted thread has two files; its count is the two together.
 function threadsOf(counts: FileCount[]): Map<string, Thread> {
   const threads = new Map<string, Thread>();
-  for (const { replies, skills, repos, ...count } of [...counts].sort((a, b) => (a.started < b.started ? -1 : 1))) {
+  for (const { replies, skills, conflicts, repos, ...count } of [...counts].sort((a, b) => (a.started < b.started ? -1 : 1))) {
     let thread = threads.get(count.id);
-    if (!thread) threads.set(count.id, (thread = { ...count, unplaced: null, repos: {}, replied: new Set(), skills: [] }));
+    if (!thread) threads.set(count.id, (thread = { ...count, unplaced: null, repos: {}, replied: new Set(), skills: [], conflicts: [] }));
     join(thread, { repos, unplaced: count.unplaced, replied: replies.days });
     thread.skills.push(...Object.entries(skills));
+    thread.conflicts.push(...Object.entries(conflicts ?? {}));
   }
   return threads;
 }
 
-interface Session extends Pick<Thread, "repos" | "unplaced" | "replied"> {
+interface Session extends Pick<Thread, "repos" | "unplaced" | "replied" | "conflicts"> {
   /** Null when the lead's own file isn't there to say. */
   started: Day | null;
   skills: Record<Day, Record<string, number>>;
@@ -65,9 +82,10 @@ function sessionsOf(threads: Map<string, Thread>): Session[] {
     if (!lead.isSession) continue;
     let session = sessions.get(lead.id);
     if (!session) {
-      sessions.set(lead.id, (session = { started: threads.get(lead.id)?.started ?? null, repos: {}, unplaced: null, replied: new Set(), skills: {} }));
+      sessions.set(lead.id, (session = { started: threads.get(lead.id)?.started ?? null, repos: {}, unplaced: null, replied: new Set(), skills: {}, conflicts: [] }));
     }
     join(session, { ...thread, replied: [...thread.replied] });
+    session.conflicts.push(...thread.conflicts);
     if (thread.kind === "session") for (const [day, used] of thread.skills) for (const [name, times] of Object.entries(used)) add((session.skills[day] ??= {}), name, times);
   }
   return [...sessions.values()];

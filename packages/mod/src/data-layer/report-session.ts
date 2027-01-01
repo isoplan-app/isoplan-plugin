@@ -42,6 +42,10 @@
 // session is sent what it says (`wordsOnlyFor`). A session that Claude Code copied from another names
 // it, and is looked up before anything of it is sent (`copied`): a copy of a colleague's is one.
 //
+// A session whose agent can agree with another's on the lines both changed (isoplan-app#490) says
+// `agreesOnConflicts`, once a repo of its has what that takes. Where its edits are on this computer goes to
+// its part in that (src/conflicts/in-sessions.ts), with each pass, and to no office.
+//
 // Each pass's areas (protocol 0.15.0), the folders its agents read and searched, go to the runner as
 // each office that takes the repo may be told of them (`areas`), with what the session said in each,
 // which stays on the machine: the runner suggests an expert from them (src/runner/expert-creation-suggestions.ts). Whether
@@ -88,30 +92,28 @@
 // leaves the session to it. Either way it ends as soon as such a data layer takes the lock back,
 // telling a hooks module it reported for that it is `superseded` (`earlier`).
 
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROTOCOL_VERSION, type AreaFact, type Facts, type Project } from "@isoplan/protocol";
-import { installApp, type InstallApp } from "../install/app.js";
-import { installWake, type LinkHandlerPlace } from "../install/install.js";
-import type { LoginItemPlace } from "../install/login-item.js";
+import { startMachine, type MachineStart } from "../install/machine-start.js";
 import { managedDir, newestDataLayer, normalPath, pluginDirsOf, pluginIdOf, pluginState, pluginsDir, type Place } from "../install/state.js";
 import type { ContextWindow, DataLayerLine, TitleReply, WaitMark } from "../lines.js";
-import { claudeBinary, claudeCommand, findClaude } from "../runner/claude-binary.js";
+import { claudeBinary, claudeCommand } from "../runner/claude-binary.js";
 import { SESSION_ENV } from "../pipe/pipe.js";
 import { drivenName, registryPath } from "../runner/registry.js";
 import { employeeBuilderFolderOf, employeeBuilderProject } from "../runner/employee-builder-folder.js";
 import { errorText, loadPatterns, type Pattern } from "../runner/scan.js";
-import { startRunner, type StartOptions, type Started } from "../runner/start.js";
 import { checkForUpdate, commandEnv, gitChoices, START_GAP_MS, updatesOffBy } from "../update/update.js";
 import { alive, HOLD_OFF_MS, lockHolder, lockPath, readLock, refreshLock, releaseLock, takeLock, type LockBody } from "../wake/lock.js";
+import { readWakeRecord } from "../wake/wake.js";
 import { approvedPath, cachedRepos, createApproved, createSessionGate, type Approved, type Dormancy, type SessionGate } from "./approved.js";
 import { forOffice } from "./attribution.js";
 import { candidatesOf, inRepos } from "./home.js";
+import { MayBeACopy } from "../multiplayer/copies.js";
 import { withoutWords, wordsStayFrom } from "../multiplayer/without-words.js";
-import { createClaudeCode, type FileReading, type FirstMessage, type SourceRead } from "./claude-code.js";
+import { createClaudeCode, type FileReading, type FirstMessage, type ReadInput, type SourceRead } from "./claude-code.js";
 import { createEmployeeBuilderSessionGate } from "./employee-builder-session-gate.js";
 import { loadConfig, officesOf, type Config, type Office } from "./config.js";
 import { detachedStop } from "./detached.js";
@@ -120,6 +122,8 @@ import { createRootCommits } from "./root-commit.js";
 import { accountOf, claudePaths, projectOf } from "./identity.js";
 import { nodeIo } from "./io.js";
 import { createLink, type Link, type ServerAsk, type ServerMultiplayerMessage } from "./link.js";
+import type { ConflictsTaken } from "../conflicts/messages.js";
+import type { ConflictsOfSession } from "../conflicts/in-sessions.js";
 import type { SendMultiplayer, SessionMultiplayer } from "../multiplayer/in-sessions.js";
 import { lateTake, prepareQuestions, relayOwnerAnswer } from "./owner-answers.js";
 import { relayOwnerMessage } from "./owner-messages.js";
@@ -128,6 +132,9 @@ import { introducedPath, introduceOnce } from "./introduced.js";
 import { askingRemoteNames } from "./remote-names.js";
 import { openReportHold, releasedPath, type ReportHold } from "./reports.js";
 import { cleanTitle, nextTitle, prepareTitle, TITLE_SYSTEM, type TitleCache } from "./titles.js";
+import type { HookFedSource } from "./hook-fed-source.js";
+import { createSourceSessionGate } from "./source-session-gate.js";
+import { createPairAgain } from "./pair-again.js";
 import { prepareWorkflows } from "./workflows.js";
 
 // A session's log starts over once it is this big.
@@ -252,8 +259,12 @@ export interface ReportSessionOptions {
   asksExperts?: boolean;
   /** With a hooks module that can take part in a multiplayer session (isoplan-app#530): the session's part in them, which the offices' messages about them go to and each pass's conversation. */
   multiplayer?: SessionMultiplayer;
+  /** For a session whose agent can agree with another's on the lines of a file both changed (isoplan-app#490): its part in that, which the offices' messages about it go to and each pass's edits. */
+  conflicts?: ConflictsOfSession;
   /** Whether Claude Code lists the plugin as uninstalled or disabled for the session; by default, for the hooks module's copy (or this one's). */
   isOff?: () => Promise<boolean>;
+  /** For a session of a coding agent other than Claude Code, connected through its Isoplan MCP server (hook-fed-source.ts). `isOff` is then the caller's to say, as the default asks Claude Code. */
+  source?: HookFedSource;
   /** A colleague's session in a multiplayer session (isoplan-app#530): reported to the office it was started from alone, under a title that never changes (multiplayer/colleague-sessions.ts). */
   colleague?: Colleague;
   /** The session began as a copy of the sessions `from`, by their bare ids: whether that makes it a colleague's too, recorded as one. Asked before anything of the session is sent; nothing is while it rejects. */
@@ -285,6 +296,8 @@ export interface Ended {
    * are the servers it reported to, `notWanted` those that didn't want it, each until when.
    */
   holdOff?: { until: number; projects?: string[]; offices: string[]; notWanted: Record<string, number> };
+  /** It never began: another process reports the session, by its lock. */
+  isHeld?: true;
 }
 
 /**
@@ -371,6 +384,8 @@ export async function reportSession(o: ReportSessionOptions): Promise<Ended> {
 async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended> {
   const { sessionId, cwd, closed } = o;
   const hooked = o.by === "hooks";
+  // Claude Code's hooks module is connected, rather than another agent's MCP server.
+  const hasModule = hooked && !o.source;
   // Only the session's own hooks module can submit a prompt.
   const takesMessages = hooked && !!o.takesMessages;
   // A question asked before it loaded is answered by ending the turn, then submitting the answer.
@@ -407,7 +422,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   const names = askingRemoteNames(claudeDir);
   // The root commit of each repo an edit or read lands in, which its files' keys are made with (isoplan-app#480).
   const roots = createRootCommits(io.run, (text) => o.emit({ type: "log", text }));
-  const source = createClaudeCode({ ...io, claudeDir, home: os.homedir() });
+  const source = o.source ?? createClaudeCode({ ...io, claudeDir, home: os.homedir() });
 
   let downSince: number | null = Date.now(); // since when no office's link has been connected; null while one is
   let closedFor: string | null = null; // why `closed` settled, once it has
@@ -450,19 +465,20 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   const project = o.project ?? cwd;
   // The copy of the plugin, by its dist/data-layer.js as Claude Code's records know it: the hooks module's, or the runner's own.
   const self = path.join(hooked && o.root ? path.join(o.root, "dist") : here, "data-layer.js");
-  const isOff = o.isOff ?? (async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled");
+  // Opted out of (src/wake/wake.ts), Claude Code's sessions aren't reported either, though another agent's plugin keeps a runner here.
+  const isOff = o.isOff ?? (async () => (await pluginState(place, self, project).catch(() => "enabled")) !== "enabled" || (await readWakeRecord(claudeDir)).disabled);
   if (await isOff()) return end("Claude Code lists the Isoplan plugin as uninstalled or disabled here, so this session isn't reported");
   // The session's folder too, so /isoplan:repos (src/repos) looks at the folder this reports as.
   // For a hooks module, in the shape an earlier version's data layer gives the session up to (see above).
   const since = o.since ?? Date.now();
-  const lockExtra = hooked ? { dataLayer: self, detached: false, since, parent: process.pid, runner: true, cwd } : { detached: true, runner: true, cwd };
+  const lockExtra = hasModule ? { dataLayer: self, detached: false, since, parent: process.pid, runner: true, cwd } : { ...(o.source && { source: o.source.source }), detached: true, runner: true, cwd };
   // The newest copy of the plugin installed for this session (state.ts): another one means the hooks
   // module's is outdated. The runner is kept up to date by its own start (src/runner/start.ts).
-  const isOutdated = async () => hooked && (await outdatedCopy(claudeDir, env, self, project));
+  const isOutdated = async () => hasModule && (await outdatedCopy(claudeDir, env, self, project));
   let outdated = await isOutdated();
   // An earlier version's data layer holds the session's lock (see above): its hooks module is told.
   const takenOver = (reason: string) => {
-    if (hooked) emit({ type: "superseded", reason: "earlier" });
+    if (hasModule) emit({ type: "superseded", reason: "earlier" });
     return stopping(reason);
   };
 
@@ -475,11 +491,11 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     const held = await readLock(lock);
     if (held?.pid === null) await fs.rm(lock, { force: true });
     // An earlier version's data layer this hooks module's copy replaces: the lock is taken from it, and it leaves.
-    const over = hooked && !outdated && takesOver(held, self, since);
+    const over = hasModule && !outdated && takesOver(held, self, since);
     if (over) emit({ type: "log", text: "an earlier version's data layer reported this session: the runner reports it now, for its hooks module, and that data layer leaves it" });
     if (!(await takeLock(lock, process.pid, alive, over, Date.now(), { extra: lockExtra, freshMs: lockFreshMs(config) }))) {
       takenOver("an earlier version's data layer already reports this session");
-      return { why };
+      return { why, isHeld: true };
     }
   } catch (err) {
     return end(`couldn't take the session lock: ${String((err as Error)?.message ?? err)}`);
@@ -494,7 +510,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   let checking = false;
   let checkedAt = Date.now(); // the timed checks count from the one at start
   const checkUpdate = (gapMs: number) => {
-    if (!hooked || !pluginId || outdated || checking || !config.updateCheckHours) return;
+    if (!hasModule || !pluginId || outdated || checking || !config.updateCheckHours) return;
     checkedAt = Date.now();
     const off = updatesOffBy(env);
     if (off) return emit({ type: "log", text: `not checking for a newer version of the plugin: ${off} is set (FORCE_AUTOUPDATE_PLUGINS=1 turns plugin updates back on)` });
@@ -514,7 +530,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   // Plain ws:// to another machine would send facts and the machine's credential unencrypted.
   const offices = officesOf(config);
   for (const { server } of offices.filter((o) => o.plainRefused)) emit({ type: "log", text: `not reporting to ${server}: it is plain ws:// to another machine; use wss://, or set "allowPlainWs": true in config.json` });
-  if (hooked) {
+  if (hasModule) {
     for (const dir of [answersDir, waitsDir, messagesDir]) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     if (await fs.mkdir(waitsDir, { recursive: true }).then(() => true, () => false)) emit({ type: "waits", dir: waitsDir });
     // Made once here, not per message, so each message's line goes out in the order it came.
@@ -576,7 +592,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   // Whose session it is as a colleague's: known as it opened, or once it is seen to be a copy of one.
   let colleague = o.colleague;
 
-  const account = await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, cwd);
+  // Another agent's session says the account this machine is paired as, whatever name its repo gives git:
+  // for a person without Claude Code that name is all there is to go by, and the two must be one person.
+  const account = o.source ? machineAccount : await accountOf({ readText: (p) => fs.readFile(p, "utf8").catch(() => null), run: io.run }, claudeJson, cwd);
   const openLink = (run: OfficeRun, home: Project, mayConnect: () => Promise<boolean>): Link => {
     run.home = home;
     const { server, label } = run.office;
@@ -599,8 +617,18 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       onError: c.fail,
       ...(multiplayer && {
         // The invitations are the runner's own link's alone.
-        onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && multiplayer.took({ server, label }, message, sendMultiplayer)),
-        onClose: c.guard(() => multiplayer.closed(server, sendMultiplayer)),
+        onMultiplayer: c.guard((message: ServerMultiplayerMessage) => message.type !== "multiplayer-invitations" && message.type !== "multiplayer-joined" && multiplayer.took({ server, label }, message, sendMultiplayer)),
+      }),
+      onClose: c.guard(() => {
+        multiplayer?.closed(server, sendMultiplayer);
+        o.conflicts?.disconnected(server);
+      }),
+      ...(o.conflicts && {
+        conflicts: {
+          connected: c.guard(() => o.conflicts!.connected(server, (message) => link.sendLive(message))),
+          took: c.guard((message: ConflictsTaken) => o.conflicts!.took(server, message)),
+          letGo: c.guard(() => o.conflicts!.letGo(server)),
+        },
       }),
       answered: c.guard((id: string) => answered(id), false),
       // The owner released a withheld report on this office's floor: it goes to this office alone, now, not on the next pass.
@@ -612,7 +640,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
           c.watch(fs
             .mkdir(answersDir, { recursive: true })
             .then(async () => {
-              const relayed = await relayOwnerAnswer(message, { detached: !hooked, session: sessionId, facts: () => run.sent, file, emit, take: takeFile });
+              const relayed = await relayOwnerAnswer(message, { detached: !hasModule, session: sessionId, facts: () => run.sent, file, emit, take: takeFile });
               run.gate.current()?.send(relayed.message);
               if (!relayed.gaveUp) return;
               // The hooks module's word may still come: a take that does follows as a late reply.
@@ -629,7 +657,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         if (message.type === "request" && message.kind === "owner-message") {
           const file = path.join(messagesDir, `${randomUUID()}.json`);
           // relayOwnerMessage emits its line before its first await: lines go out in arrival order.
-          c.watch(relayOwnerMessage(message, { detached: !hooked, takes: takesMessages, owner: account.id, session: sessionId, file, emit, take: takeFile })
+          c.watch(relayOwnerMessage(message, { detached: !hasModule, takes: takesMessages, owner: account.id, session: sessionId, file, emit, take: takeFile })
             .then((answer) => run.gate.current()?.send(answer))
             .finally(() => fs.rm(file, { force: true }).catch(() => {}))
             .catch(async (err: unknown) => emit({ type: "log", text: `couldn't pass the owner's message on: ${await c.message(err)}` })));
@@ -643,7 +671,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       hello: {
         type: "hello",
         v: PROTOCOL_VERSION,
-        source: "claude-code",
+        source: o.source?.source ?? "claude-code",
         account,
         machine: { name: machine },
         session: factsSession,
@@ -668,9 +696,9 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
         if (line.type === "status") {
           run.connected = line.state === "connected";
           // The first session ever connected on this computer introduces the headless commands, once (introduced.ts).
-          if (run.connected && hooked && !introduceAsked) {
+          if (run.connected && hooked && !introduceAsked && (o.source?.isOnScreen() ?? true)) {
             introduceAsked = true;
-            c.watch(introduceOnce(introducedPath(claudeDir)).then((first) => first && emit({ type: "introduce" })));
+            c.watch(introduceOnce(introducedPath(claudeDir, o.source?.source)).then((first) => first && emit({ type: "introduce" })));
           }
           downSince = runs.some((r) => r.connected) ? null : (downSince ?? Date.now());
           // A link that drops has the list of repos the office takes read again, in case that is why.
@@ -704,10 +732,15 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
           log: (text) => emit({ type: "log", text }),
         });
       }
-      const open = (home: Project, mayConnect: () => Promise<boolean>) => openLink(run, home, mayConnect);
+      const open = (home: Project, mayConnect: () => Promise<boolean>) => openLink(run, home, o.source ? () => run.gate.mayConnect() : mayConnect);
       // Another office than the one a colleague's session was started from is told nothing of it, as for a repo it doesn't take.
       const elsewhere = colleague !== undefined && colleague.server !== server;
       run.gate = builder || elsewhere ? createEmployeeBuilderSessionGate({ ours: !elsewhere && server === builder?.server, open }) : createSessionGate({ approved: run.approved, open });
+      if (o.source) {
+        const { source } = o;
+        const pairAgain = createPairAgain({ approved: run.approved, isUnpaired: () => source.isOfficeUnpaired(server), onPaired: () => source.onPaired(server) });
+        run.gate = createSourceSessionGate(run.gate, { takes: () => source.officeTakes(server), isAway: () => source.isOfficeAway(server), connected: () => run.connected, pairAgain });
+      }
       return run;
     }));
   const links = () => runs.flatMap((run) => run.gate.current() ?? []);
@@ -736,6 +769,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       const { server, label } = run.office;
       if (server === own) continue;
       run.gate.drop();
+      o.conflicts?.letGo(server);
       run.gate = createEmployeeBuilderSessionGate({ ours: false, open: (home, mayConnect) => openLink(run, home, mayConnect) });
       run.result = null;
       if (run.known && !run.dormant) run.emit({ type: "status", server, label, state: "not-approved" });
@@ -749,14 +783,19 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     run.result = null;
     const { server, label } = run.office;
     if (dormancy !== run.dormant || !run.known) {
-      // An office shows only once it takes the repo, or waits to be paired; outside it, nothing.
-      run.emit({ type: "status", server, label, state: dormancy ?? "waiting", ...(workspace && dormancy && { workspace: true as const }) });
+      // An office shows only once it takes the repo, or waits to be paired; outside it, nothing. It gives
+      // its list only to a computer that is paired with it, so one that has a copy was.
+      const state = !dormancy || dormancy === "source-not-said" ? "waiting" : dormancy === "office-away" ? "disconnected" : dormancy;
+      run.emit({ type: "status", server, label, state, ...(workspace && dormancy && { workspace: true as const }), ...(o.source && state === "pairing" && run.approved.version() !== null && { ended: true as const }) });
       const what = workspace ? "none of the repos in this folder is" : `${projects[0]?.id ?? cwd} isn't`;
       if (dormancy === "not-approved") emit({ type: "log", text: `${what} one the office at ${server} takes, so nothing of this session is sent to it` });
+      if (dormancy === "source-not-taken") emit({ type: "log", text: `the office at ${server} is from before ${o.source?.source} sessions, so nothing of this one is sent to it until it is updated` });
       if (dormancy === "no-list") emit({ type: "log", text: `can't tell which repos ${server} takes (no list, or one older than ${config.approvedMaxAgeMinutes} minutes), so nothing of this session is sent to it` });
     }
     run.dormant = dormancy;
     run.known = true;
+    // Anything else that keeps it from this office may be over in a moment.
+    if (dormancy === "not-approved" || dormancy === "source-not-taken") o.conflicts?.letGo(server);
   };
   // Left alone while its hold-off from an earlier run lasts; once it has ended, asked again.
   const isHeldOff = (run: OfficeRun, now: number) => {
@@ -832,7 +871,8 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     gatedOn = lists();
     // The offices that take the session's home now; with none, why nothing is sent.
     let taking = runs.filter((r) => r.known && !r.dormant && !isHeldOff(r, now));
-    pending = runs.some((r) => !r.known);
+    // Of another agent's session, a pass is also what asks for the link to pair, and sees that it was used (pair-again.ts).
+    pending = runs.some((r) => !r.known || r.dormant === "source-not-said" || r.dormant === "office-away" || (!!o.source && r.dormant === "pairing"));
     dormant = taking.length ? null : pending ? "no-list" : (runs.find((r) => r.dormant && r.dormant !== "not-approved")?.dormant ?? "not-approved");
     if (!taking.length) {
       // Without a hooks module it holds off, as for not-wanted, until the runner finds a list takes one of
@@ -890,7 +930,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
       try {
         colleague = (await o.copied(read.copiedFrom)) ?? undefined;
       } catch (err) {
-        const text = `this session is a copy of a colleague's in a multiplayer session, and that couldn't be written down, so nothing of it is sent: ${await c.message(err)}`;
+        const text = err instanceof MayBeACopy ? err.message : `this session is a copy of a colleague's in a multiplayer session, and that couldn't be written down, so nothing of it is sent: ${await c.message(err)}`;
         if (text !== reported) emit({ type: "log", text });
         reported = text;
         continue;
@@ -909,32 +949,34 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
     });
 
     // A written title replaces the branch stand-in; the hooks module writes the reply to a file.
-    const reply = await takeReply(titleFile);
+    const reply = o.source ? null : await takeReply(titleFile);
     if (reply) {
       const text: string | null = reply.key === asked ? cleanTitle(reply.text) : null;
       if (text && title) title = { key: reply.key, title: text, at: title.at };
     }
     // A session driven from the floor has the name its runner wrote from its first instruction (runner/naming.ts), which replaces the branch stand-in too.
     // A colleague's session keeps its own title, whatever Claude Code calls it.
-    const named: string | null = colleague ? colleague.title : read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
-    const ask: ReturnType<typeof nextTitle> = named ? null : nextTitle(read.facts, title, now, patterns);
+    const named: string | null = colleague ? colleague.title : !o.source && read.facts.session.titleFrom === "branch" ? await drivenName(registryPath(claudeDir), read.facts.session.id) : null;
+    const ask: ReturnType<typeof nextTitle> = named || o.source ? null : nextTitle(read.facts, title, now, patterns);
     if (ask && (await fs.mkdir(titlesDir, { recursive: true }).then(() => true, () => false))) {
       title = { key: title?.key ?? null, title: title?.title ?? null, at: now };
       asked = ask.key;
       emit({ type: "title-ask", model: "haiku", system: TITLE_SYSTEM, prompt: ask.prompt, maxTokens: 40, key: ask.key, file: titleFile });
     }
     // The size stays as last read while the file is missing or half written; there is none until it is written.
-    if (hooked) contextWindow = (await windowOf(windowFile)) ?? contextWindow;
+    if (hasModule) contextWindow = (await windowOf(windowFile)) ?? contextWindow;
     const given: string | null | undefined = named ?? (read.facts.session.titleFrom === "branch" ? title?.title : null);
     const titled = given ? { ...read.facts, session: { ...read.facts.session, title: given } } : read.facts;
     const sized: Facts = contextWindow ? { ...titled, session: { ...titled.session, contextWindow } } : titled;
-    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }), ...(o.multiplayer && { multiplayer: true as const }) } } : sized;
+    // A colleague's session in a multiplayer session changes nothing, so it has no conflict with anyone.
+    const agreesOnConflicts = !!o.conflicts && !colleague && !!read.edited && (await o.conflicts.pass({ edited: read.edited, agents: sized.agents, folder: cwd }));
+    const facts: Facts = hooked ? { ...sized, session: { ...sized.session, hooks: true, ...(takesMessages && { takesMessages: true as const }), ...(hooked && o.asksExperts && { asksExperts: true as const }), ...(o.multiplayer && { multiplayer: true as const }), ...(agreesOnConflicts && { agreesOnConflicts: true as const }) } } : sized;
     if (facts.session.title) o.titled?.(facts.session.title);
 
     checkouts = read.checkouts ?? {};
     answered = read.answered ?? answered;
 
-    marks = hooked ? await waitsOf(waitsDir, facts) : new Map();
+    marks = hasModule ? await waitsOf(waitsDir, facts) : new Map();
     shown = [facts, patterns];
     // One office's failure never ends the loop for the others.
     for (const run of taking) {
@@ -1008,70 +1050,7 @@ async function reporting(o: ReportSessionOptions, c: Containment): Promise<Ended
   return { why };
 }
 
-/** Starts `node <args>` detached and hidden, without waiting for it. */
-export const spawnHidden: StartOptions["spawn"] = (args, dir, env) => spawn(process.execPath, args, { cwd: dir, env, detached: true, stdio: "ignore", windowsHide: true }).on("error", () => {}).unref();
-
-/**
- * Where this machine finds the claude binary, and keeps the isoplan:// link handler and the login item (src/install).
- * With $ISOPLAN_NO_OS_REGISTRATION set, as a test that runs a bundle sets it, neither is named, so the
- * install registers nothing with the operating system: no registry key, LaunchAgent or desktop entry
- * of the person running the tests is touched.
- */
-export const systemPlaces = () => ({
-  findClaude: () => findClaude(process.env, process.platform, os.homedir()),
-  ...(process.env.ISOPLAN_NO_OS_REGISTRATION
-    ? {}
-    : {
-        linkHandler: { platform: process.platform, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME, node: process.execPath },
-        loginItem: { platform: process.platform, home: os.homedir(), configHome: process.env.XDG_CONFIG_HOME, uid: process.getuid?.(), node: process.execPath },
-      }),
-});
-
-export interface MachineStart {
-  place: Place;
-  /** The dist/ folder this data layer runs from. */
-  here: string;
-  spawn: StartOptions["spawn"];
-  log: (text: string) => void;
-  findClaude?: () => Promise<string | null>;
-  linkHandler?: LinkHandlerPlace;
-  loginItem?: LoginItemPlace;
-  /** This computer, for the desktop app (src/install/app.ts); without it the app isn't installed. */
-  app?: Omit<InstallApp, "claudeDir" | "from">;
-}
-
-/** This computer, for the desktop app. */
-export const appComputer = (): Omit<InstallApp, "claudeDir" | "from"> => ({ platform: process.platform, arch: process.arch, home: os.homedir(), env: process.env });
-
-/**
- * The machine's part of a current copy of the plugin's start (the hooks module's end of the pipe, src/pipe/main.ts): the wake hook and the runner's copy
- * (src/install), then the runner (src/runner/start.ts), which replaces one running older code. The
- * runner answers for the machine's rooms and reports every session. Not
- * while the plugin is disabled for the machine, though a session's project enables it. Then, in the
- * background (`app`), the desktop app this version names, which takes over from the node runner once
- * it is in place.
- */
-export function startMachine(o: MachineStart): { installed: Promise<void>; started: Promise<Started | null>; app: Promise<void> } {
-  const self = path.join(o.here, "data-layer.js");
-  const installed = installWake({ ...o.place, settings: path.join(o.place.claudeDir, "settings.json") }, self, path.join(o.here, "wake.js"), {
-    auto: true,
-    runnerFrom: path.join(o.here, ".."),
-    findClaude: o.findClaude,
-    linkHandler: o.linkHandler,
-    loginItem: o.loginItem,
-  }).then(
-    (changes) => changes.forEach((text) => o.log(text)),
-    (err: unknown) => o.log(`couldn't install the wake hook: ${String((err as Error)?.message ?? err)}`),
-  );
-  const started = installed.then(async () => ((await pluginState(o.place, self)) === "enabled" ? startRunner({ claudeDir: o.place.claudeDir, spawn: o.spawn }) : null)).catch(() => null);
-  const app = started.then(async (runner) => {
-    if (!o.app || runner === null) return;
-    const { changes } = await installApp({ ...o.app, claudeDir: o.place.claudeDir, from: path.join(o.here, "..") });
-    changes.forEach((text) => o.log(text));
-    if (changes.length) await startRunner({ claudeDir: o.place.claudeDir, spawn: o.spawn });
-  }).catch((err: unknown) => o.log(`couldn't install the desktop app: ${String((err as Error)?.message ?? err)}`));
-  return { installed, started, app };
-}
+export { systemPlaces } from "../install/machine-start.js";
 
 /**
  * For `--detached` (main.ts): a wake hook or runner of an earlier version started this data layer

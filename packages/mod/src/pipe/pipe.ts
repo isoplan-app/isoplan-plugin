@@ -26,13 +26,24 @@
 // --reject); the desktop app (packages/app) asks the runner
 // to close one of its own headless sessions (`close`, closeSession), and with `remove` to remove it
 // too (#129), and is told whether it did. A runner from before `remove` ignores it and only closes.
+//
+// A session of another coding agent (isoplan-app#489) is reached through that agent's Isoplan MCP
+// server in place of a hooks module: its hello names its `source`, and each of the agent's hooks
+// sends one `agent-event`, answered with what goes back into the agent (`agent-answer`). Session ids
+// on the pipe are bare whatever the source. A runner from before other agents ignores a hello's
+// `source`, and would look for a Claude Code transcript of that session, and closes the connection
+// on an `agent-event`: whoever says hello for one makes sure first that the runner is new enough.
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
 import path from "node:path";
-import type { Outcome } from "@isoplan/protocol";
+import type { MultiplayerStart, Outcome } from "@isoplan/protocol";
+import type { Source } from "@isoplan/protocol/session-id";
 import type { ExpertTextCode } from "../ask/expert-text.js";
+import type { BeingSettled } from "../conflicts/being-settled.js";
+import type { AgentEvent } from "../data-layer/agent-events/event.js";
+import { writeWhole } from "../install/whole-file.js";
 import type { SettingsChange } from "../settings/office.js";
 
 /** What a hooks module's end says as it connects: the session it is for, and how its hooks module runs. */
@@ -41,6 +52,8 @@ export interface PipeHello {
   v: 1;
   token: string;
   session: string;
+  /** The coding agent the session runs in (isoplan-app#489); absent, Claude Code. */
+  source?: Source;
   /** The session's folder. */
   cwd: string;
   /** When the hooks module started, in ms: of one version, the later window's keeps the session. */
@@ -55,6 +68,8 @@ export interface PipeHello {
   rejections?: true;
   /** The hooks module can take part in a multiplayer session (isoplan-app#530); absent from an earlier version's. */
   multiplayer?: true;
+  /** The hooks module's agent can agree with another on the lines both changed (isoplan-app#490); absent from an earlier version's. */
+  agreesOnConflicts?: true;
   /** The plugin's folder the hooks module runs from, and its version. */
   root: string;
   version: string;
@@ -74,6 +89,8 @@ export interface PipeAsk {
   v: 1;
   token: string;
   session: string;
+  /** The coding agent it comes from, for the words of an answer that says the session isn't here; absent for Claude Code. */
+  source?: Source;
   cwd: string;
   /** The office servers that gave the session its rights. */
   servers: string[];
@@ -200,6 +217,8 @@ export interface PipeTake {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   code: string;
 }
 
@@ -209,6 +228,8 @@ export interface PipeReject {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   id: string;
 }
 
@@ -218,8 +239,129 @@ export interface PipeRemindLater {
   v: 1;
   token: string;
   session: string;
+  /** As an ask's. */
+  source?: Source;
   ids: string[];
   until: number;
+}
+
+/**
+ * What a coding agent's Isoplan MCP server sends for each of the agent's hooks (isoplan-app#489), one
+ * per connection. Any process that holds the pipe's token may send one, not only the connection that
+ * said hello for the session: a subagent's come from an MCP server of its own. It is taken only while
+ * the session it names is registered, and as one of the same source.
+ */
+export type PipeAgentEvent = { type: "agent-event"; v: 1; token: string } & AgentEvent;
+
+/**
+ * What a coding agent shows at a session's footer, which its Isoplan MCP server is asked to draw about
+ * once a second while the session is open on a screen: sent as an `agent-event` is, when it says
+ * something new, and otherwise every few seconds, which says the session is still there
+ * (runner/hook-fed-reporting.ts).
+ */
+export interface PipeAgentFooter {
+  type: "agent-footer";
+  v: 1;
+  token: string;
+  source: Source;
+  /** The session's bare id. */
+  session: string;
+  /** The name the agent gives the session; null while it has none. */
+  name: string | null;
+  /** Its model's context window in tokens; null when the agent doesn't say. */
+  contextWindow: number | null;
+  /** It shows tokens used, which it does from the session's first answer on. */
+  used: boolean;
+  /**
+   * The session takes a prompt now: no turn of its lead runs. A model call that fails for good ends a
+   * turn without a hook, and this is the one sign of that (agent-events/turns.ts). Absent when the agent
+   * doesn't say.
+   */
+  ready?: boolean;
+  /**
+   * When a prompt last came in the session, in ms, one that Isoplan used too: the runner is told of no
+   * other sign of those, as they begin no turn. Absent while none did.
+   */
+  promptAt?: number;
+  /**
+   * The process that keeps the session, by its number: the agent's window, or the server its windows
+   * share (runner/closed-windows.ts). Absent from an earlier version's.
+   */
+  parent?: number;
+  /** When it was read, in ms. */
+  at: number;
+}
+
+/** That a session whose footer Isoplan isn't asked to draw is open on a screen now: the answer to an `is-window-open` line, sent as an `agent-event` is, and only where that can be told. */
+export interface PipeAgentWindow {
+  type: "agent-window";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+  /** When that was so, in ms. */
+  at: number;
+}
+
+/** What Isoplan's tool that shows an agent its notes sends, as an `agent-event` is: the answer's `context` is the notes that wait for the agent `thread`, which it then has. */
+export interface PipeAgentNotes {
+  type: "agent-notes";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+  thread: string;
+}
+
+/**
+ * What Isoplan's tools in a coding agent ask before they hand its session over, take into it or ask for
+ * it, sent as an `agent-event` is: the answer's `about` is what the runner knows of the session. The MCP
+ * server that runs the tool may be new since the session's last event, so it keeps none of this itself.
+ */
+export interface PipeAgentSession {
+  type: "agent-session";
+  v: 1;
+  token: string;
+  source: Source;
+  session: string;
+}
+
+export interface AboutAgentSession {
+  /** The session's own folder; null until an event of it named one. */
+  folder: string | null;
+  /** The files its lead changed, absolute, newest first: a handover is made from the checkout they are in (handoff/worked-in.ts). */
+  editedFiles: string[];
+  /** Whether a prompt of it has gone to the model; true too when that isn't known. */
+  hasTurns: boolean;
+  /** Whether it is known that none has, also by how it began: a multiplayer session is joined only in such a one (codex/join). */
+  isNew: boolean;
+  /** Each office's data-layer address, and whether it takes this agent's sessions: null while that isn't known, when nothing may be sent to it either (runner/sources-offices-take.ts). */
+  officesTake: Record<string, boolean | null>;
+  /** The data-layer addresses of those this computer isn't paired with, or not any more. An app from before this says nothing of it. */
+  officesUnpaired?: string[];
+  /** It is a fork that may hold a colleague's conversation: it isn't known now what it was made from (multiplayer/forks.ts). */
+  mayBeACopy?: true;
+  /** What its agent is settling with another agent through agree_on_conflict (isoplan-app#490). */
+  conflictFiles?: BeingSettled[];
+}
+
+/** What goes back into a coding agent with the answer to one of its hooks; empty when nothing does. */
+export interface AgentAnswer {
+  /** Text for the agent alone, added to what it reads next. */
+  context?: string;
+  /** One short line for the person, shown in their session. */
+  notice?: string;
+  /** On a Stop only: the turn goes on, with this as what the agent is told. The person sees it too. */
+  hold?: string;
+}
+
+/** The runner's one answer to an `agent-event`, an `agent-footer`, an `agent-window`, an `agent-notes` or an `agent-session`. */
+export interface PipeAgentAnswer extends AgentAnswer {
+  type: "agent-answer";
+  /** To an `agent-session` only; absent from that too when the runner couldn't tell. */
+  about?: AboutAgentSession;
+  /** The session isn't registered as that source's now, so the event was dropped: say hello for it and send the event again. */
+  unregistered?: true;
 }
 
 /** What the desktop app sends: close the runner's headless session that status.json names by `close`. */
@@ -262,6 +404,8 @@ export interface PipeAnswer {
   held?: true;
   /** A refused outcome of a multiplayer session's message that has one already, so none is owed any more (isoplan-app#530). */
   settled?: true;
+  /** What the session that asked has joined, from its office (multiplayer/join-from-session.ts). */
+  start?: MultiplayerStart;
   code?: ExpertTextCode;
   /** A wake that failed in a session the runner drives. */
   driven?: true;
@@ -292,6 +436,12 @@ export type Told = Omit<PipeAnswer, "type">;
  * with one of its agent's next tool results (runner/expert-questions-asked-here.ts).
  */
 export type ExpertTold = Told & { shown?: (written: boolean) => Promise<void> };
+
+/**
+ * An agent's answer as the runner works it out, with `shown`, to call once its line was written to the
+ * process that asked (`written`) or couldn't be: a note not written goes with a later event instead.
+ */
+export type AgentAnswerToGive = AgentAnswer & { shown?: (written: boolean) => void | Promise<void> };
 
 /** Where the worker's pipe is, as pipe.json holds it. */
 export interface PipeInfo {
@@ -326,14 +476,8 @@ export const SESSION_ENV = ["CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_
 export const sessionEnv = (env: Record<string, unknown>): Record<string, string> =>
   Object.fromEntries(SESSION_ENV.flatMap((name) => (typeof env[name] === "string" ? [[name, env[name] as string]] : [])));
 
-/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. */
-export async function writePipeInfo(claudeDir: string, info: PipeInfo): Promise<void> {
-  const file = pipeInfoPath(claudeDir);
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(info) + "\n", { mode: 0o600 });
-  await fs.rename(temp, file);
-}
+/** Writes pipe.json whole (a reader never sees half of it), readable by this user alone. Without it the runner has no pipe until it starts again, so a refused move is tried again. */
+export const writePipeInfo = (claudeDir: string, info: PipeInfo): Promise<void> => writeWhole(pipeInfoPath(claudeDir), JSON.stringify(info) + "\n", { mode: 0o600 });
 
 export async function readPipeInfo(claudeDir: string): Promise<PipeInfo | null> {
   try {

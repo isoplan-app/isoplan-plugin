@@ -17,8 +17,8 @@ import { loadSettings, type Config } from "../data-layer/config.js";
 import { nodeIo } from "../data-layer/io.js";
 import { countingStopped } from "../profile/counting.js";
 import { claudeCodeReader } from "./claude/reader.js";
-import { readCodexUsage } from "./codex/reader.js";
-import { codexDaysOfDefaultFolder, leavingOut } from "./codex/whose-codex.js";
+import { codexReader } from "./codex/reader.js";
+import { codexHomesToCount } from "./codex/whose-codex.js";
 import { countUsage } from "./count.js";
 import { loadModelNames } from "./model-names.js";
 
@@ -33,10 +33,9 @@ export async function countHere({ appDir, claudeDir, home, folder, log, outOfTim
   const stopped = () => countingStopped(folder);
   if (await stopped()) return "stopped";
   const names = await loadModelNames(path.join(appDir, "usage-model-names.json"), path.join(own, "usage-model-names.json"), log);
-  const codexThere = await codexDaysOfDefaultFolder(claudeDir, home);
   const readers = {
     "claude-code": claudeCodeReader({ claudeDir, home, names, touchedTools: config.touchedTools, shellTools: config.shellTools }),
-    ...(codexThere !== "all" && { codex: leavingOut(codexThere, readCodexUsage) }),
+    codex: codexReader({ homes: (counted) => codexHomesToCount(claudeDir, home, process.env, counted), claudeDir, home }),
   };
   return countUsage({ folder, readers, names, log, stopped, ...(outOfTime && { outOfTime }) });
 }

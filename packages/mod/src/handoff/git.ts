@@ -48,6 +48,7 @@ import { projectId, type HandoffRepo } from "@isoplan/protocol";
 import { killTree } from "../runner/claude.js";
 import { pathKey } from "../data-layer/git.js";
 import type { RemoteNames } from "../data-layer/remote-names.js";
+import { copyIndex } from "./index-copy.js";
 
 /** A new handoff id: short, and safe in a branch name. */
 export const newHandoffId = () => randomBytes(5).toString("hex");
@@ -102,8 +103,8 @@ export interface GitResult {
   timedOut: boolean;
 }
 
-/** Runs git with `args` in `cwd`; never throws, and settles by the timeout at the latest. */
-export type RunGit = (args: string[], opts: { cwd: string; env?: Record<string, string>; timeoutMs: number }) => Promise<GitResult>;
+/** Runs git with `args` in `cwd`, and `input` for it to read; never throws, and settles by the timeout at the latest. */
+export type RunGit = (args: string[], opts: { cwd: string; env?: Record<string, string>; input?: string; timeoutMs: number }) => Promise<GitResult>;
 
 // The end of git's own output kept for a failure's detail.
 const OUTPUT_CHARS = 2000;
@@ -125,13 +126,14 @@ export function noPromptEnv(env: Record<string, string | undefined>, sshCommandS
   return out;
 }
 
-function spawnGit(args: string[], cwd: string, env: Record<string, string>, timeoutMs: number): Promise<GitResult> {
+function spawnGit(args: string[], cwd: string, env: Record<string, string>, timeoutMs: number, input?: string): Promise<GitResult> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
     const child = spawn("git", args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
-    child.stdin.end();
+    // A git that ends before it has read everything says why by how it exits.
+    child.stdin.on("error", () => {}).end(input);
     child.stdout.setEncoding("utf8").on("data", (piece: string) => (stdout += piece));
     child.stderr.setEncoding("utf8").on("data", (piece: string) => (stderr = (stderr + piece).slice(-OUTPUT_CHARS)));
     const timer = setTimeout(() => {
@@ -152,10 +154,10 @@ function spawnGit(args: string[], cwd: string, env: Record<string, string>, time
 export function createRunGit(baseEnv: Record<string, string | undefined> = process.env): RunGit {
   // Whether each folder's config sets core.sshCommand, asked once per folder.
   const sshCommand = new Map<string, Promise<boolean>>();
-  return async (args, { cwd, env, timeoutMs }) => {
+  return async (args, { cwd, env, input, timeoutMs }) => {
     const key = pathKey(cwd);
     if (!sshCommand.has(key)) sshCommand.set(key, spawnGit(["config", "--get", "core.sshCommand"], cwd, noPromptEnv(baseEnv, true), timeoutMs).then((r) => r.code === 0 && r.stdout.trim() !== ""));
-    return spawnGit(args, cwd, { ...noPromptEnv(baseEnv, await sshCommand.get(key)!), ...env }, timeoutMs);
+    return spawnGit(args, cwd, { ...noPromptEnv(baseEnv, await sshCommand.get(key)!), ...env }, timeoutMs, input);
   };
 }
 
@@ -601,7 +603,7 @@ async function commitIn(run: RunGit, repo: PreparedRepo, id: string, index: stri
   }
 
   const real = path.resolve(dir, await must(["rev-parse", "--git-path", "index"]));
-  const copied = await fs.copyFile(real, index).then(() => true, () => false);
+  const copied = await copyIndex(real, index);
   const withIndex = { GIT_INDEX_FILE: index };
   if (!copied) await must(["read-tree", "HEAD"], "failed", withIndex);
   await must(["add", "-u", "--", ":/"], "failed", withIndex);

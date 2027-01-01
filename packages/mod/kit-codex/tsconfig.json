@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  // The Mac check (mac/) is plain JavaScript, as it runs before anything is installed, and has tests here.
+  "compilerOptions": { "allowJs": true },
+  "include": ["."]
+}

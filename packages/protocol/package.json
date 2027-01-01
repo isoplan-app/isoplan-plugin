@@ -13,6 +13,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./session-id": {
+      "types": "./dist/session-id.d.ts",
+      "default": "./dist/session-id.js"
     }
   },
   "files": [

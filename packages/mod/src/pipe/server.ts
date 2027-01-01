@@ -38,26 +38,41 @@
 // the worker's token but not that key, so it is refused, and the runner makes the change, by a
 // runner given `settingsChange`. A registration that takes the session over gets a key of its own.
 //
+// An event of another coding agent's hooks (`agent-event`, isoplan-app#489) is taken from any process
+// with the token, since a subagent's hooks run in an MCP server of their own, but only for a session
+// registered now as that same agent's, by a runner given `agentEvent`. It is no proof that a person
+// did anything, as the agent runs commands with the same token: what only a person may do needs, with
+// the event, something the agent never sees. What the agent shows at a session's footer
+// (`agent-footer`), that a session with no such footer is open on a screen (`agent-window`), its asking
+// for the notes that wait for it (`agent-notes`), and what its tools ask about its session
+// (`agent-session`), are taken the same way.
 // What a session asks about a multiplayer session (its script, isoplan-app#530) is answered by a runner
 // given `multiplayer`, in the registered session's folder, and told whether it came with that same key:
 // inviting someone, ending it and answering an invitation are the person's, never the agent's.
+// What its agent says about a conflict with another (its script, isoplan-app#490), by one given `conflicts`.
 //
 // `onChange` is called with a session's id whenever its registered connection changes or goes, so
 // the runner reports it again with the hooks module it has now (src/runner/reporting.ts).
 
 import { timingSafeEqual } from "node:crypto";
 import net, { type Socket } from "node:net";
+import { SOURCES, type Source } from "@isoplan/protocol/session-id";
+import { agentWords, CLAUDE_CODE_WORDS } from "../agent-words.js";
 import { expertText } from "../ask/expert-text.js";
+import { isPipeConflict, NOT_CONNECTED, type PipeConflict } from "../conflicts/request.js";
 import type { PipeMultiplayer } from "../multiplayer/request.js";
 import type { DataLayerLine, NoticesLine, SessionNotice } from "../lines.js";
 import { builderToolUnreachableText } from "../builder-tool/text.js";
+import { isAgentEventName, isForkedFrom, type AgentEvent } from "../data-layer/agent-events/event.js";
 import { unreachableText } from "../lead/text.js";
 import { unreachableReportText } from "../task/text.js";
-import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type ExpertTold, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
+import { newToken, pipeAddress, preparePipe, proofOf, readLines, sessionEnv, writeLine, writePipeInfo, type AboutAgentSession, type AgentAnswerToGive, type ExpertTold, type PipeAgentAnswer, type PipeAgentEvent, type PipeAgentFooter, type PipeAgentNotes, type PipeAgentSession, type PipeAgentWindow, type PipeAsk, type PipeAskExpert, type PipeBuilderTool, type PipeClose, type PipeHello, type PipeAnswer, type PipeHi, type PipeNotices, type PipeReport, type PipeReject, type PipeRemindLater, type PipeSettingsChange, type PipeStartSession, type PipeTake, type PipeWake, type Told, type Woken } from "./pipe.js";
 
 /** A session's registered hooks module, as the runner reports for it. */
 export interface Hooked {
   session: string;
+  /** The coding agent the session runs in; absent, Claude Code. */
+  source?: Source;
   cwd: string;
   since: number;
   messages: boolean;
@@ -68,6 +83,8 @@ export interface Hooked {
   rejections: boolean;
   /** It can take part in a multiplayer session (isoplan-app#530). */
   multiplayer: boolean;
+  /** Its agent can agree with another on the lines both changed (isoplan-app#490). */
+  agreesOnConflicts?: boolean;
   root: string;
   version: string;
   /** The variables of the session's own environment it passed on (pipe.ts SESSION_ENV). */
@@ -103,8 +120,20 @@ export interface PipeServerOptions {
   remindLater?(ids: string[], until: number): Told;
   /** Makes a change to an office's settings for a session whose hooks module holds its key (isoplan-app#513): what the band says. */
   settingsChange?(request: PipeSettingsChange): Promise<Told>;
+  /** Takes an event of a registered session's coding agent (isoplan-app#489), and answers with what goes back into it. */
+  agentEvent?(event: AgentEvent): Promise<AgentAnswerToGive>;
+  /** What the agent shows at a session's footer. */
+  agentFooter?(read: Omit<PipeAgentFooter, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** A session whose footer Isoplan doesn't see drawn is open on a screen, as it was asked (IsWindowOpenLine). */
+  agentWindow?(open: Omit<PipeAgentWindow, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** The notes that wait for the agent `thread` of `session`. */
+  agentNotes?(asked: Omit<PipeAgentNotes, "type" | "v" | "token">): Promise<AgentAnswerToGive>;
+  /** What is known of `session`, for the tools its agent hands over with. */
+  agentSession?(session: string): Promise<AboutAgentSession>;
   /** Carries out what a session whose hooks module is registered asks about a multiplayer session (isoplan-app#530), `keyed` when it came with that hooks module's key: what the agent or the band is told. */
   multiplayer?(request: PipeMultiplayer, keyed: boolean): Promise<Told>;
+  /** Carries out what the agent of a session whose hooks module is registered says about a conflict with another (isoplan-app#490): what it is told. */
+  conflicts?(request: PipeConflict): Promise<Told>;
   /** Closes the runner's headless session that status.json names by `close`, and with `remove` removes it too: whether its process has ended. */
   close?(close: string, remove: boolean): Promise<boolean>;
   /** Starts a turn with `text` in the session (its bare id) when the runner drives it, once no turn runs, unless `gone` is aborted first. */
@@ -123,7 +152,10 @@ export interface PipeServer {
 }
 
 const SESSION = /^[\w-]{1,200}$/;
-const NOT_CONNECTED = "The earlier session can't be asked from here: this session isn't connected to Isoplan's runner. Carry on without the answer.";
+/** What a session that isn't registered is told, in the words of the agent that asks for it. */
+const runnerFor = (request: { source?: Source }) => agentWords(request.source ?? "claude-code").runner;
+const cantBeAsked = (request: PipeAsk) => `The earlier session can't be asked from here: this session isn't connected to ${runnerFor(request)}. Carry on without the answer.`;
+export const notConnectedYetText = (source: Source) => `This session isn't connected to ${agentWords(source).runner} yet: try again in a moment.`;
 
 /** Of two hooks modules for one session, the one that keeps it: a newer version's, then the later window's. */
 export function keeps(a: Pick<Hooked, "version" | "since">, b: Pick<Hooked, "version" | "since">): boolean {
@@ -138,32 +170,36 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+const isSource = (source: unknown): source is Source => (SOURCES as readonly unknown[]).includes(source);
+/** Claude Code's scripts name no source. */
+const isMaybeSource = (source: unknown): source is Source | undefined => source === undefined || isSource(source);
+
 const isHello = (m: Partial<PipeHello>): m is PipeHello =>
-  m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
+  m.type === "hello" && typeof m.session === "string" && SESSION.test(m.session) && isMaybeSource(m.source) && typeof m.cwd === "string" && !!m.cwd && typeof m.since === "number" && typeof m.root === "string" && typeof m.version === "string";
 
 const isNotices = (m: Partial<PipeNotices>): m is PipeNotices => m.type === "notices" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.cwd;
 
-const isTake = (m: Partial<PipeTake>): m is PipeTake => m.type === "take" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
+const isTake = (m: Partial<PipeTake>): m is PipeTake => m.type === "take" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.code === "string" && m.code.length <= 20;
 
-const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
+const isReject = (m: Partial<PipeReject>): m is PipeReject => m.type === "reject" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.id === "string" && m.id.length <= 64;
 
 const isRemindLater = (m: Partial<PipeRemindLater>): m is PipeRemindLater =>
-  m.type === "remind-later" && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
+  m.type === "remind-later" && isMaybeSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && Array.isArray(m.ids) && m.ids.length > 0 && m.ids.length <= 100 && m.ids.every((id) => typeof id === "string" && id.length <= 64) && typeof m.until === "number" && Number.isFinite(m.until);
 
 const isSettingsChange = (m: Partial<PipeSettingsChange>): m is PipeSettingsChange =>
   m.type === "settings-change" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.key === "string" && typeof m.server === "string" && !!m.change && typeof m.change === "object" && typeof m.change.op === "string";
 
-/** What a change without its session's settings key is told: the band's person makes it there. */
-export const KEYS_ONLY_TEXT = "Office settings change only from the Isoplan band, by the person's own keys: open it with /isoplan:settings.";
+/** What a change without its session's settings key is told in Claude Code: the band's person makes it there. */
+export const KEYS_ONLY_TEXT = CLAUDE_CODE_WORDS.settingsByThePersonAlone;
 
-const MULTIPLAYER_DOINGS = new Set(["invite", "write-brief", "send-point", "give-outcome", "point-shown", "end", "answer-invitation"]);
+const MULTIPLAYER_DOINGS = new Set(["invite", "write-brief", "send-point", "give-outcome", "point-shown", "end", "answer-invitation", "stop-joining"]);
 // What each asks for is checked where it is carried out (multiplayer/send.ts).
 const isMultiplayer = (m: { type?: unknown; session?: unknown; cwd?: unknown; request?: { do?: unknown } }): m is PipeMultiplayer =>
   m.type === "multiplayer" && typeof m.session === "string" && SESSION.test(m.session) && typeof m.cwd === "string" && !!m.request && typeof m.request === "object" && MULTIPLAYER_DOINGS.has(m.request.do as string);
 
 const isClose = (m: Partial<PipeClose>): m is PipeClose => m.type === "close" && typeof m.close === "string" && m.close.length <= 300 && (m.remove === undefined || m.remove === true);
 
-const isAsk = (m: Partial<PipeAsk>): m is PipeAsk => m.type === "ask" && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
+const isAsk = (m: Partial<PipeAsk>): m is PipeAsk => m.type === "ask" && isMaybeSource(m.source) && typeof m.session === "string" && typeof m.cwd === "string" && Array.isArray(m.servers) && m.servers.every((s) => typeof s === "string");
 
 const isStartSession = (m: Partial<PipeStartSession>): m is PipeStartSession =>
   m.type === "start-session" &&
@@ -199,6 +235,44 @@ const isReport = (m: Partial<PipeReport>): m is PipeReport =>
 const isBuilderTool = (m: Partial<PipeBuilderTool>): m is PipeBuilderTool =>
   m.type === "builder-tool" && typeof m.session === "string" && typeof m.cwd === "string" && typeof m.tool === "string" && m.tool.length > 0 && m.tool.length <= 100 && !!m.input && typeof m.input === "object" && !Array.isArray(m.input);
 
+// Checks who it is from and which event it is, not its data's fields, which are the agent's own.
+const isAgentEvent = (m: { [K in keyof PipeAgentEvent]?: unknown }): m is PipeAgentEvent =>
+  m.type === "agent-event" &&
+  isSource(m.source) &&
+  typeof m.session === "string" &&
+  SESSION.test(m.session) &&
+  typeof m.thread === "string" &&
+  SESSION.test(m.thread) &&
+  isAgentEventName(m.event) &&
+  typeof m.at === "number" &&
+  Number.isFinite(m.at) &&
+  (m.forkedFrom === undefined || isForkedFrom(m.forkedFrom)) &&
+  !!m.data &&
+  typeof m.data === "object" &&
+  !Array.isArray(m.data);
+
+const isAgentFooter = (m: { [K in keyof PipeAgentFooter]?: unknown }): m is PipeAgentFooter =>
+  m.type === "agent-footer" &&
+  isSource(m.source) &&
+  typeof m.session === "string" &&
+  SESSION.test(m.session) &&
+  (m.name === null || typeof m.name === "string") &&
+  (m.contextWindow === null || typeof m.contextWindow === "number") &&
+  typeof m.used === "boolean" &&
+  (m.ready === undefined || typeof m.ready === "boolean") &&
+  (m.promptAt === undefined || (typeof m.promptAt === "number" && Number.isFinite(m.promptAt))) &&
+  (m.parent === undefined || Number.isInteger(m.parent)) &&
+  typeof m.at === "number" &&
+  Number.isFinite(m.at);
+
+const isAgentWindow = (m: { [K in keyof PipeAgentWindow]?: unknown }): m is PipeAgentWindow =>
+  m.type === "agent-window" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.at === "number" && Number.isFinite(m.at);
+
+const isAgentNotes = (m: { [K in keyof PipeAgentNotes]?: unknown }): m is PipeAgentNotes =>
+  m.type === "agent-notes" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session) && typeof m.thread === "string" && SESSION.test(m.thread);
+
+const isAgentSession = (m: { [K in keyof PipeAgentSession]?: unknown }): m is PipeAgentSession => m.type === "agent-session" && isSource(m.source) && typeof m.session === "string" && SESSION.test(m.session);
+
 const isWake = (m: Partial<PipeWake>): m is PipeWake => m.type === "wake" && typeof m.session === "string" && typeof m.text === "string" && !!m.text.trim();
 
 const isAskExpert = (m: Partial<PipeAskExpert>): m is PipeAskExpert =>
@@ -213,6 +287,16 @@ const isAskExpert = (m: Partial<PipeAskExpert>): m is PipeAskExpert =>
   typeof m.key === "string" &&
   m.key.length > 0 &&
   m.key.length <= 100;
+
+/** Writes a connection's one answer and ends it: whether the line went into the pipe. */
+async function writeLast(socket: Socket, answer: PipeAnswer | PipeAgentAnswer): Promise<boolean> {
+  const written = await new Promise<boolean>((resolve) => {
+    if (socket.destroyed || !socket.writable) return resolve(false);
+    socket.write(JSON.stringify(answer) + "\n", (err) => resolve(!err));
+  });
+  socket.end();
+  return written;
+}
 
 export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer> {
   const platform = o.platform ?? process.platform;
@@ -229,6 +313,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     const closed = new Promise<void>((resolve) => (gone = resolve));
     const entry: Hooked & { socket: Socket; settingsKey: string } = {
       session: hello.session,
+      source: hello.source ?? "claude-code",
       cwd: hello.cwd,
       since: hello.since,
       messages: hello.messages === true,
@@ -236,6 +321,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       experts: hello.experts === true,
       rejections: hello.rejections === true,
       multiplayer: hello.multiplayer === true,
+      agreesOnConflicts: hello.agreesOnConflicts === true,
       root: hello.root,
       version: hello.version,
       env: hello.env && typeof hello.env === "object" ? sessionEnv(hello.env) : {},
@@ -268,7 +354,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     const hooked = registered.get(request.session);
     const told: Told = hooked
       ? await o.ask({ ...request, cwd: hooked.cwd }).catch((err: unknown) => ({ text: `The earlier session couldn't be asked: ${String((err as Error)?.message ?? err)}. Carry on without the answer.`, failed: true as const }))
-      : { text: NOT_CONNECTED, failed: true };
+      : { text: cantBeAsked(request), failed: true };
     writeLine(socket, { type: "answer", ...told });
     socket.end();
   };
@@ -281,11 +367,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       : unreachable("this session isn't connected to it");
     // Written only once the line has gone into the pipe: a script that has gone (its timeout, an
     // interrupted call) leaves the end unshown, so it reaches the session again, later.
-    const written = await new Promise<boolean>((resolve) => {
-      if (socket.destroyed || !socket.writable) return resolve(false);
-      socket.write(JSON.stringify({ type: "answer", ...told }) + "\n", (err) => resolve(!err));
-    });
-    socket.end();
+    const written = await writeLast(socket, { type: "answer", ...told });
     await shown?.(written);
   };
 
@@ -324,7 +406,7 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     o.log(`the band of ${request.session} asks to take the handover ${request.code}`);
     const told: Told = registered.has(request.session)
       ? await run(request.session, request.code).catch((err: unknown) => ({ text: `The handover couldn't be taken: ${String((err as Error)?.message ?? err)}`, failed: true as const }))
-      : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+      : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`take of ${request.code} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
@@ -332,14 +414,14 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
 
   const reject = (socket: Socket, request: PipeReject, run: NonNullable<PipeServerOptions["reject"]>) => {
     o.log(`the band of ${request.session} asks to reject the handover ${request.id}`);
-    const told: Told = registered.has(request.session) ? run(request.id) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    const told: Told = registered.has(request.session) ? run(request.id) : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`reject of ${request.id} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };
 
   const remindLater = (socket: Socket, request: PipeRemindLater, run: NonNullable<PipeServerOptions["remindLater"]>) => {
-    const told: Told = registered.has(request.session) ? run(request.ids, request.until) : { text: "This session isn't connected to Isoplan's runner yet: try again in a moment.", failed: true };
+    const told: Told = registered.has(request.session) ? run(request.ids, request.until) : { text: notConnectedYetText(request.source ?? "claude-code"), failed: true };
     o.log(`remind-later of ${request.ids.join(", ")} for ${request.session}${told.failed ? " failed" : ""}: ${told.text}`);
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
@@ -365,14 +447,38 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
     socket.end();
   };
 
+  // Never logged with what it holds, which is two agents' words on their people's work.
+  const conflict = async (socket: Socket, m: PipeConflict, run: NonNullable<PipeServerOptions["conflicts"]>) => {
+    const hooked = registered.get(m.session);
+    const told: Told = hooked ? await run({ ...m, cwd: hooked.cwd }).catch((err: unknown) => (o.log(`${m.session}'s word on a conflict failed: ${String((err as Error)?.message ?? err)}`), { text: NOT_CONNECTED, failed: true as const })) : { text: NOT_CONNECTED, failed: true };
+    if (m.request.do !== "shown") o.log(`${m.session} says something about a conflict${told.failed ? ": not sent" : ""}`);
+    writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
+    socket.end();
+  };
+
   // Only with that key.
   const settingsChange = async (socket: Socket, request: PipeSettingsChange, run: NonNullable<PipeServerOptions["settingsChange"]>) => {
     const keyed = isKeyOf(request.session, request.key);
     o.log(`${request.session} asks to change settings at ${request.server} (${request.change.op})${keyed ? "" : ", without its band's key: refused"}`);
-    const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: KEYS_ONLY_TEXT, failed: true };
+    const told: Told = keyed ? await run(request).catch((err: unknown) => ({ text: `The change couldn't be made: ${String((err as Error)?.message ?? err)}`, failed: true as const })) : { text: agentWords(registered.get(request.session)?.source ?? "claude-code").settingsByThePersonAlone, failed: true };
     writeLine(socket, { type: "answer", ...told } satisfies PipeAnswer);
     socket.end();
   };
+
+  // Answers a coding agent with what `run` gives, when its session is registered as that agent's.
+  const forAgent = async (socket: Socket, from: { session: string; source: Source }, what: string, run: () => Promise<AgentAnswerToGive & Pick<PipeAgentAnswer, "about">>) => {
+    const isRegistered = registered.get(from.session)?.source === from.source;
+    const { shown, ...answered }: AgentAnswerToGive & Pick<PipeAgentAnswer, "about" | "unregistered"> = isRegistered
+      ? await run().catch((err: unknown) => (o.log(`couldn't take a ${what} of ${from.session}: ${String((err as Error)?.message ?? err)}`), {}))
+      : { unregistered: true };
+    const written = await writeLast(socket, { type: "agent-answer", ...answered } satisfies PipeAgentAnswer);
+    await shown?.(written);
+  };
+  const agentEvent = (socket: Socket, { type: _type, v: _v, token: _token, ...event }: PipeAgentEvent, run: NonNullable<PipeServerOptions["agentEvent"]>) => forAgent(socket, event, event.event, () => run(event));
+  const agentFooter = (socket: Socket, { type: _type, v: _v, token: _token, ...read }: PipeAgentFooter, run: NonNullable<PipeServerOptions["agentFooter"]>) => forAgent(socket, read, "footer", () => run(read));
+  const agentWindow = (socket: Socket, { type: _type, v: _v, token: _token, ...open }: PipeAgentWindow, run: NonNullable<PipeServerOptions["agentWindow"]>) => forAgent(socket, open, "window", () => run(open));
+  const agentNotes = (socket: Socket, { type: _type, v: _v, token: _token, ...asked }: PipeAgentNotes, run: NonNullable<PipeServerOptions["agentNotes"]>) => forAgent(socket, asked, "request for notes", () => run(asked));
+  const agentSession = (socket: Socket, asked: PipeAgentSession, run: NonNullable<PipeServerOptions["agentSession"]>) => forAgent(socket, asked, "question about the session", async () => ({ about: await run(asked.session) }));
 
   const close = async (socket: Socket, request: PipeClose) => {
     const closed = o.close ? await o.close(request.close, request.remove === true).catch((err: unknown) => (o.log(`couldn't close ${request.close}: ${String((err as Error)?.message ?? err)}`), false)) : false;
@@ -406,7 +512,13 @@ export async function createPipeServer(o: PipeServerOptions): Promise<PipeServer
       if (o.reject && isReject(m)) return reject(socket, m, o.reject);
       if (o.remindLater && isRemindLater(m)) return remindLater(socket, m, o.remindLater);
       if (o.settingsChange && isSettingsChange(m)) return void settingsChange(socket, m, o.settingsChange);
+      if (o.agentEvent && isAgentEvent(m)) return void agentEvent(socket, m, o.agentEvent);
+      if (o.agentFooter && isAgentFooter(m)) return void agentFooter(socket, m, o.agentFooter);
+      if (o.agentWindow && isAgentWindow(m)) return void agentWindow(socket, m, o.agentWindow);
+      if (o.agentNotes && isAgentNotes(m)) return void agentNotes(socket, m, o.agentNotes);
+      if (o.agentSession && isAgentSession(m)) return void agentSession(socket, m, o.agentSession);
       if (o.multiplayer && isMultiplayer(value as object)) return void multiplayer(socket, value as PipeMultiplayer, o.multiplayer);
+      if (o.conflicts && isPipeConflict(value as object)) return void conflict(socket, value as PipeConflict, o.conflicts);
       if (isClose(m)) return void close(socket, m);
       if (isWake(m)) return void wake(socket, m);
       socket.destroy();

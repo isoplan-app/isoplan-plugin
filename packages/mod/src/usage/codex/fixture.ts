@@ -79,7 +79,7 @@ export function codexFolder(): CodexFolder {
     },
     async count(previous, options = {}, outOfTime = () => false) {
       const log: string[] = [];
-      const read = codexReader({ codexHome, home: root, claudeDir: path.join(root, "claude"), scratch: [], sshHost: async (remote) => remote, ...options });
+      const read = codexReader({ homes: async () => [{ path: codexHome }], home: root, claudeDir: path.join(root, "claude"), scratch: [], sshHost: async (remote) => remote, ...options });
       const usage = await read({ now: new Date(at(0)), previous: previous && (JSON.parse(JSON.stringify(previous)) as AgentUsage), log: (l) => log.push(l), outOfTime });
       return { ...usage, log };
     },
