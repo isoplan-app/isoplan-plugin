@@ -4,9 +4,9 @@
 // band is, where Claude Code draws the status line of the person's own settings: below theirs, which
 // stays as it is.
 //
-// $.ui.status still has the line in a build that never asks for that drawing, and while the session is
-// also on another surface, such as a phone, where that drawing doesn't exist. It reaches every surface
-// at once, so then the terminal shows it there too, rather than twice.
+// $.ui.status still has the line where nothing asks for that drawing, as in the desktop app, and while the
+// session is also on another surface than the terminal, such as a phone. It reaches every surface at
+// once, so then the terminal shows it there too, rather than twice.
 
 import { BAND_LABEL, isoplanBlue } from "./band.js";
 import type { Host, On, RenderInput, RenderNode } from "./host.js";
@@ -71,17 +71,15 @@ async function surfacesChanged($: Host, e: object, next: (e: object) => Promise<
   return result;
 }
 
-/** `theme`: the Claude Code theme's name, as it is when the line is drawn. */
+/**
+ * `theme`: the Claude Code theme's name, as it is when the line is drawn. Each event is written out:
+ * Claude Code loads no hooks module that names one any other way, nor one that names an event it
+ * doesn't know, try or not. It knows these from 2.1.333 or before, the first that loads this module.
+ */
 export function registerStatusLine(on: On, theme: () => unknown): void {
-  // A build without one of these refuses it, and the line stays in $.ui.status. Each event is written
-  // out: Claude Code loads no hooks module that names one any other way.
-  try {
-    on("session.attach", surfacesChanged);
-    on("session.detach", surfacesChanged);
-    on("ui.render", { component: "StatusLine" }, ($, e, next) => drawn($, e, next, theme())).catch(($, e, next) => next(e));
-  } catch {
-    // $.ui.status alone.
-  }
+  on("session.attach", surfacesChanged);
+  on("session.detach", surfacesChanged);
+  on("ui.render", { component: "StatusLine" }, ($, e, next) => drawn($, e, next, theme())).catch(($, e, next) => next(e));
 }
 
 export const startStatusLine = ($: Host): void => void readSurfaces($);

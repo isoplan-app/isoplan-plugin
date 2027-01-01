@@ -6703,13 +6703,15 @@ async function surfacesChanged($, e, next) {
 	readSurfaces($);
 	return result;
 }
-/** `theme`: the Claude Code theme's name, as it is when the line is drawn. */
+/**
+* `theme`: the Claude Code theme's name, as it is when the line is drawn. Each event is written out:
+* Claude Code loads no hooks module that names one any other way, nor one that names an event it
+* doesn't know, try or not. It knows these from 2.1.333 or before, the first that loads this module.
+*/
 function registerStatusLine(on, theme) {
-	try {
-		on("session.attach", surfacesChanged);
-		on("session.detach", surfacesChanged);
-		on("ui.render", { component: "StatusLine" }, ($, e, next) => drawn($, e, next, theme())).catch(($, e, next) => next(e));
-	} catch {}
+	on("session.attach", surfacesChanged);
+	on("session.detach", surfacesChanged);
+	on("ui.render", { component: "StatusLine" }, ($, e, next) => drawn($, e, next, theme())).catch(($, e, next) => next(e));
 }
 const startStatusLine = ($) => void readSurfaces($);
 //#endregion
