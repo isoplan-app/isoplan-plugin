@@ -1,6 +1,6 @@
 // What Claude Code shows of an expert creation suggestion (isoplan-app#328): the status line's link and the one
-// transcript line, which the hooks module writes (hooks/register.ts), the note the agent is given
-// once the expert is ready, and what /isoplan:review-expert-suggestion says (expert-creation-suggestion/open.ts). Each names the
+// transcript line, which the hooks module writes (hooks/register.ts), and the note the agent is given
+// once the expert is ready. Each names the
 // expert by its display name, with "a" or "an" before it, and the folder as the floor does: "." is
 // the repo's top folder. Why it was suggested follows the floor's review card: about how many
 // minutes, and the share of the session's context or, without one, about how many tokens, that
@@ -13,7 +13,7 @@ import type { ExpertCreationSuggestionLine, ExpertReadyLine } from "../lines.js"
 
 const article = (name: string) => (/^[aeiou]/i.test(name) ? "An" : "A");
 /** A folder as the copy names it: "." is the repo's top folder. */
-export const folderWords = (folder: string) => (folder === "." ? "the repo's top folder" : folder);
+const folderWords = (folder: string) => (folder === "." ? "the repo's top folder" : folder);
 const times = (n: number) => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
 // A token count as the floor shows one: 950, 4.2k, 42k, 1.2M.
 function tokens(n: number): string {
@@ -30,7 +30,7 @@ export const expertCreationSuggestionStatusLineText = (line: ExpertCreationSugge
 /** The one transcript line of a suggestion: why it was made, and where to review it. */
 export function expertCreationSuggestionTranscriptText(line: ExpertCreationSuggestionLine): string {
   const where = folderWords(line.folder);
-  const review = `Review it: ${line.url} (or type /isoplan:review-expert-suggestion)`;
+  const review = `Review it on the floor: ${line.url}`;
   const wide = line.officeWideReason;
   if (wide) {
     const when = wide.searchWindowDays === 7 ? "this week" : `in the last ${wide.searchWindowDays} days`;

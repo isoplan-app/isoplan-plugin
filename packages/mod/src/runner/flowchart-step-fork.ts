@@ -8,7 +8,9 @@
 // - `<failed>why</failed>` in its reply, outputs that still don't fit after runner.json's
 //   `employees.outputAttempts`, no outputs after it was asked again, or a process that failed: `failed`
 //   in words, which the walker tries again while it has tries.
-// - ask_expert answers only for the experts the step names.
+// - ask_expert answers only for the experts the step names. With experts switched off it names none, but a
+//   step told of some may ask one all the same: it is told they are off, since a tool it may not use
+//   would fail it.
 
 import { WAY_OUT, type AiStep, type FeedbackStep, type ToolStep } from "@isoplan/protocol";
 import { weighted } from "./caps.js";
@@ -20,6 +22,8 @@ import { stepOutputs, type StepOutputs } from "./flowchart-step-outputs.js";
 
 /** What an AI or tool step's fork needs of its employee. */
 export interface StepForkDeps {
+  /** Whether experts are switched on here; on when absent. */
+  expertsEnabled?: boolean;
   trunk: Pick<EmployeeTrunk, "step">;
   /** employees/<key>: where its repos' read clones are. */
   dir: string;
@@ -34,6 +38,8 @@ export interface OneStepFork {
   prompt: string;
   tools: readonly string[];
   experts: readonly string[];
+  /** Its job names experts that are switched off on this computer. */
+  expertsOff?: boolean;
   runsCommandsAndWritesFiles: boolean;
   /** Absent: its generation's. */
   model?: string;
@@ -61,7 +67,7 @@ export async function forkAStep(d: StepForkDeps, c: StepContext<AiStep | ToolSte
     },
     timeoutMs: Math.max(0, c.deadline - d.now()),
     handlers: {
-      askExpert: async (expert, question) => (f.experts.includes(expert) ? d.ask(c.run, expert, question, c.deadline) : `${expert} isn't one of this step's experts: ${f.experts.length ? f.experts.join(", ") : "it names none"}.`),
+      askExpert: async (expert, question) => (f.expertsOff ? `Experts are switched off on this computer, so ${expert} can't be asked. Carry on without it.` : f.experts.includes(expert) ? d.ask(c.run, expert, question, c.deadline) : `${expert} isn't one of this step's experts: ${f.experts.length ? f.experts.join(", ") : "it names none"}.`),
       leaveDraft: async () => "There is no leave_draft in a step.",
       giveOutputs: (values) => outputs.give(values),
     },
@@ -70,7 +76,7 @@ export async function forkAStep(d: StepForkDeps, c: StepContext<AiStep | ToolSte
       return limit ? `it reached its limit, ${limit}` : null;
     },
     tools: f.tools,
-    asks: f.experts.length > 0,
+    asks: f.experts.length > 0 || f.expertsOff === true,
     runsCommandsAndWritesFiles: f.runsCommandsAndWritesFiles,
     ...(f.model !== undefined && { model: f.model }),
   });

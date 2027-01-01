@@ -56,7 +56,7 @@ import { randomUUID } from "node:crypto";
 import { AreaPathSchema, expertDisplayName, MAX_QUESTION_LENGTH, PROTOCOL_VERSION, type ExpertCode, type ExpertDirectoryMessage, type ExpertQuestionMessage, type ExpertRight, type FileWhatWasLearnedRestsOn } from "@isoplan/protocol";
 import type { Config } from "../data-layer/config.js";
 import { askIn } from "../ask/machine.js";
-import { answeredText, askedText, expertText, exploreMeanwhileText, type ExpertAbout } from "../ask/expert-text.js";
+import { answeredText, askedText, expertText, EXPERTS_OFF_WORDS, exploreMeanwhileText, type ExpertAbout } from "../ask/expert-text.js";
 import type { DataLayerLine } from "../lines.js";
 import type { ExpertTold, PipeAskExpert, Told } from "../pipe/pipe.js";
 import type { ExpertInstanceSetUpOffers } from "./expert-instance-set-up-offer.js";
@@ -81,6 +81,8 @@ export interface ExpertQuestionsAskedHereSettings {
 }
 
 export interface ExpertQuestionsAskedHereOptions {
+  /** Whether experts are switched on here; on when absent. Off, every question is told so at once, and none is given to an expert or offers a set-up. */
+  expertsEnabled?: boolean;
   /** <claudeDir>/isoplan/runner/expert-questions-asked-here.json */
   file: string;
   claudeDir: string;
@@ -172,6 +174,7 @@ export function citedFiles(answer: string, commit: string | undefined): FileWhat
 }
 
 export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOptions): ExpertQuestionsAskedHere {
+  const expertsOn = o.expertsEnabled !== false;
   const kept = new Map<string, Kept>(); // by session and id
   const waiters = new Map<string, () => void>(); // a blocking call waiting for its end
   const given = new Set<string>(); // handed to an expert in this run and not back yet
@@ -375,6 +378,10 @@ export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOption
       await prune();
       for (const q of kept.values()) {
         if (q.state !== "asking") continue;
+        if (!expertsOn) {
+          end(q, "dropped", "EXPERT_FORK_FAILED", { endWords: EXPERTS_OFF_WORDS });
+          continue;
+        }
         // A run that asked it ended with the runner: no one waits for its answer now.
         if (q.employee) {
           end(q, "dropped", "EXPERT_FORK_FAILED", { endWords: "the runner stopped while it was being answered" });
@@ -410,6 +417,7 @@ export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOption
       const deadline = received + (await o.settings()).expertWaitSeconds * 1000;
       const known = kept.get(keyOf(r.session, r.key));
       if (known) return answerFor(known, deadline, false);
+      if (!expertsOn) return { text: expertText("EXPERT_UNKNOWN", { ...a, words: `${EXPERTS_OFF_WORDS}. Explore this yourself` }), failed: true, code: "EXPERT_UNKNOWN" };
 
       const found = await askIn(await o.config(), r.servers, r.session, r.cwd, o.claudeDir);
       if (!found) return unreachable(`${r.servers.join(", ")} isn't one of the office servers in config.json`);
@@ -459,6 +467,7 @@ export function createExpertQuestionsAskedHere(o: ExpertQuestionsAskedHereOption
       const askedAt = Date.now();
       const id = `${r.run.slice(0, 8)}-${randomUUID()}`;
       const a: ExpertAbout = { expert: r.expert, id, name: expertDisplayName(r.expert) };
+      if (!expertsOn) return { text: expertText("EXPERT_UNKNOWN", { ...a, words: `${EXPERTS_OFF_WORDS}. Carry on without it` }) };
       const question = r.question.trim();
       if (!question) return { text: "Give the question to ask as `question`." };
       if (question.length > MAX_QUESTION_LENGTH) return { text: `Expert ${r.expert}, question ${id}: that question is too long to ask: keep it under ${MAX_QUESTION_LENGTH} characters.` };

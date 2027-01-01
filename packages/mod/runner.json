@@ -39,6 +39,9 @@
   "drivenPromptMinutes": 10,
   "repoFoldersCheckMinutes": 5,
   "branchRefreshMinutes": 5,
+  "experts": {
+    "enabled": false
+  },
   "expertJudgeModel": "haiku",
   "expertWaitSeconds": 10,
   "expertInstances": {

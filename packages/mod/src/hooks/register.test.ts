@@ -840,7 +840,7 @@ test("hooks: an open expert creation suggestion is in the status line after its 
   await vi.waitFor(() => expect(h.status).toHaveLength(4));
   // Before its office's status, a suggestion shows nothing.
   expect(h.status).toEqual([undefined, "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "dev ✓ · A Parser Expert could help · review: http://127.0.0.1:4747/?expert-creation-suggestion=o1", "dev ✓"]);
-  expect(h.logged).toEqual(["Isoplan: this session has spent about 12 minutes and 18% of its context on src/parser. A Parser Expert could answer questions about src/parser without searching it again. Review it: http://127.0.0.1:4747/?expert-creation-suggestion=o1 (or type /isoplan:review-expert-suggestion)"]);
+  expect(h.logged).toEqual(["Isoplan: this session has spent about 12 minutes and 18% of its context on src/parser. A Parser Expert could answer questions about src/parser without searching it again. Review it on the floor: http://127.0.0.1:4747/?expert-creation-suggestion=o1"]);
 });
 
 test("hooks: the offer to set up an expert this computer has no instance of is in the status line after its office's part until it ends, and a pipe's end that starts clears it", async () => {

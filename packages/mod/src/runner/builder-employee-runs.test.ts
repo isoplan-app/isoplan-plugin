@@ -78,7 +78,7 @@ async function setUp() {
   const runFolders = () => fs.readdirSync(path.join(employeesDir, KEY, "runs"));
 
   /** The runner's builder-made side over this Claude folder, its trunk grounded. */
-  async function runner() {
+  async function runner(more: { expertsEnabled?: boolean; ask?: () => Promise<string> } = {}) {
     const tools = createEmployeeTools({ log: () => {} });
     await tools.start();
     const runs = createBuilderEmployeeRuns({
@@ -106,6 +106,7 @@ async function setUp() {
       now: () => clock.t,
       minuteMs: 2000,
       tickMs: null,
+      ...more,
     });
     // At start it looks at the schedule at once, as the runner does.
     await runs.start();
@@ -129,7 +130,9 @@ async function setUp() {
     const answer = (m: EmployeeReviewWaitingMessage, wayOut: string) => runs.reviews.answered(SERVER, { type: "employee-review-answered", v: PROTOCOL_VERSION, id: m.id, employee: EMPLOYEE, wayOut, by: { id: ACCOUNT, name: "Adam" }, at: new Date(clock.t).toISOString() });
     return { runs, e, close, tickAt, answer };
   }
-  return { clock, file, waits, runFolders, runner, sent: () => sent };
+  const setRules = (rules: EmployeeRule[]) => fs.writeFileSync(path.join(root, "rules.json"), JSON.stringify(rules));
+  const claude = () => fs.readFileSync(path.join(root, "claude.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { kind: string; text?: string; call?: string; result?: string });
+  return { clock, file, waits, runFolders, runner, sent: () => sent, setRules, claude };
 }
 
 test("the start step's hold: a draft of its last run that waits holds back each next scheduled run, more than a week on too, until it is answered", async () => {
@@ -252,4 +255,28 @@ test("each run's record goes to its office: a scheduled run's piece 0 says its s
   await r.tickAt(day(3) + 13 * 3600000);
   const missed = pieces().filter((p) => p.ended?.how === "missed");
   expect(missed).toEqual([{ type: "employee-run-record", v: PROTOCOL_VERSION, employee: EMPLOYEE, run: expect.any(String), save: s.file.save, n: 0, scheduledFor: "2026-12-10T09:00:00.000Z", steps: [], ended: { at: "2026-12-10T22:01:00.000Z", how: "missed", nextRunAt: "2026-12-11T09:00:00.000Z" } }]);
+});
+
+test("with experts switched off on this computer, a run whose AI step names some finishes: its prompt names none, one it asks all the same is never asked, and its record line says it ran without them; its job still names them, so its trunk grounds no new generation", async () => {
+  const s = await setUp();
+  s.file.job = FlowchartJobSchema.parse({ ...LOGS, steps: LOGS.steps.map((x) => (x.id === "log" ? { ...x, experts: ["adams-writing", "parser"] } : x)) });
+  s.setRules([RULES[0]!, { kind: "fork", text: "Log the answer", calls: [{ tool: "ask_expert", arguments: { expert: "parser", question: "Where does it start?" } }], reply: "done" }]);
+  const on = await s.runner();
+  await on.close();
+  const groundings = () => s.claude().filter((l) => l.kind === "trunk" && l.text?.includes("Reply with only the word: ready")).length;
+  const before = groundings();
+
+  let asked = 0;
+  const r = await s.runner({ expertsEnabled: false, ask: async () => (asked++, "An answer.") });
+  await r.tickAt(day(1));
+  expect(r.e().runs.listing().ended).toMatchObject([{ outcome: "ran" }]);
+  expect(asked).toBe(0);
+  expect(groundings()).toBe(before);
+  const prompt = s.claude().find((l) => l.kind === "fork" && l.text?.includes("Log the answer"))!.text!;
+  expect(prompt).toContain("The experts it may ask with ask_expert: none.");
+  expect(s.claude().find((l) => l.call)!.result).toBe("Experts are switched off on this computer, so parser can't be asked. Carry on without it.");
+  const lines = () => s.sent().filter((m): m is EmployeeRunRecordMessage => m.type === "employee-run-record").flatMap((m) => m.steps);
+  await until(() => lines().some((l) => l.step === "log"), 20000, "its record line");
+  expect(lines().find((l) => l.step === "log")).toMatchObject({ wayOut: "next", tookIn: [{ name: "Ran without its experts", value: "Experts are switched off on this computer, so it couldn't ask: Adams Writing Expert, Parser Expert." }] });
+  for (const m of s.sent().filter((x) => x.type === "employee-run-record")) expect(DataLayerMessageSchema.safeParse(m).success).toBe(true);
 });

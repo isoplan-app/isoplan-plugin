@@ -68,6 +68,8 @@
 // Apart from all that, it counts its person's own usage and sends the totals to their Isoplan account
 // once they connect it (profile/profile-job.ts, isoplan-app#531), with no office too (without-office.ts).
 //
+// Experts are switched off unless runner.json's `experts.enabled` turns them on, read as the worker starts
+// (isoplan-app#545): its hello stays the same, since employees use the same messages.
 // It suggests creating experts where a session it reports would have been helped by one (expert-creation-suggestions.ts; its hello
 // says `canCreateExpertsFromSuggestions`): from each session's areas, drafted by a local model (expert-creation-suggestion-model-calls.ts), and it creates
 // the expert an office's `create-expert-from-suggestion` asks for, writing its file in <claude dir>/isoplan/experts.
@@ -268,7 +270,7 @@ async function worker(): Promise<number> {
   });
   const io = nodeIo();
   const config = () => loadConfig(io, path.join(appDir, "config.json"), path.join(isoplanDir, "config.json"));
-  const settings = () => loadSettings<RunnerSettings & TakeSettings & DriveSettings & NamingSettings & ExpertCreationSuggestionsRunnerSettings & ExpertQuestionsAskedHereSettings & { claudeModel: string; repoSearchDepth: number; startAtLogin: boolean; trayRefreshSeconds: number; expertJudgeModel: string; clonesFolder: string; employees: EmployeesSettings; multiplayer: ColleagueModel & WatchSettings }>(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
+  const settings = () => loadSettings<RunnerSettings & TakeSettings & DriveSettings & NamingSettings & ExpertCreationSuggestionsRunnerSettings & ExpertQuestionsAskedHereSettings & { claudeModel: string; repoSearchDepth: number; startAtLogin: boolean; trayRefreshSeconds: number; experts: { enabled: boolean }; expertJudgeModel: string; clonesFolder: string; employees: EmployeesSettings; multiplayer: ColleagueModel & WatchSettings }>(io, path.join(appDir, "runner.json"), path.join(isoplanDir, "runner.json"));
   // The supervisor holds stdin open; it closes when the supervisor has gone.
   const gone = new Promise<void>((resolve) => process.stdin.on("end", resolve).on("error", resolve).resume());
   // A person's own usage, counted and sent to their Isoplan account apart from everything below (profile/profile-job.ts).
@@ -644,7 +646,10 @@ async function worker(): Promise<number> {
     employees?.close();
   });
   // Ready once the expert files and their states are read; checkouts and groundings go on in the background.
+  const expertsEnabled = (await settings()).experts.enabled;
+  if (!expertsEnabled) log("experts are switched off in runner.json (experts.enabled), so none starts and none can be asked");
   const hosted = createExperts({
+    enabled: expertsEnabled,
     expertsDir,
     instancesDir: path.join(isoplanDir, "expert-instances"),
     clonesFolder: clones.folder,
@@ -957,7 +962,8 @@ async function worker(): Promise<number> {
   });
   await offers.start();
   instances.onChange(() => offers.instancesChanged());
-  rehookOffers = (session) => offers.rehooked(session);
+  // An offer made while experts were on can't be taken up while they are off.
+  if (expertsEnabled) rehookOffers = (session) => offers.rehooked(session);
   answering.forEach((office, index) => {
     const link = createExpertRecordLink({
       server: office.server,
@@ -975,7 +981,7 @@ async function worker(): Promise<number> {
       employeeTies,
       onEmployeesChange: (listener) => employeesOnThisComputer.onChange(() => listener()),
     });
-    link.onDirectory(() => offers.afterDirectory(office.server));
+    if (expertsEnabled) link.onDirectory(() => offers.afterDirectory(office.server));
     recordLinks.set(office.server, link);
   });
   // What instances learn, and what employees learn from their owners' corrections, over each office's link.
@@ -1004,6 +1010,7 @@ async function worker(): Promise<number> {
   instances.onChange(() => hosted.tiesMayHaveChanged());
   bindWhatEmployeesLearned(employeesOnThisComputer, employeeTies, servers, learnedLinks);
   const expertRights = createExpertRightsOnThisComputer({
+    expertsEnabled,
     instances,
     store: expertRecordsPerOffice,
     person: () => account.name,
@@ -1019,6 +1026,7 @@ async function worker(): Promise<number> {
   expertRightsOnceStarted = expertRights;
   for (const tap of rightsBeforeStart.splice(0)) expertRights.tap(...tap);
   const expertQuestions = createExpertQuestionsAskedHere({
+    expertsEnabled,
     file: path.join(isoplanDir, "runner", "expert-questions-asked-here.json"),
     claudeDir,
     config,
@@ -1130,6 +1138,7 @@ async function worker(): Promise<number> {
   const builderEmployeeLinks = new Map<string, BuilderEmployeeLink>();
   // Their trunks, schedules and runs (builder-employee-runs.ts): what the runner stopped during resumes or ends now.
   const builderEmployeeRuns = createBuilderEmployeeRuns({
+    expertsEnabled,
     employees: builderEmployees,
     employeesDir,
     logsDir: path.join(isoplanDir, "logs"),
@@ -1280,6 +1289,7 @@ async function worker(): Promise<number> {
 
   // Expert creation suggestions, to each office over its own link (expert-creation-suggestions.ts), read from expert-creation-suggestions.json before any link opens.
   const expertCreationSuggestions = createExpertCreationSuggestions({
+    expertsEnabled,
     isoplanDir,
     settings,
     offices: answering.map((office, index) => ({ server: office.server, label: office.label, send: (m) => live(index)(m) })),

@@ -110,6 +110,14 @@ test("a failing step is tried again; after its last try it takes its failed way 
   expect(calls.filter((c) => c === "Harbour & Pine")).toHaveLength(3);
 });
 
+test("what a step also took in goes on its record line after its inputs, whether it ran or failed", async () => {
+  const job = jobOf([v("company", "text"), v("sent", "number")], [s("counter", "count", { next: "write" }, { counts: "sent" }), s("ai", "write", { next: "log" }, { inputs: ["sent"] }), s("ai", "log", {}, { inputs: ["sent"], tries: 1 })]);
+  const also = [{ name: "Ran without its experts", value: "None could be asked." }];
+  const r = await walked(job, { handlers: { ai: (c) => ({ ...(c.step.id === "write" ? { wayOut: "next" } : { failed: "No address." }), alsoTookIn: also }) } });
+  expect(r.lines.slice(-2)).toMatchObject([{ step: "write", wayOut: "next" }, { step: "log", failed: "No address." }]);
+  for (const l of r.lines.slice(-2)) expect(l.tookIn).toEqual([{ name: "Sent", variable: "sent", value: 1 }, ...also]);
+});
+
 test("a path that waits at a review step keeps its own copy of the variables and its place in each for each, and the run goes on with the next", async () => {
   const job = jobOf([v("companies", "list"), v("company", "text")], [s("ai", "find", { next: "each" }), s("for-each", "each", { each: "ask" }, { list: "companies", each: "company" }), s("review", "ask")]);
   const r = await walked(job, { handlers: { ...gives({ companies: COMPANIES.slice(0, 2) }), review: () => ({ waits: { id: randomUUID(), expiresAt: Date.parse("2026-12-10T09:00:00Z") } }) } });

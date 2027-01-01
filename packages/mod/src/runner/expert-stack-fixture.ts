@@ -58,6 +58,8 @@ export interface ComputerOptions {
   servers?: string[];
   minuteMs?: number;
   setUpWithoutAsking?: boolean;
+  /** runner.json's experts.enabled: on unless given. */
+  expertsEnabled?: boolean;
   expertWaitSeconds?: number;
   questionsKeptHours?: number;
   /** Folders in the project, besides the checkout, the session's folder and the clones. */
@@ -115,7 +117,9 @@ export async function computer(o: ComputerOptions = {}) {
   const settings = { ...JSON.parse(fs.readFileSync(path.join(modDir, "runner.json"), "utf8")), expertJudgeModel: "haiku", expertWaitSeconds: o.expertWaitSeconds ?? 10, expertInstances: { setUpWithoutAsking: o.setUpWithoutAsking ?? false, questionsKeptHours: o.questionsKeptHours ?? 144 } } as ExpertSettings & ExpertQuestionsAskedHereSettings;
   const account = o.account ?? SAM;
 
+  const switched = o.expertsEnabled === undefined ? {} : { expertsEnabled: o.expertsEnabled };
   const experts = createExperts({
+    ...(o.expertsEnabled !== undefined && { enabled: o.expertsEnabled }),
     expertsDir: path.join(isoplanDir, "experts"),
     instancesDir: path.join(isoplanDir, "expert-instances"),
     logsDir: path.join(isoplanDir, "logs"),
@@ -208,8 +212,9 @@ export async function computer(o: ComputerOptions = {}) {
     learnedLinks.set(server, link);
   }
   if (o.employees && o.employeeTies) bindWhatEmployeesLearned(o.employees, o.employeeTies, servers, learnedLinks);
-  const rights = createExpertRightsOnThisComputer({ instances, store, person: () => account.name, projectOf: (server, folder) => home(folder, takes(server) ?? new Set()), send: (session, line) => hooked(session)?.send(line), log });
+  const rights = createExpertRightsOnThisComputer({ ...switched, instances, store, person: () => account.name, projectOf: (server, folder) => home(folder, takes(server) ?? new Set()), send: (session, line) => hooked(session)?.send(line), log });
   const asking = createExpertQuestionsAskedHere({
+    ...switched,
     file: path.join(isoplanDir, "runner", "expert-questions-asked-here.json"),
     claudeDir,
     config: () => loadConfig(nodeIo(), path.join(modDir, "config.json"), path.join(isoplanDir, "config.json")),

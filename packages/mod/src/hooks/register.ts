@@ -68,7 +68,7 @@
 // the status line carries "A Parser Expert could help · review: <url>" after the part of the office
 // it is open in, the newest of each office's; one open in several offices shows once, after the
 // first of them. The transcript has one line on it, once per suggestion while this module runs, saying
-// why it was suggested and that /isoplan:review-expert-suggestion opens it too. The link goes when the suggestion ends (an
+// why it was suggested, with the link to its review on the floor. The link goes when the suggestion ends (an
 // `expert-creation-suggestion-ended` line). The suggestions come again whenever the pipe's end connects, so a pipe's
 // end that starts, or a runner that comes back, clears them. Once an expert created from the suggestion is
 // ready (an `expert-ready` line), the lead is told on its next tool result, as a conflict note is,
@@ -540,12 +540,6 @@ export function register(on: On): void {
       const said = await multiplayerCommand($, e);
       if (said) redraw($); // an end changes the band, and the office may not say so for a while
       return said ?? next(e);
-    }).catch(($, e, next) => next(e));
-    on("command.run", { command: "isoplan:review-expert-suggestion" }, async ($, e, next) => {
-      const said = await offerBeforeCommand($, e.command, e.args);
-      if (!said) return next(e);
-      menu = null;
-      return { ...said, isTextDisplayOnly: true };
     }).catch(($, e, next) => next(e));
   } catch {
     // The commands' own text says to change settings on the floor.
