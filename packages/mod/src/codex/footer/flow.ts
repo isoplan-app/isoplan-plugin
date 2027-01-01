@@ -15,7 +15,7 @@
 import { BAND_LABEL, isoplanBlue } from "../../band/isoplan-blue.js";
 import { oneLine } from "../../band/numbered-list.js";
 import { cutTo, textWidth } from "../../band/text-width.js";
-import type { Element, UiTree } from "./ui-tree.js";
+import type { Color, Element, UiTree } from "./ui-tree.js";
 
 export interface Size {
   rows: number;
@@ -26,6 +26,8 @@ export interface Piece {
   text: string;
   /** Draws it, where it isn't plain text with its web addresses as links. It must say the same as `text`. */
   elements?: Element[];
+  /** All of it is in this colour, also where it is shorter or cut. */
+  color?: Color;
   /** Shown whatever room there is, and cut only by the end of the last row. */
   isMust?: boolean;
   /** What it says where there is no room for `text`: for what must be seen, not even in the items' row. */
@@ -41,8 +43,10 @@ const NO_BREAK = "\u00a0";
 export const GAP = `${NO_BREAK} `;
 /** `text` as one word, so it isn't spread over two rows: a number with what it does. */
 export const together = (text: string) => text.replaceAll(" ", NO_BREAK);
+/** Isoplan's, as Codex doesn't say which theme it has. */
+export const BLUE = isoplanBlue(null);
 /** Isoplan's name, before all else. */
-export const LABEL: Element = { type: "text", props: { color: isoplanBlue(null), weight: "bold" }, children: [BAND_LABEL] };
+export const LABEL: Element = { type: "text", props: { color: BLUE, weight: "bold" }, children: [BAND_LABEL] };
 
 // Codex's most.
 const MAX_ROWS = 4;
@@ -100,7 +104,8 @@ export function flow(pieces: Piece[], items: Element[], size: Size): { tree: UiT
     if (piece.canBeCut && !hasRoom(said) && !piece.isMust) cutAfter = Math.max(size.rows - 1, rowsOf(inText([...texts, startOf(piece)]), size.columns));
     texts.push(said);
     // An address that was cut leads nowhere.
-    children.push(GAP, ...(said === piece.text ? (piece.elements ?? withLinks(said)) : [said]));
+    const drawn = said === piece.text ? (piece.elements ?? withLinks(said)) : [said];
+    children.push(GAP, ...(piece.color ? [{ type: "text" as const, props: { color: piece.color }, children: drawn }] : drawn));
     shown.push(piece);
     if (cutAfter !== null) break;
   }

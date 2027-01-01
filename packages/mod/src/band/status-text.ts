@@ -5,9 +5,6 @@
 import type { AgentWords } from "../agent-words.js";
 import type { PairLine, StatusLine } from "../lines.js";
 
-/** A newer version of the plugin is on this computer than the session runs. */
-export const updatedText = (words: AgentWords) => `${words.reload} to update`;
-
 /** The runner can't be reached: it is being started, or, by why, it won't be. */
 export const runnerDownText = (words: AgentWords, held: "held-off" | "not-installed" | undefined) =>
   held === "held-off"

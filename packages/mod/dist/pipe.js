@@ -11,7 +11,7 @@ import net from "node:net";
 //#region src/data-layer/config.ts
 async function loadConfig(io, defaultsPath, userPath) {
 	const config = await loadSettings(io, defaultsPath, userPath);
-	const asked = (await readJson$1(io, userPath, true)).server;
+	const asked = (await readJson$2(io, userPath, true)).server;
 	if (typeof asked === "string" && URL.canParse(asked) && new URL(asked).protocol === "ws:" && !LOOPBACK$1.has(new URL(asked).hostname)) {
 		if (config.allowPlainWs) config.server = asked;
 		else config.plainRefused = asked;
@@ -50,7 +50,7 @@ function officesOf(config) {
 * block of settings (an object, such as runner.json's `expertCreationSuggestions`) is overridden per key inside it.
 */
 async function loadSettings(io, defaultsPath, userPath) {
-	return overridden(await readJson$1(io, defaultsPath), await readJson$1(io, userPath, true));
+	return overridden(await readJson$2(io, defaultsPath), await readJson$2(io, userPath, true));
 }
 const isBlock = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function overridden(defaults, user) {
@@ -96,7 +96,7 @@ function isWebSocketUrl(value) {
 	const url = new URL(value);
 	return url.protocol === "wss:" || url.protocol === "ws:" && LOOPBACK$1.has(url.hostname);
 }
-async function readJson$1(io, p, optional = false) {
+async function readJson$2(io, p, optional = false) {
 	if (optional && !await io.stat(p)) return {};
 	try {
 		const text = await io.read(p);
@@ -12628,14 +12628,14 @@ function compareVersions(a, b) {
 }
 async function isComplete(install) {
 	for (const file of KEY_FILES) if (!await fs.stat(path.join(install.installPath, ...file)).then((s) => s.isFile(), () => false)) return false;
-	const manifest = await readJson(path.join(install.installPath, ".claude-plugin", "plugin.json"));
+	const manifest = await readJson$1(path.join(install.installPath, ".claude-plugin", "plugin.json"));
 	return !!manifest && (typeof manifest.version !== "string" || manifest.version === install.version);
 }
 const realPath = async (p) => normalPath(await fs.realpath(p).catch(() => p));
 const nameOf = (id) => id.slice(0, id.lastIndexOf("@"));
 /** Every install installed_plugins.json records; null when it is missing, can't be read, or isn't the shape known. */
 async function installs(plugins) {
-	const record = await readJson(path.join(plugins, "installed_plugins.json"));
+	const record = await readJson$1(path.join(plugins, "installed_plugins.json"));
 	const list = record?.plugins;
 	if (record?.version !== 2 || !isObject$2(list) || !Object.values(list).every(Array.isArray)) return null;
 	return Object.entries(list).flatMap(([id, entries]) => entries.map((entry) => {
@@ -12653,7 +12653,7 @@ async function installs(plugins) {
 }
 /** Whether `enabledPlugins` names the plugin `id` enabled, disabled, or not at all (null). */
 async function enabledIn(file, id) {
-	const value = (await readJson(file))?.enabledPlugins;
+	const value = (await readJson$1(file))?.enabledPlugins;
 	return isObject$2(value) && typeof value[id] === "boolean" ? value[id] : null;
 }
 /**
@@ -12688,7 +12688,7 @@ async function enabledFor(place, id, project) {
 	return true;
 }
 async function isInPluginDirs(dirs, name) {
-	for (const dir of dirs) if ((await readJson(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
+	for (const dir of dirs) if ((await readJson$1(path.join(dir, ".claude-plugin", "plugin.json")))?.name === name) return true;
 	return false;
 }
 async function managedFiles(managed) {
@@ -12712,7 +12712,7 @@ async function gitRoot(dir) {
 	}
 }
 const isObject$2 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-async function readJson(file) {
+async function readJson$1(file) {
 	try {
 		const value = JSON.parse((await fs.readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 		return isObject$2(value) ? value : null;
@@ -14852,6 +14852,58 @@ function checkForUpdatesWithoutOffice({ place, self, cwd, hours, log }) {
 	};
 }
 //#endregion
+//#region src/update/plugin-versions.ts
+const LOOK_MS$1 = 1e4;
+const readJson = async (file) => {
+	const value = await fs.readFile(file, "utf8").then(JSON.parse).catch(() => null);
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+};
+const text = (value) => typeof value === "string" && value !== "" ? value : null;
+/** The version the plugin in `folder` names; null when it names none or can't be read. */
+const versionIn = async (folder) => text((await readJson(path.join(folder, ".claude-plugin", "plugin.json")))?.version);
+/** The version Claude Code's copy of the marketplace has of the plugin `id`, `<plugin>@<marketplace>`. */
+async function offeredVersion(plugins, id) {
+	const at = id.lastIndexOf("@");
+	const known = (await readJson(path.join(plugins, "known_marketplaces.json")))?.[id.slice(at + 1)];
+	const marketplace = text(known?.installLocation);
+	if (!marketplace) return null;
+	const listed = (await readJson(path.join(marketplace, ".claude-plugin", "marketplace.json")))?.plugins;
+	const entry = Array.isArray(listed) ? listed.find((one) => one?.name === id.slice(0, at)) : void 0;
+	const source = text(entry?.source);
+	return source && versionIn(path.join(marketplace, source));
+}
+async function versionsOnDisk({ plugins, self, cwd }) {
+	const newest = await newestDataLayer(plugins, self, cwd).catch(() => self);
+	const installed = await versionIn(path.dirname(path.dirname(newest)));
+	const id = pluginIdOf(plugins, self);
+	const offered = installed && id ? await offeredVersion(plugins, id) : null;
+	return {
+		installed,
+		available: installed && offered && compareVersions(installed, offered) < 0 ? offered : null
+	};
+}
+/** Looks for as long as the process lives; its timers never keep it up. The function returned stops it. */
+function watchPluginVersions({ changed, lookMs = LOOK_MS$1, ...copy }) {
+	let said = "";
+	let stopped = false;
+	let timer;
+	const look = async () => {
+		const versions = await versionsOnDisk(copy);
+		const now = JSON.stringify(versions);
+		if (stopped || now === said || said && versions.installed === null) return;
+		said = now;
+		changed(versions);
+	};
+	const next = () => void look().catch(() => {}).finally(() => {
+		if (!stopped) (timer = setTimeout(next, lookMs)).unref();
+	});
+	next();
+	return () => {
+		stopped = true;
+		clearTimeout(timer);
+	};
+}
+//#endregion
 //#region src/pipe/client.ts
 const sleepFor$1 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const HELD = {
@@ -15171,6 +15223,15 @@ async function pipeMain(argv, appDir) {
 		pluginDirs: pluginDirsOf(process.env)
 	};
 	const self = path.join(here, "data-layer.js");
+	watchPluginVersions({
+		plugins: place.plugins,
+		self,
+		cwd,
+		changed: (versions) => out({
+			type: "plugin-versions",
+			...versions
+		})
+	});
 	const outdated = await newestDataLayer(place.plugins, self, cwd).catch(() => self) !== self;
 	const started = outdated ? Promise.resolve(null) : startMachine({
 		place,

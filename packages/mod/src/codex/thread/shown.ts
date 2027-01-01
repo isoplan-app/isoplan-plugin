@@ -11,6 +11,7 @@ import type { ConflictReport } from "../../hooks/conflict-notice.js";
 import type { MultiplayerFact } from "@isoplan/protocol";
 import type { PairLine, StatusLine } from "../../lines.js";
 import type { MultiplayerInvitationsLine } from "../../multiplayer/lines.js";
+import type { SessionVersions } from "../../update/version-text.js";
 
 /**
  * How this session reaches Isoplan's app on this computer. `held-off` and `not-installed`: it isn't
@@ -62,8 +63,8 @@ export interface Shown {
   colleagueOf: string | null;
   /** This is the first session of this computer's that an office shows: what to try next is said in it, until its person tries it (prompt/commands.ts). */
   isFirst: boolean;
-  /** A newer version of the plugin is here than this session runs. */
-  hasNewerPlugin: boolean;
+  /** The version of the plugin this session runs, and the newer ones that are here (install/newer-plugin.ts). */
+  versions: SessionVersions;
 
   // From install/ and footer/hooks-approval.ts.
   /** Set when this Codex is too old for Isoplan: its version. */
@@ -102,7 +103,7 @@ export const nothingShown = (): Shown => ({
   multiplayer: new Map(),
   colleagueOf: null,
   isFirst: false,
-  hasNewerPlugin: false,
+  versions: { active: null, installed: null, available: null, isOutdated: false },
   codexTooOld: null,
   hooks: "unknown",
   list: null,

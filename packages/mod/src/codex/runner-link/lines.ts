@@ -39,7 +39,7 @@ export function takeLine(thread: Thread, line: DataLayerLine): void {
       shown.isFirst = true;
       break;
     case "updated":
-      shown.hasNewerPlugin = true;
+      shown.versions.isOutdated = true;
       break;
     case "settings-key":
       thread.settingsKey = line.key;
@@ -54,7 +54,7 @@ export function takeLine(thread: Thread, line: DataLayerLine): void {
       break;
     case "superseded":
       shown.app = "elsewhere";
-      if (line.reason === "newer") shown.hasNewerPlugin = true;
+      if (line.reason === "newer") shown.versions.isOutdated = true;
       break;
     case "held-ended":
       if (line.what === "end of the multiplayer session") heldEndRefused(thread, line);

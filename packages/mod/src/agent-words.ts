@@ -37,7 +37,7 @@ export interface AgentWords {
   /** Said to the agent when the office doesn't take the repo it hands over from. */
   addRepoHint: string;
 
-  /** A clause that gets the plugin's newest version into the session, in "<reload> to update". */
+  /** A clause that gets the plugin's newest version into the session, in "<reload> to enable it". */
   reload: string;
   /** What its people are told keeps this computer in touch with the office: "<runner> isn't installed". */
   runner: string;

@@ -49,6 +49,7 @@ import { checkRepos, openSettings } from "./menus/settings.js";
 import { waitingHandoverTool } from "./menus/waiting-tool.js";
 import { codexHomeOf } from "./codex-home.js";
 import type { CodexParts } from "./parts.js";
+import type { SessionVersions } from "../update/version-text.js";
 import { readPluginFiles } from "./plugin-files.js";
 import { runSteps } from "./prompt/chain.js";
 import { commandsStep } from "./prompt/commands.js";
@@ -99,13 +100,14 @@ const silence = createAppSilence({
   },
   log,
 });
-let hasNewerPlugin = false as boolean;
-const threads = createThreads(() => ({ ...installed, isAppSilent: silence.isSilent(), ...(hasNewerPlugin && { hasNewerPlugin }) }));
+// "0.0.0" is that of a plugin whose manifest can't be read.
+const versions: SessionVersions = { active: plugin.version === "0.0.0" ? null : plugin.version, installed: null, available: null, isOutdated: false };
+const threads = createThreads(() => ({ ...installed, isAppSilent: silence.isSilent(), versions: { ...versions } }));
 const lookForNewer = createNewerPlugin({
   plugin,
-  found() {
-    hasNewerPlugin = true;
-    for (const { shown } of threads.all()) shown.hasNewerPlugin = true;
+  found(onDisk) {
+    Object.assign(versions, onDisk);
+    for (const { shown } of threads.all()) Object.assign(shown.versions, onDisk);
   },
 });
 const found = (part: Partial<Installed>) => {

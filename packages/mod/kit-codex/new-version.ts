@@ -11,7 +11,7 @@ import type { Screen } from "./screen.js";
 import { commitPlugin, releaseForCodex } from "./stage-plugin.js";
 
 export const NEW = "99.0.0";
-export const UPDATE = /close Codex and open it again to update/;
+export const UPDATE = /\(v99\.0\.0 installed, close Codex and open it again to enable it\)/;
 export const WARNING = /\d+ warnings?\b|could not update/;
 /** The plugin's folder in Codex, with a folder for each version in it. */
 export const pluginHere = (kit: Pick<CodexKit, "computer">) => path.join(kit.computer.codexHome, "plugins", "cache", "isoplan", "isoplan");

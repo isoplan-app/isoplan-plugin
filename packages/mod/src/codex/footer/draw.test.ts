@@ -4,6 +4,7 @@
 import { expect, test, vi } from "vitest";
 import type { WaitingHandover } from "../../band/handover-rows.js";
 import type { Shown, ShownList } from "../thread/shown.js";
+import type { SessionVersions } from "../../update/version-text.js";
 import { nothingShown, personHasRead, rejectionsRead } from "../thread/shown.js";
 import { draw, isoplansWords, marksOf, OFFICE, session, wordsOf } from "./footer-fixture.js";
 import { drawFooter } from "./draw.js";
@@ -17,6 +18,7 @@ vi.stubEnv("CLAUDE_CONFIG_DIR", "");
 
 const handover = (more: Partial<WaitingHandover> = {}): WaitingHandover => ({ id: "h1", title: "Cart rounding", from: "Sam", code: "K4P9-2QXA", repo: "app", here: true, link: "https://acme.example/handover?id=h1", rejectable: true, server: OFFICE, ...more });
 const waiting = (...all: WaitingHandover[]): Partial<Shown> => ({ waiting: new Map([[OFFICE, all]]), remindChoices: [{ label: "1 hour" } as never] });
+const runs = (more: Partial<SessionVersions> = {}): SessionVersions => ({ active: "1.2.0", installed: null, available: null, isOutdated: false, ...more });
 const status = (state: string, more: object = {}) => ({ type: "status", server: OFFICE, label: "Acme", state, ...more }) as never;
 const APPROVE = 'close Codex, open it again and choose "Trust all and continue"';
 
@@ -37,7 +39,16 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     [{ hooks: "partly-approved" }, `doesn't get all of this session, as some of its hooks aren't approved: ${APPROVE}`],
     [{ isAppSilent: true }, "this session isn't reaching the office: the Isoplan app on this computer doesn't answer; trying again"],
     [{ hooks: "turned-off" }, "doesn't get all of this session, as a hook of its own is off: turn it on in /hooks"],
-    [{ hasNewerPlugin: true }, "Acme ✓  close Codex and open it again to update"],
+    [{ versions: runs() }, "Acme ✓  v1.2.0"],
+    [{ versions: runs({ installed: "1.2.0", available: "1.3.0" }) }, "Acme ✓  v1.2.0 (v1.3.0 available)"],
+    [{ versions: runs({ installed: "1.3.0" }) }, "Acme ✓  v1.2.0 (v1.3.0 installed, close Codex and open it again to enable it)"],
+    // The one to open Codex again for goes before one still to be fetched.
+    [{ versions: runs({ installed: "1.3.0", available: "1.4.0" }) }, "Acme ✓  v1.2.0 (v1.3.0 installed, close Codex and open it again to enable it)"],
+    // Isoplan's app says that there is a newer one, and not which.
+    [{ versions: runs({ isOutdated: true }) }, "Acme ✓  v1.2.0 (newer version installed, close Codex and open it again to enable it)"],
+    [{ versions: runs(), offices: new Map() }, "ready  v1.2.0"],
+    // What to do is said already.
+    [{ versions: runs({ installed: "1.3.0" }), app: "too-old" }, "this session isn't reaching the office: Isoplan on this computer needs updating; close Codex and open it again  v1.2.0"],
     [{ isFirst: true }, "Acme ✓ · hand work over with $isoplan:handover; an admin changes repos and people with $isoplan:settings"],
     [{ offices: new Map([[OFFICE, status("source-not-taken")]]) }, "Acme needs updating before it takes this session"],
     [{ offices: new Map([[OFFICE, status("disconnected", { retryInMs: 4000 })]]) }, "Acme can't be reached; retrying in 4s"],
@@ -45,9 +56,25 @@ test("what keeps Isoplan from a session is said with what to do about it, in Cod
     // What to try next waits until the office can be reached.
     [{ isFirst: true, offices: new Map([[OFFICE, status("disconnected")]]) }, "Acme can't be reached; trying again"],
     // An update is to be seen to, and there isn't room for both.
-    [{ isFirst: true, hasNewerPlugin: true }, "Acme ✓  close Codex and open it again to update"],
+    [{ isFirst: true, versions: runs({ installed: "1.3.0" }) }, "Acme ✓  v1.2.0 (v1.3.0 installed, close Codex and open it again to enable it)"],
   ];
   for (const [shown, said] of says) expect(isoplansWords(session(shown)), JSON.stringify(shown)).toBe(`Isoplan  ${said}`);
+});
+
+test("how the session stands with Isoplan is in Isoplan's blue, and what came in from a person isn't", () => {
+  const blue = (shown: Partial<Shown>) => marksOf(draw(session(shown))).colours.filter(([, colour]) => colour === "#7aa7f5").map(([words]) => words);
+  expect(blue({ versions: runs() })).toEqual(["Isoplan", "Acme ✓", "v1.2.0"]);
+  expect(blue({ app: "down" })).toEqual(["Isoplan", "this session isn't reaching the office until the Isoplan app is back; starting it"]);
+  expect(blue(waiting(handover()))).toEqual(["Isoplan"]);
+  expect(blue({ said: "Done." })).toEqual(["Isoplan"]);
+});
+
+test("outside every office the version isn't said either, and it gives way to what the person has to act on", () => {
+  const versions = runs({ installed: "1.3.0" });
+  expect(isoplansWords(session({ versions, offices: new Map([[OFFICE, status("not-approved")]]) }))).toBe("");
+  const words = isoplansWords(session({ ...waiting(handover()), versions }));
+  expect(words).toMatch(/^Isoplan  Handover from Sam/);
+  expect(words.startsWith(isoplansWords(session(waiting(handover()))))).toBe(true);
 });
 
 test("an office that waits for this computer to be paired comes first, with an address that can be opened or copied", () => {
@@ -235,7 +262,7 @@ test("what other people wrote neither breaks the footer nor takes all of it", ()
 });
 
 test("every state of a session, whatever else it is in, is a drawing Codex takes", () => {
-  const some: Partial<Shown>[] = [{}, waiting(handover()), { said: "Done." }, { isFirst: true, hasNewerPlugin: true }, { rejected: [{ id: "h", by: "Kim", repo: "app" }] }];
+  const some: Partial<Shown>[] = [{}, waiting(handover()), { said: "Done." }, { isFirst: true, versions: runs({ installed: "1.3.0" }) }, { rejected: [{ id: "h", by: "Kim", repo: "app" }] }];
   for (const a of some) for (const b of some) for (const app of ["connecting", "up", "down", "held-off", "not-installed", "too-old", "too-old-in-claude-code", "elsewhere"] as const) for (const hooks of ["unknown", "missing", "not-approved", "partly-approved", "turned-off", "approved"] as const) expect(whyNotSendable(draw(session({ ...a, ...b, app, hooks })))).toBeNull();
   const thread = session();
   thread.shown = nothingShown();

@@ -67,7 +67,8 @@ test("a conflict note goes on the agent's next tool result with prompts/conflict
     await clock.settle()
     result = await $.tool.call({ tool: 'Read', file_path: 'src/cart.ts' })
   }
-  expect(read).toEqual([expect.stringMatching(/[\\/]prompts[\\/]conflict\.md$/)])
+  // Beside the plugin's own version, for the status line.
+  expect(read.filter((file) => !file.endsWith('plugin.json'))).toEqual([expect.stringMatching(/[\\/]prompts[\\/]conflict\.md$/)])
   expect(result).toMatchObject({ context: ["Ada's agent edited src/cart.ts on branch feat/cart-rounding.\n\nCheck it in git."] })
   expect(registered).toEqual([expect.objectContaining({ name: 'conflict_resolved', isDeferred: false })])
   const tool = 'mcp__isoplan__conflict_resolved'

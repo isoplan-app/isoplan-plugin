@@ -4,9 +4,10 @@
 
 import { CODEX_WORDS } from "../../agent-words.js";
 import { STARTING_TEXT } from "../../band/handover-rows.js";
-import { officeText, OTHER_WINDOW_TEXT, runnerDownText, updatedText } from "../../band/status-text.js";
+import { officeText, OTHER_WINDOW_TEXT, runnerDownText } from "../../band/status-text.js";
 import { notConnectedStatus } from "../../connect/not-connected.js";
 import type { PairLine, StatusLine } from "../../lines.js";
+import { canSwitch, versionText } from "../../update/version-text.js";
 import type { Shown } from "../thread/shown.js";
 import type { Thread } from "../thread/thread.js";
 import { theirs, type Piece } from "./flow.js";
@@ -94,8 +95,19 @@ export function officePieces(thread: Thread, { alone }: { alone: boolean }): Pie
     .flatMap((line) => officeText(line, undefined) ?? [])
     .map((text) => theirs(text, Infinity));
   // What to try is said on this computer once, so whole; but never beside anything the person has to see to, an office out of reach or a newer version included, for which it would leave no room.
-  const introduces = alone && shown.isFirst && shown.app === "up" && !shown.hasNewerPlugin && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
+  const introduces = alone && shown.isFirst && shown.app === "up" && !canSwitch(shown.versions) && texts.length > 0 && offices.every(({ state }) => IS_WELL.has(state));
   return texts.map((text, i) => (introduces && i === texts.length - 1 ? must(`${text} · ${INTRODUCE_TEXT}`) : { text }));
 }
 
-export const updatedPiece = (): Piece => ({ text: updatedText(CODEX_WORDS) });
+/** How a session gets the version that is installed: it keeps the one it opened with. */
+const ENABLE_TEXT = `${CODEX_WORDS.reload} to enable it`;
+
+/** The plugin's version, and a newer one that is here. `alone`: its own only, beside what says already what to do. Nothing when it can't be read. */
+export function versionPieces({ versions }: Shown, { alone = false } = {}): Piece[] {
+  const said = alone ? { ...versions, installed: null, available: null, isOutdated: false } : versions;
+  const text = versionText(said, ENABLE_TEXT);
+  return text === undefined ? [] : [{ text, shorter: versionText(said)! }];
+}
+
+/** That a newer version is installed, for one who has no footer of Isoplan's; null when none is. */
+export const installedText = ({ versions }: Shown): string | null => (canSwitch(versions) ? versionText(versions, ENABLE_TEXT)! : null);
